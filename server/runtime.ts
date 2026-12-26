@@ -612,7 +612,7 @@ import { checkStatesLine } from "./workspaces/check-state.ts";
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { bringsTeammateReport, isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
+import { fixTargetRefusal, holdsLeadWake, interruptedReport, nameless, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
 import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
 import { modelMentions, routerWorld } from "./routing/lead-routing.ts";
 import { readMatchFacts } from "./routing/match-record.ts";
@@ -4545,7 +4545,8 @@ if (routingSpineEnabled(cfg)) {
         ...(cfg.automaticRecovery?.backup ? { recoveryBackup: cfg.automaticRecovery.backup } : {}) }),
       save: saveModelSettings }),
     chatReports: chatReports.all,
-    accountName: (instanceId) => { const instance = registry.get(instanceId); return instance?.displayName || instance?.driverKind || instanceId; } });
+    accountName: (instanceId) => { const instance = registry.get(instanceId); return instance?.displayName || instance?.driverKind || instanceId; },
+    engineNames });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -11164,6 +11165,13 @@ function reportsToRoomThread(threadId: string, watched: NonNullable<ReturnType<t
   }
 }
 
+/** What people call an account's engine: the owner's name for it, and the
+ * program's own. */
+function engineNames(instanceId: string): string[] {
+  const instance = registry.get(instanceId);
+  if (!instance) return [];
+  return [instance.displayName, BUILT_IN_DRIVERS.find((driver) => driver.driverKind === instance.driverKind)?.metadata.displayName, instance.driverKind].filter((name): name is string => Boolean(name));
+}
 /** What the model ids in a text the lead reads stand for, for the screen that
  * shows it. A pool that cannot be read is logged; the ids then stay. */
 function mentionsIn(text: string, run: Run | null): ModelMention[] {
@@ -11232,7 +11240,7 @@ function postEndedHandoffRunCard(run: Run, sourceStopped: boolean): void {
   let why: string;
   try {
     roomThreadId = spine.roomThreadRuns.threadOf(run);
-    why = spine.runs.transitions(run.id).at(-1)?.reason ?? run.status;
+    why = nameless(run, spine.runs.transitions(run.id).at(-1)?.reason ?? run.status, engineNames(run.requested.instanceId));
   } catch (error) {
     console.error(`[routing-spine] could not read the room thread of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
     return;
@@ -12323,7 +12331,7 @@ function reportUnstartedRun(spine: RoutingSpine, runId: string, why: string): vo
   const leadThreadId = run?.requester?.threadId;
   if (!run || !lead || !leadThreadId) return;
   const name = run.botId ? store.bot(run.botId)?.name ?? run.botId : `the ${run.roleId ?? "asked"} role`;
-  const text = [`Delegated run ${run.id} never started: ${why}`, runCheckStates(spine, [run.id])].filter(Boolean).join("\n");
+  const text = [`Delegated run ${run.id} never started: ${nameless(run, why, engineNames(run.requested.instanceId))}`, runCheckStates(spine, [run.id])].filter(Boolean).join("\n");
   const roomThreadId = spine.roomThreadRuns.threadOf(run);
   const room = roomThreadId ? store.groupByThread(roomThreadId) : undefined;
   if (room && roomThreadId) {

@@ -258,6 +258,8 @@ export function startRoutingSpine(options: {
   chatReports?: PoolStoreOptions["chatReports"];
   /** An account by the name its person gave it. */
   accountName?: (instanceId: string) => string;
+  /** The names of an account's engine, which no text for the lead carries. */
+  engineNames?: (instanceId: string) => readonly string[];
   /** The timers' alarm; tests pass a test clock. */
   timerAlarm?: Alarm;
 }): RoutingSpine {
@@ -414,6 +416,7 @@ export function startRoutingSpine(options: {
       resumeAt: (runId, until) => void timers.schedule("run_resume", runId, until),
       ownerLevel: (run) => ownerLevelOf({ hdb, runs }, run),
       chainReview: (runId) => chainStore.stepOf(runId)?.step === "review",
+      ...(options.engineNames ? { engineNames: options.engineNames } : {}),
     }, projectLine, checkStates);
     tokensOf = delegations.tokensOf;
     const roomAsks = createRoomAsks(hdb.db, routeDecisions, options.now);

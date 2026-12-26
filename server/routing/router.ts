@@ -477,7 +477,8 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   const start = saidStart(role, profile);
   afterFailures(pool, start, levels, constraints);
   // High-risk work goes to hard or above, else to normal, and never lower.
-  const order = levelsFrom(start.level).filter((level) => !profile.highRisk || highRiskMay(level));
+  const may = highRiskMay(pool, levels);
+  const order = levelsFrom(start.level).filter((level) => !profile.highRisk || may(level));
   const used = order.find((level) => levels[level].ready.length > 0) ?? null;
   // Open to a pick: the work's level and those below it, never below what the
   // work may go to, and the level that took the work when none of those can
@@ -489,7 +490,7 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   if (used === null) {
     // Nothing in any level: what stands in none, in the order it was found.
     const rest = readyOf(world, role, constraints, pool.entries.filter((entry) => !placed.has(entry)), null, engines);
-    if (profile.highRisk) excluded.push(...[...LEVELS.filter((level) => !highRiskMay(level)).flatMap((level) => levels[level].ready), ...rest.ready].map(tooEasy));
+    if (profile.highRisk) excluded.push(...[...LEVELS.filter((level) => !may(level)).flatMap((level) => levels[level].ready), ...rest.ready].map(tooEasy));
     else ready.push(...rest.ready);
     excluded.push(...rest.excluded);
   }
@@ -503,8 +504,14 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   return { list: listOf(world, role, ready, excluded), ready, start, used };
 }
 
-/** Whether high-risk work, or its review, may run in this level. */
-const highRiskMay = (level: Level | null): boolean => level !== null && at(level) <= at(DEFAULT_LEVEL);
+/** Whether high-risk work, or its review, may run in a level: normal or above.
+ * Until the owner has saved levels, an install may hold only easier ones:
+ * then also the strongest that has a model which can run. */
+function highRiskMay(pool: PoolResponse, levels: Record<Level, Found>): (level: Level | null) => boolean {
+  const strongest = pool.groupsBy === "owner" ? undefined : LEVELS.find((level) => levels[level].ready.length > 0);
+  const lowest = Math.max(at(DEFAULT_LEVEL), strongest ? at(strongest) : 0);
+  return (level) => level !== null && at(level) <= lowest;
+}
 const tooEasy = (item: Ready): Exclusion => ({ key: keyOf(item.entry), vendor: item.entry.vendor, level: item.level, code: "too-easy", detail: EXCLUDED["too-easy"].words });
 
 const listOf = (world: RouterWorld, role: RolePolicy, ready: readonly Ready[], excluded: Exclusion[]): CandidateList => ({
@@ -522,7 +529,7 @@ const listOf = (world: RouterWorld, role: RolePolicy, ready: readonly Ready[], e
  * a second provider is for; then the nearest level, and the order in it. An
  * older version comes after every current model. What stands lower, or in no
  * level, reviews only when nothing at the work's level or above can; for
- * high-risk work that ends at normal. */
+ * high-risk work that ends at normal (highRiskMay). */
 function reviewOrder(world: RouterWorld, role: RolePolicy, review: NonNullable<RouteConstraints["review"]>, highRisk: boolean, levels: Record<Level, Found>, loose: Found): Built {
   const { pool } = world;
   const wanted = highRisk ? harder(review.level, HIGH_RISK_LEVEL) : review.level;
@@ -538,7 +545,8 @@ function reviewOrder(world: RouterWorld, role: RolePolicy, review: NonNullable<R
     .concat(item.level === null ? order.length : order.indexOf(item.level));
   const all = [...order.flatMap((found) => levels[found].ready), ...loose.ready].map((item, index) => ({ item, rank: [...rank(item), index] }));
   all.sort((a, b) => a.rank.map((value, index) => value - b.rank[index]!).find((difference) => difference !== 0) ?? 0);
-  const allowed = (item: Ready) => !highRisk || highRiskMay(item.level);
+  const may = highRiskMay(pool, levels);
+  const allowed = (item: Ready) => !highRisk || may(item.level);
   const ready = all.map(({ item }) => item).filter(allowed);
   const excluded = [...order.flatMap((found) => levels[found].excluded), ...loose.excluded,
     ...all.filter(({ item }) => !allowed(item)).map(({ item }) => tooEasy(item))];

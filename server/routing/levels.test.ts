@@ -196,6 +196,17 @@ describe("who names the entry changes nothing", () => {
     expect(refused).toMatchObject({ ok: false, code: "no-candidates", alternatives: [] });
     expect(!refused.ok && refused.error).toContain(`The first limit ends at ${new Date(NOW + 600_000).toISOString()}.`);
     expect(!refused.ok && refused.excluded.map((found) => [found.key.instanceId, found.code])).toEqual([["one", "quota-limited"], ["one", "quota-limited"], ["two", "quota-limited"], ["three", "too-easy"], ["four", "too-easy"]]);
+    // Before the owner has saved levels, an install with only easy models
+    // still does it: on the strongest that can run, named by the lead or not.
+    const cheap = [entry("three", "small", "easy"), entry("four", "tiny", "very_easy")];
+    const unsaved = { pool: { groupsBy: "hattera" as const } };
+    expect(chosen(choose(world(cheap, unsaved), risky))).toBe("three/small");
+    expect(chosen(choose(world(cheap, { ...unsaved, headroom: { three: LIMIT } }), risky))).toBe("four/tiny");
+    expect(chosen(choose(world(entries, unsaved), risky))).toBe("one/big");
+    const ask = { role: role(), profile: risky, requestedBy: { kind: "lead", botId: "lead" } } as const;
+    expect(decide(world(cheap, unsaved), { ...ask, pick: key("three", "small") })).toMatchObject({ ok: true });
+    expect(decide(world(cheap, unsaved), { ...ask, pick: key("four", "tiny"), reason: "cheaper" })).toMatchObject({ ok: false, code: "not-a-candidate" });
+    expect(decide(world(cheap), ask)).toMatchObject({ ok: false, code: "no-candidates" });
     // Other work still goes down, and what stands in no level is not for high risk.
     expect(chosen(choose(world(entries, { headroom: { one: LIMIT, two: sooner } }), { judged: true }))).toBe("three/small");
     const loose = decide(world([{ ...entry("one", "loose", "normal"), tier: null }]), { role: role(), profile: risky, requestedBy: { kind: "lead", botId: "lead" } });

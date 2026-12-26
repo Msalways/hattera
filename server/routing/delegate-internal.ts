@@ -25,7 +25,7 @@ import type { ModelSelection } from "../../shared/wire.ts";
 import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
 import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
-import { parsePreviewAsk, policyFor, previewRoute, relatedRunOf } from "./lead-routing.ts";
+import { candidateId, parsePreviewAsk, policyFor, previewRoute, relatedRunOf } from "./lead-routing.ts";
 import { botsOf, factsOf, madeBy, NOT_KNOWN_INDEPENDENT, ranByMaker, standingOf } from "./independence.ts";
 import { MADE_THE_WORK, pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
@@ -476,6 +476,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       deps.runApprovalMode(from, fromThreadId, target));
     if (!routed.ok) return reply(409, { error: relatedRun?.made?.models.length ? `${routed.error}\nThe model that did the work never checks it. ${CHECK_NEEDS_ANOTHER}` : routed.error });
     const selection = routed.value.selection;
+    const modelKey = { instanceId: selection.instanceId, model: selection.model, variant: selection.variant ?? "" };
     holds(spine.inUse.take(requesting, [selection.instanceId]));
     // P2-20: the workspace the run works in, found or made before anything
     // else is written (making a worktree can take a while).
@@ -546,7 +547,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         deps.queueChanged();
         const reviewerNote = noReviewerNote(run, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
         return reply(201, {
-          runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [run.id]).get(run.id)!, ...(reviewNote ? { reviewNote } : {}), ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
+          runId: run.id, title: request.title, requested: selection, modelId: candidateId(modelKey), state: "waiting", risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [run.id]).get(run.id)!, ...(reviewNote ? { reviewNote } : {}), ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
           waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
           ...(target ? { botId: target.id, botName: target.name } : {}),
           position: spine.queue.position("run", run.id) ?? 1,
@@ -576,7 +577,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       });
       if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
       const reviewerNote = opened.status === 201 ? noReviewerNote(spine.runs.get(runId), deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId))) : null;
-      return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [runId]).get(runId)!, ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
+      return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, modelId: candidateId(modelKey), risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [runId]).get(runId)!, ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
         ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
         ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
     } finally {

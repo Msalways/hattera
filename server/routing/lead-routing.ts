@@ -64,7 +64,10 @@ export function resolvePick(pool: PoolResponse, pick: PickInput): Parsed<PoolKey
   const instanceId = pick.instanceId?.trim();
   const model = pick.model?.trim();
   if (!instanceId || !model) return { ok: false, error: "selection needs a candidate id from route_preview, or instance_id and model" };
-  return { ok: true, value: { instanceId, model, variant: pick.variant?.trim() ?? "" } };
+  const variant = pick.variant?.trim() ?? "";
+  // A short name of a model picks the entry that stands for it.
+  const entry = entryOf(pool, { instanceId, model, variant });
+  return { ok: true, value: { instanceId, model: entry?.model ?? model, variant } };
 }
 
 /** Which role a lead's ask routes by: the named role, else the one role the
