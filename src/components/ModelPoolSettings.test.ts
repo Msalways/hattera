@@ -149,6 +149,10 @@ const levelMenu = async (name: string, item: string) => {
   await click(button(`Options for ${name}`));
   await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((option) => option.textContent === item)!);
 };
+const pickLevel = async (label: string, name: string) => {
+  await click(button(label));
+  await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((option) => option.textContent === `Move to ${name}`)!);
+};
 const type = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
   field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -358,16 +362,23 @@ describe("Hattera's draft", () => {
     expect(q("[data-models-by]")!.getAttribute("data-models-by")).toBe("owner");
   });
 
-  it("says of each model it could not place why, with a button per level", async () => {
+  it("says of each model it could not place why, with one button: the suggested level, or a choice of all", async () => {
     await show();
     const odd = row("b:odd");
     expect(q("[data-model-reason]", odd)!.textContent).toBe("Hattera does not know which model this is. ");
-    expect(qa("[role=group] button", odd).map((item) => item.textContent)).toEqual(["Extra hard", "Hard", "Normal", "Easy", "Very easy"]);
+    expect(qa("button", odd).map((item) => item.getAttribute("aria-label"))).toEqual(["Choose a level for odd", "Options for odd"]);
     expect(q("[data-models-section]")!.textContent).toContain("Hattera tries again by itself");
-    await click(button("Very easy", odd));
+    await pickLevel("Choose a level for odd", "Very easy");
     expect(lastGroups().very_easy).toBe("b:odd");
     // The choice about new models is for levels the owner has.
     expect(q("[data-models-keep]")).not.toBeNull();
+  });
+
+  it("offers the suggested level of one that has one, and the others in its menu", async () => {
+    pool = { ...pool, entries: patchEntry(key("b:odd"), { suggestedGroup: "hard" }) };
+    await show();
+    await click(button("Put in Hard", row("b:odd")));
+    expect(lastGroups().hard).toBe("a:big b:big b:odd");
   });
 
   it("asks nothing about new models while it is a draft", async () => {
@@ -520,7 +531,7 @@ describe("what Hattera placed by itself", () => {
     await click(button("Leave w2 out"));
     expect(patches().at(-1)).toEqual({ entries: [{ ...key("c:w2"), level: null }] });
     // One Hattera knows nothing about is placed by hand all the same.
-    await click(button("Extra hard", waits("c:w3")));
+    await pickLevel("Choose a level for w3", "Extra hard");
     expect(lastGroups().extra_hard).toBe("c:w3");
     expect(q("[data-models-waiting]")).toBeNull();
   });
@@ -669,7 +680,7 @@ describe("about 60 models over five accounts", () => {
     await type(q<HTMLInputElement>("input[type=search]")!, "account c");
     expect(qa("[data-model-row]").every((item) => item.dataset.modelRow!.startsWith("c/"))).toBe(true);
     expect(qa("[data-model-row]")).toHaveLength(12);
-    await click(button("Normal", row("c:m9")));
+    await pickLevel("Choose a level for m9", "Normal");
     await type(q<HTMLInputElement>("input[type=search]")!, "");
     // Last of 16 in a level that shows eight.
     expect(rowsIn(level("normal"))).toHaveLength(9);

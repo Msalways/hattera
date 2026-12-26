@@ -18,6 +18,7 @@ import { DEFAULT_LEVEL, LEVELS, type Level, type PoolEntry, type PoolKey, type P
 import { settingsSpot } from "../../../shared/app-paths";
 import { InstanceProviderMark } from "../ProviderIcons";
 import { SidebarPopoverMenu, type SidebarMenuItem } from "../SidebarPopoverMenu";
+import { LevelMenu } from "./LevelChanges";
 import { LEVEL_NAMES } from "./level-names";
 import { LevelText } from "./LevelText";
 import { identityInWords, ModelDetails } from "./ModelDetails";
@@ -283,15 +284,18 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
             </div>}
           </div>
           {!place && !isBehind && (
-            <div role="group" aria-label={t("settings.routing.models.putIn", { model: name })} className="flex flex-wrap items-center gap-1">
-              {LEVELS.map((group) => (
-                <button key={group} type="button" onClick={() => put(row, atEnd(group), "handle")} className="ui-button ui-button-sm">{t(LEVEL_NAMES[group])}</button>
-              ))}
-            </div>
+            entry.suggestedGroup
+              // The other levels are in the row's menu.
+              ? (
+                <button type="button" data-model-suggested={entry.suggestedGroup} onClick={() => put(row, atEnd(entry.suggestedGroup!), "handle")} className="ui-button ui-button-sm">
+                  {t("settings.routing.models.putSuggested", { level: t(LEVEL_NAMES[entry.suggestedGroup]) })}
+                </button>
+              )
+              : <LevelMenu text={t("settings.routing.models.chooseLevel")} label={t("settings.routing.models.chooseLevelAria", { model: name })} except={null} onPick={(group) => put(row, atEnd(group), "handle")} />
           )}
           </div>
           <span data-control="menu" className="shrink-0">
-            <SidebarPopoverMenu ariaLabel={t("settings.routing.models.menu", { model: name })} items={menuFor(row)} triggerClassName="block"
+            <SidebarPopoverMenu compact ariaLabel={t("settings.routing.models.menu", { model: name })} items={menuFor(row)} triggerClassName="block"
               renderTrigger={({ open }) => <span className={cn("ui-icon-button min-h-7 w-7 px-0 hover:bg-raised", open && "bg-raised")}><Ellipsis size={15} aria-hidden="true" /></span>} />
           </span>
         </div>
@@ -369,7 +373,7 @@ export function ModelGroups({ pool, shown, busy, instances, nameOf, accountOf, o
             })}
           </ul>
           <span data-level-menu className="shrink-0">
-            <SidebarPopoverMenu ariaLabel={t("settings.routing.models.level.menu", { level: t(LEVEL_NAMES[group]) })} triggerClassName="block"
+            <SidebarPopoverMenu compact ariaLabel={t("settings.routing.models.level.menu", { level: t(LEVEL_NAMES[group]) })} triggerClassName="block"
               items={[
                 { key: "edit", label: t("settings.routing.models.level.edit"), onSelect: () => setEditing(group) },
                 { key: "empty", label: t("settings.routing.models.level.empty"), onSelect: () => onEmpty(group) },

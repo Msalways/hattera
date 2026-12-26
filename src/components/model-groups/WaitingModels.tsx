@@ -3,7 +3,7 @@
 // They take no work from the levels until then.
 import { t } from "@/lib/i18n";
 import { selectionKey } from "@/lib/model-groups";
-import { LEVELS, type Level, type PoolKey, type PoolResponse, type PoolWaiting } from "../../../shared/routing";
+import { type Level, type PoolKey, type PoolResponse, type PoolWaiting } from "../../../shared/routing";
 import { LevelMenu } from "./LevelChanges";
 import { LEVEL_NAMES } from "./level-names";
 
@@ -38,8 +38,8 @@ export function WaitingModels({ pool, busy, nameOf, accountOf, onPlace, onLeaveO
               <span className="flex flex-wrap items-center gap-1">
                 {level
                   ? <button type="button" onClick={() => onPlace(waiting, null)} aria-label={t("settings.routing.models.changes.confirmAria", { model })} className="ui-button ui-button-sm">{t("settings.routing.models.changes.confirm")}</button>
-                  : LEVELS.map((item) => <button key={item} type="button" onClick={() => onPlace(waiting, item)} className="ui-button ui-button-sm">{t(LEVEL_NAMES[item])}</button>)}
-                {level && <LevelMenu label={t("settings.routing.models.changes.changeAria", { model })} except={suggestedGroup} onPick={(item) => onPlace(waiting, item)} />}
+                  : <LevelMenu text={t("settings.routing.models.chooseLevel")} label={t("settings.routing.models.chooseLevelAria", { model })} except={null} onPick={(item) => onPlace(waiting, item)} />}
+                {level && <LevelMenu text={t("settings.routing.models.changes.change")} label={t("settings.routing.models.changes.changeAria", { model })} except={suggestedGroup} onPick={(item) => onPlace(waiting, item)} />}
                 <button type="button" disabled={busy} onClick={() => onLeaveOut(waiting)} aria-label={t("settings.routing.models.waiting.leaveOutAria", { model })} className="ui-button ui-button-sm">{t("settings.routing.models.waiting.leaveOut")}</button>
               </span>
             </li>

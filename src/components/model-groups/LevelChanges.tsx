@@ -71,7 +71,7 @@ export function LevelChanges({ pool, busy, nameOf, accountOf, onConfirm, onUndo,
                   {asks(change) && (
                     <span className="flex shrink-0 items-center gap-1">
                       <button type="button" disabled={busy} onClick={() => onConfirm([change])} aria-label={t("settings.routing.models.changes.confirmAria", { model })} className="ui-button ui-button-sm">{t("settings.routing.models.changes.confirm")}</button>
-                      <LevelMenu label={t("settings.routing.models.changes.changeAria", { model })} except={change.to} onPick={(level) => onMove(change, level)} />
+                      <LevelMenu text={t("settings.routing.models.changes.change")} label={t("settings.routing.models.changes.changeAria", { model })} except={change.to} onPick={(level) => onMove(change, level)} />
                       <button type="button" disabled={busy} onClick={() => onUndo(change)} aria-label={t("settings.routing.models.changes.undoAria", { model })} className="ui-button ui-button-sm">{t("common.undo")}</button>
                     </span>
                   )}
@@ -89,10 +89,10 @@ export function LevelChanges({ pool, busy, nameOf, accountOf, onConfirm, onUndo,
 }
 
 /** A button that opens the levels to choose from. */
-export function LevelMenu({ label, except, onPick }: { label: string; except: Level | null; onPick: (level: Level) => void }) {
+export function LevelMenu({ label, text, except, onPick }: { label: string; text: string; except: Level | null; onPick: (level: Level) => void }) {
   return (
-    <SidebarPopoverMenu ariaLabel={label} triggerClassName="flex"
+    <SidebarPopoverMenu compact ariaLabel={label} triggerClassName="flex"
       items={LEVELS.filter((level) => level !== except).map((level) => ({ key: `to-${level}`, label: t("settings.routing.models.moveTo", { level: t(LEVEL_NAMES[level]) }), onSelect: () => onPick(level) }))}
-      renderTrigger={() => <span className="ui-button ui-button-sm">{t("settings.routing.models.changes.change")}</span>} />
+      renderTrigger={() => <span className="ui-button ui-button-sm">{text}</span>} />
   );
 }
