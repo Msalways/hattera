@@ -51,6 +51,15 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
 describe("the run sheet", () => {
+  it("shows the level, the lead's sentence, and why this model took it", async () => {
+    const base = why();
+    network.mockImplementation(async () => reply({ ...base, decision: { ...base.decision!, level: "easy", levelReason: "one known pattern", why: "Next in Easy: the first is at its limit." } }));
+    await mount(createElement(RunSheet, { threadId: "t1", botId: "pepper", onClose: () => {} }));
+    await vi.waitFor(async () => { await settle(); expect(sheet().querySelector("[data-work-level]")).not.toBeNull(); });
+    expect(sheet().querySelector("[data-work-level]")!.parentElement!.textContent).toBe("Easy · “one known pattern”");
+    expect(sheet().querySelector("[data-run-reason]")!.textContent).toBe("Next in Easy: the first is at its limit.");
+  });
+
   it("reads the conversation's run and shows asked, ran, who chose, why, tokens and price unknown", async () => {
     network.mockImplementation(async () => reply(why()));
     await mount(createElement(RunSheet, { threadId: "t1", botId: "pepper", onClose: () => {} }));

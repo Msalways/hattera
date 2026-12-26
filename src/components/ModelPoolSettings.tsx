@@ -22,6 +22,7 @@ import { LevelChanges } from "./model-groups/LevelChanges";
 import { LEVEL_NAMES } from "./model-groups/level-names";
 import { ModelGroups } from "./model-groups/ModelGroups";
 import { useModelSaves, type Move } from "./model-groups/use-model-saves";
+import { StartAgain } from "./model-groups/StartAgain";
 import { WaitingModels } from "./model-groups/WaitingModels";
 import { Card } from "./SettingsPrimitives";
 
@@ -97,6 +98,13 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
       ...heads.map((model, at): Move => ({ model, to: { group: level, at } })),
       ...shown[level].map(([, ...older], at) => older.toReversed().map((model): Move => ({ model, to: { group: level, at: at + 1 } }))).reverse().flat(),
     ], t("settings.routing.models.level.emptied", { level: t(LEVEL_NAMES[level]) }));
+  };
+  const startAgain = (version: number) => {
+    const before = groupsOf(shown);
+    return save({ startFromDraft: true, version }, {
+      text: t("settings.routing.models.again.done"),
+      undo: () => void saves.save({ groups: before }, { text: undone() }),
+    });
   };
   const setLevel = (entry: PoolKey, level: Level | null): PoolPatch => ({ entries: [{ instanceId: entry.instanceId, model: entry.model, variant: entry.variant, level }] });
   const placeWaiting = ({ key, suggestedGroup, replaces }: PoolWaiting, chosen: Level | null) => {
@@ -184,6 +192,9 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
               </label>
             ))}
           </fieldset>
+        )}
+        {mine && present.length > 0 && (
+          <StartAgain pool={pool} groups={groupsOf(shown)} busy={busy} nameOf={(entry) => nameInWords(nameModel({ instances, pool }, entry))} onStart={startAgain} />
         )}
 
         <AccountsAllowed {...money} />

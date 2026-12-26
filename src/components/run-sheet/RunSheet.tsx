@@ -13,6 +13,7 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { SideSheet } from "../SideSheet";
+import { LevelInWords } from "../WorkLevel";
 
 const SOURCE: Record<WhyModelSource, LocaleKey> = {
   router: "runSheet.source.router",
@@ -76,8 +77,9 @@ export function RunSheetBody({ why, sources }: { why: WhyThisModel; sources: Nam
 
       {decision && (
         <Section title={t("runSheet.why")}>
+          {decision.level && <p className="mb-1 text-[13px]"><LevelInWords level={decision.level} said={null} reason={decision.levelReason} /></p>}
           <p className="text-[13px] text-ink" data-run-reason>
-            {decision.reason ?? t(decision.chosenBy === "lead-override" ? "runSheet.chosenBy.lead" : "runSheet.chosenBy.top")}
+            {decision.why ?? decision.reason ?? t(decision.chosenBy === "lead-override" ? "runSheet.chosenBy.lead" : "runSheet.chosenBy.top")}
           </p>
           <p className="mt-1 text-[12px] text-ink-secondary" data-run-kind>{t("runSheet.kind", { kind: decision.roleId })}</p>
           {decision.candidates.length > 0 && (

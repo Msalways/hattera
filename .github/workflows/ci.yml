@@ -543,6 +543,7 @@ jobs:
             .omb-scratch/verify-evidence/models-screen-draft.png
             .omb-scratch/verify-evidence/models-screen.png
             .omb-scratch/verify-evidence/models-screen-dark.png
+            .omb-scratch/verify-evidence/models-screen-again.png
           if-no-files-found: warn
           retention-days: 7
 

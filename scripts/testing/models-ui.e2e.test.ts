@@ -98,6 +98,14 @@ describe("the Models screen in the real renderer", () => {
     expect(await evaluate("document.querySelector('[data-models-said]').textContent")).toContain("in Very easy");
     // Every level is on the page, the empty ones as one line.
     expect(await evaluate("[...document.querySelectorAll('[data-model-group]')].map((item) => item.dataset.modelGroup).join()")).toBe(LEVELS.join());
+
+    // Start again from Hattera's draft: it says first what would change.
+    await clickOn("[data-models-again] button");
+    await expect.poll(() => evaluate("document.querySelectorAll('[data-models-again-changes] li').length"), { timeout: 15_000 }).toBeGreaterThan(0);
+    await ui("screenshot", "--out", join(evidenceDir, "models-screen-again.png"));
+    expect(await placed()).toEqual([rowKey(second), rowKey(first)]);
+    await ui("click", "--name", "Start again");
+    await expect.poll(async () => (await pool()).groups.very_easy.map(rowKey), { timeout: 15_000 }).not.toContain(rowKey(first));
     await evaluate("document.querySelector('[data-models]').scrollIntoView(); true");
     await ui("screenshot", "--out", join(evidenceDir, "models-screen.png"));
     await evaluate("document.documentElement.dataset.skin = 'foundry'; true");

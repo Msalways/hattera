@@ -50,6 +50,7 @@ let pool: PoolResponse;
 let calls: Array<{ method: string; path: string; body: PoolPatch | undefined }>;
 /** Runs once, just before the next PATCH is answered: what somebody else did. */
 let meanwhile: (() => void) | null;
+let draftNow: PoolGroups;
 let refuse: { status: number; message: string } | null;
 let host: HTMLDivElement;
 let root: Root;
@@ -59,14 +60,19 @@ const patchEntry = (match: PoolKey, change: Partial<PoolEntry>) => pool.entries.
 
 function answer(path: string, method: string, body: PoolPatch): unknown {
   calls.push({ method, path, body });
+  if (path === "/api/routing/pool/draft") return { version: pool.version, draft: { groups: draftNow, notPlaced: [] } };
   if (path !== "/api/routing/pool") throw new Error(`unexpected ${method} ${path}`);
   if (method === "GET") return pool;
   if (refuse) throw refusal(refuse.status, refuse.message);
   const change = meanwhile;
   meanwhile = null;
   change?.();
+  if (body.startFromDraft) {
+    if (body.version !== pool.version) throw refusal(409, "The models changed since the draft was made.");
+    pool = { ...pool, groups: draftNow, groupsBy: "owner" };
+  }
   if (body.groups) {
-    if (body.version !== pool.version) throw refusal(409, "The models changed since you read them.");
+    if (body.version !== undefined && body.version !== pool.version) throw refusal(409, "The models changed since you read them.");
     pool = { ...pool, groups: body.groups, groupsBy: "owner", draft: null, waiting: pool.waiting.filter((waits) => !Object.values(body.groups!).flat().some((other) => nameOf(other) === nameOf(waits.key))) };
   }
   for (const edit of body.entries ?? []) {
@@ -384,6 +390,7 @@ describe("Hattera's draft", () => {
   it("asks nothing about new models while it is a draft", async () => {
     await show();
     expect(q("[data-models-keep]")).toBeNull();
+    expect(q("[data-models-again]")).toBeNull();
   });
 });
 
@@ -640,6 +647,43 @@ describe("what each level means", () => {
     await click(button("Use Hattera's words"));
     expect(patches().at(-1)).toEqual({ levelText: { hard: "" } });
     expect(q("[data-level-text]", level("hard"))!.textContent).toBe("“words hard”");
+  });
+});
+
+describe("starting again from Hattera's draft", () => {
+  const dialog = () => document.querySelector<HTMLElement>("[role=alertdialog]");
+  const listed = () => [...document.querySelectorAll("[data-models-again-changes] li")].map((item) => item.textContent);
+
+  it("asks first, shows what would change, and Undo gives the levels back", async () => {
+    pool = { ...pool, entries: [...pool.entries, entry("a:old", { olderThan: key("a:big") })], groups: setupOf({ hard: "a:big a:old b:big", normal: "a:mid c:mid", easy: "b:small" }) };
+    draftNow = setupOf({ extra_hard: "a:big a:old", hard: "b:big", normal: "c:mid a:mid" });
+    await show();
+    await click(button("Start again from Hattera's draft"));
+    expect(patches()).toEqual([]);
+    expect(dialog()!.textContent).toContain("What you removed stays removed.");
+    // The older version goes along with the newer one: one change, not two.
+    expect(listed()).toEqual(["Big One, in Alpha: Hard to Extra hard", "small, in Beta: Easy to no level", "Normal: the order inside it"]);
+    await click(button("Cancel", dialog()!));
+    expect(dialog()).toBeNull();
+    expect(patches()).toEqual([]);
+    await click(button("Start again from Hattera's draft"));
+    await click(button("Start again", dialog()!));
+    expect(patches()).toEqual([{ startFromDraft: true, version: 1 }]);
+    expect(dialog()).toBeNull();
+    expect(rowsIn(level("extra_hard"))).toEqual(["a:big"]);
+    await click(button("Undo"));
+    expect(lastGroups()).toEqual({ hard: "a:big a:old b:big", normal: "a:mid c:mid", easy: "b:small" });
+  });
+
+  it("says when nothing would move, and shows the models as they are when they changed meanwhile", async () => {
+    draftNow = pool.groups;
+    await show();
+    await click(button("Start again from Hattera's draft"));
+    expect(dialog()!.textContent).toContain("No model would move.");
+    pool = { ...pool, version: 9, entries: [...pool.entries, entry("c:fresh")] };
+    await click(button("Start again", dialog()!));
+    expect(q("[role=alert]")!.textContent).toContain("The models changed since the draft was made.");
+    expect(rowsIn(q('[data-models-section="not-placed"]')!)).toEqual(["c:fresh"]);
   });
 });
 

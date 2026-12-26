@@ -36,6 +36,7 @@ describe("naming a model", () => {
   it("says in words that a name says nothing, never the bare name", () => {
     const converted = { ...sources, instances: [instance("a", "Alpha", [{ id: "exact-5", label: "Exact 5" }], "own")] };
     expect(words("a", "own", converted)).toBe("Alpha: not known until its next run");
+    expect(words("a", "own")).toBe("Alpha: not known until its next run");
     const moving = { ...sources, pool: { entries: [entry("a", "short", { name: "", exactId: null, from: null, disagrees: false }, { identity: { known: false, why: "alias" } })] } };
     expect(words("a", "short", moving)).toBe("Alpha: not known until its next run");
     // A model of the person's own that no maker lists keeps its listed name.

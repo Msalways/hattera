@@ -42,8 +42,9 @@ export function nameModel(sources: NameSources, selection: NamedSelection): Mode
   const entry = entryFor(sources.pool, selection);
   if (entry?.shownAs.name) return named(entry.shownAs.name);
   const option = instance?.models?.options?.find((candidate) => candidate.id === selection.model);
-  // Listed all the same: the one row of a program that lists nothing else.
-  if (option?.ownChoice) return { model: t("model.name.ownChoice"), program, known: false };
+  // The program's own choice: the one row of a program that lists nothing
+  // else, or a choice from before that says its model after its next run.
+  if (option?.ownChoice) return { model: t(instance!.models!.options.some((other) => !other.ownChoice) ? "model.name.notKnownYet" : "model.name.ownChoice"), program, known: false };
   // A name that moves with the newest version, and nothing says which it is.
   if (entry?.identity && !entry.identity.known && entry.identity.why === "alias") return { model: t("model.name.notKnownYet"), program, known: false };
   if (option) return named(option.label);

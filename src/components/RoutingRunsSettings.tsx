@@ -18,6 +18,7 @@ import { settingsSpot } from "../../shared/app-paths";
 import { errorText } from "./ModelPoolSettings";
 import { RoutingReportSettings } from "./RoutingReportSettings";
 import { Card } from "./SettingsPrimitives";
+import { WorkLevel } from "./WorkLevel";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 const STATUS_KEYS: Record<RunStatusView, LocaleKey> = {
@@ -108,7 +109,7 @@ export function MarkWrong({ run }: { run: Pick<RunView, "id" | "delivered" | "ma
   );
 }
 
-function RunRow({ run }: { run: RunView }) {
+function RunRow({ run, onChanged }: { run: RunView; onChanged: (run: RunView) => void }) {
   const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
   const { words: label, name } = useModelNames();
   const bot = run.botId ? state.bots.find((candidate) => candidate.id === run.botId)?.name ?? run.botId : null;
@@ -128,6 +129,7 @@ function RunRow({ run }: { run: RunView }) {
           <span data-run-actual="">{run.actualSource === "unknown" || run.actualModel === null ? t("settings.routing.runs.unknown") : name({ instanceId: run.requested.instanceId, model: run.actualModel }).model}</span>
           {run.actualSource !== "unknown" && run.actualModel !== null && <span className="text-ink-secondary"> ({t(ACTUAL_SOURCE_KEYS[run.actualSource])})</span>}
         </Field>
+        {run.work && <Field name={t("work.level.title")}><WorkLevel run={run} onChanged={onChanged} /></Field>}
         {bot && <Field name={t("settings.routing.runs.bot")}>{bot}</Field>}
         {run.roleId && <Field name={t("settings.routing.runs.role")}>{run.roleId}</Field>}
         <Field name={t("settings.routing.runs.selection")}>{t(SOURCE_KEYS[run.selectionSource])}</Field>
@@ -168,7 +170,7 @@ export function RoutingRunsSettings() {
           ? !error && <p className="mt-3 text-[12px] text-ink-secondary">{t("settings.routing.runs.loading")}</p>
           : runs.length === 0
             ? <p className="mt-3 text-[12px] text-ink-secondary">{t("settings.routing.runs.empty")}</p>
-            : <ul className="mt-3 space-y-2">{runs.map((run) => <RunRow key={run.id} run={run} />)}</ul>}
+            : <ul className="mt-3 space-y-2">{runs.map((run) => <RunRow key={run.id} run={run} onChanged={(next) => read.set({ runs: runs.map((item) => (item.id === next.id ? next : item)) })} />)}</ul>}
       </Card>
       <RoutingReportSettings />
     </>

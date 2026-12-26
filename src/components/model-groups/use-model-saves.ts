@@ -164,6 +164,8 @@ export function useModelSaves(pool: PoolResponse, onChange: (next: PoolResponse)
     } catch (cause) {
       setSaid(null);
       setNotSaved({ text: t("settings.routing.models.notSaved", { error: errorText(cause) }), again: null });
+      // The pool moved on: show it as it is now, to decide on that.
+      if (cause instanceof ApiError && cause.status === 409) await request(routingRoutes.pool).then(take, () => undefined);
       return false;
     } finally {
       setPending((count) => count - 1);

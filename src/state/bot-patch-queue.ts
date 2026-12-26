@@ -97,7 +97,7 @@ export interface BotPatchQueueOptions {
   ) => Promise<WireBot>;
   reconcile: (botId: string, signal: AbortSignal) => Promise<WireBot | null>;
   onAuthoritative: (bot: WireBot, optimisticOverlay: BotStatePatch) => void;
-  onError: (error: Error) => void;
+  onError: (error: Error, refused: { botId: string; patch: BotUpdatePatch }) => void;
 }
 
 export interface BotPatchQueue {
@@ -197,7 +197,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
         // that result back into state would resurrect the deleted bot.
         if (disposed || entry.cancelled) return;
         if (bot) options.onAuthoritative(bot, botStatePatch(entry.pending));
-        options.onError(caught instanceof Error ? caught : new Error(String(caught)));
+        options.onError(caught instanceof Error ? caught : new Error(String(caught)), { botId: entry.botId, patch });
       }
     } finally {
       entry.controller = null;

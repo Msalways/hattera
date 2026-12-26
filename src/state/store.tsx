@@ -44,6 +44,7 @@ import { speaker } from "@/lib/tts";
 import { roleProfilePatch, type BotRole } from "@/lib/bot-roles";
 import { t } from "@/lib/i18n";
 import { errorText } from "@/lib/widen-refusal";
+import { moneyQuestionOf, type RefusedForMoney } from "@/lib/money-question";
 import { botStatePatch, createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
 import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
@@ -481,6 +482,8 @@ export interface AppState {
   /** Bots and rooms have loaded once: a link opened at launch can resolve. */
   hydrated?: true;
   error: string | null;
+  /** A model choice that waits for a yes to spend money; the picker asks it. */
+  refusedForMoney: RefusedForMoney | null;
   /** a quiet, non-error line above the transcript; clears itself */
   notice: { kind: "thread-gone" | "bot-gone"; botName: string | null } | null;
   /** a thread the person asked to open (chip or #Title link): the sidebar
@@ -763,6 +766,7 @@ export type Action =
   | { type: "interrupt"; botId: string; threadId?: string; onError?: () => void }
   | { type: "connected"; value: boolean }
   | { type: "error"; message: string | null }
+  | { type: "refusedForMoney"; refused: RefusedForMoney | null }
   | { type: "notice"; notice: AppState["notice"] }
   | { type: "revealThread"; threadId: string }
   | { type: "toggleSettings"; open?: boolean; section?: BotSettingsSection; botId?: string }
@@ -1675,6 +1679,8 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case "connected":
       return { ...state, connected: action.value };
+    case "refusedForMoney":
+      return { ...state, refusedForMoney: action.refused };
     case "error":
       return {
         ...(action.message && state.selectedId
@@ -2249,6 +2255,7 @@ export const initialState: AppState = {
   unreadDivider: null,
   connected: false,
   error: null,
+  refusedForMoney: null,
   notice: null,
   revealThread: null,
   mascotMotion: null,
@@ -2612,7 +2619,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         onAuthoritative: (bot, optimisticOverlay) => {
           rawDispatch({ type: "botPatched", bot: withTaskWrites({ ...bot, ...optimisticOverlay }) });
         },
-        onError: (error) => {
+        onError: (error, { botId, patch }) => {
+          const instanceId = moneyQuestionOf(error);
+          if (instanceId !== null && patch.modelSelection) {
+            rawDispatch({ type: "refusedForMoney", refused: { instanceId, botId, threadId: null, selection: patch.modelSelection, patch, updateBotDefault: false, resetApprovalToAsk: false } });
+            return;
+          }
           rawDispatch({ type: "error", message: errorText(error) });
         },
       }),
@@ -2719,7 +2731,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         taskWrites.delete(threadId);
         if (bot) rawDispatch({ type: "botPatched", bot: withTaskWrites(bot) });
       }).catch((error) => {
-        showError(error);
+        const instanceId = moneyQuestionOf(error);
+        if (instanceId !== null && patch.modelSelection) {
+          rawDispatch({ type: "refusedForMoney", refused: { instanceId, botId, threadId, selection: patch.modelSelection, patch: {},
+            updateBotDefault: Boolean(patch.updateBotDefault), resetApprovalToAsk: Boolean(patch.resetApprovalToAsk) } });
+        } else showError(error);
         // Block sends until authoritative settings have been restored. Do
         // not clear the failed write if reconciliation also fails or a newer
         // write supersedes it: those settings are still unconfirmed.

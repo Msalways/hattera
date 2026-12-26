@@ -32,6 +32,7 @@ import { COMPACT_SQUARE } from "@/lib/compact-chip";
 import { nameInWords } from "@/lib/model-name";
 import { useModelNamesOf } from "@/state/model-names";
 import { threadsOnOwnModel } from "../../shared/thread-model";
+import { MoneyQuestion } from "./MoneyQuestion";
 import { ThreadModelsLine } from "./ThreadModelsLine";
 import { RoutingChoice } from "./run-sheet/RoutingChoice";
 import { RunSheet } from "./run-sheet/RunSheet";
@@ -572,6 +573,8 @@ export function ModelPicker({
 
   const selection = bot.modelSelection;
   const names = useModelNamesOf(state);
+  // A pick this picker made that waits for the question about money.
+  const refused = state.refusedForMoney?.botId === bot.id && state.refusedForMoney.threadId === (threadId ?? null) ? state.refusedForMoney : null;
   const activeName = names.name({ instanceId: selection.instanceId, model: selection.model });
   const active = state.instances.find((instance) => instance.instanceId === selection.instanceId);
   const pickerInstances = configuredModelInstances(state.instances, selection.instanceId);
@@ -1337,6 +1340,19 @@ export function ModelPicker({
             className="shrink-0 rounded-md p-1 text-ink-secondary hover:bg-control/60 hover:text-ink">
             <X size={13} aria-hidden="true" />
           </button>
+        </div>
+      )}
+      {refused && (
+        <div className={cn(contained ? "mt-3 rounded-lg bg-inset px-3 py-2.5"
+          : cn("absolute z-30 w-[320px] max-w-[calc(100vw-2rem)] rounded-xl border border-hairline/50 bg-card px-3.5 py-3 shadow-xl shadow-black/30", menuDirection === "up" ? "bottom-full left-0 mb-2" : "right-0 top-full mt-2"))}>
+          <MoneyQuestion key={`${refused.instanceId} ${refused.selection.model}`} instanceId={refused.instanceId} account={names.name(refused.selection).program}
+            onNo={() => dispatch({ type: "refusedForMoney", refused: null })}
+            onYes={() => {
+              dispatch({ type: "refusedForMoney", refused: null });
+              if (refused.threadId === null) dispatch({ type: "updateBot", botId: refused.botId, patch: refused.patch });
+              else dispatch({ type: "setModel", botId: refused.botId, threadId: refused.threadId, selection: refused.selection,
+                updateBotDefault: refused.updateBotDefault, ...(refused.resetApprovalToAsk ? { resetApprovalToAsk: true } : {}) });
+            }} />
         </div>
       )}
       {whyOpen && threadId && <RunSheet threadId={threadId} botId={bot.id} onClose={() => setWhyOpen(false)} />}

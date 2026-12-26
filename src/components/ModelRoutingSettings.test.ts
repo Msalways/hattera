@@ -100,6 +100,11 @@ function fakeServer(path: string, method: string, body: any): unknown {
     report = { ...report, assurance: { ...report.assurance, sampling: { ...report.assurance.sampling, rate: body.rate } } };
     return { rate: body.rate };
   }
+  const levelled = /^\/api\/routing\/runs\/([^/]+)\/level$/.exec(path);
+  if (levelled) {
+    runs = { runs: runs.runs.map((item) => item.id === levelled[1] ? { ...item, work: { ...item.work!, ownerLevel: body.level } } : item) };
+    return { run: runs.runs.find((item) => item.id === levelled[1]) };
+  }
   if (path.startsWith("/api/routing/runs")) return runs;
   if (path.startsWith("/api/routing/report")) return report;
   if (path === "/api/routing/health" && method === "GET") return health;
@@ -315,6 +320,27 @@ describe("Model routing settings", () => {
     expect(known.textContent).toContain("quota");
     expect(known.textContent).toContain("Bot A");
     expect(known.textContent).toContain("1200 in, 34 out");
+  });
+
+  it("shows how hard work was said to be, why, and which model took it; the owner may say another level while it counts", async () => {
+    const work = { level: "hard" as const, said: "normal" as const, reason: "touches sign-in", why: "First in Hard that can run now.", ownerLevel: null, change: "next-time" as const };
+    runs = { runs: runs.runs.map((item) => item.id === "run-unknown" ? { ...item, work } : { ...item, work: { ...work, said: null, reason: null, change: null } }) };
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const row = () => q('[data-work="run-unknown"]')!;
+    expect(row().querySelector("p")!.textContent).toBe("Hard · said to be Normal · “touches sign-in”");
+    expect(row().querySelector("[data-work-why]")!.textContent).toBe("First in Hard that can run now.");
+    const select = () => row().querySelector("select")!;
+    expect(select().closest("label")!.textContent).toContain("When it is handed out again:");
+    expect(select().options[0]!.textContent).toBe("Normal, as the lead said");
+    await choose(select(), "extra_hard");
+    expect(select().value).toBe("extra_hard");
+    await choose(select(), "");
+    expect(server.calls.filter((call) => call.path.endsWith("/level")).map((call) => [call.path, call.body])).toEqual([
+      ["/api/routing/runs/run-unknown/level", { level: "extra_hard" }], ["/api/routing/runs/run-unknown/level", { level: null }]]);
+    // Nothing left to change: no control.
+    expect(q('[data-work="run-known"] select')).toBeNull();
   });
 
   it("filters runs by status through the runs API", async () => {

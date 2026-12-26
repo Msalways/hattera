@@ -176,6 +176,20 @@ describe("the model picker in Simple mode", () => {
     expect(html).not.toContain("new chats too"); // every pick is also the bot's default
   });
 
+  it("never offers a program's own choice beside models, nor names a stored one", () => {
+    const own = { id: "own", label: "Recommended", ownChoice: true };
+    fixture.instances = [{ ...claude(true, [own, ...claudeModels]), models: { default: "own", options: [own, ...claudeModels] } }];
+    expect(labels(open(bot()))).toEqual(["Opus 5.5", "Sonnet 5.5", "Haiku 4.5"]);
+    fixture.values = [];
+    const stored = open(bot(undefined, "claude", "own"));
+    expect(labels(stored)).not.toContain("Recommended");
+    expect(stored.html).toContain("not known until its next run");
+    expect(stored.html).not.toContain("Recommended");
+    fixture.values = [];
+    fixture.instances = [{ ...claude(true, [own]), models: { default: "own", options: [own] } }];
+    expect(labels(open(bot(undefined, "claude", "own")))).toEqual(["the program picks the model itself"]);
+  });
+
   it("is a narrow popover, and the full picker keeps its own width", () => {
     expect(SIMPLE_POPOVER_WIDTH).toBe(380);
     fixture.instances = [claude(false)];

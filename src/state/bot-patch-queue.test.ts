@@ -256,6 +256,8 @@ describe("bot patch queue", () => {
     expect(authoritative).toHaveBeenCalledWith(serverBot, {});
     expect(onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: "name must be at most 100 characters" }),
+      // What was refused goes with it: the question about money needs it.
+      { botId: "bot-1", patch: expect.objectContaining({ name: expect.any(String) }) },
     );
   });
 
