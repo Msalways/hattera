@@ -73,6 +73,16 @@ describe("workspace notices in Needs you (P2-21)", () => {
     needsYou.dispose();
   });
 
+  it("links a notice about models to Model routing, in every mode", () => {
+    const { outbox, needsYou, notify } = setUp();
+    notify("own-choice:one:big", { topic: "models", workspaceId: null, message: "One was left to pick the model itself, and it picked Big." });
+    outbox.deliverAll();
+    const [item] = needsYou.list();
+    expect(item).toMatchObject({ link: "/?settings=routing", mode: "both", blocking: false, workspace: { topic: "models" } });
+    expect(needsYouItemSchema.safeParse(item).success).toBe(true);
+    needsYou.dispose();
+  });
+
   it("links a review_waiting notice an earlier version delivered to Model routing (slice 3a)", () => {
     const { outbox, needsYou, notify } = setUp();
     notify("review_waiting:no_model:verifier", { topic: "review_waiting", workspaceId: null, message: "Delegated work is waiting for review: no model in the pool can serve the verifier role now." });

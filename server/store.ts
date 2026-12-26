@@ -2878,6 +2878,33 @@ export class Store {
     return task;
   }
 
+  /** Every choice of one model name on an account becomes another name on it:
+   * bots, their conversations and their backups. For a name that turned out
+   * to stand for that model, so nothing else about them changes: the engine,
+   * the session and the level of approval stay. One write. */
+  replaceModel(instanceId: string, from: string, to: string): boolean {
+    const swap = <T extends { instanceId: string; model: string }>(selection: T): T =>
+      selection.instanceId === instanceId && selection.model === from ? { ...selection, model: to } : selection;
+    const changes = this.bots.flatMap((bot) => {
+      const modelSelection = swap(bot.modelSelection);
+      const fallback = bot.fallback?.map(swap).filter((choice, index, all) => all.findIndex((other) => other.instanceId === choice.instanceId && other.model === choice.model) === index);
+      const tasks = (bot.tasks ?? []).map((task) => (task.modelSelection ? swap(task.modelSelection) : undefined));
+      const same = modelSelection === bot.modelSelection && !bot.fallback?.some((choice) => swap(choice) !== choice) && (bot.tasks ?? []).every((task, index) => task.modelSelection === tasks[index]);
+      return same ? [] : [{ bot, modelSelection, fallback, tasks }];
+    });
+    if (!changes.length) return false;
+    const next = new Map(changes.map(({ bot, modelSelection, fallback, tasks }) => [bot, { ...bot, modelSelection, ...(fallback ? { fallback } : {}),
+      ...(bot.tasks ? { tasks: bot.tasks.map((task, index) => (tasks[index] ? { ...task, modelSelection: tasks[index] } : task)) } : {}) }]));
+    this.saveBots(this.bots.map((bot) => next.get(bot) ?? bot));
+    for (const { bot, modelSelection, fallback, tasks } of changes) {
+      bot.modelSelection = modelSelection;
+      if (fallback) bot.fallback = fallback;
+      bot.tasks?.forEach((task, index) => { if (tasks[index]) task.modelSelection = tasks[index]; });
+      this.emit({ type: "bot", botId: bot.id });
+    }
+    return true;
+  }
+
   /** These threads follow their bot's model again: each one's own model is
    * cleared ("Switch them too", "Use the bot's model", or a model that can't
    * run here). A level the bot's engine would have to confirm goes back to

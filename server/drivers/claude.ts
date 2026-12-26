@@ -753,7 +753,7 @@ export function readClaudeModelCatalog(
     const { resolvedModel, ...row } = option;
     const price = vendor && resolvedModel ? prices(vendor, resolvedModel) : undefined;
     const withoutMode = resolvedModel && LONG_CONTEXT_MODE.test(resolvedModel) ? { withoutMode: resolvedModel.replace(LONG_CONTEXT_MODE, "") } : {};
-    return { ...row, ...official, ...(resolvedModel ? { resolvesTo: resolvedModel } : {}), ...withoutMode, ...(price ? { price } : {}) };
+    return { ...row, ...(row.id === CLAUDE_CLI_DEFAULT_MODEL ? { ownChoice: true as const } : {}), ...official, ...(resolvedModel ? { resolvesTo: resolvedModel } : {}), ...withoutMode, ...(price ? { price } : {}) };
   };
   const base: ModelCatalog = listed?.options.length
     ? { default: listed.default ?? listed.options[0]!.id, source: "provider-listed", options: listed.options.map(priced) }
@@ -1670,6 +1670,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     // The first run still waits so the seeded default model does not change.
     const startupModelRefresh = config.managed ? null : (await openStartupModelCatalog({
       instanceId,
+      ownChoice: CLAUDE_CLI_DEFAULT_MODEL,
       use: (catalog) => { models = catalog; },
       current: () => models,
       refresh: () => refreshModels(),

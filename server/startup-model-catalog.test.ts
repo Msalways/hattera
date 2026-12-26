@@ -131,6 +131,22 @@ describe("startup model catalogs", () => {
   });
 
   // A2: an engine's vendor survives a restart served from the saved catalog.
+  it("keeps which row is the program's own choice through the saved catalog", () => {
+    writeStartupModelCache("own-choice", { default: "auto", options: [{ id: "auto", label: "Auto", ownChoice: true }, { id: "big", label: "Big" }] });
+    expect(readStartupModelCache("own-choice")!.options).toEqual([{ id: "auto", label: "Auto", ownChoice: true }, { id: "big", label: "Big" }]);
+  });
+
+  it("marks the program's own choice in a list saved before rows said so, and never a model of that name the person added", () => {
+    seedBots();
+    const used: ModelCatalog[] = [];
+    const open = () => openStartupModelCatalog({ instanceId: "before-own-choice", ownChoice: "auto", use: (catalog) => { used.push(catalog); }, current: () => used.at(-1)!, refresh: async () => {} });
+    writeStartupModelCache("before-own-choice", { default: "auto", options: [{ id: "auto", label: "Auto" }, { id: "big", label: "Big" }] });
+    void open();
+    writeStartupModelCache("before-own-choice", { default: "auto", options: [{ id: "auto", label: "Mine", custom: true }] });
+    void open();
+    expect(used.map((catalog) => catalog.options.map((option) => option.ownChoice))).toEqual([[true, undefined], [undefined]]);
+  });
+
   it("keeps each model's vendor through the saved catalog", () => {
     writeStartupModelCache("vendor", { default: "m-one", options: [{ id: "m-one", label: "One", vendor: "vendor-a" }, { id: "m-two", label: "Two" }] });
     expect(readStartupModelCache("vendor")?.options).toEqual([{ id: "m-one", label: "One", vendor: "vendor-a" }, { id: "m-two", label: "Two" }]);

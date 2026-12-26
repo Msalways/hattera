@@ -21,11 +21,11 @@ export function workspaceNoticeItem(delivered: DeliveredNotice): NeedsYouOpen {
     kind: "workspace_notice",
     where: null,
     workspace: { topic: notice.topic, workspaceId: notice.workspaceId, message: boundText(notice.message, NEEDS_YOU_TEXT_CHARS) },
-    // A notice about reviews waiting opens Model routing, where roles are
+    // A notice about models or about reviews waiting opens Model routing, where roles are
     // bound and the pool is; the others, workspace cleanup.
-    link: delivered.link ?? (notice.topic === "review_waiting" ? settingsPath("routing") : settingsPath("routing", settingsSpot.workspaces)),
+    link: delivered.link ?? (notice.topic === "review_waiting" || notice.topic === "models" ? settingsPath("routing") : settingsPath("routing", settingsSpot.workspaces)),
     createdAt: delivered.createdAt,
-    mode: "code",
+    mode: notice.topic === "models" ? "both" : "code",
     blocking: false,
     durable: true,
   };

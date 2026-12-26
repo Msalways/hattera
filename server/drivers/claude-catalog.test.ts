@@ -185,7 +185,7 @@ describe("readClaudeModelCatalog", () => {
     const asOf = Date.parse("2026-01-01T00:00:00Z");
     const price = { basis: "metered", usdPerMTok: { input: 5, output: 25 }, source: "provider-listed", asOf };
     expect(readClaudeModelCatalog({ HOME: home }, listed, prices).options).toEqual([
-      { id: "default", label: "Default", vendor: "anthropic", resolvesTo: "fixture-big-2", price },
+      { id: "default", label: "Default", ownChoice: true, vendor: "anthropic", resolvesTo: "fixture-big-2", price },
       { id: "big", label: "Big", vendor: "anthropic", resolvesTo: "fixture-big-2", price },
       { id: "fixture-big-2", label: "Big 2 by name", vendor: "anthropic" },
       { id: "other", label: "Other", vendor: "anthropic", resolvesTo: "fixture-unlisted" },

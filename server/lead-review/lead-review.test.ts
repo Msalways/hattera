@@ -3,6 +3,7 @@
 // with fake engines is server/lead-review.e2e.test.ts.
 import { describe, expect, it, vi } from "vitest";
 
+import { startModel } from "../listed-models.ts";
 import type { LeadReviewNote } from "../../shared/lead-review.ts";
 import type { DecisionRow } from "../decision-log.ts";
 import { createLeadReview, leadRoute, type LeadCandidate, type LeadReviewActions, type LeadReviewRequest, type ReviewEngine } from "./index.ts";
@@ -333,7 +334,7 @@ describe("which engines review", () => {
     const pool = {
       first: (keys: readonly { instanceId: string; model: string; variant: string }[]) => order.map((id) => keys.find((key) => key.instanceId === id)).find((key) => key) ?? null,
       get: ({ instanceId }: { instanceId: string }) => (instanceId === "unlisted" ? null : { status: instanceId === "z" ? "removed_by_owner" as const : "in_pool" as const }),
-      accountOrder: () => [],
+      startsOn: (instance: { models: Parameters<typeof startModel>[0] }) => startModel(instance.models), accountOrder: () => [],
       waitsForYes: ({ instanceId }: { instanceId: string }) => instanceId === "paid",
     };
     const engines = [engine("lead", { review: undefined }), engine("x", { models: priced("x-model", 0.1) }), engine("unlisted"), engine("y", { models: priced("y-model", 9) }), engine("z"), engine("paid")];

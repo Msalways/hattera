@@ -75,7 +75,7 @@ const support: AcpSupport = {
   access: "custom",
   // One passthrough id: the agent runs whatever it is configured for.
   // Advertising a made-up catalog would promise switching we cannot do.
-  models: { default: "agent-default", options: [{ id: "agent-default", label: "Agent default" }] },
+  models: { default: "agent-default", options: [{ id: "agent-default", label: "Agent default", ownChoice: true }] },
   defaultCli: "",
   nativeSource: "custom.acp",
   loginNote: CONFIGURE_HINT,

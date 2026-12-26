@@ -4,6 +4,7 @@
 // was never used (architecture-plan section 1c). With the spine on, the
 // owner's pool decides: every model of it is a choice, but not one the owner
 // removed, nor one whose account waits for their yes to spending money.
+import { startModel } from "../listed-models.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
 import { entryOf, whyNotUsable } from "./usable.ts";
 
@@ -17,12 +18,13 @@ export function poolProposalRefusal(pool: PoolResponse, selection: { instanceId:
 }
 
 /** A ready engine as the team-setup catalog offers it: its in-pool models,
- * the engine's default when that is one of them. */
-export function poolCatalogInstance<T extends { instanceId: string; models: { default: string; options: readonly { id: string }[] } }>(instance: T, pool: PoolResponse):
+ * the one it starts on when that is one of them. */
+export function poolCatalogInstance<T extends { instanceId: string; models: { default: string; options: readonly { id: string; ownChoice?: true; resolvesTo?: string }[] } }>(instance: T, pool: PoolResponse):
   T & { models: T["models"]; modelsChosen: boolean } {
   const models = inPool(pool, instance.instanceId);
   const options = instance.models.options.filter((option) => models.has(option.id));
-  const defaultModel = options.some((option) => option.id === instance.models.default) ? instance.models.default : options[0]?.id ?? "";
+  const starts = entryOf(pool, { instanceId: instance.instanceId, model: startModel(instance.models) })?.model;
+  const defaultModel = options.find((option) => option.id === starts)?.id ?? options[0]?.id ?? "";
   return { ...instance, models: { ...instance.models, default: defaultModel, options }, modelsChosen: options.length > 0 };
 }
 

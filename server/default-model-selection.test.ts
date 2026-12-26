@@ -4,6 +4,7 @@ import { join } from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { startModel } from "./listed-models.ts";
 import type { EngineAccess, ModelCatalog, ModelSelection, ProviderSnapshot } from "./contracts.ts";
 import { readyToRun, selectDefaultModelSelection, withNewBotEffort, type OwnerPool, type SelectableInstance } from "./default-model-selection.ts";
 import { ManagedDesktopPolicy } from "./managed-policy.ts";
@@ -422,7 +423,7 @@ describe("new bot default model selection wiring in runtime.ts", () => {
   });
 
   it("orders the choice by the routing spine's pool while the spine is on", async () => {
-    const pool: OwnerPool = { first: (keys) => keys.find((key) => key.instanceId === "codex") ?? null, get: () => ({ status: "in_pool" }), accountOrder: () => [], waitsForYes: () => false };
+    const pool: OwnerPool = { first: (keys) => keys.find((key) => key.instanceId === "codex") ?? null, get: () => ({ status: "in_pool" }), startsOn: (instance: { models: Parameters<typeof startModel>[0] }) => startModel(instance.models), accountOrder: () => [], waitsForYes: () => false };
     await expect(server([claude, codex], { pool }).defaultSelection()).resolves.toEqual({ instanceId: "codex", model: "codex-default" });
     await expect(server([claude, codex]).defaultSelection()).resolves.toEqual({ instanceId: "", model: "" });
   });
@@ -443,7 +444,7 @@ describe("filling a bot that has no model yet, wired in runtime.ts", () => {
   const start = source.indexOf("\nasync function refreshUnsetModelSelections("), end = source.indexOf("\n}\n", start);
   const code = ts.transpileModule(source.slice(start + 1, end + 2), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   const out = <T extends SelectableInstance>(instance: T): T => ({ ...instance, snapshot: { ...instance.snapshot, authenticated: false } });
-  const pool = { first: () => null, get: () => ({ status: "offered" as const }), accountOrder: () => ["claude", "codex"], waitsForYes: () => false };
+  const pool = { first: () => null, get: () => ({ status: "offered" as const }), startsOn: (instance: { models: Parameters<typeof startModel>[0] }) => startModel(instance.models), accountOrder: () => ["claude", "codex"], waitsForYes: () => false };
 
   it("leaves it unset while every engine is signed out, then fills it and no other bot", async () => {
     expect(start).toBeGreaterThan(0);

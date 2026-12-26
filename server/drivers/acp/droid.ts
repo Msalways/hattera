@@ -18,6 +18,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import type { ModelCatalog } from "../../contracts.ts";
 import { userHome } from "../../env-path.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject } from "../local-inject.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
@@ -197,10 +198,10 @@ const MODE_FULL_AUTO = "auto-high";
 // 43). Custom models from ~/.factory/settings.json are per-machine and carry a
 // `custom:` prefix, so they can't be enumerated statically; a bot can still be
 // switched onto one through the model picker (PATCH /api/bots/:id).
-const MODELS = {
+const MODELS: ModelCatalog = {
   default: "claude-opus-5",
   options: [
-    { id: "auto", label: "Auto (Factory picks)" },
+    { id: "auto", label: "Auto (Factory picks)", ownChoice: true },
     { id: "claude-opus-5", label: "Claude Opus 5" },
     { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
     { id: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5" },

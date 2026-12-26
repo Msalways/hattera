@@ -118,7 +118,7 @@ export function matchCursorAcpModel(
 export const STATIC_CURSOR_MODELS: ModelCatalog = {
   default: "auto",
   options: [
-    { id: "auto", label: "Auto" },
+    { id: "auto", label: "Auto", ownChoice: true },
     { id: "composer-2.5", label: "Composer 2.5" },
     { id: "composer-2.5-fast", label: "Composer 2.5 Fast" },
     { id: "gpt-5.3-codex", label: "Codex 5.3" },

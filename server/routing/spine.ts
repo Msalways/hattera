@@ -30,6 +30,7 @@ import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts"
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
 import type { IdentifyRun } from "./model-identity.ts";
+import { createOwnChoices, type OutsideChoices } from "./own-choice.ts";
 import { createPoolStore, type PoolStore, type PoolStoreOptions } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
 import { createRoleStore, LEAD_ROLE, type RoleStore } from "./roles.ts";
@@ -67,7 +68,7 @@ import { createSessionModels, RouteRefusedError, routeSession, type SessionModel
 import { failedTurnTool, type FailedTurnTool } from "../../shared/failed-turn.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { createRunCheckStates, type RunCheckStates } from "../workspaces/check-gate.ts";
-import { inTransaction } from "./transaction.ts";
+import { afterCommit, inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { ToolFacts } from "../../shared/tool-events.ts";
@@ -242,6 +243,13 @@ export function startRoutingSpine(options: {
    * (model-identity.ts); without them, no model is known. */
   identifyName?: PoolStoreOptions["identify"];
   identifyRun?: IdentifyRun;
+  /** What the public list says of a model, by its identity; without it
+   * nothing is placed in the levels by its size. */
+  modelFacts?: PoolStoreOptions["facts"];
+  /** The model choices kept outside hattera.db (own-choice.ts). */
+  modelChoices?: OutsideChoices;
+  /** An account by the name its person gave it. */
+  accountName?: (instanceId: string) => string;
   /** The timers' alarm; tests pass a test clock. */
   timerAlarm?: Alarm;
 }): RoutingSpine {
@@ -376,7 +384,15 @@ export function startRoutingSpine(options: {
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
-    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged, ...(options.identifyName ? { identify: options.identifyName } : {}) });
+    const accountName = options.accountName ?? ((instanceId: string) => instanceId);
+    const tellOwner = (key: string, message: string) => {
+      const id = outboxNotices(outbox)(key, { topic: "models", workspaceId: null, message });
+      afterCommit(hdb.db, () => outbox.deliver(id));
+    };
+    const ownChoices = createOwnChoices({ db: hdb.db, ledger: modelChanges, ...(options.modelChoices ? { outside: options.modelChoices } : {}), tell: tellOwner, accountName });
+    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged, ...(options.identifyName ? { identify: options.identifyName } : {}),
+      ...(options.identifyRun ? { identifyRun: options.identifyRun } : {}), ...(options.modelFacts ? { facts: options.modelFacts } : {}),
+      chosen: ownChoices.chosen, ownChoicesKnown: ownChoices.settle, tell: tellOwner, accountName });
     const routeDecisions = createRouteDecisionStore(hdb);
     const checkStates = createRunCheckStates({ runs, roles, workspaces, projects, ...(options.folderProject ? { folderProject: options.folderProject } : {}) });
     // The failure table (P1-16) reads a worker's view of the account: the

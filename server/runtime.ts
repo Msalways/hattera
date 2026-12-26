@@ -617,6 +617,7 @@ import { routerWorld } from "./routing/lead-routing.ts";
 import { readMatchFacts } from "./routing/match-record.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { identifyName, identifyRun, poolNames } from "./routing/model-identity.ts";
+import { outsideChoices, type ModelSettings } from "./routing/own-choice.ts";
 import { makerIndex } from "./model-catalog/makers.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
 import { createAuthChecks, type AuthChecks } from "./routing/auth-check.ts";
@@ -4480,6 +4481,25 @@ threadStarters.adoptRoomOpeners(store.groups.filter((group) => !group.dm).map((g
 // Every model change goes through here (P1-09): recorded while the routing
 // spine is on, exactly as before while it is off.
 const modelChanges = createModelChanges({ store, workspaceDefault: () => cfg.defaultModelSelection, ledger: () => currentRoutingSpine()?.modelChanges ?? null });
+/** Writes the settings that hold a model, and their copies in memory. One
+ * write keeps both saved defaults in step (saveConfig syncs them). */
+function saveModelSettings({ workspaceDefault, newBots, recoveryBackup }: ModelSettings): void {
+  const chosen = newBots ?? workspaceDefault;
+  if (chosen) {
+    const before = cfg.defaultModelSelection;
+    const newBotDefaults = cfg.newBotDefaults?.profile.modelSelection
+      ? newBotDefaultsSchema.parse({ ...cfg.newBotDefaults, profile: { ...cfg.newBotDefaults.profile, modelSelection: chosen } }) : undefined;
+    saveConfig(newBotDefaults ? { newBotDefaults } : { defaultModelSelection: chosen });
+    if (workspaceDefault) cfg.defaultModelSelection = workspaceDefault;
+    if (newBotDefaults) cfg.newBotDefaults = newBotDefaults;
+    if (workspaceDefault && before && bootSelection.instanceId === before.instanceId && bootSelection.model === before.model) bootSelection = workspaceDefault;
+  }
+  if (recoveryBackup && cfg.automaticRecovery) {
+    const automaticRecovery = { ...cfg.automaticRecovery, backup: recoveryBackup };
+    saveConfig({ automaticRecovery });
+    cfg.automaticRecovery = automaticRecovery;
+  }
+}
 // Routing spine (features.routingSpine): hattera.db, its boot pass and the
 // v1 import, before any startup pass changes a model, so each is recorded.
 // Off boots never open or create hattera.db. A database this build cannot open
@@ -4498,7 +4518,13 @@ if (routingSpineEnabled(cfg)) {
     folderProject: (botId, threadId) => { const spine = currentRoutingSpine(); return spine ? conversationProjectIn(spine, botId, threadId) : null; },
     // Which model a name or a run is, from the engine's listing and the makers' own models in the catalog.
     identifyName: (engine, model) => identifyName({ listed: engine.models, makers: makerIndex(processModelCatalog().get().providers), model }),
-    identifyRun: ({ instanceId, requested, reported }) => identifyRun({ listed: registry.get(instanceId)?.models ?? null, makers: makerIndex(processModelCatalog().get().providers), requested, reported }) });
+    identifyRun: ({ instanceId, requested, reported }) => identifyRun({ listed: registry.get(instanceId)?.models ?? null, makers: makerIndex(processModelCatalog().get().providers), requested, reported }),
+    modelFacts: (identity) => (identity.known ? makerIndex(processModelCatalog().get().providers).facts(identity.maker, identity.id) : null),
+    modelChoices: outsideChoices({ store, change: modelChanges.change,
+      settings: () => ({ ...(cfg.defaultModelSelection ? { workspaceDefault: cfg.defaultModelSelection } : {}), ...(cfg.newBotDefaults?.profile.modelSelection ? { newBots: cfg.newBotDefaults.profile.modelSelection } : {}),
+        ...(cfg.automaticRecovery?.backup ? { recoveryBackup: cfg.automaticRecovery.backup } : {}) }),
+      save: saveModelSettings }),
+    accountName: (instanceId) => { const instance = registry.get(instanceId); return instance?.displayName || instance?.driverKind || instanceId; } });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -20232,8 +20258,11 @@ const modelCatalogRefresher = new ModelCatalogRefresher({
   onRefreshed: async () => {
     const readers = registry.instances().filter((instance) =>
       BUILT_IN_DRIVERS.find((driver) => driver.driverKind === instance.driverKind)?.metadata.readsModelCatalog === true);
-    if (!readers.length) return;
     await Promise.all(readers.map((instance) => registry.refreshModels(instance.instanceId).catch(() => {})));
+    // A model the list did not have yet can be placed in the levels now.
+    const spine = currentRoutingSpine();
+    if (spine) syncedSpinePool(spine);
+    if (!readers.length && !spine) return;
     broadcast({ kind: "config", ...configStatus() });
   },
 });

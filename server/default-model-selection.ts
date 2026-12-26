@@ -1,4 +1,5 @@
 import type { EffortLevel, EngineAccess, ModelCatalog, ModelSelection, ProviderSnapshot } from "./contracts.ts";
+import { startModel } from "./listed-models.ts";
 import type { CatalogState, PoolEntryStatus, PoolKey } from "../shared/routing.ts";
 
 export interface SelectableInstance {
@@ -33,6 +34,8 @@ export interface OwnerPool {
   get(key: PoolKey): { status: PoolEntryStatus } | null;
   /** The accounts with models in the pool, in the order they were added. */
   accountOrder(): string[];
+  /** The model an account starts on, by its exact id where there is one. */
+  startsOn(instance: SelectableInstance): string;
   /** Whether the model waits for the owner's yes to spending money on its
    * account: Hattera never picks it by itself. */
   waitsForYes(instance: SelectableInstance, model: string): boolean;
@@ -50,9 +53,9 @@ export function readyToRun(instance: SelectableInstance, context: DefaultSelecti
   return instance.enabled !== false && instance.snapshot.state === "available" && context.refusal?.(instance) === undefined && !signedOut(instance);
 }
 
-const defaultModel = (instance: SelectableInstance) => instance.models.default.trim()
-  ? instance.models.default
-  : instance.models.options.find((model) => model.id.trim())?.id ?? "";
+/** The model a new choice of this engine is made with. Never the engine's own
+ * choice, which names no model, unless it lists nothing else. */
+const defaultModel = (instance: SelectableInstance, pool?: OwnerPool | null) => pool?.startsOn(instance) ?? startModel(instance.models);
 
 /** The engine a new bot gets, and the one a bot moved off a removed engine
  * gets (computer-engine-removal.ts): one picker for both.
@@ -105,7 +108,7 @@ export function selectDefaultModelSelection(
     return selection;
   }
   // The organisation's policy is inert (no refusal) unless this desktop is enrolled.
-  const available = instances.filter((instance) => instance.enabled !== false && instance.snapshot.state === "available" && context.refusal?.(instance) === undefined && defaultModel(instance));
+  const available = instances.filter((instance) => instance.enabled !== false && instance.snapshot.state === "available" && context.refusal?.(instance) === undefined && defaultModel(instance, context.pool));
   const ready = available.filter((instance) => readyToRun(instance, context));
   const company = context.company;
   const personal = company && instances.some((instance) => company(instance.instanceId))
@@ -113,7 +116,7 @@ export function selectDefaultModelSelection(
     : [];
   const candidates = personal.length ? personal : ready.length ? ready : available;
   const pick = context.pool ? ownersPick(candidates, context.pool, ready.length > 0) : candidates.length === 1 ? candidates[0] : undefined;
-  return { instanceId: pick?.instanceId ?? "", model: pick ? defaultModel(pick) : "" };
+  return { instanceId: pick?.instanceId ?? "", model: pick ? defaultModel(pick, context.pool) : "" };
 }
 
 /** The engine the pool decides on: the one whose default model normal work
@@ -125,8 +128,8 @@ export function selectDefaultModelSelection(
  * several are left, none of them can run a turn now (`ready` false), and
  * none stands in a level. */
 function ownersPick(instances: readonly SelectableInstance[], pool: OwnerPool, ready: boolean): SelectableInstance | undefined {
-  const keyOf = (instance: SelectableInstance): PoolKey => ({ instanceId: instance.instanceId, model: defaultModel(instance), variant: "" });
-  const left = instances.filter((instance) => pool.get(keyOf(instance))?.status !== "removed_by_owner" && !pool.waitsForYes(instance, defaultModel(instance)));
+  const keyOf = (instance: SelectableInstance): PoolKey => ({ instanceId: instance.instanceId, model: defaultModel(instance, pool), variant: "" });
+  const left = instances.filter((instance) => pool.get(keyOf(instance))?.status !== "removed_by_owner" && !pool.waitsForYes(instance, defaultModel(instance, pool)));
   const first = pool.first(left.map(keyOf));
   if (first) return left.find((instance) => instance.instanceId === first.instanceId);
   if (left.length === 1) return left[0];

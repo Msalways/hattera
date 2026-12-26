@@ -10,7 +10,7 @@ import type { ModelCatalog } from "../../contracts.ts";
 
 const MODELS: ModelCatalog = {
   default: "cline-default",
-  options: [{ id: "cline-default", label: "Cline default (configured)" }],
+  options: [{ id: "cline-default", label: "Cline default (configured)", ownChoice: true }],
 };
 
 type ClineSettings = { provider: string; model?: string; apiKey?: string; auth?: { accessToken?: string; apiKey?: string } };

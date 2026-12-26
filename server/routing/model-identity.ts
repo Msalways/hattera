@@ -112,6 +112,7 @@ export const reportedAs = (name: string, stands: NameStandsFor, reported: { mode
 
 /** What the pool's names stand for. */
 export function poolNames(pool: Pick<PoolResponse, "entries">): StandsFor {
-  const byName = new Map(pool.entries.map((entry) => [JSON.stringify([entry.instanceId, entry.model]), { identity: entry.identity ?? notKnown("not-recorded"), resolvesTo: entry.resolvesTo ?? null }]));
+  const byName = new Map(pool.entries.flatMap((entry) => [entry.model, ...entry.alsoAs].map((model) => [JSON.stringify([entry.instanceId, model]),
+    { identity: entry.identity ?? notKnown("not-recorded"), resolvesTo: entry.resolvesTo ?? (model === entry.model ? null : entry.model) }])));
   return (ref) => byName.get(JSON.stringify([ref.instanceId, ref.model])) ?? NOTHING_KNOWN(ref);
 }

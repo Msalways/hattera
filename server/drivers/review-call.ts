@@ -49,7 +49,7 @@ function costOf(option: CatalogOption, at: Date): number | undefined {
 export function reviewModel(catalog: ModelCatalog, at: Date = new Date()): string {
   let best: { id: string; cost: number } | undefined;
   for (const option of catalog.options) {
-    if (!option.id.trim()) continue;
+    if (!option.id.trim() || option.ownChoice) continue;
     const cost = costOf(option, at);
     if (cost !== undefined && (!best || cost < best.cost)) best = { id: option.id, cost };
   }

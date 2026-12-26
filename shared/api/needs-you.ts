@@ -103,11 +103,14 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  *   were set aside, and where;
  * - `merge_stuck`: a merge that did not pass could not be taken back, so the
  *   integration worktree takes no more until the owner puts it right;
+ * - `models`: about the owner's models, not a workspace: what a program's
+ *   own choice turned out to be, or what takes the work of a level whose
+ *   models are not offered any more (server/routing/pool.ts);
  * - `own_checks`: a piece of work ended or was merged after it changed what
  *   judges it, and no review of it passed. Derived, never written: one for
  *   the work with its reworks and redos, gone once a review passes
  *   (server/needs-you/own-checks.ts). */
-export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting", "leftovers", "merge_stuck", "own_checks"] as const;
+export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting", "leftovers", "merge_stuck", "own_checks", "models"] as const;
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 
 /** Check kinds, about a component of a project, not a bot:

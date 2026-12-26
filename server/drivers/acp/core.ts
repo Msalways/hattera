@@ -295,7 +295,7 @@ export interface AcpSupport {
   /** Omit for subscription CLIs (the default). Custom-only CLIs sit below
    *  the picker-rail divider and have no first-party cloud catalog. */
   access?: "subscription" | "custom";
-  models: { default: string; options: Array<{ id: string; label: string }> };
+  models: { default: string; options: Array<{ id: string; label: string; ownChoice?: true }> };
   /** Effort levels this harness's CLI accepts, ascending. Omit when it has
    * no reasoning-effort control. Static for the same reason `models` is:
    * describe() runs before any session exists, so there is no _meta to read
@@ -836,6 +836,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       if (support.resolveModels && support.resolveModelsOnCreate !== false) {
         startupModelRefresh = (await openStartupModelCatalog({
           instanceId,
+          ownChoice: support.models.options.find((option) => option.ownChoice)?.id,
           use: (catalog) => { models = catalog; },
           current: () => models,
           refresh: refreshModels,

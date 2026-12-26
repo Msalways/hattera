@@ -124,7 +124,7 @@ describe("Cline ACP driver", () => {
     expect(instanceConfigs({}).cline?.driver).toBe("clineAgent");
     expect(instanceConfigs({ instances: { claude: { driver: "claudeAgent" } } }).cline?.driver).toBe("clineAgent");
     expect(instanceConfigs({ instances: { fixture: { driver: "fake" } } }).cline).toBeUndefined();
-    expect(ClineAgentDriver.models.options).toContainEqual({ id: "cline-default", label: "Cline default (configured)" });
+    expect(ClineAgentDriver.models.options).toContainEqual({ id: "cline-default", label: "Cline default (configured)", ownChoice: true });
   });
 
   it("preserves Cline's configured provider and mounts scoped team tools", async () => {
