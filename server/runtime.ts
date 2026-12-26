@@ -11119,7 +11119,7 @@ function roomRunCardMessage(run: Run | null, workerThreadId: string, roomThreadI
   if (!spine || !run) return null;
   try {
     if (spine.roomThreadRuns.threadOf(run) !== roomThreadId) return null;
-    const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null, spine.checkStates.shown(run));
+    const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null, spine.checkStates.shown(run), spine.pool.isOwnChoice);
     return {
       role: "bot",
       kind: "activity",
@@ -20799,6 +20799,7 @@ ROUTES.push(createWhyModelRoutes({
     return {
       threadId, botId: bot.id, botModel, run: own, thread,
       decision: (id) => spine?.routeDecisions.get(id) ?? null,
+      ...(spine ? { isOwnChoice: spine.pool.isOwnChoice } : {}),
       sessionModel: sessionModelByThread.get(threadId) ?? null,
       usage: task?.usage,
       cost: (selection, usage) => {

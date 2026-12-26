@@ -14,11 +14,15 @@
 // gives it.
 //
 // The actual model is what the engine reported, or null with source
-// `unknown`; it is never filled in from the requested selection. Tokens are
+// `unknown`; it is never filled in from the requested selection. A run that
+// asked for its program's own choice is shown as asking for the model the
+// engine reported, since that choice names none. Tokens are
 // summed from the usage rows booked to the run (P1-06), so they survive a
 // restart.
 import type { IncomingMessage } from "node:http";
 
+import { askedFor, reportedBy } from "../routing/own-choice.ts";
+import type { PoolStore } from "../routing/pool.ts";
 import type { ChainStep } from "../routing/delegate.ts";
 import { deliveredByRun, type MarkWrongOutcome } from "../routing/escapes.ts";
 import type { ReviewChains } from "../routing/review-chain.ts";
@@ -32,7 +36,7 @@ import { PASS, type RouteHandler } from "./table.ts";
 
 export interface RoutingRunsDeps {
   /** The spine's stores, or null while the spine is off. */
-  spine(): { runs: RunStore; routeDecisions: { get(id: string): RouteDecision | null }; chains?: Pick<ReviewChains, "stepOf">; checkStates?: Pick<RunCheckStates, "shown"> } | null;
+  spine(): { runs: RunStore; routeDecisions: { get(id: string): RouteDecision | null }; chains?: Pick<ReviewChains, "stepOf">; checkStates?: Pick<RunCheckStates, "shown">; pool?: Pick<PoolStore, "isOwnChoice"> } | null;
   /** Usage rows booked inside the range. */
   usage(range: { from: Date; to: Date }): ReadonlyArray<Pick<UsageRow, "runId" | "input" | "output">>;
   /** The request carries a bot's turn capability. */
@@ -90,8 +94,8 @@ function tokensByRun(rows: ReadonlyArray<Pick<UsageRow, "runId" | "input" | "out
   return sums;
 }
 
-function view(run: Run, decision: RouteDecision | null, firstReason: string | null, tokens: { input: number; output: number } | null, chainStep: ChainStep | null, checkState: CheckState | null): RunView {
-  const { frozen: _frozen, ...requested } = run.requested;
+function view(run: Run, decision: RouteDecision | null, firstReason: string | null, tokens: { input: number; output: number } | null, chainStep: ChainStep | null, checkState: CheckState | null, isOwnChoice: PoolStore["isOwnChoice"]): RunView {
+  const { frozen: _frozen, ...requested } = askedFor(run.requested, reportedBy(run), isOwnChoice);
   return {
     id: run.id,
     rootRunId: run.rootRunId,
@@ -205,6 +209,7 @@ export function createRoutingRunsRoutes(deps: RoutingRunsDeps): RouteHandler {
         tokens.get(run.id) ?? null,
         spine.chains?.stepOf(run.id)?.step ?? null,
         spine.checkStates?.shown(run) ?? null,
+        spine.pool?.isOwnChoice ?? (() => false),
       )),
     };
     return json(res, 200, body);

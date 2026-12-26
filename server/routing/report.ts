@@ -27,6 +27,7 @@ import { computeAssurance, readAssuranceRecords, type AssuranceRecords } from ".
 import { computeDurability, readDurabilityRecords, type DurabilityRecords } from "./durability-report.ts";
 import { isUnsettled } from "../../shared/check-state.ts";
 import type { DelegatedResult } from "./delegate.ts";
+import { askedFor, reportedBy } from "./own-choice.ts";
 import { LEAD_ROLE, createRoleStore } from "./roles.ts";
 import { matchRecord, modelRecord, readMatchFacts, type MatchFacts } from "./match-record.ts";
 import { toDecision, type DecisionRow, type RouteDecision } from "./route-decisions.ts";
@@ -112,6 +113,8 @@ interface PoolFacts {
   variant: string;
   vendor: string | null;
   tier: string;
+  /** Its program picks the model itself (0104). */
+  ownChoice?: true;
 }
 
 /** Everything the report reads from hattera.db, all of it: the window is
@@ -151,8 +154,8 @@ export interface HdbRecords {
 export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonly string[] }): HdbRecords {
   const firstBoot = db.prepare("SELECT min(started_at) AS at FROM boots").get() as { at: number | null };
   const meta = db.prepare("SELECT * FROM pool_meta WHERE id = 1").get() as { tiers_json: string; premium_target_share?: number | null } | undefined;
-  const pool = (db.prepare("SELECT instance_id, model, variant, vendor, tier FROM pool_entries").all() as Array<{ instance_id: string; model: string; variant: string; vendor: string | null; tier: string }>)
-    .map((row) => ({ instanceId: row.instance_id, model: row.model, variant: row.variant, vendor: row.vendor, tier: row.tier }));
+  const pool = (db.prepare("SELECT * FROM pool_entries").all() as Array<{ instance_id: string; model: string; variant: string; vendor: string | null; tier: string; own_choice?: number }>)
+    .map((row) => ({ instanceId: row.instance_id, model: row.model, variant: row.variant, vendor: row.vendor, tier: row.tier, ...(row.own_choice === 1 ? { ownChoice: true as const } : {}) }));
   const runs = (db.prepare("SELECT * FROM runs ORDER BY created_at, id").all() as unknown as RunRow[]).map(toRun);
   const firstReasons = new Map((db.prepare("SELECT run_id, reason FROM run_transitions WHERE from_status IS NULL").all() as Array<{ run_id: string; reason: string | null }>)
     .map((row) => [row.run_id, row.reason]));
@@ -320,7 +323,9 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
     const entry = records.pool.find((item) => item.instanceId === run.requested.instanceId && item.model === run.requested.model && item.variant === (run.requested.variant ?? ""));
     return { tier: entry?.tier ?? null, vendor: entry?.vendor ?? null };
   };
-  const selectionOf = (run: Run): ReportSelection => ({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "", tier: facts(run).tier });
+  const ownChoices = new Set(records.pool.filter((entry) => entry.ownChoice).map((entry) => JSON.stringify([entry.instanceId, entry.model])));
+  const asked = (run: Run) => askedFor(run.requested, reportedBy(run), ({ instanceId, model }) => ownChoices.has(JSON.stringify([instanceId, model])));
+  const selectionOf = (run: Run): ReportSelection => ({ instanceId: run.requested.instanceId, model: asked(run).model, variant: run.requested.variant ?? "", tier: facts(run).tier });
 
   /** A usage row's role: its run's, else the lead's for a lead bot, else the
    * one role the owner bound the bot to; null otherwise. */

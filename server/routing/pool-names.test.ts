@@ -17,6 +17,11 @@ import { openHdb } from "../hdb/open.ts";
 import { knownBy, OPUS, option, OWN, testAccount } from "../testing/named-accounts.ts";
 import { LEVELS, type PoolResponse } from "../../shared/routing.ts";
 import { deliveredNotices } from "../workspaces/notices.ts";
+import { createRoutingRunsRoutes } from "../routes/routing-runs.ts";
+import { whyThisModel } from "../why-model.ts";
+import type { RunsResponse } from "../../shared/routing.ts";
+import { computeRoutingReport, readHdbRecords } from "./report.ts";
+import { runCardOf } from "./room-thread-runs.ts";
 import { outsideChoices, type ModelSettings } from "./own-choice.ts";
 import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 import { entryOf, whyNotUsable } from "./usable.ts";
@@ -207,20 +212,46 @@ describe("a program's own choice", () => {
   });
 });
 
+describe("a run that asked for a program's own choice", () => {
+  it("is shown by the model its engine reported, on every view and also when it is an old one; what was asked stays recorded", async () => {
+    const dataDir = upgraded({ "claude/default": "in_pool", "grok/grok-4.7": "in_pool" }, [["default", "claude-fable-5-2"], ["default", "claude-opus-5-6"]], { "claude/default": "premium" });
+    const { spine, list } = start({ dataDir });
+    list();
+    ran(spine, "claude", "default", null);
+    ran(spine, "claude", "opus", "claude-fable-5-2");
+    ran(spine, "grok", "grok-4.7", "grok-4.7");
+    const [first, second, silent, short, other] = spine.runs.list({});
+    expect([first, second].map((run) => run!.requested.model)).toEqual(["default", "default"]);
+    const route = createRoutingRunsRoutes({ spine: () => spine, usage: () => [], fromBot: () => false, cancel: () => null, acceptReview: () => null });
+    let body!: RunsResponse;
+    await route({ req: { headers: {} }, res: { setHeader: () => undefined }, url: new URL("http://localhost/api/routing/runs"), path: "/api/routing/runs", method: "GET", auth: { scopes: ["admin"] }, json: (_res: unknown, _status: number, value: RunsResponse) => { body = value; } } as never);
+    const byId = new Map(body.runs.map((run) => [run.id, [run.requested.model, run.actualModel]]));
+    // Each its own model; one that reported none, and a name that is no own choice, as they were asked.
+    expect([first, second, silent, short, other].map((run) => byId.get(run!.id))).toEqual([["claude-fable-5-2", "claude-fable-5-2"], ["claude-opus-5-6", "claude-opus-5-6"], ["default", null], ["opus", "claude-fable-5-2"], ["grok-4.7", "grok-4.7"]]);
+    expect(runCardOf(first!, "report", null, null, spine.pool.isOwnChoice)).toMatchObject({ requested: pick("claude", "claude-fable-5-2"), actualModel: "claude-fable-5-2" });
+    const why = (sessionModel: string | null) => whyThisModel({ threadId: "t", botId: "b", botModel: pick("claude", "default"), run: null, thread: null, decision: () => null, sessionModel, usage: undefined, cost: () => null, isOwnChoice: spine.pool.isOwnChoice });
+    expect(why("claude-fable-5-2")).toMatchObject({ requested: pick("claude", "claude-fable-5-2"), actual: "claude-fable-5-2", differs: false });
+    expect(why(null)).toMatchObject({ requested: pick("claude", "default"), actual: null, differs: false });
+    const { premiumRuns } = computeRoutingReport(readHdbRecords(spine.hdb.db, { chiefBotIds: [] }), [], { since: null, sinceSource: "none", until: Date.now() + 1 });
+    expect(new Map(premiumRuns.map((run) => [run.runId, run.selection.model]))).toEqual(new Map([[first!.id, "claude-fable-5-2"], [second!.id, "claude-opus-5-6"], [silent!.id, "default"]]));
+  });
+});
+
+/** 3.1.0's tables, with what the owner had taken in and the runs so far. */
+function upgraded(taken: Record<string, "in_pool" | "offered" | "removed_by_owner">, runs: [asked: string, reported: string][], byHand: Record<string, string> = {}): string {
+  const dataDir = mkdtempSync(join(tmpdir(), "omb-names-"));
+  const old = openHdb({ dataDir, appVersion: "3.1.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 100) });
+  const add = old.db.prepare("INSERT INTO pool_entries (instance_id, model, variant, tier, tier_source, tier_basis, status, place, added_at, added_reason, updated_at) VALUES (?, ?, '', 'standard', 'suggested', 'price', ?, 'host', ?, 'seed', 1)");
+  Object.entries(taken).forEach(([name, status], index) => add.run(...(name.split("/") as [string, string]), status, index + 1));
+  for (const [name, tier] of Object.entries(byHand)) old.db.prepare("UPDATE pool_entries SET tier = ?, tier_source = 'owner', tier_basis = 'owner' WHERE instance_id = ? AND model = ?").run(tier, ...(name.split("/") as [string, string]));
+  const boot = old.bootId;
+  runs.forEach(([asked, reported], index) => old.db.prepare(`INSERT INTO runs (id, root_run_id, kind, principal_id, place_id, requested_json, selection_source, actual_model, actual_source, status, boot_id, created_at, updated_at)
+    VALUES (?, ?, 'delegation', 'local-owner', 'host', ?, 'bot_default', ?, 'engine_reported', 'succeeded', ?, ?, ?)`).run(`r${index}`, `r${index}`, JSON.stringify(pick("claude", asked)), reported, boot, index + 1, index + 1));
+  old.close();
+  return dataDir;
+}
+
 describe("an install from before levels", () => {
-  /** 3.1.0's tables, with two accounts and what the owner had taken in. */
-  function upgraded(taken: Record<string, "in_pool" | "offered" | "removed_by_owner">, runs: [asked: string, reported: string][], byHand: Record<string, string> = {}): string {
-    const dataDir = mkdtempSync(join(tmpdir(), "omb-names-"));
-    const old = openHdb({ dataDir, appVersion: "3.1.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 100) });
-    const add = old.db.prepare("INSERT INTO pool_entries (instance_id, model, variant, tier, tier_source, tier_basis, status, place, added_at, added_reason, updated_at) VALUES (?, ?, '', 'standard', 'suggested', 'price', ?, 'host', ?, 'seed', 1)");
-    Object.entries(taken).forEach(([name, status], index) => add.run(...(name.split("/") as [string, string]), status, index + 1));
-    for (const [name, tier] of Object.entries(byHand)) old.db.prepare("UPDATE pool_entries SET tier = ?, tier_source = 'owner', tier_basis = 'owner' WHERE instance_id = ? AND model = ?").run(tier, ...(name.split("/") as [string, string]));
-    const boot = old.bootId;
-    runs.forEach(([asked, reported], index) => old.db.prepare(`INSERT INTO runs (id, root_run_id, kind, principal_id, place_id, requested_json, selection_source, actual_model, actual_source, status, boot_id, created_at, updated_at)
-      VALUES (?, ?, 'delegation', 'local-owner', 'host', ?, 'bot_default', ?, 'engine_reported', 'succeeded', ?, ?, ?)`).run(`r${index}`, `r${index}`, JSON.stringify(pick("claude", asked)), reported, boot, index + 1, index + 1));
-    old.close();
-    return dataDir;
-  }
 
   it("whose only model taken in was the program's own choice runs on, in the same level, on the model it ran all along", () => {
     const dataDir = upgraded({ "claude/default": "in_pool", "claude/opus": "offered", "claude/claude-opus-5-6": "offered", "claude/claude-fable-5-2": "offered", "claude/claude-haiku-5-5": "offered", "grok/grok-4.7": "offered" },

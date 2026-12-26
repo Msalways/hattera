@@ -8,7 +8,8 @@
 // they are.
 //
 // A run's requested model and a lead's ask are records of what was asked and
-// are never rewritten.
+// are never rewritten. Whatever shows a run shows, for one that asked for the
+// program's own choice, the model its engine reported (askedFor).
 import type { DatabaseSync } from "node:sqlite";
 
 import type { ModelSelection } from "../contracts.ts";
@@ -40,6 +41,14 @@ export interface OwnChoices {
   chosen(key: Choice): boolean;
   settle(known: readonly KnownOwnChoice[]): void;
 }
+
+/** What a run asked for, as it is shown: a program's own choice by the model
+ * its engine reported for that very run; as recorded while it reported none. */
+export const askedFor = <T extends Choice>(requested: T, reported: string | null, isOwnChoice: (key: Choice) => boolean): T =>
+  (reported !== null && isOwnChoice(requested) && !isOwnChoice({ instanceId: requested.instanceId, model: reported }) ? { ...requested, model: reported } : requested);
+/** The model an engine itself reported for a run; an acknowledged switch only
+ * repeats what was asked. */
+export const reportedBy = (run: { actualModel: string | null; actualSource: string }): string | null => (run.actualSource === "engine_reported" ? run.actualModel : null);
 
 const names = (choice: Choice | null | undefined, { instanceId, model }: Choice) => choice?.instanceId === instanceId && choice.model === model;
 

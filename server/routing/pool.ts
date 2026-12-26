@@ -132,6 +132,8 @@ export interface PoolStore {
    * where the account lists one, and never a program's own choice where it is
    * known what that runs. */
   startsOn(engine: SelectableInstance): string;
+  /** Whether this name is a program's own choice, which names no model. */
+  isOwnChoice(key: Pick<PoolKey, "instanceId" | "model">): boolean;
   /** Hattera's draft as it would be made now, whatever is saved. */
   draft(engines: readonly SelectableInstance[], context?: PoolContext): PoolDraftResponse;
   /** Whether running this model on `engine` waits for the owner's yes to
@@ -1181,6 +1183,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
       return order.flatMap((key) => wanted.get(keyOf(key.instanceId, key.model, key.variant)) ?? [])[0] ?? null;
     },
     startsOn,
+    isOwnChoice: ({ instanceId, model }) => row({ instanceId, model, variant: "" })?.own_choice === 1,
     draft(engines, context = {}) {
       const { levels, notPlaced } = draftToStart(rows(), engines, context);
       return { version: version(), draft: { groups: keysOf(levels), notPlaced } };
