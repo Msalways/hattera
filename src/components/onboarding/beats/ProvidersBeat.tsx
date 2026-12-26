@@ -4,11 +4,10 @@
 // the least left to do, the rest behind "See all providers"; Continue opens
 // once one is ready, and "Skip for now" moves on without one.
 //
-// With model routing on, "You are ready" also carries the model pool's
-// first-run step (PoolFirstRun): the pool starts empty and only the owner
-// admits models, so no chat could start until they did. One step per
-// provider, at the tiers the listed prices suggest; once anything is in the
-// pool it says how many models the bots can use.
+// With model routing on, "You are ready" also asks the one question about
+// money (AccountQuestions), for an account that charges per use or whose
+// billing nobody knows. Nothing else has to be set up: every other model
+// works as it is.
 //
 // Every name, mark and order comes from GET /api/instances (the server's
 // catalog of providers on this computer); nothing here names a provider.
@@ -27,11 +26,12 @@ import { instanceRoutes } from "../../../../shared/api/instances";
 import { OrganisationRow } from "./OrganisationRow";
 import { BeatBody, BeatTitle, PrimaryButton, QuietButton, type BeatProps } from "./shared";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
-import { PoolFirstRun } from "@/components/PoolFirstRun";
+import { AccountQuestions, AccountsAllowed } from "@/components/model-groups/AccountSpending";
+import { errorText } from "@/lib/routing-errors";
 import { routingSpineRunning } from "@/lib/feature-flags";
 import { useRoutingPool } from "@/state/routing-reads";
 import { routingRoutes } from "../../../../shared/api/routing";
-import type { PoolPatch } from "../../../../shared/routing";
+import type { PoolAccount } from "../../../../shared/routing";
 
 /** What a ready row says under its name: how it is connected. */
 function readyDetail(instance: InstanceInfo): string {
@@ -78,9 +78,9 @@ function ReadyPill() {
   );
 }
 
-/** The pool's first-run step on this screen, or how many models the pool
- * holds once the owner admitted some. */
-function PoolStep({ instances }: { instances: InstanceInfo[] }) {
+/** Whether Hattera may spend money, for each account that needs the answer.
+ * Nothing when none does. */
+function SpendingStep({ instances }: { instances: InstanceInfo[] }) {
   const poolRead = useRoutingPool();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -96,25 +96,25 @@ function PoolStep({ instances }: { instances: InstanceInfo[] }) {
   }, [listed, refetch]);
   const pool = poolRead.data;
   if (!pool) return null;
-  const engineName = (instanceId: string) => instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
-  const admit = async (admitAll: NonNullable<PoolPatch["admitAll"]>) => {
+  const accountName = (instanceId: string) => instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
+  const answer = async (account: PoolAccount, yes: boolean) => {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      poolRead.set(await request(routingRoutes.patchPool, { body: { admitAll } }));
+      poolRead.set(await request(routingRoutes.patchPool, { body: { accountYes: { instanceId: account.instanceId, yes } } }));
     } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : t("settings.routing.saveError"));
+      setError(errorText(cause));
     } finally {
       setBusy(false);
     }
   };
-  const inPool = pool.entries.filter((entry) => entry.status === "in_pool").length;
+  const props = { pool, busy, accountName, onAnswer: (account: PoolAccount, yes: boolean) => void answer(account, yes) };
   return (
-    <div className="mt-4">
-      {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
-      <PoolFirstRun pool={pool} busy={busy} engineName={engineName} onAdmit={(admitAll) => void admit(admitAll)} />
-      {inPool > 0 && <p data-pool-ready className="text-[12.5px] text-ink-secondary">{t("onboarding.providers.poolReady", { count: inPool })}</p>}
+    <div data-spending-step className="mt-4 space-y-2 empty:hidden">
+      {error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
+      <AccountQuestions {...props} />
+      <AccountsAllowed {...props} />
     </div>
   );
 }
@@ -217,7 +217,7 @@ export function ProvidersBeat({
           </button>{" "}
           {t("onboarding.providers.addMoreWhen")}
         </p>
-        {routingSpineRunning(state.config) && <PoolStep instances={instances} />}
+        {routingSpineRunning(state.config) && <SpendingStep instances={instances} />}
         <PrimaryButton onClick={onNext} className="mt-4">{t("onboarding.continue")}</PrimaryButton>
       </div>
     );

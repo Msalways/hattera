@@ -94,7 +94,7 @@ export function RunSheetBody({ why, instances }: { why: WhyThisModel; instances:
           <p className="text-[13px] text-ink" data-run-reason>
             {decision.reason ?? t(decision.chosenBy === "lead-override" ? "runSheet.chosenBy.lead" : "runSheet.chosenBy.top")}
           </p>
-          <p className="mt-1 text-[12px] text-ink-secondary" data-run-kind>{t("runSheet.kind", { kind: decision.roleId, tier: decision.tier })}</p>
+          <p className="mt-1 text-[12px] text-ink-secondary" data-run-kind>{t("runSheet.kind", { kind: decision.roleId })}</p>
           {decision.candidates.length > 0 && (
             <>
               <h4 className="mt-3 text-[12px] font-medium text-ink-secondary">{t("runSheet.candidates")}</h4>
@@ -108,7 +108,6 @@ export function RunSheetBody({ why, instances }: { why: WhyThisModel; instances:
                       <div className="flex items-baseline gap-2">
                         <span className="w-4 shrink-0 tabular-nums text-ink-tertiary">{candidate.rank}</span>
                         <span className="min-w-0 flex-1 truncate text-ink">{name.model}{name.engine && <span className="text-ink-secondary"> · {name.engine}</span>}</span>
-                        <span className="shrink-0 text-[11.5px] text-ink-secondary">{candidate.tier}</span>
                       </div>
                       {candidate.reasons.length > 0 && <p className="ms-6 text-[11.5px] text-ink-secondary">{candidate.reasons.join("; ")}</p>}
                     </li>

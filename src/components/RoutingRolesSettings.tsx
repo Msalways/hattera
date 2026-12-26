@@ -1,10 +1,12 @@
-// P1-20: role tiers and bot roles, and the lead's constant selection with
-// the backup list the owner sets by hand (owner decisions A3/A4). Roles name
-// tiers, never a model; the lead's selection and backups come from the pool.
+// P1-20: which bots serve each role, and the lead's constant selection with
+// the backup list the owner sets by hand (owner decisions A3/A4). A role never
+// names a model: how hard the work is decides that. The lead's selection and
+// backups come from the owner's models.
 import { useState } from "react";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
+import { modelsToPick } from "@/lib/model-groups";
 import type { LeadSelection, LeadSelectionView, PoolResponse, RolePatch, RolePolicy, RolesPatch, RolesResponse } from "../../shared/routing";
 import { errorText, selectionKey, useSelectionLabel } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
@@ -40,36 +42,12 @@ function usePatchRoles(onChange: (next: RolesResponse) => void) {
   return { busy, error, patch };
 }
 
-function RoleEditor({ role, tiers, busy, patch }: { role: RolePolicy; tiers: string[]; busy: boolean; patch: (edit: RolePatch) => void }) {
+function RoleEditor({ role, busy, patch }: { role: RolePolicy; busy: boolean; patch: (edit: RolePatch) => void }) {
   const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
   const toggle = <T,>(list: readonly T[], item: T) => (list.includes(item) ? list.filter((value) => value !== item) : [...list, item]);
   return (
     <li data-role={role.roleId} className="rounded-lg bg-inset px-3 py-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="font-mono text-[13px] text-ink">{role.roleId}</div>
-        <label className="flex items-center gap-2 text-[12px] text-ink-secondary">
-          {t("settings.routing.roles.defaultTier")}
-          <select value={role.defaultTier} disabled={busy} aria-label={t("settings.routing.roles.defaultTier")} className={SELECT}
-            onChange={(event) => patch({ roleId: role.roleId, defaultTier: event.target.value })}>
-            {tiers.map((tier) => <option key={tier} value={tier}>{tier}</option>)}
-          </select>
-        </label>
-      </div>
-      <fieldset className="mt-2">
-        <legend className="text-[12px] text-ink-secondary">{t("settings.routing.roles.allowedTiers")}</legend>
-        <div className="mt-1 flex flex-wrap gap-3">
-          {tiers.map((tier) => (
-            <label key={tier} className="flex items-center gap-1.5 text-[12px] text-ink">
-              <input type="checkbox" disabled={busy} checked={role.allowedTiers.includes(tier)} aria-label={t("settings.routing.roles.allowedTier", { tier })}
-                onChange={() => {
-                  const next = toggle(role.allowedTiers, tier);
-                  patch({ roleId: role.roleId, allowedTiers: tiers.filter((name) => next.includes(name)) });
-                }} />
-              {tier}
-            </label>
-          ))}
-        </div>
-      </fieldset>
+      <div className="font-mono text-[13px] text-ink">{role.roleId}</div>
       <fieldset className="mt-2">
         <legend className="text-[12px] text-ink-secondary">{t("settings.routing.roles.bots")}</legend>
         {role.botsSource === "default" && <p className="mt-1 text-[11px] text-ink-secondary">{t("settings.routing.roles.botsDefault")}</p>}
@@ -97,16 +75,19 @@ export function RoutingRolesSettings({ roles, onChange }: { roles: RolesResponse
     <Card title={t("settings.routing.roles.title")} subtitle={t("settings.routing.roles.subtitle")}>
       {error && <p role="alert" className="mb-3 text-[12px] text-danger">{error}</p>}
       <ul className="space-y-2">
-        {roles.roles.map((role) => <RoleEditor key={role.roleId} role={role} tiers={roles.tiers} busy={busy} patch={(edit) => void patch({ roles: [edit] })} />)}
+        {roles.roles.map((role) => <RoleEditor key={role.roleId} role={role} busy={busy} patch={(edit) => void patch({ roles: [edit] })} />)}
       </ul>
     </Card>
   );
 }
 
-function standing(view: LeadSelectionView): string | null {
-  if (view.poolStatus === "not_in_pool") return t("settings.routing.lead.notInPool");
-  if (view.poolStatus === "removed_by_owner") return t("settings.routing.lead.removedFromPool");
-  if (view.poolStatus === "offered") return t("settings.routing.lead.notAdmitted");
+/** Why a chosen model cannot run now, in words; null when it can. The pool
+ * knows better than the stored choice: a model nobody admitted can run. */
+export function choiceStanding(view: Pick<LeadSelectionView, "instanceId" | "model" | "variant" | "available">, pool: PoolResponse): string | null {
+  const entry = pool.entries.find((item) => selectionKey(item) === selectionKey(view));
+  if (!entry) return t("settings.routing.lead.notInPool");
+  if (entry.whyNot === "removed") return t("settings.routing.lead.removedFromPool");
+  if (entry.whyNot === "needs-yes") return t("settings.routing.lead.needsYes");
   return view.available ? null : t("settings.routing.lead.unavailable");
 }
 
@@ -114,7 +95,8 @@ export function LeadSelectionSettings({ roles, pool, onChange }: { roles: RolesR
   const label = useSelectionLabel();
   const { busy, error, patch } = usePatchRoles(onChange);
   const { selection, backups } = roles.lead;
-  const offered = pool.entries.filter((entry) => entry.status === "in_pool");
+  const offered = modelsToPick(pool);
+  const standing = (view: LeadSelectionView) => choiceStanding(view, pool);
   const byKey = new Map(offered.map((entry) => [selectionKey(entry), entry]));
   const save = (next: { selection: LeadSelection | null; backups: LeadSelection[] }) => void patch({
     lead: { selection: next.selection && selectionOf(next.selection), backups: next.backups.map(selectionOf) },

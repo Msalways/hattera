@@ -1,8 +1,8 @@
 // P1-25: the routing report on the runs page. Read from
 // GET /api/routing/report: the same figures scripts/measure-routing.ts
 // prints, over a window that starts at the date the owner picks, or at the
-// routing spine's first day. Engine, model, vendor and tier names all come
-// from the API; a vendor the catalog does not name shows as unknown. Room
+// routing spine's first day. Engine, model and vendor names all come from
+// the API; a vendor the catalog does not name shows as unknown. Room
 // turn prompt size (M1b-C) shows turns written before 1b-06 as not
 // measured, never as zero bytes. Restarts and workspaces (P2-25) shows
 // phase 2's durability figures, and what they cannot see. Is checking paying
@@ -15,7 +15,7 @@ import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type {
-  NotCheckedOutcome, ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportFindings, ReportModelRecord, ReportModelRecordRow, ReportPrefixReuse, ReportRisk, ReportSelection, ReportSinceSource,
+  NotCheckedOutcome, ReportAssurance, ReportBytes, ReportChainEnds, ReportDurability, ReportDurabilityGap, ReportFindings, ReportModelRecord, ReportModelRecordRow, ReportPrefixReuse, ReportRisk, ReportRoleTier, ReportSelection, ReportSinceSource,
   ReportSpend, ReportStep, RoomThreadKind, RoutingReportResponse,
 } from "../../shared/routing";
 import { NOT_CHECKED_OUTCOMES } from "../../shared/routing";
@@ -38,7 +38,16 @@ const KIND_KEYS: Record<RoomThreadKind, LocaleKey> = {
 const percent = (value: number | null) => (value === null ? t("settings.routing.report.noRate") : `${(value * 100).toFixed(1)}%`);
 const day = (at: number) => new Date(at).toLocaleString();
 const roleName = (roleId: string | null) => roleId ?? t("settings.routing.report.noRole");
-const tierName = (tier: string | null) => tier ?? t("settings.routing.report.unknown");
+/** Runs per role: the report counts them per role and old label, and only the
+ * role is shown. */
+function runsByRole(rows: readonly ReportRoleTier[]) {
+  const roles = new Map<string | null, Pick<ReportRoleTier, "runs" | "succeeded" | "noVerdict" | "failed" | "other">>();
+  for (const row of rows) {
+    const sum = roles.get(row.roleId) ?? { runs: 0, succeeded: 0, noVerdict: 0, failed: 0, other: 0 };
+    roles.set(row.roleId, { runs: sum.runs + row.runs, succeeded: sum.succeeded + row.succeeded, noVerdict: sum.noVerdict + row.noVerdict, failed: sum.failed + row.failed, other: sum.other + row.other });
+  }
+  return [...roles];
+}
 const bytes = (value: ReportBytes | null) => (value === null
   ? t("settings.routing.report.notMeasured")
   : t("settings.routing.report.bytesPair", { median: value.median.toLocaleString(), p90: value.p90.toLocaleString() }));
@@ -281,7 +290,7 @@ export function RoutingReportSettings() {
   useEffect(() => {
     void load(since);
   }, [load, since]);
-  const selection = (item: ReportSelection) => `${label(item)} (${tierName(item.tier)})`;
+  const selection = (item: ReportSelection) => label(item);
   const outcome = (item: { status: string; failureClass: string | null; resultStatus: string | null }) =>
     [item.status, item.failureClass, item.resultStatus && t("settings.routing.report.workerSaid", { status: item.resultStatus })].filter(Boolean).join(", ");
   return (
@@ -320,18 +329,10 @@ export function RoutingReportSettings() {
               <Table name="limits" head={[t("settings.routing.report.week"), t("settings.routing.report.limitErrors"), t("settings.routing.report.quotaRuns")]}
                 rows={report.limits.map((week) => [week.week, week.quotaLimitErrors, week.quotaFailedRuns])} />
             </Section>
-            <Section title={t("settings.routing.report.roleTier")}>
-              <Table name="role-tier" head={[t("settings.routing.runs.role"), t("settings.routing.report.tier"), t("settings.routing.report.runs"),
+            <Section title={t("settings.routing.report.byRole")}>
+              <Table name="roles" head={[t("settings.routing.runs.role"), t("settings.routing.report.runs"),
                 t("settings.routing.runs.status.succeeded"), t("settings.routing.report.noVerdict"), t("settings.routing.runs.status.failed"), t("settings.routing.report.other")]}
-                rows={report.runsByRoleTier.map((row) => [roleName(row.roleId), tierName(row.tier), row.runs, row.succeeded, row.noVerdict, row.failed, row.other])} />
-            </Section>
-            <Section title={t("settings.routing.report.premium", { tier: report.premiumTier ?? t("settings.routing.report.unknown") })}>
-              <p data-report-premium-share="">{t(report.premiumShare.target === null ? "settings.routing.report.premiumShareNoTarget" : "settings.routing.report.premiumShare", {
-                premium: report.premiumShare.premiumRuns, runs: report.premiumShare.runs, share: percent(report.premiumShare.share),
-                target: percent(report.premiumShare.target),
-              })}</p>
-              <Table name="premium" head={[t("settings.routing.runs.role"), t("settings.routing.report.selection"), t("settings.routing.runs.reason"), t("settings.routing.report.outcome")]}
-                rows={report.premiumRuns.map((run) => [roleName(run.roleId), selection(run.selection), run.reason ?? t("settings.routing.report.noReason"), outcome(run)])} />
+                rows={runsByRole(report.runsByRoleTier).map(([roleId, row]) => [roleName(roleId), row.runs, row.succeeded, row.noVerdict, row.failed, row.other])} />
             </Section>
             <Section title={t("settings.routing.report.overrides", { overridden: report.overrides.overridden.length, decisions: report.overrides.decisions })}>
               <Table name="overrides" head={[t("settings.routing.runs.role"), t("settings.routing.report.top"), t("settings.routing.report.chosen"), t("settings.routing.runs.reason"), t("settings.routing.report.outcome")]}

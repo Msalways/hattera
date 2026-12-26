@@ -61,7 +61,7 @@ describe("the run sheet", () => {
     expect(sheet().querySelector("[data-run-differs]")).toBeNull();
     expect(sheet().querySelector("[data-run-source]")!.textContent).toBe("Model routing, at this conversation's first message");
     expect(sheet().querySelector("[data-run-reason]")!.textContent).toBe("It was the router's top candidate.");
-    expect(sheet().querySelector("[data-run-kind]")!.textContent).toBe("Task kind: builder, tier standard");
+    expect(sheet().querySelector("[data-run-kind]")!.textContent).toBe("Task kind: builder");
     const candidates = [...sheet().querySelectorAll("[data-run-candidate]")];
     expect(candidates.map((row) => row.getAttribute("data-run-candidate"))).toEqual(["1", "2"]);
     expect(candidates[0]!.hasAttribute("data-chosen")).toBe(true);

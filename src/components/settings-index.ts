@@ -51,7 +51,7 @@ export const SECTIONS: SettingsSectionEntry[] = [
   { id: "engines", group: "bots", labelKey: "settings.section.engines", icon: Terminal, keywords: ["models", "model providers", "engines", "providers", "cli", "sign in", "subscription", "add provider", "custom provider", "own provider", "openai-compatible", "anthropic-compatible", "gateway", "base url", "acp", "own agent", "local model"] },
   { id: "connections", group: "bots", labelKey: "settings.section.connections", icon: KeyRound, keywords: ["keys", "api", "api key", "api keys", "vps", "router", "base url", "provider"] },
   { id: "newBots", group: "bots", labelKey: "settings.section.newBots", icon: Sparkles, keywords: ["new bots", "defaults", "new bot"] },
-  { id: "routing", group: "bots", labelKey: "settings.section.routing", icon: Route, keywords: ["routing", "model pool", "pool", "tiers", "roles", "lead", "backups", "runs", "delegate", "routing report"] },
+  { id: "routing", group: "bots", labelKey: "settings.section.routing", icon: Route, keywords: ["routing", "models", "model pool", "pool", "difficulty", "hard", "normal", "easy", "spend", "roles", "lead", "backups", "runs", "delegate", "routing report"] },
   { id: "skills", group: "bots", labelKey: "settings.section.skills", icon: BookOpen, keywords: ["skills", "library", "assign", "agent skills", "skill md"] },
   // Permissions and safety
   { id: "permissions", group: "safety", labelKey: "settings.section.permissions", icon: ShieldCheck, keywords: ["permissions", "permission", "safety", "approve", "approvals", "full access", "mode"] },
