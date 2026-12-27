@@ -13,14 +13,17 @@
 // - Several clients of one conversation (an engine started again, a helper
 //   agent) share the conversation's one session with the app. Each has its own
 //   MCP session id here, and progress tokens are made unique on the way out.
+// - A session id is only a label: the bearer decides who calls, and the helper
+//   holds the app's session. So a client that was forgotten is known again by
+//   its next message, and is never told that its session is gone: Hattera's own
+//   client could not go on after that.
+// - Nothing here parses a message or an answer (json-text.ts says why).
 import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 
-import type { JsonObject, JsonValue } from "../../shared/json.ts";
 import type { ConnectionCallLog, ConnectionOutcome } from "../connections/call-log.ts";
-import { isObject, readConnectionMessage, type ConnectionMessage } from "../connections/frame.ts";
+import { readConnectionMessage, readNotification, requestKey, toolFailed, type AcceptedMessage } from "../connections/frame.ts";
 import { ConnectionCallError, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
-import { idValue, mcpLine, parseExact } from "../mcp-frame.ts";
 import { PASS, type InternalProtocolContext, type InternalProtocolHandler } from "./table.ts";
 
 export interface ConnectionRoutesDeps {
@@ -30,19 +33,27 @@ export interface ConnectionRoutesDeps {
    * comes from the path, so nothing else has checked it. */
   hasConnection(connection: string, caller: ConnectionCaller): boolean;
   keepAliveMs?: number;
+  now?: () => number;
 }
 
 const PATH = /^\/api\/internal\/connections\/([a-z][a-z0-9_-]{0,31})$/;
 /** As much as an app may answer (MAX_REMOTE_MCP_BYTES): a file a bot can read
  * from one app it can send to another. No engine's calls were limited before. */
 export const MAX_CALL_BYTES = 32 * 1024 * 1024;
+/** What one conversation's calls to one connection may hold here at once. */
+const MAX_WAITING_BYTES = 2 * MAX_CALL_BYTES;
 /** Below the shortest limit on silence known for an engine (a minute to begin,
  * five minutes in between). */
 const KEEP_ALIVE_MS = 15_000;
-/** Clients remembered at once; beyond it the one unused for longest is forgotten. */
-const MAX_CLIENTS = 1_000;
-/** Notices kept for a client that has no stream open. */
+/** Clients of one conversation with one connection: its engine, the agents that
+ * one starts, and those of engines that were killed and never said goodbye. */
+export const MAX_CLIENTS = 32;
+/** A client without a call or a stream for this long is forgotten. So what is
+ * remembered is bounded by the conversations of the last hour. */
+export const FORGET_MS = 60 * 60_000;
+/** Notices kept for a client that has no stream open, and how long one may be. */
 const MAX_HELD = 100;
+const MAX_HELD_CHARS = 4_096;
 /** Unread bytes after which a client gets no more notifications. */
 const MAX_UNREAD = 32 * 1024 * 1024;
 
@@ -50,13 +61,13 @@ interface Call {
   requestId: string;
   abort: AbortController;
   res: ServerResponse;
-  /** The client's own progress token, put back on the way in. */
-  progressToken: JsonValue | undefined;
+  /** The client's own progress token as JSON text, put back on the way in. */
+  progressToken: string | undefined;
 }
 
 interface Client {
-  key: string;
-  conversation: Conversation;
+  /** Undefined for one that uses no session id. */
+  id: string | undefined;
   calls: Set<Call>;
   /** The stream the client opened with GET, for what no call asked for. */
   stream: ServerResponse | undefined;
@@ -64,12 +75,14 @@ interface Client {
   held: Set<string>;
   /** Whether its latest request would still be let in. */
   current(): boolean;
+  used: number;
 }
 
 /** One bot in one conversation with one connection. */
 interface Conversation {
   key: string;
-  clients: Set<Client>;
+  /** By session id; the one used last is last. */
+  clients: Map<string | undefined, Client>;
   session: ConnectionSession | undefined;
   stopListening: (() => void) | undefined;
   /** Calls by the progress token the app was given. */
@@ -88,26 +101,26 @@ function startStream(res: ServerResponse, keepAliveMs: number, sessionId?: strin
 
 /** One JSON-RPC message as an event, on one line. A line break in JSON is only
  * ever space between its parts; the two marks some readers also break at stand
- * inside a string, and are written as escapes there (mcpLine does the same). */
+ * inside a string, and are written as escapes there (mcpLine does the same).
+ * The helper sends one line without either, so this is rarely more than a look. */
 function send(res: ServerResponse, json: string): void {
   if (!open(res)) return;
-  const line = json.replace(/[\r\n]+/g, " ").replace(/[\u2028\u2029]/g, (mark) => (mark === "\u2028" ? "\\u2028" : "\\u2029"));
+  const line = !/[\r\n\u2028\u2029]/.test(json) ? json
+    : json.replace(/[\r\n]+/g, " ").replace(/[\u2028\u2029]/g, (mark) => (mark === "\u2028" ? "\\u2028" : "\\u2029"));
   res.write(`data: ${line}\n\n`);
 }
+
+const TOO_MANY = `${MAX_CLIENTS} clients of this conversation are using this app at once, so this was not performed. Send it again when one of them has ended.`;
 
 const holds = (check: () => void) => () => {
   try { check(); return true; } catch { return false; }
 };
 
-const answerText = (id: JsonValue, resultJson: string) => `{"jsonrpc":"2.0","id":${mcpLine(id)},"result":${resultJson}}`;
-const errorFrame = (id: JsonValue, code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } });
+/** `id` is JSON text. */
+const errorText = (id: string, code: number, message: string) => `{"jsonrpc":"2.0","id":${id},"error":${JSON.stringify({ code, message })}}`;
 
-/** Whether a tool's answer says that the tool failed. Read only when it can
- * say so: an answer may be tens of megabytes. */
-function toolFailed(resultJson: string): boolean {
-  if (!/"isError"\s*:\s*true/.test(resultJson)) return false;
-  try { return (JSON.parse(resultJson) as { isError?: unknown } | null)?.isError === true; }
-  catch { return false; }
+function refuse(res: ServerResponse, status: number, id: string, code: number, message: string): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(errorText(id, code, message));
 }
 
 /** What the caller is told. Only a ConnectionCallError's words are known to be
@@ -120,39 +133,50 @@ function failureOf(error: unknown): ConnectionCallError {
 
 export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalProtocolHandler {
   const keepAliveMs = deps.keepAliveMs ?? KEEP_ALIVE_MS;
-  /** By MCP session id, or by conversation for a client that has none; the
-   * one used last is last. */
-  const clients = new Map<string, Client>();
+  const now = deps.now ?? Date.now;
   const conversations = new Map<string, Conversation>();
+  /** Bytes of the calls each conversation has under way. */
+  const waiting = new Map<string, number>();
   let tokens = 0;
 
-  function remember(key: string, conversationKey: string): Client {
-    let conversation = conversations.get(conversationKey);
-    if (!conversation) {
-      conversation = { key: conversationKey, clients: new Set(), session: undefined, stopListening: undefined, progress: new Map() };
-      conversations.set(conversationKey, conversation);
-    }
-    const client: Client = { key, conversation, calls: new Set(), stream: undefined, held: new Set(), current: () => false };
-    conversation.clients.add(client);
-    clients.set(key, client);
-    if (clients.size > MAX_CLIENTS) {
-      for (const old of clients.values()) {
-        if (old === client || old.calls.size || old.stream) continue;
-        forget(old);
-        break;
+  const unused = (client: Client) => !client.calls.size && !client.stream;
+
+  /** The client with this session id, known from now on. Undefined when the
+   * conversation has as many as it may and every one is in use. */
+  function clientFor(key: string, id: string | undefined): Client | undefined {
+    const conversation = conversations.get(key) ?? { key, clients: new Map(), session: undefined, stopListening: undefined, progress: new Map() };
+    let client = conversation.clients.get(id);
+    if (!client) {
+      forgetOld();
+      if (conversation.clients.size >= MAX_CLIENTS) {
+        // Never another conversation's.
+        const oldest = [...conversation.clients.values()].find(unused);
+        if (!oldest) return undefined;
+        conversation.clients.delete(oldest.id);
       }
+      client = { id, calls: new Set(), stream: undefined, held: new Set(), current: () => false, used: 0 };
     }
+    client.used = now();
+    conversation.clients.delete(id);
+    conversation.clients.set(id, client);
+    conversations.set(key, conversation);
     return client;
   }
 
+  function forgetOld(): void {
+    const before = now() - FORGET_MS;
+    for (const conversation of conversations.values()) {
+      for (const client of conversation.clients.values()) if (unused(client) && client.used < before) forget(conversation, client);
+    }
+  }
+
   /** The client is gone; with a conversation's last one goes its session. */
-  function forget(client: Client): void {
-    const { conversation } = client;
-    clients.delete(client.key);
-    conversation.clients.delete(client);
+  function forget(conversation: Conversation, client: Client): void {
+    if (conversation.clients.get(client.id) !== client) return;
+    conversation.clients.delete(client.id);
     for (const call of client.calls) call.abort.abort();
     client.stream?.end();
-    if (conversation.clients.size || conversations.get(conversation.key) !== conversation) return;
+    if (conversation.clients.size) return;
     conversations.delete(conversation.key);
     conversation.stopListening?.();
     conversation.session?.close().catch(() => { /* the helper ends a session nobody uses */ });
@@ -169,23 +193,20 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalProt
   }
 
   function fromApp(conversation: Conversation, line: string): void {
-    let message: unknown;
-    try { message = parseExact(line); } catch { return; }
-    if (!isObject(message) || typeof message.method !== "string") return;
-    const { method, params } = message;
+    const message = readNotification(line);
+    if (!message) return;
+    const { method, progress } = message;
     if (method === "notifications/progress") {
-      const call = isObject(params) && typeof params.progressToken === "string" ? conversation.progress.get(params.progressToken) : undefined;
-      if (call && call.res.writableLength < MAX_UNREAD) {
-        send(call.res, mcpLine({ ...message, params: { ...(params as JsonObject), progressToken: call.progressToken } }));
-      }
+      const call = typeof progress?.token === "string" ? conversation.progress.get(progress.token) : undefined;
+      if (call?.progressToken !== undefined && call.res.writableLength < MAX_UNREAD) send(call.res, progress!.lineWith(call.progressToken));
       return;
     }
     // A notice of a change is still true later, so it waits for the client.
-    const waits = method.endsWith("/list_changed") || method === "notifications/resources/updated";
-    for (const client of conversation.clients) {
+    const waits = line.length <= MAX_HELD_CHARS && (method.endsWith("/list_changed") || method === "notifications/resources/updated");
+    for (const client of conversation.clients.values()) {
       const stream = streamOf(client);
-      if (stream) { if (stream.writableLength < MAX_UNREAD) send(stream, mcpLine(message)); }
-      else if (waits && client.held.size < MAX_HELD) client.held.add(mcpLine(message));
+      if (stream) { if (stream.writableLength < MAX_UNREAD) send(stream, line); }
+      else if (waits && client.held.size < MAX_HELD) client.held.add(line);
     }
   }
 
@@ -203,94 +224,103 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalProt
     client.held.clear();
   }
 
-  async function call(ctx: InternalProtocolContext, client: Client, connection: string, caller: ConnectionCaller,
-    message: Extract<ConnectionMessage, { ok: true }>, id: JsonValue, sentBytes: number, requireAllowed: () => void): Promise<void> {
-    const { res } = ctx;
+  async function call(res: ServerResponse, conversation: Conversation, client: Client, connection: string, caller: ConnectionCaller,
+    message: AcceptedMessage, id: string, sentBytes: number, allowed: () => boolean): Promise<void> {
     if (res.destroyed) return;
-    const { conversation } = client;
     const opening = message.method === "initialize";
     const abort = new AbortController();
-    const entry: Call = { requestId: requestKey(id), abort, res, progressToken: undefined };
-    let params = message.exactParams;
-    let token: string | undefined;
-    const meta = isObject(params) ? params._meta : undefined;
-    if (isObject(params) && isObject(meta) && meta.progressToken !== undefined) {
-      token = `hattera-${++tokens}`;
-      entry.progressToken = meta.progressToken;
-      params = { ...params, _meta: { ...meta, progressToken: token } };
-      conversation.progress.set(token, entry);
-    }
+    const entry: Call = { requestId: requestKey(id), abort, res, progressToken: message.progress?.token };
+    const token = message.progress && `hattera-${++tokens}`;
+    if (token) conversation.progress.set(token, entry);
     client.calls.add(entry);
     res.once("close", () => { if (!res.writableFinished) abort.abort(); });
-    startStream(res, keepAliveMs, opening ? client.key : undefined);
+    startStream(res, keepAliveMs, opening ? client.id : undefined);
     tellHeld(client);
     const finish = deps.log.begin({ caller, connection, act: message.act, method: message.method, sentBytes });
     let outcome: ConnectionOutcome;
     let received: number | undefined;
+    // Asked by the helper when the call would leave for the app. Everything
+    // before that may take long, a helper's start and a new sign-in among it.
+    let stopped = false;
+    const mayLeave = () => {
+      stopped = !allowed();
+      return !stopped;
+    };
     try {
       const session = await sessionFor(conversation, connection, caller);
-      // Opening may have taken long: neither a cancelled call nor one whose
-      // turn is over goes out.
-      if (abort.signal.aborted) throw new ConnectionCallError("cancelled", -32800, "This call was cancelled before it was sent.");
-      try { requireAllowed(); }
-      catch { throw new ConnectionCallError("cancelled", -32603, "This call was not sent: the turn it belongs to is over, or the bot no longer has this connection."); }
-      const result = await session.request(message.method, params === undefined ? undefined : mcpLine(params), abort.signal);
+      const result = await session.request(message.method, token ? message.progress!.paramsWith(token) : message.params, abort.signal, mayLeave);
       outcome = message.act.kind === "tool" && toolFailed(result) ? "tool-error" : "ok";
       received = Buffer.byteLength(result);
-      send(res, answerText(id, result));
+      send(res, `{"jsonrpc":"2.0","id":${id},"result":${result}}`);
     } catch (error) {
       const failure = failureOf(error);
       outcome = failure.kind;
+      const words = stopped && failure.kind === "cancelled"
+        ? "This call was not sent: the turn it belongs to is over, or the bot no longer has this connection." : failure.message;
       // A cancelled request gets no answer (the protocol's rule).
-      if (!abort.signal.aborted) send(res, mcpLine(errorFrame(id, failure.code, failure.message)));
-      if (opening) forget(client);
+      if (!abort.signal.aborted) send(res, errorText(id, failure.code, words));
+      if (opening) forget(conversation, client);
     } finally {
       client.calls.delete(entry);
+      client.used = now();
       if (token) conversation.progress.delete(token);
       if (open(res)) res.end();
     }
     finish(outcome, received);
   }
 
-  async function post(ctx: InternalProtocolContext, connection: string, caller: ConnectionCaller, find: () => Client | undefined, conversationKey: string, requireAllowed: () => void): Promise<void> {
-    const { res, json } = ctx;
-    const refuse = (status: number, id: JsonValue, code: number, text: string) => json(res, status, errorFrame(id, code, text));
-    let text: string;
+  async function post(ctx: InternalProtocolContext, connection: string, caller: ConnectionCaller, key: string, sessionId: string | undefined, requireAllowed: () => void): Promise<void> {
+    const { req, res } = ctx;
+    const allowed = holds(requireAllowed);
+    const others = waiting.get(key) ?? 0;
+    let mine = Math.min(Number(req.headers["content-length"]) || 0, MAX_CALL_BYTES);
+    if (others && others + mine > MAX_WAITING_BYTES) {
+      return refuse(res, 503, "null", -32603, "This conversation's calls to this app already hold as much as Hattera takes at once, so this one was not performed. Send it again when one of them has ended.");
+    }
+    waiting.set(key, others + mine);
     try {
-      text = await ctx.readText(MAX_CALL_BYTES);
-    } catch (error) {
-      const status = (error as { status?: unknown } | null)?.status;
-      if (status === 413) return refuse(413, null, -32600, `This message is larger than ${MAX_CALL_BYTES / 1024 / 1024} MB, so nothing in it was performed.`);
-      if (status === 400) return refuse(400, null, -32700, "This is not JSON. Nothing was performed.");
-      throw error;
-    }
-    const message = readConnectionMessage(text);
-    // A request is answered by its id; without one only the status can say it.
-    if (!message.ok) return refuse(message.id === null ? 400 : 200, message.id, message.code, message.message);
-    requireAllowed();
-    const opening = message.method === "initialize" && message.id !== undefined;
-    const client = opening ? remember(randomUUID(), conversationKey) : find();
-    if (!client) return refuse(404, message.id ?? null, -32001, "Session not found");
-    client.current = holds(requireAllowed);
-    if (message.id !== undefined) return call(ctx, client, connection, caller, message, message.id, Buffer.byteLength(text), requireAllowed);
-
-    if (message.method === "notifications/cancelled") {
-      // The app knows the call by another id, so its helper tells it. Without
-      // a session id nobody can say whose call this is.
-      const cancelled = isObject(message.params) && client.key !== conversationKey ? message.params.requestId : undefined;
-      if (cancelled !== undefined) for (const entry of client.calls) if (entry.requestId === requestKey(cancelled)) entry.abort.abort();
-    } else {
-      let session: ConnectionSession;
-      try { session = await sessionFor(client.conversation, connection, caller); }
-      catch (error) {
-        const failure = failureOf(error);
-        return refuse(503, null, failure.code, failure.message);
+      let text: string;
+      try {
+        text = await ctx.readText(MAX_CALL_BYTES);
+      } catch (error) {
+        if ((error as { status?: unknown } | null)?.status !== 413) throw error;
+        return refuse(res, 413, "null", -32600, `This message is larger than ${MAX_CALL_BYTES / 1024 / 1024} MB, so nothing in it was performed.`);
       }
+      const bytes = Buffer.byteLength(text);
+      waiting.set(key, waiting.get(key)! + bytes - mine);
+      mine = bytes;
+      const message = readConnectionMessage(text);
+      // A request is answered by its id; without one only the status can say it.
+      if (!message.ok) return refuse(res, message.id === "null" ? 400 : 200, message.id, message.code, message.message);
       requireAllowed();
-      // Not waited for: a notification has no answer that could carry a failure.
-      session.notify(message.method, message.exactParams === undefined ? undefined : mcpLine(message.exactParams)).catch(() => {});
+      const client = clientFor(key, message.method === "initialize" && message.id !== undefined ? randomUUID() : sessionId);
+      if (!client) return refuse(res, message.id === undefined ? 503 : 200, message.id ?? "null", -32603, TOO_MANY);
+      const conversation = conversations.get(key)!;
+      client.current = allowed;
+      if (message.id !== undefined) return await call(res, conversation, client, connection, caller, message, message.id, bytes, allowed);
+
+      if (message.method === "notifications/cancelled") {
+        // The app knows the call by another id, so its helper tells it. Without
+        // a session id nobody can say whose call this is.
+        if (client.id !== undefined && message.cancels !== undefined) {
+          for (const entry of client.calls) if (entry.requestId === message.cancels) entry.abort.abort();
+        }
+      } else {
+        let session: ConnectionSession;
+        try { session = await sessionFor(conversation, connection, caller); }
+        catch (error) {
+          const failure = failureOf(error);
+          return refuse(res, 503, "null", failure.code, failure.message);
+        }
+        // Not waited for: a notification has no answer that could carry a failure.
+        session.notify(message.method, message.params, allowed).catch(() => {});
+      }
+      res.writeHead(202).end();
+    } finally {
+      const left = waiting.get(key)! - mine;
+      if (left > 0) waiting.set(key, left);
+      else waiting.delete(key);
     }
-    res.writeHead(202).end();
   }
 
   return async (ctx) => {
@@ -303,47 +333,37 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalProt
       if (!deps.hasConnection(connection, caller)) throw Object.assign(new Error("this bot does not have this connection"), { status: 403 });
     };
     requireAllowed();
-    const conversationKey = JSON.stringify([connection, caller.botId, caller.threadId]);
+    const key = JSON.stringify([connection, caller.botId, caller.threadId]);
     const header = req.headers["mcp-session-id"];
-    const sessionId = typeof header === "string" ? header : undefined;
-    /** The client that sent this, moved to last. One without a session id is
-     * let in as well: the header is the server's to demand, and newer
-     * revisions of the protocol have none. */
-    const find = (): Client | undefined => {
-      const client = clients.get(sessionId ?? conversationKey) ?? (sessionId === undefined ? remember(conversationKey, conversationKey) : undefined);
-      // Another bot's or conversation's session is as unknown as none.
-      if (client?.conversation.key !== conversationKey) return undefined;
-      clients.delete(client.key);
-      clients.set(client.key, client);
-      return client;
-    };
-    if (method === "POST") return post(ctx, connection, caller, find, conversationKey, requireAllowed);
+    // One without a session id is let in as well: the header is the server's to
+    // demand, and newer revisions of the protocol have none.
+    const sessionId = typeof header === "string" && header ? header : undefined;
+    if (method === "POST") return post(ctx, connection, caller, key, sessionId, requireAllowed);
     if (method === "GET") {
-      const client = find();
-      if (!client) return json(res, 404, errorFrame(null, -32001, "Session not found"));
+      const client = clientFor(key, sessionId);
+      if (!client) return refuse(res, 503, "null", -32603, TOO_MANY);
       client.current = holds(requireAllowed);
       // One stream per client: a second one means the first is lost to it.
       client.stream?.end();
       client.stream = res;
-      res.once("close", () => { if (client.stream === res) client.stream = undefined; });
+      res.once("close", () => {
+        if (client.stream !== res) return;
+        client.stream = undefined;
+        client.used = now();
+      });
       startStream(res, keepAliveMs);
       tellHeld(client);
       return;
     }
     if (method === "DELETE") {
-      const client = sessionId === undefined ? undefined : find();
-      if (!client) return json(res, sessionId === undefined ? 400 : 404, errorFrame(null, -32001, "Session not found"));
-      forget(client);
+      const conversation = conversations.get(key);
+      const client = sessionId === undefined ? undefined : conversation?.clients.get(sessionId);
+      if (!client) return refuse(res, sessionId === undefined ? 400 : 404, "null", -32001, "Session not found");
+      forget(conversation!, client);
       res.writeHead(204).end();
       return;
     }
     res.setHeader("allow", "GET, POST, DELETE");
     return json(res, 405, { error: `${method} is not supported on ${path}` });
   };
-}
-
-/** A request id to compare by: 1 and "1" are two ids. */
-function requestKey(id: unknown): string {
-  const value = idValue(id);
-  return `${typeof value}:${String(value)}`;
 }

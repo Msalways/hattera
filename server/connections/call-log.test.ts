@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
@@ -75,6 +75,20 @@ describe("the log of connection calls", () => {
     expect(rows().map((row) => row.outcome)).toEqual(["outcome-unknown", "ok", null]);
   });
 
+  it("completes a row only in the database it was begun in", () => {
+    const other = openHdb({ dataDir: join(dataDir, "other"), appVersion: "9.9.9" });
+    let db = other.db;
+    const log = createConnectionCallLog({ db: () => db, keepDays: () => 180 });
+    const [open, closed] = [log.begin(entry()), log.begin(entry())];
+    db = hdb.db;
+    for (let count = 0; count < 2; count += 1) log.begin(entry({ connection: "notes" }));
+    open("ok", 1);
+    expect(other.db.prepare("SELECT outcome FROM connection_calls ORDER BY id").all()).toEqual([{ outcome: "ok" }, { outcome: null }]);
+    other.close();
+    closed("ok", 1);
+    expect(rows().map((row) => row.outcome)).toEqual([null, null]);
+  });
+
   it("deletes rows older than the days they are kept", () => {
     let at = 100 * DAY;
     const log = createConnectionCallLog({ db: () => hdb.db, keepDays: () => 30, now: () => at });
@@ -85,6 +99,39 @@ describe("the log of connection calls", () => {
     at += 2 * DAY;
     log.begin(entry())("ok", 1);
     expect(rows().map((row) => row.at)).toEqual([129 * DAY, 131 * DAY]);
+  });
+
+  it("waits a moment for a locked database, not as long as other writes, and completes the row later", () => {
+    const said: string[] = [];
+    const log = createConnectionCallLog({ db: () => hdb.db, keepDays: () => 180, warn: (line) => said.push(line) });
+    const wait = () => (hdb.db.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout;
+    // not the usual one, so that a value put back from memory shows
+    hdb.db.exec("PRAGMA busy_timeout = 4321");
+    const finish = log.begin(entry());
+    expect(wait()).toBe(4321);
+    const timed = (work: () => unknown) => {
+      const start = performance.now();
+      work();
+      return performance.now() - start;
+    };
+    const other = new DatabaseSync(hdb.file);
+    try {
+      other.exec("BEGIN IMMEDIATE");
+      // the first call of a new log has the upkeep to do as well
+      const upkeep = createConnectionCallLog({ db: () => hdb.db, keepDays: () => 180, warn: () => {} });
+      const took = [timed(() => finish("ok", 7)), timed(() => log.begin(entry())("ok", 1)), timed(() => upkeep.begin(entry()))];
+      for (const ms of took) {
+        expect(ms).toBeGreaterThan(80);
+        expect(ms).toBeLessThan(600);
+      }
+      expect(wait()).toBe(4321);
+      expect(said).toHaveLength(1);
+      expect(rows()).toMatchObject([{ outcome: null }]);
+    } finally {
+      other.close();
+    }
+    log.begin(entry());
+    expect(rows()).toMatchObject([{ outcome: "ok", received_bytes: 7 }, { outcome: null }]);
   });
 
   it("never throws, and says once that it cannot write until it could again", () => {

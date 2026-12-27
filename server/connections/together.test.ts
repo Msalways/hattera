@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
-import { answerFailure, json, readBody } from "../harness/http.ts";
+import { answerFailure, json, readBody, readText } from "../harness/http.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { McpRpcError, RemoteMcpClient } from "../mcp-http.ts";
 import { createConnectionRoutes } from "../routes/connections.ts";
@@ -31,6 +31,12 @@ let base: string;
 let children: ChildProcess[];
 /** Every message the app was sent, with the session it came in. */
 let seen: (Frame & { raw: string; session?: string; key?: string })[];
+/** Bots whose turn is over. */
+let over: Set<string>;
+/** Whether the bots still have the connection. */
+let connected: boolean;
+/** What the helper waits for before it knows the app's address. */
+let address: () => Promise<void>;
 /** Answers the app holds back, by tool name. */
 let held: Map<string, () => void>;
 const clients: RemoteMcpClient[] = [];
@@ -66,6 +72,9 @@ beforeEach(async () => {
   hdb = openHdb({ dataDir, appVersion: "9.9.9" });
   seen = [];
   held = new Map();
+  over = new Set();
+  connected = true;
+  address = async () => {};
   children = [];
   let sessions = 0;
   app = createServer(async (req, res) => {
@@ -83,22 +92,25 @@ beforeEach(async () => {
   });
   const url = `${await listen(app)}/private-tenant-path/mcp`;
   helpers = createConnectionHelpers({
-    settings: async () => ({ type: "http", url, headers: { Authorization: `Bearer ${KEY}` } }),
+    settings: async () => {
+      await address();
+      return { type: "http", url, headers: { Authorization: `Bearer ${KEY}` } };
+    },
     backoffMs: [20],
     spawn: (target) => { const child = forkConnectionChild(target); children.push(child); return child; },
   });
   const serve = createConnectionRoutes({
     helpers,
     log: createConnectionCallLog({ db: () => hdb.db, keepDays: () => 180 }),
-    hasConnection: (name) => name === "tracker",
+    hasConnection: (name) => connected && name === "tracker",
   });
   route = createServer(async (req, res) => {
     const bot = (req.headers.authorization ?? "").replace("Bearer turn-of-", "");
     try {
       await serve({
         req, res, json, path: new URL(req.url ?? "/", "http://localhost").pathname, method: req.method ?? "GET",
-        sender: { id: bot } as BotRecord, threadId: `thread-of-${bot}`, requireActive: () => {}, readBody: () => readBody(req),
-        async readText(limit) { let whole = ""; await readBody(req, limit, (body) => { whole = body; }); return whole; },
+        sender: { id: bot } as BotRecord, threadId: `thread-of-${bot}`, requireActive: () => { if (over.has(bot)) throw Object.assign(new Error("the turn is over"), { status: 401 }); }, readBody: () => readBody(req),
+        readText: (limit) => readText(req, limit),
       });
     } catch (error) { answerFailure(res, error, () => undefined); }
   });
@@ -171,7 +183,7 @@ it("tells the app when a call is cancelled, and leaves the other bot's call alon
   await expect(other).resolves.toEqual(text("slow_bo done"));
   await until("the row is complete", () => rows().every((row) => row.outcome !== null));
   expect(rows()).toEqual([
-    { bot_id: "ada", name: "slow_ada", outcome: "cancelled" },
+    { bot_id: "ada", name: "slow_ada", outcome: "cancelled-after-sending" },
     { bot_id: "bo", name: "slow_bo", outcome: "ok" },
   ]);
 });
@@ -194,4 +206,55 @@ it("says so when a crash leaves a call unknown, sends it once, and serves the ne
     { bot_id: "ada", name: "slow_send", outcome: "outcome-unknown" },
     { bot_id: "ada", name: "list", outcome: "ok" },
   ]);
+});
+
+it.each([
+  ["the turn ended", () => { over.add("ada"); }],
+  ["the bot lost the connection", () => { connected = false; }],
+])("sends nothing when %s while the helper was starting", async (_what, change) => {
+  let known = () => {};
+  const asked = new Promise<void>((reached) => {
+    address = () => new Promise((resolve) => { known = resolve; reached(); });
+  });
+  const refused = fetch(base, {
+    method: "POST", headers: { authorization: "Bearer turn-of-ada", "content-type": "application/json" },
+    body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{}}}',
+  }).then((response) => response.text());
+  await asked;
+  change();
+  known();
+  expect(await refused).toContain("This call was not sent");
+  expect(seen.filter((frame) => frame.method === "tools/call")).toEqual([]);
+  expect(rows()).toEqual([{ bot_id: "ada", name: "send", outcome: "cancelled" }]);
+});
+
+it("logs a call given up on before it left as never sent", async () => {
+  let known = () => {};
+  const asked = new Promise<void>((reached) => {
+    address = () => new Promise((resolve) => { known = resolve; reached(); });
+  });
+  const stop = new AbortController();
+  const refused = fetch(base, {
+    method: "POST", signal: stop.signal, headers: { authorization: "Bearer turn-of-ada", "content-type": "application/json" },
+    body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{}}}',
+  }).then((response) => response.text()).catch(() => "gone");
+  await asked;
+  stop.abort();
+  expect(await refused).toBe("gone");
+  await until("the row is complete", () => rows().every((row) => row.outcome !== null));
+  known();
+  expect(rows()).toEqual([{ bot_id: "ada", name: "send", outcome: "cancelled" }]);
+  expect(seen.filter((frame) => frame.method === "tools/call")).toEqual([]);
+});
+
+it("keeps one bot's session with the app however many clients another bot opens", async () => {
+  const ada = await engineOf("ada");
+  await call(ada, "list");
+  const start = () => fetch(base, {
+    method: "POST", headers: { authorization: "Bearer turn-of-bo", "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}',
+  }).then((response) => response.text());
+  for (let batch = 0; batch < 21; batch += 1) await Promise.all(Array.from({ length: 50 }, start));
+  await expect(call(ada, "again")).resolves.toEqual(text("again done"));
+  const sessions = seen.filter((frame) => frame.method === "tools/call").map((frame) => frame.session);
+  expect(new Set(sessions).size).toBe(1);
 });

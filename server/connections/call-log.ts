@@ -38,6 +38,41 @@ export interface ConnectionCallLogDeps {
 const NAME_CHARS = 128;
 const DAY_MS = 24 * 60 * 60_000;
 const PRUNE_EVERY_MS = 60 * 60_000;
+/** How long a write waits for a lock another connection holds. The database's
+ * own wait is made for data that must not be lost, and holds the server up
+ * meanwhile; a log may lose a row instead. */
+const LOCK_WAIT_MS = 100;
+/** Ended calls remembered while their rows cannot be completed. */
+const MAX_LATE = 1_000;
+
+interface Ended {
+  db: DatabaseSync;
+  id: number | bigint;
+  outcome: ConnectionOutcome;
+  durationMs: number;
+  receivedBytes: number | null;
+}
+
+/** Runs `work` in one transaction, so that it waits for a lock once, and for
+ * LOCK_WAIT_MS at most. All of it is synchronous: no other write can run while
+ * the shorter wait is set. */
+function writeSoon<T>(db: DatabaseSync, work: () => T): T {
+  const usual = Number((db.prepare("PRAGMA busy_timeout").get() as { timeout: number | bigint }).timeout);
+  db.exec(`PRAGMA busy_timeout = ${LOCK_WAIT_MS}`);
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const done = work();
+      db.exec("COMMIT");
+      return done;
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.exec(`PRAGMA busy_timeout = ${usual}`);
+  }
+}
 
 /** A name as a row may hold it. The bot's model wrote it, so it can hold anything. */
 function loggedName(name: string): string {
@@ -65,13 +100,20 @@ export function createConnectionCallLog(deps: ConnectionCallLogDeps): Connection
   let failing = false;
   let opened: DatabaseSync | null = null;
   let pruned = -Infinity;
+  /** Rows to complete with the next write that succeeds. One still open when
+   * the server stops ends as "outcome-unknown" with the next start's first call. */
+  let ended: Ended[] = [];
 
-  /** Said once, and again only after the log has worked in between. */
-  const guarded = <T>(work: (db: DatabaseSync) => T): T | undefined => {
+  /** A failure is said once, and again only after the log has worked in between. */
+  const write = <T>(current: () => DatabaseSync | null, work: (db: DatabaseSync) => T): T | undefined => {
     try {
-      const db = deps.db();
+      const db = current();
       if (!db) throw new Error("there is no database");
-      const done = work(db);
+      const done = writeSoon(db, () => {
+        for (const row of ended) if (row.db === db) complete(row);
+        return work(db);
+      });
+      ended = ended.filter((row) => row.db !== db && row.db.isOpen);
       failing = false;
       return done;
     } catch (error) {
@@ -81,34 +123,35 @@ export function createConnectionCallLog(deps: ConnectionCallLogDeps): Connection
     }
   };
 
-  const upkeep = (db: DatabaseSync, at: number) => {
-    if (opened !== db) {
-      // No call was logged here since it was opened, so a row without an
-      // outcome was cut off by a stop or a crash.
-      db.prepare("UPDATE connection_calls SET outcome = 'outcome-unknown' WHERE outcome IS NULL").run();
-      opened = db;
-      pruned = -Infinity;
-    }
-    if (at - pruned < PRUNE_EVERY_MS) return;
-    db.prepare("DELETE FROM connection_calls WHERE at < ?").run(at - deps.keepDays() * DAY_MS);
-    pruned = at;
-  };
+  const complete = ({ db, id, outcome, durationMs, receivedBytes }: Ended) =>
+    db.prepare("UPDATE connection_calls SET outcome = ?, duration_ms = ?, received_bytes = ? WHERE id = ?").run(outcome, durationMs, receivedBytes, id);
 
   return {
     begin(entry) {
       const what = described(entry);
       if (!what) return () => {};
       const at = now();
-      const row = guarded((db) => {
-        upkeep(db, at);
+      const row = write(deps.db, (db) => {
+        // No call was logged here since it was opened, so a row without an
+        // outcome was cut off by a stop or a crash.
+        if (opened !== db) db.prepare("UPDATE connection_calls SET outcome = 'outcome-unknown' WHERE outcome IS NULL").run();
+        const prune = opened !== db || at - pruned >= PRUNE_EVERY_MS;
+        if (prune) db.prepare("DELETE FROM connection_calls WHERE at < ?").run(at - deps.keepDays() * DAY_MS);
         const { lastInsertRowid } = db.prepare("INSERT INTO connection_calls (at, bot_id, thread_id, connection, kind, name, sent_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .run(at, entry.caller.botId, entry.caller.threadId, entry.connection, what.kind, what.name, entry.sentBytes);
-        return lastInsertRowid;
+        return { db, id: lastInsertRowid, prune };
       });
+      if (row) {
+        opened = row.db;
+        if (row.prune) pruned = at;
+      }
       return (outcome, receivedBytes) => {
-        if (row === undefined) return;
-        guarded((db) => db.prepare("UPDATE connection_calls SET outcome = ?, duration_ms = ?, received_bytes = ? WHERE id = ?")
-          .run(outcome, Math.max(0, now() - at), receivedBytes ?? null, row));
+        // Only where it was begun: another database may have a row of the same
+        // number. One that was closed meanwhile marks the row when it is opened.
+        if (!row?.db.isOpen) return;
+        if (ended.length >= MAX_LATE) ended.shift();
+        ended.push({ db: row.db, id: row.id, outcome, durationMs: Math.max(0, now() - at), receivedBytes: receivedBytes ?? null });
+        write(() => row.db, () => {});
       };
     },
   };
