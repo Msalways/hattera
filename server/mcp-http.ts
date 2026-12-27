@@ -328,13 +328,18 @@ function isAtHome(url: URL, home: URL): boolean {
     || (home.protocol === "http:" && url.protocol === "https:" && home.hostname === url.hostname && !home.port && !url.port);
 }
 
-/** An address that a server reached at `from` names. A server behind a proxy
- * that ends TLS may know itself by http: where it names its own host so, on
- * the usual port, its https address is meant. */
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** An address that a server reached at `from` names. A server may know itself
+ * by another name than the one it was reached by: by http, behind a proxy that
+ * ends TLS, or by another name of this computer. On the same port it means
+ * itself, and is reached as before. */
 function meantBy(named: URL, from: URL): URL {
-  if (named.protocol !== "http:" || !isAtHome(from, named) || from.protocol !== "https:") return named;
+  const itself = named.port === from.port && (named.hostname === from.hostname || (LOOPBACK.has(named.hostname) && LOOPBACK.has(from.hostname)));
+  if (!itself || (named.protocol !== "http:" && named.protocol !== from.protocol)) return named;
   const meant = new URL(named);
-  meant.protocol = "https:";
+  meant.protocol = from.protocol;
+  meant.hostname = from.hostname;
   return meant;
 }
 

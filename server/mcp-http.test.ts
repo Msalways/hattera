@@ -346,6 +346,13 @@ describe("a redirect", () => {
       expect(await sent("https://app.test/sse", named)).toEqual({ outcome: "answered", posts: [["https://app.test/m?s=1", "fixture"]] });
     }
     expect(await sent("http://app.test/sse", "http://app.test/m")).toEqual({ outcome: "answered", posts: [["http://app.test/m", "fixture"]] });
+    expect(await sent("https://app.test:8443/sse", "http://app.test:8443/m")).toEqual({ outcome: "answered", posts: [["https://app.test:8443/m", "fixture"]] });
+    // This computer by another of its names, on the same port only.
+    for (const [own, other] of [["localhost", "127.0.0.1"], ["127.0.0.1", "localhost"], ["[::1]", "localhost"]]) {
+      expect(await sent(`http://${own}:4100/sse`, `http://${other}:4100/m`)).toEqual({ outcome: "answered", posts: [[`http://${own}:4100/m`, "fixture"]] });
+      expect((await sent(`http://${own}:4100/sse`, `http://${other}:4200/m`)).outcome).toBeInstanceOf(McpEndpointError);
+    }
+    expect((await sent("http://app.test:4100/sse", "http://127.0.0.1:4100/m")).outcome).toBeInstanceOf(McpEndpointError);
     for (const headers of [HEADERS, {}]) {
       for (const [stream, named] of [
         ["https://app.test/sse", "http://other.test/m"], ["https://app.test/sse", "http://127.0.0.1/m"], ["https://app.test/sse", "http://app.test:8080/m"],
