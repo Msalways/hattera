@@ -121,9 +121,15 @@ export function scheduledBackups(dataDir: string, kind: BackupKind): string[] {
   return readdirSync(dir).filter((name) => name.startsWith(`${PREFIX}${kind}-`) && name.endsWith(".db")).sort().map((name) => join(dir, name));
 }
 
-/** Removes the oldest scheduled backups beyond each kind's count. */
-export function pruneBackups(dataDir: string, keep: Record<BackupKind, number> = BACKUP_KEEP): string[] {
-  return BACKUP_KINDS.flatMap((kind) => removeOld(() => scheduledBackups(dataDir, kind).reverse().slice(keep[kind])));
+/** The copies too many of a kind, given newest first. `made`, the one just
+ * taken, never is, whatever the clock says: a clock that was wrong once
+ * leaves copies of a later date. */
+const tooMany = (newestFirst: readonly string[], keep: number, made: string) => newestFirst.slice(keep).filter((file) => file !== made);
+
+/** After a scheduled backup was taken (`made`): removes the oldest ones of
+ * its kind. */
+export function pruneBackups(dataDir: string, kind: BackupKind, made: string): string[] {
+  return removeOld(() => tooMany(scheduledBackups(dataDir, kind).reverse(), BACKUP_KEEP[kind], made));
 }
 
 export const MIGRATION_COPIES_KEPT = 3;
@@ -172,10 +178,10 @@ export function migrationCopyOf(db: DatabaseSync, dataDir: string): string | nul
 }
 
 /** After a migration succeeded: removes the oldest copies taken before one,
- * beyond the newest MIGRATION_COPIES_KEPT. `latest`, this migration's own,
- * stays whatever the clock says. Returns the removed files. */
-export function pruneMigrationCopies(dataDir: string, latest: string): string[] {
-  return removeOld(() => migrationCopies(dataDir).slice(MIGRATION_COPIES_KEPT).map((copy) => copy.file).filter((file) => file !== latest));
+ * beyond the newest MIGRATION_COPIES_KEPT. `made` is this migration's own.
+ * Returns the removed files. */
+export function pruneMigrationCopies(dataDir: string, made: string): string[] {
+  return removeOld(() => tooMany(migrationCopies(dataDir).map((copy) => copy.file), MIGRATION_COPIES_KEPT, made));
 }
 
 /** The next due time after `due` for a kind: one period on, or one period

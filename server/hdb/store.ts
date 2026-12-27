@@ -177,8 +177,7 @@ function scheduleBackups(hdb: Hdb, dataDir: string, timers: TimerService, proces
     let next = nextBackupDue(kind, timer.dueAt, at);
     try {
       if (kind !== "hourly" || working()) {
-        takeScheduledBackup(hdb.db, dataDir, kind, at);
-        pruneBackups(dataDir);
+        pruneBackups(dataDir, kind, takeScheduledBackup(hdb.db, dataDir, kind, at));
       }
       recordStoreUse(`${kind} copy`, null, at);
     } catch (error) {

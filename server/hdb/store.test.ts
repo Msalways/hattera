@@ -1,7 +1,7 @@
 // The store on its own (hdb/store.ts): what every start opens, with the
 // routing spine and without it, and across a switch of features.routingSpine.
 // Every database is a fixture in its own temporary folder.
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -282,6 +282,27 @@ describe("a store that fails while it runs", () => {
     await clock.advance(DAY_MS);
     expect(scheduledBackups(dataDir, "daily")).toHaveLength(BACKUP_KEEP.daily);
     expect(existsSync(locked)).toBe(false);
+  });
+
+  it("keeps the copy just taken when a clock that was wrong left copies of a later year", async () => {
+    const clock = movingClock();
+    const dataDir = tempDir();
+    const store = openStore({ dataDir, appVersion: "1.2.3", timerAlarm: clock.alarm });
+    mkdirSync(join(dataDir, "backups"));
+    for (const kind of ["daily", "weekly"] as const) {
+      for (let day = 1; day <= BACKUP_KEEP[kind]; day += 1) writeFileSync(join(dataDir, "backups", `hattera-scheduled-${kind}-2131-01-0${day}T00-00-00-000Z.db`), "");
+    }
+    await store.start();
+    const ofNow = (kind: "daily" | "weekly") => scheduledBackups(dataDir, kind).filter((file) => !file.includes(`${kind}-2131`));
+    const taken = new Set<string>();
+    for (let day = 1; day <= 8; day += 1) {
+      await clock.advance(DAY_MS);
+      expect(ofNow("daily"), `day ${day}`).toHaveLength(1);
+      taken.add(ofNow("daily")[0]!);
+    }
+    expect(taken.size).toBe(8);
+    // The week's copy stays though a daily one was made after it.
+    expect(ofNow("weekly")).toHaveLength(1);
   });
 
   it("still starts its timers when what was not delivered cannot be read, and delivers it later", async () => {
