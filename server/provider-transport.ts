@@ -89,6 +89,9 @@ function guardedLookup(reach: PlainHttpReach, resolve: HostResolver): LookupFunc
   };
 }
 
+/** An own provider's address is typed in its form. */
+const ADDRESS_IS_A_SETTING = "If the new address is right, change the address in the settings.";
+
 const NULL_BODY = new Set([101, 204, 205, 304]);
 
 /** `fetch` over plain HTTP that connects only within `reach`, follows no
@@ -132,7 +135,7 @@ export function plainHttpFetch(reach: PlainHttpReach, resolve: HostResolver = sy
       if (status >= 300 && status < 400 && answer.headers.location) {
         answer.resume();
         request.destroy();
-        return fail(new RedirectRefused());
+        return fail(new RedirectRefused(ADDRESS_IS_A_SETTING));
       }
       const responseHeaders = new Headers();
       for (const [key, value] of Object.entries(answer.headers)) {
@@ -151,5 +154,11 @@ export function plainHttpFetch(reach: PlainHttpReach, resolve: HostResolver = sy
  * fetch without redirects, plain HTTP through plainHttpFetch. */
 export function providerFetch(url: string, reach: PlainHttpReach, resolve: HostResolver = systemResolver): typeof fetch {
   if (new URL(url).protocol === "http:") return plainHttpFetch(reach, resolve);
-  return keyedFetch;
+  return async (input, init) => {
+    try {
+      return await keyedFetch(input, init);
+    } catch (error) {
+      throw error instanceof RedirectRefused ? new RedirectRefused(ADDRESS_IS_A_SETTING, { cause: error }) : error;
+    }
+  };
 }

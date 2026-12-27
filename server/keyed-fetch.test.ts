@@ -57,14 +57,16 @@ describe("a request with a configured key", () => {
       auth: { scheme: "header", header: "x-any-key" }, listModels: true, headers: [], models: [],
     }).then((result) => { if (!result.ok) throw new Error(result.error); })],
     ["speech", (url) => synthesize("hello", "voice", "test-key", url)],
-  ])("goes to its own address only: %s", async (_name, call) => {
+  ])("goes to its own address only: %s", async (name, call) => {
     const { url, asked, reached } = await redirecting();
     vi.stubEnv("OMB_COMPOSIO_API", url);
     vi.stubEnv("OMB_ELEVENLABS_API", url);
     const failure = await call(url).then(() => null, (error: Error) => error);
     // The person learns what happened; the text names no address, as a bot
     // may read it too.
-    expect(failure?.message).toMatch(/redirect.*change the address in the settings/);
+    expect(failure?.message).toMatch(/another address \(a redirect\)/);
+    // Only an own provider's address can be changed in the settings.
+    expect(/settings/.test(failure!.message)).toBe(name === "the check of an own provider");
     expect(failure?.message).not.toMatch(/127\.0\.0\.1|http/);
     expect(asked()).toBe(1);
     expect(reached).toEqual([]);

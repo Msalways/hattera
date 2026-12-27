@@ -356,6 +356,18 @@ describe("ClaudeDriver model list (fake CLI)", () => {
     expect(instance!.catalogState?.()).toMatchObject({ source: "provider-listed", state: "probe_failed", reason: expect.stringMatching(/503/) });
   });
 
+  it("reports nothing for a gateway that has no model list, or is down", async () => {
+    for (const status of [404, 503]) {
+      const api = await modelsApi(() => ({ status, body: {} }));
+      await create({ ANTHROPIC_API_KEY: "test-workspace-key", ANTHROPIC_BASE_URL: api.url, FAKE_CLAUDE_MODELS: cliModels(["fixture-cli", "CLI"]) }, { requireApiKey: true });
+      expect(ids()).toEqual(["fixture-cli"]);
+      const state = instance!.catalogState?.();
+      expect(state).toMatchObject({ state: "ok", reason: null });
+      expect(state?.redirected).toBeUndefined();
+      await new Promise((resolve) => server!.close(resolve));
+    }
+  });
+
   it("says why the CLI's list stands in when the Models API sends the key on to another address", async () => {
     const reached: string[] = [];
     server = createServer((request, response) => {
@@ -369,7 +381,7 @@ describe("ClaudeDriver model list (fake CLI)", () => {
       // The second round answers from the CLI list already read.
       if (refresh) await instance!.refreshModels!();
       expect(ids()).toEqual(["fixture-cli"]);
-      expect(instance!.catalogState?.()).toMatchObject({ source: "provider-listed", state: "probe_failed", reason: expect.stringMatching(/redirect/) });
+      expect(instance!.catalogState?.()).toMatchObject({ source: "provider-listed", state: "probe_failed", redirected: true, reason: expect.stringMatching(/redirect.*ANTHROPIC_BASE_URL/) });
     }
     expect(reached).toEqual([]);
   });

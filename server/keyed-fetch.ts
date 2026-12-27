@@ -1,9 +1,9 @@
 /** A service answered a request that carries a key with a redirect. The text
- * is for the person, and names no address: a bot may read it too. */
+ * is for the person, and names no address: a bot may read it too. `advice`
+ * says where the address is set, for a service whose address can be changed. */
 export class RedirectRefused extends Error {
-  constructor(options?: ErrorOptions) {
-    super("The service sent this request on to another address (a redirect). Hattera does not follow one with a key. "
-      + "If the new address is right, change the address in the settings.", options);
+  constructor(advice = "", options?: ErrorOptions) {
+    super(`The service sent this request on to another address (a redirect). Hattera does not follow one with a key.${advice && ` ${advice}`}`, options);
     this.name = "RedirectRefused";
   }
 }
@@ -17,7 +17,7 @@ export const keyedFetch: typeof fetch = async (input, init) => {
   } catch (error) {
     // The platform says "fetch failed" and names the reason only as the cause.
     const cause = error instanceof Error ? error.cause : undefined;
-    if (cause instanceof Error && cause.message === "unexpected redirect") throw new RedirectRefused({ cause: error });
+    if (cause instanceof Error && cause.message === "unexpected redirect") throw new RedirectRefused("", { cause: error });
     throw error;
   }
 };

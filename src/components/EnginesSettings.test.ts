@@ -551,8 +551,11 @@ describe("Settings → Engines → available, no models", () => {
     expect(html).toContain("Hattera checks again on its own");
   });
 
-  it("says why a model list may be out of date", () => {
-    const html = renderCatalog({ source: "provider-listed", state: "probe_failed", reason: "The usual source did not answer.", observedAt: 1, models: 1 }, [{ id: "fixture/one", label: "One" }]);
+  it("says why a model list may be out of date only when the configured address redirects", () => {
+    const failed = renderCatalog({ source: "provider-listed", state: "probe_failed", reason: "fetch failed", observedAt: 1, models: 1 }, [{ id: "fixture/one", label: "One" }]);
+    expect(failed).not.toContain("Model list may be out of date");
+    expect(failed).not.toContain("fetch failed");
+    const html = renderCatalog({ source: "provider-listed", state: "probe_failed", redirected: true, reason: "The usual source did not answer.", observedAt: 1, models: 1 }, [{ id: "fixture/one", label: "One" }]);
     expect(html).toContain("Model list may be out of date");
     expect(html).toContain("The usual source did not answer.");
   });

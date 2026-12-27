@@ -380,8 +380,8 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
           </span>
         </div>
       )}
-      {instance.snapshot.state === "available" && instance.catalog?.state === "probe_failed" && instance.catalog.source !== "fallback" && instance.catalog.models > 0 && instance.catalog.reason && (
-        <div role="status" data-catalog-state="probe_failed" className="mt-3 flex gap-1.5 rounded-lg border border-hairline px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
+      {instance.snapshot.state === "available" && instance.catalog?.redirected && instance.catalog.source !== "fallback" && instance.catalog.models > 0 && (
+        <div role="status" data-catalog-redirected className="mt-3 flex gap-1.5 rounded-lg border border-hairline px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
           <Info size={13} aria-hidden="true" className="mt-0.5 shrink-0" />
           <span>
             <span className="font-medium">{t("engines.catalog.notRefreshed")}</span>
