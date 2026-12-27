@@ -1,7 +1,7 @@
 // The one form of a routine, for a new one, a change, and what a bot prepared.
 // It opens as the lines of its card, and each line opens in place. Saving
 // goes through the shared reader (routine-draft.ts), as every other way does.
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ChevronDown, X } from "lucide-react";
 import { useBotEditor } from "@/components/bot-settings/BotEditorContext";
 import { useModalDialog } from "@/hooks/use-modal-dialog";
@@ -22,8 +22,9 @@ import { fieldClass, KindChoice } from "./form-parts";
 import { MoreFields } from "./MoreFields";
 import { NextRuns } from "./NextRuns";
 import { PastVersions, VersionLines } from "./PastVersions";
-import { draftOf, INTERVAL_LIMIT_MINUTES, newDraft, readDraft, type RoutineDraft } from "./routine-draft";
+import { draftOf, INTERVAL_LIMIT_MINUTES, newDraft, readDraft, rebase, type RoutineDraft } from "./routine-draft";
 import { ThenFields } from "./ThenFields";
+import { useFilePicker } from "./use-file-picker";
 import { readWhen } from "./when-draft";
 import { WhenFields } from "./WhenFields";
 import { WhoFields } from "./WhoFields";
@@ -49,8 +50,8 @@ export interface RoutineFormProps {
 const offer = "rounded-lg bg-card px-3 py-1.5 text-[12.5px] font-medium text-accent-text hover:bg-raised disabled:opacity-40";
 const quiet = "rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-40";
 
-function Notice({ tone = "calm", children }: { tone?: "calm" | "warning"; children: ReactNode }) {
-  return <div role="status" className={cn("space-y-2 rounded-xl px-3.5 py-3 text-[12.5px] leading-relaxed text-ink", tone === "warning" ? "bg-warning/10" : "bg-inset")}>{children}</div>;
+function Notice({ tone = "calm", ref, children }: { tone?: "calm" | "warning"; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
+  return <div ref={ref} role="status" tabIndex={-1} className={cn("outline-none focus:ring-2 focus:ring-accent-border space-y-2 rounded-xl px-3.5 py-3 text-[12.5px] leading-relaxed text-ink", tone === "warning" ? "bg-warning/10" : "bg-inset")}>{children}</div>;
 }
 
 function Line({ line, words, open, problem, onToggle, children }: { line: RoutineLine; words: string; open: boolean; problem?: string; onToggle: () => void; children: ReactNode }) {
@@ -79,21 +80,32 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
   const [draft, setDraft] = useState<RoutineDraft>(() => given ? draftOf(given, at)
     : { ...newDraft({ at, botId: lockedBotId ?? botId ?? bots[0]?.id ?? "", runOn: defaultRunOn }), ...typed });
   const [open, setOpen] = useState<RoutineLine | null>(given ? null : "do");
+  // Once a person opens a line themselves, they are there to type in it.
+  const [pointed, setPointed] = useState(Boolean(given));
   const [limitTouched, setLimitTouched] = useState(false);
-  const [tried, setTried] = useState(false);
+  /** What the person asked for last, so that what is in its way is said. */
+  const [tried, setTried] = useState<false | "save" | "on">(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dialog = useRef<HTMLDivElement>(null);
   useModalDialog(dialog, onClose);
 
-  const names = { bots: store.bots.length ? store.bots : bots, groups: store.groups };
-  const bot = bots.find((candidate) => candidate.id === draft.botId);
+  const choice = useRef<HTMLDivElement>(null);
+  const files = useFilePicker((added) => setDraft((current) => current.runOn === "cloud" ? current : { ...current, attachments: [...current.attachments, ...added].slice(0, 20) }));
+
+  // One that is being made is not in the store yet, and a room has more bots
+  // than the one whose settings this form was opened from.
+  const everyone = [...bots, ...store.bots.filter(({ id }) => !bots.some((bot) => bot.id === id))];
+  const names = { bots: everyone, groups: store.groups };
+  const bot = everyone.find((candidate) => candidate.id === draft.botId);
   const started = useMemo(() => base && { routine: base, draft: draftOf(base, at) }, [base, at]);
   const now = Date.now();
   const read = readDraft(draft, now, started);
   const when = readWhen(draft.when, now, started && { schedule: started.routine.schedule, draft: started.draft.when });
   const schedule = "schedule" in when ? when.schedule : null;
-  const problems = tried && "problems" in read ? read.problems : [];
+  // On, it would run at once: its only time is behind it.
+  const passed = !live?.enabled && schedule?.type === "once" && schedule.at <= now;
+  const problems = [...(tried && "problems" in read ? read.problems : []), ...(tried === "on" && passed ? [{ line: "when" as const, words: t("routines.when.problem.past") }] : [])];
   const problemOf = (line: RoutineLine) => problems.filter((problem) => problem.line === line).map((problem) => problem.words).join(" ") || undefined;
   const change = (patch: Partial<RoutineDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
@@ -103,14 +115,22 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
   const changedByOthers = liveVersion && baseVersion ? changedLines(baseVersion, liveVersion) : [];
   const edited = !started || JSON.stringify(draft) !== JSON.stringify(started.draft);
   const start = (routine: Routine) => { setBase(routine); setDraft(draftOf(routine, at)); setTried(false); setError(""); };
+  /** The routine as it is now under what the person typed. */
+  const settle = (routine: Routine) => { setBase(routine); if (started) setDraft((current) => rebase(current, started.draft, draftOf(routine, at))); setError(""); };
+  const unsettled = Boolean(live && edited && changedByOthers.length);
   // Nothing of the person's is lost by showing the newer one.
   if (live && changedByOthers.length && !edited) start(live);
 
+  // A button that goes away with what it did leaves the keys with the page.
+  useEffect(() => { if (!document.activeElement || document.activeElement === document.body) dialog.current?.focus(); }, [busy, base, live]);
+
   /** Sends one change of the routine and takes the answer as the new start. */
-  const act = async (body: unknown, done: (routine: Routine) => void) => {
+  const act = async (change: object, done: (routine: Routine) => void) => {
     if (busy) return;
     setBusy(true);
     setError("");
+    // A change by someone else that has not reached this screen is not overwritten.
+    const body = live && !creatingBot ? { ...change, seen: live.updatedAt } : change;
     try {
       const { routine } = await send(live ? `/api/routines/${live.id}` : "/api/routines", { method: live ? "PATCH" : "POST", body: JSON.stringify(body) }) as { routine: Routine };
       dispatch({ type: "routinePatched", routine });
@@ -123,8 +143,11 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
   };
   /** `on` is left out for a change that leaves on or off as it is. */
   const save = (on?: boolean) => {
-    setTried(true);
+    // Whose words stay is the person's choice, and it is made above.
+    if (unsettled) return choice.current?.focus();
+    setTried(on ? "on" : "save");
     if ("problems" in read) { const first = read.problems[0]!.line; if (first !== "name") setOpen(first); return; }
+    if (on && passed) return setOpen("when");
     void act({ ...read.input, ...(on === undefined ? {} : { enabled: on }) }, onClose);
   };
 
@@ -142,7 +165,7 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
   };
   const cloudReady = Boolean(store.config?.box?.configured && boatCapableEngine(store.instances, bot?.modelSelection.instanceId)?.snapshot.state === "available");
   const rooms = store.groups.filter(roomCanRunGoal);
-  const line = (id: RoutineLine, words: string, children: ReactNode) => <Line key={id} line={id} words={words} open={open === id} problem={problemOf(id)} onToggle={() => setOpen(open === id ? null : id)}>{children}</Line>;
+  const line = (id: RoutineLine, words: string, children: ReactNode) => <Line key={id} line={id} words={words} open={open === id} problem={problemOf(id)} onToggle={() => { setPointed(true); setOpen(open === id ? null : id); }}>{children}</Line>;
 
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
     <div ref={dialog} role="dialog" aria-modal="true" aria-label={t(live ? "routines.form.change" : "routines.form.new")} tabIndex={-1} className="flex max-h-[94vh] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-hairline/60 bg-panel shadow-2xl outline-none">
@@ -160,15 +183,15 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
         </div>
 
         {trouble && <Notice tone="warning">{trouble}</Notice>}
-        {live && edited && changedByOthers.length > 0 && <Notice tone="warning">
+        {live && unsettled && <Notice tone="warning" ref={choice}>
           <p>{t("routines.form.changedMeanwhile")}</p>
           {liveVersion && <VersionLines version={liveVersion} lines={changedByOthers} names={names} />}
-          <div className="flex gap-1"><button type="button" className={offer} onClick={() => start(live)}>{t("routines.form.takeNew")}</button><button type="button" className={quiet} onClick={() => setBase(live)}>{t("routines.form.keepMine")}</button></div>
+          <div className="flex gap-1"><button type="button" className={offer} onClick={() => start(live)}>{t("routines.form.takeNew")}</button><button type="button" className={quiet} onClick={() => settle(live)}>{t("routines.form.keepMine")}</button></div>
         </Notice>}
         {live?.proposed && liveVersion && <Notice>
           <p>{t("routines.form.waiting")}</p>
           <VersionLines version={live.proposed} lines={changedLines(liveVersion, live.proposed)} names={names} />
-          <div className="flex gap-1"><button type="button" disabled={busy} className={offer} onClick={() => void act({ proposed: "use" }, start)}>{t("routines.form.useIt")}</button><button type="button" disabled={busy} className={quiet} onClick={() => void act({ proposed: "drop" }, start)}>{t("routines.form.drop")}</button></div>
+          <div className="flex gap-1"><button type="button" disabled={busy} className={offer} onClick={() => void act({ proposed: "use" }, settle)}>{t("routines.form.useIt")}</button><button type="button" disabled={busy} className={quiet} onClick={() => void act({ proposed: "drop" }, settle)}>{t("routines.form.drop")}</button></div>
         </Notice>}
 
         <div>
@@ -176,33 +199,34 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
             when: next,
             ...(!live && !limitTouched && next.repeat !== draft.when.repeat ? { timeoutMinutes: next.repeat === "interval" ? INTERVAL_LIMIT_MINUTES : null } : {}),
           })} />)}
-          {line("who", whoWords(draft, names), <WhoFields draft={draft} bots={bots} rooms={rooms} locked={Boolean(lockedBotId)} instances={store.instances} onChange={change} />)}
-          {line("do", draft.text.trim() || t("routines.form.doEmpty"), <textarea aria-label={t("routines.line.do")} value={draft.text} onChange={(event) => change({ text: event.target.value })} rows={6} placeholder={t("routines.form.doPlaceholder")} className={cn(fieldClass, "w-full resize-y leading-relaxed placeholder:text-ink-tertiary")} />)}
+          {line("who", whoWords(draft, names), <WhoFields draft={draft} bots={bots} everyone={everyone} onNewBot={() => { dispatch({ type: "toggleNewBot", open: true }); onClose(); }} rooms={rooms} locked={Boolean(lockedBotId)} instances={store.instances} onChange={change} />)}
+          {line("do", draft.text.trim() || t("routines.form.doEmpty"), <textarea autoFocus={pointed} aria-label={t("routines.line.do")} value={draft.text} onChange={(event) => change({ text: event.target.value })} rows={6} placeholder={t("routines.form.doPlaceholder")} className={cn(fieldClass, "w-full resize-y leading-relaxed placeholder:text-ink-tertiary")} />)}
           {line("after", thenWords({
             resultsThreadId: draft.resultsThreadId, ...(draft.continuity && draft.when.repeat !== "once" && draft.groupId === null ? { continuity: true as const } : {}),
             ...(draft.overlap === "queue" && draft.when.repeat !== "once" ? { overlap: "queue" as const } : {}), ...(draft.timeoutMinutes ? { timeoutMinutes: draft.timeoutMinutes } : {}),
           }, draft, names), <ThenFields draft={draft} bot={bot} onChange={(patch) => { if ("timeoutMinutes" in patch) setLimitTouched(true); change(patch); }} />)}
-          {line("more", moreWords(draft.groupId === null ? draft : { runOn: "maus" }), <MoreFields draft={draft} cloudReady={cloudReady} onChange={change} onFiles={(files) => setDraft((current) => ({ ...current, attachments: [...current.attachments, ...files].slice(0, 20) }))} />)}
+          {line("more", moreWords(draft.groupId === null ? draft : { runOn: "maus" }), <MoreFields draft={draft} cloudReady={cloudReady} files={files} onChange={change} />)}
         </div>
 
         <div className="space-y-3 rounded-xl bg-inset/60 px-4 py-3">
           <NextRuns schedule={schedule} off={!on} />
-          <p className="text-[12px] leading-relaxed text-ink-secondary">{draft.groupId === null ? t("routines.form.rights", { name: bot?.name ?? t("routines.who.bot") }) : t("routines.form.rightsRoom")}</p>
+          <p className="text-[12px] leading-relaxed text-ink-secondary">{draft.groupId === null ? t("routines.form.rights", { name: bot?.name || t("routines.who.bot") }) : t("routines.form.rightsRoom")}</p>
           <RoutineScheduleNote />
         </div>
 
         {live && !creatingBot && <div className="space-y-2">
           {[madeWords(live), turnedOnWords(live)].filter(Boolean).map((words) => <p key={words} className="text-[12px] text-ink-tertiary">{words}</p>)}
-          {liveVersion && <PastVersions routine={live} current={liveVersion} names={names} busy={busy} onGoBack={(until) => void act({ goBackTo: until }, start)} />}
+          {liveVersion && <PastVersions routine={live} current={liveVersion} names={names} busy={busy} onGoBack={(until) => void act({ goBackTo: until }, settle)} />}
         </div>}
         {error && <p role="alert" className="rounded-xl bg-danger/10 px-3 py-2.5 text-[12.5px] text-danger">{error}</p>}
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-hairline/40 px-5 py-3">
-        {live && !creatingBot && bot && <button type="button" onClick={askBot} className={quiet}>{t("routines.form.ask", { name: bot.name })}</button>}
+        {live && !creatingBot && bot && <button type="button" disabled={edited} aria-describedby={edited ? "routine-ask-help" : undefined} onClick={askBot} className={quiet}>{t("routines.form.ask", { name: bot.name })}</button>}
+        {live && !creatingBot && bot && edited && <span id="routine-ask-help" className="text-[11.5px] text-ink-tertiary">{t("routines.form.askAfterSave")}</span>}
         <div className="ml-auto flex items-center gap-1.5">
-          {!on && <button type="button" disabled={busy} onClick={() => save(false)} className={quiet}>{t(live ? "common.save" : "routines.form.saveOff")}</button>}
-          <button type="button" disabled={busy} onClick={() => save(needsWord ? true : undefined)} className="rounded-lg bg-accent px-4 py-2 text-[12.5px] font-semibold text-accent-ink hover:brightness-110 disabled:opacity-40">{t(!needsWord ? "common.save" : !live ? "routines.turnOn" : edited ? "routines.form.saveAndOn" : "routines.turnOn")}</button>
+          {needsWord && <button type="button" disabled={busy || files.busy} onClick={() => save(live ? undefined : false)} className={quiet}>{t(live ? "common.save" : "routines.form.saveOff")}</button>}
+          <button type="button" disabled={busy || files.busy} onClick={() => save(needsWord ? true : undefined)} className="rounded-lg bg-accent px-4 py-2 text-[12.5px] font-semibold text-accent-ink hover:brightness-110 disabled:opacity-40">{t(!needsWord ? "common.save" : !live ? "routines.turnOn" : edited ? "routines.form.saveAndOn" : "routines.turnOn")}</button>
         </div>
       </div>
     </div>

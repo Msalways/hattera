@@ -160,6 +160,8 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
       const target = event.target as HTMLElement | null;
       if (target?.matches("input, textarea, select, [contenteditable=true]")) return;
       if (event.key === "Escape") { setEditor(null); setSelected(null); return; }
+      // The letters belong to the page, not to a dialog that is open over it.
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (shownSection !== "calendar" || event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key.toLowerCase() === "c") { event.preventDefault(); openCreate(); }
       if (event.key.toLowerCase() === "t") goToday();

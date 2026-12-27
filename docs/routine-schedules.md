@@ -110,6 +110,14 @@ end by themselves once a model can run. A routine
 on hold keeps no backlog and does not keep the computer awake. One that runs a single time keeps that time, and
 counts as missed after twelve hours.
 
+A screen sends along which version it showed (`seen`, the routine's
+`updatedAt`). When the routine has changed since, the change is refused and
+the person sees the newer one first. In the form, what they typed stays on
+their side, and the lines they did not touch follow the newer version.
+
+A one-time routine whose time has passed cannot be turned on until it has a
+later time.
+
 ### The file
 
 Routines are kept in `routines.json`. The first time this version changes a

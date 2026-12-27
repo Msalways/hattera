@@ -56,14 +56,14 @@ it("lists what a bot had turned on, until the person has looked", async () => {
   await press("News");
   expect(onOpen).toHaveBeenCalledWith(look);
   await press("I have looked");
-  expect(sent).toHaveLength(1);
+  expect(sent).toEqual([{ path: "/api/routines/looked", body: { ids: ["News"] } }]);
   const patched = fixture.dispatch.mock.calls.at(-1)![0] as { routine: Routine };
   expect(patched.routine.id).toBe("News");
   expect(patched.routine).not.toHaveProperty("look");
 });
 
 it("turns on what arrived by one button, and leaves alone what cannot run or was turned off by hand", async () => {
-  await show([arrived("a"), arrived("b"), arrived("c", { missing: ["who.botId"] }), routine("d", { enabled: false, madeFrom: { by: "backup" } } as Partial<Routine>), arrived("e", { madeFrom: { by: "bot" } } as Partial<Routine>)]);
+  await show([arrived("a"), arrived("b"), arrived("c", { missing: ["who.botId"] }), routine("d", { enabled: false, madeFrom: { by: "backup" } } as Partial<Routine>), arrived("e", { madeFrom: { by: "bot" } } as Partial<Routine>), arrived("f", { schedule: { type: "once", at: 1 } })]);
   await press("Turn on all 2");
   expect(sent).toEqual([{ path: "/api/routines/a", body: { enabled: true } }, { path: "/api/routines/b", body: { enabled: true } }]);
 });

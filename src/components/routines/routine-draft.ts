@@ -41,6 +41,17 @@ export function newDraft({ at, botId, runOn = "maus" }: { at: number; botId: str
   };
 }
 
+/** What belongs together when two people change one routine. */
+const TOGETHER: readonly (readonly (keyof RoutineDraft)[])[] = [
+  ["name"], ["text"], ["when"], ["groupId", "botId", "resultsThreadId"], ["level"], ["continuity"], ["overlap"], ["timeoutMinutes"], ["runOn", "attachments"],
+];
+/** The draft on top of a newer version: what the person changed since `was`
+ * stays theirs, everything else is as it is `now`. */
+export function rebase(draft: RoutineDraft, was: RoutineDraft, now: RoutineDraft): RoutineDraft {
+  const mine = TOGETHER.filter((fields) => fields.some((field) => JSON.stringify(draft[field]) !== JSON.stringify(was[field]))).flat();
+  return { ...now, ...Object.fromEntries(mine.map((field) => [field, draft[field]])) };
+}
+
 export interface LineProblem { line: RoutineLine; words: string }
 
 export function problemWords({ field, code, message }: RoutineProblem): string {
@@ -71,7 +82,11 @@ export function readDraft(draft: RoutineDraft, now: number, saved?: { routine: R
     attachments: room ? [] : draft.attachments, resultsThreadId: room ? null : draft.resultsThreadId,
   };
   const read = readRoutineVersion({ ...input, schedule: "schedule" in when ? when.schedule : undefined }, { now });
-  if (read.ok && "schedule" in when) return { input: { ...input, schedule: when.schedule }, version: read.version };
+  if (read.ok && "schedule" in when) {
+    const { schedule } = when;
+    // A change that leaves out a limit of an interval keeps it, so one that is gone is said.
+    return { input: { ...input, schedule: schedule.type === "interval" ? { ...schedule, weekdays: schedule.weekdays ?? null, window: schedule.window ?? null, endsAt: schedule.endsAt ?? null } : schedule }, version: read.version };
+  }
   const problems = read.ok ? [] : read.problems.filter(({ field }) => field !== "when" || "schedule" in when).map((problem) => ({ line: lineOf(problem), words: problemWords(problem) }));
   return { problems: "problem" in when ? [...problems, { line: "when", words: [t(when.problem), when.detail].filter(Boolean).join(" ") }] : problems };
 }

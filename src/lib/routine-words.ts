@@ -71,10 +71,12 @@ export interface Names {
 }
 
 export function whoWords({ botId, groupId, level }: { botId: string; groupId?: string | null; level?: Level | null }, names: Names): string {
-  const bot = names.bots.find((candidate) => candidate.id === botId)?.name;
+  const bot = names.bots.find((candidate) => candidate.id === botId);
   const room = groupId ? names.groups.find((candidate) => candidate.id === groupId)?.name : undefined;
-  const who = groupId == null ? bot : room && (bot ? t("routines.who.roomLed", { room, name: bot }) : room);
-  if (!who) return t("routines.who.nobody");
+  const name = bot && (bot.name || t("routines.who.bot"));
+  const who = groupId == null ? name : room && (name ? t("routines.who.roomLed", { room, name }) : room);
+  // A bot that is being made has no name yet.
+  if (who === undefined) return t("routines.who.nobody");
   return level ? t("routines.who.atLevel", { who, level: t(LEVEL_NAMES[level]) }) : who;
 }
 
@@ -82,7 +84,7 @@ export function thenWords(after: Omit<RoutineVersion["after"], "resultsThreadId"
   const bot = names.bots.find((candidate) => candidate.id === who.botId);
   const thread = after.resultsThreadId ? bot?.tasks?.find((task) => task.threadId === after.resultsThreadId)?.title : undefined;
   const where = who.groupId != null ? t("routines.then.room", { room: names.groups.find((group) => group.id === who.groupId)?.name ?? "" })
-    : !after.resultsThreadId ? t("routines.then.main", { name: bot?.name ?? "" })
+    : !after.resultsThreadId ? bot?.name ? t("routines.then.main", { name: bot.name }) : t("routines.then.mainOption")
       : thread ? t("routines.then.thread", { thread }) : t("routines.then.gone");
   return [where,
     ...(after.continuity ? [t("routines.then.remembers")] : []),

@@ -142,7 +142,8 @@ export function CalendarGrid({
   groups: Group[];
   selectedId?: string;
   onOpen: (item: CalendarEventItem) => void;
-  onCreate: (seed: EventSeed) => void;
+  /** Without a bot the page chooses: the one it is filtered by. */
+  onCreate: (seed: Partial<EventSeed>) => void;
   onMove: (item: { kind: EventKind; id: string; at: number }, nextAt: number) => void;
   onResize: (item: CalendarEventItem, duration: number) => void;
 }) {
@@ -178,7 +179,7 @@ export function CalendarGrid({
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", up);
       setSelection(null);
-      onCreate({ kind: "routine", at: start, durationMinutes: Math.max(CALENDAR_SLOT_MINUTES, Math.round((end - start) / 60_000)), botIds: [] });
+      onCreate({ kind: "routine", at: start, durationMinutes: Math.max(CALENDAR_SLOT_MINUTES, Math.round((end - start) / 60_000)) });
     };
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", up, { once: true });

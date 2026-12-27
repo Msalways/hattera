@@ -27,3 +27,4 @@ export function useFilePicker(onFiles: (files: RoutineContextAttachment[]) => vo
     input: <input ref={element} type="file" multiple className="hidden" onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void pick(files); }} />,
   };
 }
+export type FilePicker = ReturnType<typeof useFilePicker>;

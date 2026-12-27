@@ -633,10 +633,10 @@ export class RoutineManager {
     this.save();
   }
 
-  /** Somebody has looked at the routines a bot had made by itself: at those they
-   * can see. */
-  markLooked(sees: (routine: Routine) => boolean): void {
-    const marked = this.routines.filter((routine) => routine.look && sees(this.routineWithHealth(routine)));
+  /** Somebody has looked at routines a bot had made by itself: at those they
+   * were shown and can see. */
+  markLooked(shown: readonly string[], sees: (routine: Routine) => boolean): void {
+    const marked = this.routines.filter((routine) => routine.look && shown.includes(routine.id) && sees(this.routineWithHealth(routine)));
     if (!marked.length) return;
     const ids = new Set(marked.map((routine) => routine.id));
     this.commitMutation(() => { for (const routine of this.routines) if (ids.has(routine.id)) delete routine.look; });
@@ -949,8 +949,14 @@ export class RoutineManager {
     const next = structuredClone(routine);
     const wantsOn = typeof change.enabled === "boolean" ? change.enabled : routine.enabled;
     const current = shownVersion(routine);
-    // Turning on is refused to anyone else in switchOn; turning off is not a change.
     const waits = !by && change.enabled !== true;
+    const { schedule } = version.when[0]!;
+    // Its one time is behind it: turned on, it would run at once, or be missed.
+    // One that is on and whose time just passed may still start.
+    if (!waits && wantsOn && schedule.type === "once" && schedule.at <= now && !(routine.enabled && !changedFields(current, version).includes("when"))) {
+      throw new Error("This time has passed. Choose a later one before you turn it on.");
+    }
+    // Turning on is refused to anyone else in switchOn; turning off is not a change.
     const discardResults = waits && change.resultsThreadId === null ? undefined
       : this.applyResultsInput(waits ? structuredClone(routine) : next, version, change.resultsThreadId);
     if (waits && change.resultsThreadId === null) delete version.after.resultsThreadId;
@@ -2020,9 +2026,12 @@ export function routineChangeAsked(routines: RoutineManager, id: string, body: R
 /** One change from a screen: a field, on or off, back to an earlier version, or
  * what to do with the change that waits. Whoever sits there is the person. */
 export function changeRoutineFromScreen(routines: RoutineManager, id: string, body: RoutinePatch): Routine | null {
+  const { seen, ...change } = body ?? {};
+  const now = seen === undefined ? undefined : routines.listRoutines().find((routine) => routine.id === id);
+  if (now && now.updatedAt !== seen) throw Object.assign(new Error("This routine changed meanwhile. Look at the change before you save."), { status: 409 });
   if (typeof body?.goBackTo === "number") return routines.goBack(id, body.goBackTo, "person");
   if (body?.proposed === "use" || body?.proposed === "drop") return routines.settleProposed(id, body.proposed === "use", "person");
-  return routines.update(id, body, { by: "person" });
+  return routines.update(id, change, { by: "person" });
 }
 
 /** The next times of a schedule that is not saved yet, or what is wrong with it. */

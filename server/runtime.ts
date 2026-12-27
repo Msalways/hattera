@@ -24825,7 +24825,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, previewRoutineTimes((await readBody(req))?.schedule, Date.now()));
     }
     if (path === "/api/routines/looked" && method === "POST") {
-      routines!.markLooked((routine) => routineVisible(routine, visible));
+      const shown = (await readBody(req))?.ids;
+      routines!.markLooked(Array.isArray(shown) ? shown.filter((id) => typeof id === "string") : [], (routine) => routineVisible(routine, visible));
       return json(res, 200, { ok: true });
     }
     let routineMatch = path.match(/^\/api\/routines\/([\w-]+)\/versions$/);

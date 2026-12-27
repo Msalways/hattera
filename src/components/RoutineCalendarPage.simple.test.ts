@@ -231,7 +231,7 @@ describe("routine drawer", () => {
     const { tree, html } = details(routineItem(pausedRoutine));
     expect(html).toContain(">Off<");
     click(buttons(tree).get("Turn on"));
-    expect(fixture.api).toHaveBeenCalledWith(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ enabled: true }) });
+    expect(fixture.api).toHaveBeenCalledWith(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ enabled: true, seen: routine.updatedAt }) });
   });
 
   it("says why a routine is on hold, and offers Turn on when it changed since", () => {
@@ -240,8 +240,16 @@ describe("routine drawer", () => {
     const { tree, html } = details(routineItem(held));
     expect(html).toContain("On hold");
     expect(html).toContain("Changed since it was turned on: Do.");
+    // Someone who does not trust the change can stop it here.
+    expect(buttons(tree).has("Turn off")).toBe(true);
     click(buttons(tree).get("Turn on"));
-    expect(fixture.api).toHaveBeenCalledWith(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ enabled: true }) });
+    expect(fixture.api).toHaveBeenCalledWith(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ enabled: true, seen: routine.updatedAt }) });
+  });
+
+  it("does not offer to turn on one whose only time has passed", () => {
+    const done = { ...routine, enabled: false, nextRunAt: null, schedule: { type: "once" as const, at: 1 } };
+    fixture.state = { ...fixture.state!, routines: [done] };
+    expect(buttons(details(routineItem(done)).tree).has("Turn on")).toBe(false);
   });
 
   it("shows a cron routine's schedule sentence", () => {

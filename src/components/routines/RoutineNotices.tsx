@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
+import { routineState } from "@/lib/routine-words";
 import type { Routine } from "@/lib/routines";
 import { useStoreActions } from "@/state/app-store";
 import { routineRoutes } from "../../../shared/api/routines";
@@ -10,7 +11,7 @@ import { routineRoutes } from "../../../shared/api/routines";
 const button = "rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-accent-text hover:bg-raised disabled:opacity-40";
 
 /** They came with a package or a backup and have not been on yet. */
-const arrivedOff = (routine: Routine) => !routine.enabled && routine.neverOn === true && !routine.missing?.length && ["package", "backup"].includes(routine.madeFrom?.by ?? "");
+const arrivedOff = (routine: Routine) => routineState(routine) === "off" && routine.neverOn === true && ["package", "backup"].includes(routine.madeFrom?.by ?? "");
 
 export function RoutineNotices({ routines, onOpen }: { routines: Routine[]; onOpen: (routine: Routine) => void }) {
   const { dispatch } = useStoreActions();
@@ -26,7 +27,7 @@ export function RoutineNotices({ routines, onOpen }: { routines: Routine[]; onOp
     finally { setBusy(false); }
   };
   const looked = () => act(async () => {
-    await request(routineRoutes.looked);
+    await request(routineRoutes.looked, { body: { ids: look.map(({ id }) => id) } });
     for (const { look: _seen, ...routine } of look) dispatch({ type: "routinePatched", routine });
   });
   const turnOnAll = () => act(async () => {

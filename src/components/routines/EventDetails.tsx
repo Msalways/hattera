@@ -106,6 +106,10 @@ export function EventDetails({
     }
   };
 
+  /** Turning on is said about what is on this screen, so the server refuses it for anything newer. */
+  const switchTo = (enabled: boolean) => { if (routine) void invoke(`/api/routines/${routine.id}`, "PATCH", enabled ? { enabled, seen: routine.updatedAt } : { enabled }); };
+  const switchClass = "flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[12px] font-medium text-ink hover:bg-raised-hover disabled:opacity-40";
+
   const runRoutineNow = () => {
     if (!routine || working || runNowPending.current) return;
     runNowPending.current = true;
@@ -232,9 +236,10 @@ export function EventDetails({
 
       <div className="space-y-2 border-t border-hairline/40 px-4 py-3">
         {routine && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button onClick={runRoutineNow} disabled={working} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[12px] font-semibold text-accent-ink hover:brightness-110 disabled:opacity-50">{starting ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}{starting ? t("routines.starting") : t("routines.runNow")}</button>
-            <button disabled={working} onClick={() => void invoke(`/api/routines/${routine.id}`, "PATCH", { enabled: !on })} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[12px] font-medium text-ink hover:bg-raised-hover disabled:opacity-40">{on ? <Pause size={13} /> : <Play size={13} />}{t(on ? "routines.turnOff" : "routines.turnOn")}</button>
+            {!on && shownState !== "finished" && <button disabled={working} onClick={() => switchTo(true)} className={switchClass}><Play size={13} />{t("routines.turnOn")}</button>}
+            {routine.enabled && <button disabled={working} onClick={() => switchTo(false)} className={switchClass}><Pause size={13} />{t("routines.turnOff")}</button>}
           </div>
         )}
         {routine && <p className="text-[11.5px] text-ink-tertiary">{routine.target === "room-goal" ? t("routines.realRunRoom") : t("routines.realRun", { name: primary?.name ?? t("routines.who.bot") })}</p>}

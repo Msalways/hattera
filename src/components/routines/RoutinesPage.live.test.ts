@@ -91,3 +91,34 @@ describe("Routines in the layout (UI-52)", () => {
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "select", id: "pepper" });
   });
 });
+
+describe("a new routine from the page", () => {
+  const scout = { ...bot, id: "scout", threadId: "scout-main", name: "Scout" } as Bot;
+  const who = () => [...host.querySelectorAll('[role="dialog"] button[aria-controls]')].find((line) => line.firstElementChild?.textContent === "Who")?.textContent;
+  const press = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+
+  it("from an empty place in the calendar is for the bot it is filtered by", async () => {
+    fixture.state = { ...initialState, bots: [bot, scout], routines: [], routinesFocus: { view: "calendar", botId: "scout", nonce: 1 } };
+    await act(async () => root.render(createElement(RoutinesPage, { onBack: vi.fn(), onOpenRoom: vi.fn() })));
+    await act(async () => {
+      host.querySelector('[role="gridcell"][aria-label$="calendar"]')!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+      document.dispatchEvent(new PointerEvent("pointerup"));
+    });
+    expect(who()).toContain("Scout");
+  });
+
+  it("leaves letters alone while a dialog is open", async () => {
+    await render({ view: "list", nonce: 1 });
+    await press("c");
+    const title = () => host.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(title()), "value")!.set!.call(title(), "Mine");
+      title().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    host.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-controls]')!.focus();
+    await press("w");
+    await press("c");
+    expect(title().value).toBe("Mine");
+    expect(host.querySelector('[aria-pressed="true"]')!.textContent).toBe("List");
+  });
+});

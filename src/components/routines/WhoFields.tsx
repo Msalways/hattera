@@ -3,6 +3,7 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { goesTo, groupsToShow, selectionKey } from "@/lib/model-groups";
 import { nameInWords, nameModel, type NameSources } from "@/lib/model-name";
+import { ApiError } from "@/lib/api";
 import { useRoutingPool } from "@/state/routing-reads";
 import type { Bot, Group } from "@/state/store";
 import { LEVELS, type Level, type PoolResponse } from "../../../shared/routing";
@@ -29,15 +30,17 @@ export function levelModels(pool: PoolResponse, level: Level, sources: NameSourc
 }
 
 function LevelFields({ draft, bot, instances, onChange }: { draft: RoutineDraft; bot?: Bot; instances: NameSources["instances"]; onChange: (level: Level | null) => void }) {
-  const pool = useRoutingPool().data ?? null;
+  const { data: pool = null, error } = useRoutingPool();
+  // Any other answer than this one, or none yet, says nothing about routing.
+  const off = !pool && error instanceof ApiError && error.status === 409;
   const sources = { instances, pool };
   // Without model routing there are no levels to choose from, and nothing to
   // say, unless this routine has one from before.
   if (!pool && !draft.level) return null;
   const room = draft.groupId !== null;
   const rows: { level: Level | null; name: string; models: string }[] = [
-    { level: null, name: room ? t("routines.level.ownRoom") : t("routines.level.own", { name: bot?.name ?? "" }), models: room || !bot ? "" : nameInWords(nameModel(sources, bot.modelSelection)) },
-    ...LEVELS.filter((level) => pool || level === draft.level).map((level) => ({ level, name: t(LEVEL_NAMES[level]), models: pool ? levelModels(pool, level, sources) : t("routines.level.off") })),
+    { level: null, name: room ? t("routines.level.ownRoom") : t("routines.level.own", { name: bot?.name || t("routines.who.bot") }), models: room || !bot ? "" : nameInWords(nameModel(sources, bot.modelSelection)) },
+    ...LEVELS.filter((level) => pool || level === draft.level).map((level) => ({ level, name: t(LEVEL_NAMES[level]), models: pool ? levelModels(pool, level, sources) : off ? t("routines.level.off") : "" })),
   ];
   return <fieldset>
     <legend className="text-[12px] text-ink-secondary">{t("routines.level.label")}</legend>
@@ -51,21 +54,24 @@ function LevelFields({ draft, bot, instances, onChange }: { draft: RoutineDraft;
   </fieldset>;
 }
 
-export function WhoFields({ draft, bots, rooms, locked, instances, onChange }: {
-  draft: RoutineDraft; bots: Bot[]; rooms: Group[]; locked: boolean; instances: NameSources["instances"];
+export function WhoFields({ draft, bots, everyone, rooms, locked, instances, onChange, onNewBot }: {
+  draft: RoutineDraft; bots: Bot[];
+  /** Every bot there is: who can lead in a room. `bots` are the ones to choose from alone. */
+  everyone: Bot[]; rooms: Group[]; locked: boolean; instances: NameSources["instances"];
   onChange: (patch: Partial<RoutineDraft>) => void;
+  onNewBot: () => void;
 }) {
   const room = rooms.find((group) => group.id === draft.groupId);
-  const members = activeRoomMembers(room, bots);
+  const members = activeRoomMembers(room, everyone);
   // The results go to a conversation of the bot, so another bot starts anew.
   const chooseBot = (botId: string) => onChange({ botId, ...(botId === draft.botId ? {} : { resultsThreadId: null }) });
-  const chooseRoom = (next: Group | undefined) => onChange({ groupId: next?.id ?? "", botId: preferredRoomLead(next, bots, draft.botId)?.id ?? "" });
+  const chooseRoom = (next: Group | undefined) => onChange({ groupId: next?.id ?? "", botId: preferredRoomLead(next, everyone, draft.botId)?.id ?? "" });
   return <div className="space-y-4">
     {!locked && (rooms.length > 0 || draft.groupId !== null) && <Choice label={t("routines.line.who")} value={draft.groupId === null ? "bot" : "room"}
       options={[{ id: "bot", label: t("routines.who.bot") }, { id: "room", label: t("routines.who.room") }]}
       onChange={(kind) => { if (kind === "bot") onChange({ groupId: null }); else if (draft.groupId === null) chooseRoom(rooms[0]); }} />}
     {draft.groupId === null
-      ? bots.length ? <BotPicker bots={bots} selected={[draft.botId]} multiple={false} locked={locked} onChange={([id]) => chooseBot(id ?? "")} /> : <p className="text-[12.5px] text-ink-secondary">{t("routines.who.noBots")}</p>
+      ? bots.length ? <BotPicker bots={bots} selected={[draft.botId]} multiple={false} locked={locked} onChange={([id]) => chooseBot(id ?? "")} /> : <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-ink-secondary"><p>{t("routines.who.noBots")}</p><button type="button" onClick={onNewBot} className="rounded-lg border border-hairline/50 px-3 py-1.5 font-medium text-ink hover:bg-raised">{t("palette.action.newBot")}</button></div>
       : <>
         <Field label={t("routines.who.chooseRoom")}><select value={draft.groupId} onChange={(event) => chooseRoom(rooms.find((group) => group.id === event.target.value))} className={fieldClass}>
           {!room && <option value={draft.groupId}>{t("routines.who.nobody")}</option>}
@@ -75,6 +81,6 @@ export function WhoFields({ draft, bots, rooms, locked, instances, onChange }: {
           ? <div className="space-y-1.5"><div className="text-[12px] text-ink-secondary">{t("routines.who.lead")}</div><BotPicker bots={members} selected={[draft.botId]} multiple={false} onChange={([id]) => chooseBot(id ?? "")} /></div>
           : <p className="text-[12.5px] text-warning">{t("routines.who.noMembers")}</p>)}
       </>}
-    <LevelFields draft={draft} bot={bots.find((bot) => bot.id === draft.botId)} instances={instances} onChange={(level) => onChange({ level })} />
+    <LevelFields draft={draft} bot={everyone.find((bot) => bot.id === draft.botId)} instances={instances} onChange={(level) => onChange({ level })} />
   </div>;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Routine } from "@/lib/routines";
 import { ROUTINE_TEXT_MAX } from "../../../shared/routine-version";
-import { draftOf, newDraft, readDraft, type RoutineDraft } from "./routine-draft";
+import { draftOf, newDraft, readDraft, rebase, type RoutineDraft } from "./routine-draft";
 
 const now = new Date(2026, 8, 7, 8).getTime();
 const at = now + 3_600_000;
@@ -48,5 +48,19 @@ describe("a routine in its form", () => {
     if ("problems" in answer) throw new Error(JSON.stringify(answer.problems));
     expect(answer.input).toMatchObject({ name: "Renamed", prompt: routine.prompt, botId: "scout", level: "hard", schedule: routine.schedule,
       timeoutMinutes: 25, overlap: "queue", continuity: true, resultsThreadId: "thread" });
+  });
+});
+
+describe("a change on top of someone else's", () => {
+  it("keeps what the person changed and takes the rest", () => {
+    const theirs = { ...filled, text: "Read the papers.", level: "hard" as const };
+    expect(rebase({ ...filled, name: "Mine" }, filled, theirs)).toEqual({ ...theirs, name: "Mine" });
+    expect(rebase({ ...filled, text: "Mine" }, filled, theirs)).toEqual({ ...theirs, text: "Mine" });
+    expect(rebase(filled, filled, theirs)).toEqual(theirs);
+  });
+
+  it("never mixes the room of one with the bot of the other", () => {
+    const mine = { ...filled, groupId: "team", botId: "atlas" };
+    expect(rebase(mine, filled, { ...filled, botId: "pepper", resultsThreadId: "pepper-news" })).toMatchObject({ groupId: "team", botId: "atlas", resultsThreadId: null });
   });
 });

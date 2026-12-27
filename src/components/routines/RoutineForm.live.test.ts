@@ -8,9 +8,15 @@ import * as stubbedStore from "@/state/store";
 import type { AppState, Bot, Group } from "@/state/store";
 import type { Routine } from "../../../shared/routines";
 import type { PoolResponse } from "../../../shared/routing";
+import { ApiError } from "@/lib/api";
 import type { RoutineFormProps } from "./RoutineForm";
 
-const fixture = vi.hoisted(() => ({ state: undefined as AppState | undefined, dispatch: vi.fn(), pool: undefined as PoolResponse | undefined }));
+const fixture = vi.hoisted(() => ({ state: undefined as AppState | undefined, dispatch: vi.fn(), pool: undefined as PoolResponse | undefined, poolStatus: undefined as string | undefined }));
+const picked = vi.hoisted(() => ({ intake: undefined as undefined | (() => Promise<unknown>) }));
+vi.mock("@/lib/composer-attachments", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/composer-attachments")>();
+  return { ...original, intakeFiles: (...given: Parameters<typeof original.intakeFiles>) => picked.intake ? picked.intake() : original.intakeFiles(...given) };
+});
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({ state: fixture.state ?? original.initialState, dispatch: fixture.dispatch }) };
@@ -19,7 +25,7 @@ vi.mock("@/state/app-store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/app-store")>(),
   ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
-vi.mock("@/state/routing-reads", async (importOriginal) => ({ ...await importOriginal<typeof import("@/state/routing-reads")>(), useRoutingPool: () => ({ data: fixture.pool }) }));
+vi.mock("@/state/routing-reads", async (importOriginal) => ({ ...await importOriginal<typeof import("@/state/routing-reads")>(), useRoutingPool: () => ({ status: fixture.poolStatus ?? (fixture.pool ? "ready" : "error"), data: fixture.pool, error: fixture.pool || fixture.poolStatus ? undefined : new ApiError("off", 409) }) }));
 
 const { initialState } = await import("@/state/store");
 const { RoutineForm } = await import("./RoutineForm");
@@ -31,10 +37,12 @@ const bot = (id: string, name: string) => ({ avatarUrl: null, createdAt: 0, id, 
   notifications: true, unread: false, busy: false, messages: [], tasks: [{ threadId: `${id}-news`, title: "News" }], modelSelection: { instanceId: "one", model: "alpha" } }) as unknown as Bot;
 const atlas = bot("atlas", "Atlas");
 const scout = bot("scout", "Scout");
-const team = { id: "team", name: "Launch team", members: ["atlas", "scout"], botIds: ["atlas", "scout"] } as unknown as Group;
+const team = { id: "team", name: "Launch team", memberIds: ["atlas", "scout"], defaultResponder: { kind: "none" } } as unknown as Group;
 const routine = { id: "r1", name: "Morning brief", prompt: "Read the news.", target: "bot", botId: "atlas", runOn: "maus", enabled: true,
   schedule: { type: "daily", time: "08:00", weekdays: [1, 2, 3, 4, 5] }, durationMinutes: 30, createdAt: 1, updatedAt: 1, nextRunAt: Date.now() + 1_000_000,
   switchedOn: { by: "person", at: 1 } } as unknown as Routine;
+
+const version = (of: Routine) => { const read = readRoutineVersion(of, { now: Date.now(), saved: true }); if (!read.ok) throw new Error("not a routine"); return read.version; };
 
 let host: HTMLDivElement;
 let root: Root;
@@ -45,6 +53,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   fixture.dispatch.mockClear();
   fixture.pool = undefined;
+  fixture.poolStatus = undefined;
+  picked.intake = undefined;
   onClose.mockClear();
   sent = [];
   answer = (_path, body) => ({ body: { routine: { ...routine, ...body } } });
@@ -83,6 +93,133 @@ const type = (selector: string, value: string) => act(async () => {
 });
 const name = 'input[aria-label="Name"]';
 const text = 'textarea[aria-label="Do"]';
+
+describe("what the person typed", () => {
+  const changedByBot = { ...routine, prompt: "Read the papers.", updatedAt: 2 } as Routine;
+  const others = async () => show({ routine }, { routines: [changedByBot] });
+
+  it("is not saved over a change by someone else before they chose", async () => {
+    await show({ routine });
+    await type(name, "Mine");
+    await others();
+    await press("Save");
+    expect(sent.filter(({ method }) => method === "PATCH")).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement?.textContent).toContain("changed while you were editing");
+    await press("Keep what I typed");
+    await press("Save");
+    // Theirs stays wherever the person typed nothing.
+    expect(sent.at(-1)!.body).toMatchObject({ name: "Mine", prompt: "Read the papers.", seen: 2 });
+  });
+
+  it("stays when a waiting change is thrown away, taken, or an earlier version comes back", async () => {
+    const waiting = { ...routine, proposed: { ...version(routine), do: [{ text: "Read the papers." }] } } as Routine;
+    answer = (_path, body) => ({ body: { routine: body.proposed === "use" ? { ...changedByBot, proposed: undefined } : routine } });
+    for (const [button, prompt] of [["Throw it away", "Read the news."], ["Use the change", "Read the papers."]]) {
+      await act(async () => root.render(null));
+      await show({ routine: waiting });
+      await type(name, "Mine");
+      await press(button!);
+      await open("Do");
+      expect(host.querySelector<HTMLInputElement>(name)!.value).toBe("Mine");
+      expect(host.querySelector<HTMLTextAreaElement>(text)!.value).toBe(prompt);
+    }
+  });
+
+  it("keeps the keys in the dialog when the button that was pressed goes away", async () => {
+    const waiting = { ...routine, proposed: { ...version(routine), do: [{ text: "Read the papers." }] } } as Routine;
+    fixture.dispatch.mockImplementation((action: { type: string; routine?: Routine }) => { if (action.routine) fixture.state = { ...fixture.state!, routines: [action.routine] }; });
+    await show({ routine: waiting });
+    await act(async () => button("Use the change")!.focus());
+    answer = () => ({ body: { routine: changedByBot } });
+    await press("Use the change");
+    expect(button("Use the change")).toBeUndefined();
+    expect(host.querySelector('[role="dialog"]')!.contains(document.activeElement)).toBe(true);
+    fixture.dispatch.mockReset();
+  });
+
+  it("is not left behind by asking the bot", async () => {
+    await show({ routine });
+    expect(button("Ask Atlas to change it")!.disabled).toBe(false);
+    await type(name, "Mine");
+    expect(button("Ask Atlas to change it")!.disabled).toBe(true);
+    expect(host.textContent).toContain("Save first, then ask.");
+  });
+});
+
+describe("on and off", () => {
+  it("saves one that is off without saying off again, which would stop its run", async () => {
+    await show({ routine: { ...routine, enabled: false } });
+    await type(name, "Mine");
+    await press("Save");
+    expect(sent.at(-1)!.body).not.toHaveProperty("enabled");
+  });
+
+  it("does not turn on one whose only time has passed", async () => {
+    await show({ routine: { ...routine, enabled: false, nextRunAt: null, schedule: { type: "once", at: Date.now() - 60_000 } } as Routine });
+    await press("Turn on");
+    expect(sent.filter(({ method }) => method === "PATCH")).toEqual([]);
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain("This time has passed.");
+    await type(name, "Mine");
+    await press("Save");
+    expect(sent.at(-1)!.body).toMatchObject({ name: "Mine" });
+  });
+
+  it("can save one that waits for the person's word without giving it", async () => {
+    await show({ routine: { ...routine, hold: { reason: "changed", fields: ["do"], since: 1 } } as Routine });
+    await type(name, "Mine");
+    await press("Save");
+    expect(sent.at(-1)!.body).not.toHaveProperty("enabled");
+    await press("Save and turn on");
+    expect(sent.at(-1)!.body.enabled).toBe(true);
+  });
+});
+
+it("says which limits of an interval are gone", async () => {
+  await show({ routine: { ...routine, schedule: { type: "interval", everyMinutes: 30, anchorAt: 1, weekdays: [1, 2], window: { start: "09:00", end: "17:00" }, endsAt: Date.now() + 10 * 86_400_000 } } as Routine });
+  await open("When");
+  for (const label of ["Only between these times", "Ends after a day"]) await act(async () => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!.click());
+  await press("Save");
+  expect(sent.at(-1)!.body.schedule).toMatchObject({ weekdays: [1, 2], window: null, endsAt: null });
+});
+
+it("waits with saving for files that are still being added", async () => {
+  let finish = () => {};
+  picked.intake = () => new Promise((resolve) => { finish = () => resolve({ attachments: [{ kind: "file", id: "f", name: "a.txt", path: "/a.txt", size: 1 }], notice: null }); });
+  await show({ routine });
+  await open("More");
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: [new File(["a"], "a.txt")] });
+  await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+  await open("More");
+  expect(button("Save")!.disabled).toBe(true);
+  await act(async () => finish());
+  expect(button("Save")!.disabled).toBe(false);
+  await press("Save");
+  expect((sent.at(-1)!.body.attachments as unknown[]).length).toBe(1);
+});
+
+describe("who does it", () => {
+  it("offers every bot of a room, also from the settings of one bot", async () => {
+    await show({ routine: { ...routine, target: "room-goal", groupId: "team" } as Routine, bots: [atlas], lockedBotId: "atlas" });
+    await open("Who");
+    expect(host.querySelector("#routine-line-who")!.textContent).toContain("Scout");
+  });
+
+  it("does not say that routing is off before it knows", async () => {
+    const levelled = { ...routine, level: "hard" } as Routine;
+    fixture.poolStatus = "loading";
+    await show({ routine: levelled });
+    await open("Who");
+    expect(host.textContent).not.toContain("Model routing is off");
+  });
+
+  it("speaks of a bot that has no name yet", async () => {
+    await show({ bots: [bot("new", "")], lockedBotId: "new" });
+    expect(line("Who").textContent).toContain("Bot");
+    expect(line("Then").textContent).toContain("The bot's main conversation");
+  });
+});
 
 describe("a new routine", () => {
   it("shows the lines of the card and nothing that cannot be chosen yet", async () => {
@@ -211,9 +348,9 @@ describe("a routine that is there", () => {
     expect(host.textContent).toContain("Read the sports pages.");
     expect(line("Do").textContent).toContain("Read the news.");
     await press("Use the change");
-    expect(sent.at(-1)!.body).toEqual({ proposed: "use" });
+    expect(sent.at(-1)!.body).toEqual({ proposed: "use", seen: 1 });
     await press("Throw it away");
-    expect(sent.at(-1)!.body).toEqual({ proposed: "drop" });
+    expect(sent.at(-1)!.body).toEqual({ proposed: "drop", seen: 1 });
   });
 
   it("takes a change by others when nothing was typed, and else asks", async () => {
@@ -238,7 +375,7 @@ describe("a routine that is there", () => {
     await press("Earlier versions: 1");
     expect(host.textContent).toContain("Read last week's news.");
     await press("Go back to this");
-    expect(sent.at(-1)!.body).toEqual({ goBackTo: 50 });
+    expect(sent.at(-1)!.body).toEqual({ goBackTo: 50, seen: 1 });
   });
 
   it("hands a change over to the bot in its conversation", async () => {

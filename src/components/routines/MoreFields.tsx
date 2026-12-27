@@ -1,19 +1,17 @@
 import { t } from "@/lib/i18n";
-import type { RoutineContextAttachment } from "@/lib/routines";
 import { AttachmentChips } from "./editor-pickers";
 import { Choice } from "./form-parts";
 import type { RoutineDraft } from "./routine-draft";
-import { useFilePicker } from "./use-file-picker";
+import type { FilePicker } from "./use-file-picker";
 
 /** Where it runs and what goes along. Files stay on this computer, so they and
  * the cloud computer exclude each other. */
-export function MoreFields({ draft, cloudReady, onChange, onFiles }: {
+export function MoreFields({ draft, cloudReady, files, onChange }: {
   draft: RoutineDraft; cloudReady: boolean;
+  /** The form's own, so that closing this line loses nothing. */
+  files: FilePicker;
   onChange: (patch: Partial<RoutineDraft>) => void;
-  /** Files arrive after the draft may have changed again. */
-  onFiles: (files: RoutineContextAttachment[]) => void;
 }) {
-  const files = useFilePicker(onFiles);
   if (draft.groupId !== null) return <p className="text-[12.5px] leading-relaxed text-ink-secondary">{t("routines.more.roomOnly")}</p>;
   const cloud = draft.runOn === "cloud";
   return <div className="space-y-4">

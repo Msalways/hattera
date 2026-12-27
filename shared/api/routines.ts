@@ -15,6 +15,9 @@ const routines: z.ZodType<RoutinesResponse> = z.object({ routines: z.array(routi
 
 /** A change to a routine: any of its fields, or one of the two below alone. */
 export type RoutinePatch = Partial<RoutineInput> & {
+  /** The `updatedAt` of the routine the person was looking at. With it, a
+   * change is refused when the routine has changed since. */
+  seen?: number;
   /** Back to the earlier version whose `until` this is. */
   goBackTo?: number;
   /** The change that waits beside a routine that is on. */
@@ -34,5 +37,6 @@ export const routineRoutes = {
   versions: route()("GET", "/api/routines/:id/versions", z.object({ versions: z.array(recordWith<RoutinePastVersion>("an earlier version", ["version", "until"])) })),
   preview: route<{ schedule: RoutineScheduleInput }>()("POST", "/api/routines/preview",
     z.object({ next: z.array(z.number()), timeZone: z.string(), problem: z.string().optional() }) satisfies z.ZodType<RoutineTimesPreview>),
-  looked: route()("POST", "/api/routines/looked", z.object({ ok: z.literal(true) })),
+  /** The routines a person was shown, by id. */
+  looked: route<{ ids: string[] }>()("POST", "/api/routines/looked", z.object({ ok: z.literal(true) })),
 } as const;

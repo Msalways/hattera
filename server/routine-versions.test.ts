@@ -57,6 +57,46 @@ describe("turning a routine on", () => {
     expect(h.manager.create(input({ enabled: true }), { by: "bot" })).toMatchObject({ enabled: true, switchedOn: { by: "bot" } });
   });
 
+  it("leaves a routine that is off as it is when a bot changes what it does", async () => {
+    const h = harness();
+    const { id } = h.manager.create(input({ enabled: true }), person);
+    h.manager.update(id, { enabled: false }, person);
+    expect(h.manager.update(id, { prompt: "Second", schedule: { ...hourly, everyMinutes: 30 } }, { by: "bot" })).toMatchObject({ enabled: false, nextRunAt: null, prompt: "Second" });
+    await h.at(start + 180 * MINUTE);
+    expect(h.started).toEqual([]);
+  });
+
+  it("does not turn on a one-time routine whose time has passed, by any way", async () => {
+    const h = harness();
+    const once = { type: "once" as const, at: start + MINUTE };
+    const { id } = h.manager.create(input({ enabled: true, schedule: once }), person);
+    await h.at(start + 2 * MINUTE);
+    expect(h.started).toEqual(["First"]);
+    expect(h.one()).toMatchObject({ enabled: false });
+    for (const change of [{ enabled: true }, { name: "Renamed", schedule: once, enabled: true }]) {
+      expect(() => changeRoutineFromScreen(h.manager, id, change)).toThrow(/time has passed/);
+    }
+    expect(changeRoutineFromScreen(h.manager, id, { name: "Renamed", schedule: once })).toMatchObject({ enabled: false, name: "Renamed" });
+    changeRoutineFromScreen(h.manager, id, { enabled: true, schedule: hourly });
+    const { until } = h.manager.pastVersions(id)![0]!;
+    expect(() => changeRoutineFromScreen(h.manager, id, { goBackTo: until })).toThrow(/time has passed/);
+    await h.at(start + 3 * MINUTE);
+    expect(h.started).toEqual(["First"]);
+    expect(h.one()).toMatchObject({ enabled: true, schedule: { type: "interval" } });
+  });
+
+  it("refuses a change made to a version that is not the one there is now", () => {
+    const h = harness();
+    const { id, updatedAt } = h.manager.create(input({ enabled: true }), person);
+    const bots = h.manager.update(id, { prompt: "Second" }, { by: "bot" })!;
+    expect(() => changeRoutineFromScreen(h.manager, id, { seen: updatedAt, prompt: "First", name: "Mine" })).toThrow(/changed meanwhile/);
+    expect(h.one()).toMatchObject({ name: "Queue", prompt: "Second" });
+    const mine = changeRoutineFromScreen(h.manager, id, { seen: bots.updatedAt, name: "Mine" })!;
+    expect(mine).toMatchObject({ name: "Mine", prompt: "Second" });
+    expect(mine).not.toHaveProperty("seen");
+    expect(JSON.stringify(h.disk())).not.toContain('"seen":');
+  });
+
   it("keeps what is on running while a change nobody approved waits beside it", async () => {
     const h = harness();
     const { id } = h.manager.create(input({ enabled: true }), person);
@@ -429,9 +469,12 @@ describe("a file saved before routines had versions", () => {
     const marked = () => new RoutineManager(h.options).listRoutines().filter(({ look }) => look).map(({ name }) => name);
     expect(marked()).toEqual(["Inbox check"]);
     // Those who cannot see it have not looked at it.
-    h.manager.markLooked(() => false);
+    h.manager.markLooked(h.manager.listRoutines().map(({ id }) => id), () => false);
     expect(marked()).toEqual(["Inbox check"]);
-    h.manager.markLooked(() => true);
+    // Nor have those who were not shown it.
+    h.manager.markLooked([], () => true);
+    expect(marked()).toEqual(["Inbox check"]);
+    h.manager.markLooked(h.manager.listRoutines().map(({ id }) => id), () => true);
     expect(marked()).toEqual([]);
     new RoutineManager(h.options).settleOldRoutines(() => true);
     expect(marked()).toEqual([]);
