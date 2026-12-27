@@ -72,6 +72,8 @@ export function openHdb(options: OpenHdbOptions): Hdb {
     if (options.allowExtension) db.enableLoadExtension(false);
     // Reads only until the schema is known to be one this code may touch.
     const applied = verifyApplied(db, migrations);
+    // A first start that was cut short left the file without a store in it.
+    if (!isNew && !applied.size) roomFor(NEW_STORE);
     try {
       chmodSync(file, 0o600);
     } catch {

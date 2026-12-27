@@ -218,6 +218,24 @@ describe("the room on the disk", () => {
     expect(storeFailure()).toBeNull();
   });
 
+  it("is asked in the same way for a file that a first start left without a store in it", () => {
+    for (const left of ["an empty file", "a file with nothing recorded"]) {
+      const dataDir = tempDir();
+      const file = join(dataDir, HDB_FILE_NAME);
+      writeFileSync(file, "");
+      if (left !== "an empty file") {
+        const db = new DatabaseSync(file);
+        db.exec("PRAGMA journal_mode = WAL");
+        db.close();
+      }
+      const { size } = statSync(file);
+      expect(() => openStore({ dataDir, appVersion, freeBytes: () => 11 * MB - 1 }), left).toThrow(/^hattera\.db was not opened: .* it needs 11 MB\./);
+      expect(statSync(file).size).toBe(size);
+      openStore({ dataDir, appVersion, freeBytes: () => 11 * MB });
+      closeStore();
+    }
+  });
+
   it("is not asked for a store that is up to date, and a disk that does not say is no reason", () => {
     const dataDir = tempDir();
     openStore({ dataDir, appVersion, freeBytes: () => { throw new Error("not supported"); } });
