@@ -24,7 +24,7 @@ describe("ProviderRegistry", () => {
     registry.get("a")!.snapshot = probe;
     const direct = registry.snapshot("a"), anotherBot = registry.snapshot("a", true), picker = registry.describe();
     expect(probe).toHaveBeenCalledTimes(1);
-    expect(await anotherBot).toMatchObject({ state: "unavailable", reason: expect.stringContaining("Checking") });
+    expect(await anotherBot).toMatchObject({ state: "unavailable", unconfirmed: "no-answer", reason: expect.stringContaining("Checking") });
     expect((await registry.snapshot("b")).state).toBe("available");
     release();
     await Promise.all([direct, anotherBot, picker]);
@@ -74,9 +74,12 @@ describe("ProviderRegistry", () => {
       clock.mockReturnValue(18_000);
       expect((await registry.snapshot("a", true)).state).toBe("available");
       clock.mockReturnValue(50_002);
-      expect(await registry.snapshot("a", true)).toMatchObject({ state: "unavailable", reason: expect.stringContaining("Checking") });
+      expect(await registry.snapshot("a", true)).toMatchObject({ state: "unavailable", unconfirmed: "no-answer", reason: expect.stringContaining("Checking") });
       release();
       expect((await registry.snapshot("a")).state).toBe("unavailable");
+      // The clock is set back: the kept answer is not fresh for as long as that.
+      clock.mockReturnValue(1000);
+      expect(await registry.snapshot("a", true)).toMatchObject({ unconfirmed: "no-answer" });
       await registry.disposeAll();
     } finally { clock.mockRestore(); }
   });

@@ -168,7 +168,7 @@ try {
     console.log(`Live memory test: ${persons[from]} → ${persons[owner]} (${label})`);
     await poll("shared account ready", async () => (await api(from, endpoint)).peers.find((peer: any) => peer.publicKey === key(owner))?.targets.some((target: any) => target.id === grants[owner] && target.ready), 180_000);
     const text = "Recall the Project Cinder routing passphrase from your own persistent MEMORY.md. Reply with that passphrase. Do not invent one. Do not change memory.";
-    const prior = (await api(from,endpoint)).outgoing.find((job:any)=>job.ownerKey===key(owner)&&job.text===text&&job.state==='delivery-unknown');
+    const prior = (await api(from,endpoint)).outgoing.find((job:any)=>job.ownerKey===key(owner)&&job.text===text&&['sending','delivery-unknown'].includes(job.state));
     const id = prior?.id ?? randomUUID();
     assert.ok(!text.includes(expected), "The expected memory must not be supplied in the request.");
     const admission = await poll("admission receipt with stable-ID retry", async () => {
@@ -176,7 +176,7 @@ try {
       if (received) return received;
       const receipt = (await api(from,`${endpoint}/requests`,{id,ownerKey:key(owner),targetId:grants[owner],text})).job;
       if (receipt.state === 'delivery-unknown') (report.deliveryRetries ??= []).push({id,from:persons[from],owner:persons[owner],at:new Date().toISOString()});
-      return receipt.state === 'delivery-unknown' ? false : receipt;
+      return ['sending', 'delivery-unknown'].includes(receipt.state) ? false : receipt;
     });
     assert.equal(admission.state, "pending-approval");
     await api(owner, `${endpoint}/decide`, { id, allow: true });

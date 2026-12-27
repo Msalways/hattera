@@ -11,7 +11,7 @@ import { configureProviderAccount, providerAccountInput } from "./provider-accou
 import { openPostgresSessions } from "./postgres-sessions.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { CollaborationExecution } from "./collaboration-execution.ts";
+import { CollaborationExecution, executionReadiness } from "./collaboration-execution.ts";
 let sharedExecution: CollaborationExecution | undefined;
 import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -264,7 +264,7 @@ import { clearObservedMetrics } from "./account-metrics.ts";
 import { GroupUsageReader } from "./group-thread-usage.ts";
 import { ledgerCost } from "./model-prices.ts";
 import type { PriceList } from "./prices.ts";
-import { authDenialBody, currentSignInWays, isAllowedOrigin, provesPerson, provideSignInWays, widenNeedsPerson, type RequestAuth, type SignInElsewhere } from "./request-auth.ts";
+import { authDenialBody, currentSignInWays, isAllowedOrigin, provesPerson, provideSignInWays, requiredCapabilityKind, widenNeedsPerson, type InternalCapabilityKind, type RequestAuth, type SignInElsewhere } from "./request-auth.ts";
 import { checkProviderKey, PROVIDER_KEY_KINDS, providerBaseUrl, type ProviderKeyKind } from "./provider-key-check.ts";
 import { forgetKey, noteKeyAccepted, noteKeyRejected, onKeyRejectionChange } from "./key-rejections.ts";
 import { assertWithinBudget, noteSpend, spendAlertText, spendState, takeSpendAlert } from "./spend.ts";
@@ -2723,7 +2723,7 @@ type InternalCapability = {
   threadId: string;
   generation: string;
   depth: number;
-  kind: "agents" | "connectors" | "connections" | "computer" | "browser" | "hooks" | "phone" | "data";
+  kind: InternalCapabilityKind;
   skillAuthoring: boolean;
   createdBots: number;
   createdRooms?: number;
@@ -20577,8 +20577,7 @@ sharedExecution = new CollaborationExecution({ dataDir: DATA_DIR, service: colla
     if (sharedBotFingerprint(botId) !== fingerprint) throw new Error("The shared bot changed while its account was checked. Refresh and request again.");
     return { botName: bot.name, account: (instance?.displayName ?? bot.modelSelection.instanceId).slice(0, 160), driver: instance?.driverKind ?? "unknown",
       model: bot.modelSelection.model, effort: bot.modelSelection.effort, variant: bot.modelSelection.variant,
-      ready: Boolean(instance?.enabled && snapshot.state === "available" && snapshot.authenticated !== false && bot.modelSelection.model && !bot.approvalGrant),
-      ...(snapshot.state !== "available" || snapshot.authenticated === false ? { reason: "The owner must finish provider setup or sign-in on their computer." } : {}), fingerprint };
+      ...executionReadiness(snapshot, Boolean(instance?.enabled && bot.modelSelection.model && !bot.approvalGrant)), fingerprint };
   },
   prepare: (job, botId) => {
     const bot = store.bot(botId), binding = collaboration.status().find(value => value.groupId === job.groupId);
@@ -22288,22 +22287,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if ((internalCapability.outsideText || holdsOutsideText(internalCapability.threadId)) && !outsideRouteAllowed(method, path)) {
         return json(res, 403, { error: OUTSIDE_ROUTE_REFUSAL });
       }
-      const requiredCapabilityKind = path === "/api/internal/hook"
-        ? "hooks"
-        : path === "/api/internal/browser/mcp"
-        ? "browser"
-        : path === DATA_INTERNAL_MCP_PATH
-        ? "data"
-        : path === "/api/internal/phone/claim"
-        ? "phone"
-        : path.startsWith("/api/internal/connectors/")
-        ? "connectors"
-        : path.startsWith("/api/internal/connections/")
-        ? "connections"
-        : path === "/api/internal/computer-control" || path === "/api/internal/computer/mcp"
-          ? "computer"
-          : "agents";
-      if (internalCapability.kind !== requiredCapabilityKind) {
+      if (internalCapability.kind !== requiredCapabilityKind(path)) {
         return json(res, 403, { error: "this internal capability cannot access that service" });
       }
       if (internalCapability.roomCoordination && method === "POST" && ["/api/internal/ask-bot", "/api/internal/delegate-bot"].includes(path)) {

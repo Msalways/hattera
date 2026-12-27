@@ -204,12 +204,18 @@ jobs:
           docker rm -f omb >/dev/null
           docker tag hattera:ci ghcr.io/msalways/hattera:latest
           printf 'DOMAIN=localhost\nENGINES=\n' > deploy/.env
-          # Port 443 is sometimes taken on GitHub's machine: say by whom.
-          docker compose -f deploy/docker-compose.yml up -d --no-build || { sudo ss -tanp '( sport = :80 or sport = :443 )'; docker ps -a; exit 1; }
+          # The stack publishes 80 and 443 on every address. GitHub's machines may run a proxy of their
+          # own on 127.0.0.2:443, so here the same ports are published on 127.0.0.1 only.
+          docker compose -f deploy/docker-compose.yml config --format json \
+            | jq -e '[.services.omb.ports[] | [.published, .target, .host_ip]] == [["80", 80, null], ["443", 443, null]]' >/dev/null \
+            || { echo "deploy/docker-compose.yml no longer publishes 80 and 443 on every address"; exit 1; }
+          printf 'services:\n  omb:\n    ports: !override\n      - "127.0.0.1:80:80"\n      - "127.0.0.1:443:443"\n' > "$RUNNER_TEMP/ci-ports.yml"
+          stack() { docker compose -f deploy/docker-compose.yml -f "$RUNNER_TEMP/ci-ports.yml" "$@"; }
+          stack up -d --no-build || { sudo ss -tanp '( sport = :80 or sport = :443 )'; docker ps -a; exit 1; }
           for i in $(seq 1 45); do
             curl -sk -o /dev/null --max-time 2 https://localhost/.well-known/openmausbot/environment && break
             sleep 2
-            if [ "$i" = "45" ]; then docker compose -f deploy/docker-compose.yml logs; echo "caddy never answered"; exit 1; fi
+            if [ "$i" = "45" ]; then stack logs; echo "caddy never answered"; exit 1; fi
           done
           code() { curl -sk -o /dev/null -w '%{http_code}' --max-time 5 "$@"; }
           body() { curl -sk --max-time 10 "$@"; }
@@ -221,12 +227,12 @@ jobs:
           grep -qi '<html' <<<"$(body $H/pair)"                                    # the UI shell is served so /pair can load
           test "$(code http://localhost/)" = 308                                   # HTTP redirects to HTTPS
           # Loopback stays untrusted: a command inside the container may not mint a code.
-          refused=$(docker compose -f deploy/docker-compose.yml exec -T omb node dist-server/pair-cli.js --label ci 2>&1 || true)
+          refused=$(stack exec -T omb node dist-server/pair-cli.js --label ci 2>&1 || true)
           grep -q 'does not treat commands on this computer as its owner' <<<"$refused"
           grep -q 'setup code' <<<"$refused"
           # The first device pairs with the one-time setup code from the server log,
           # written exactly once; the launcher prints no pairing code of its own.
-          logs=$(docker compose -f deploy/docker-compose.yml logs --no-log-prefix omb)
+          logs=$(stack logs --no-log-prefix omb)
           test "$(grep -c 'One-time setup code: ' <<<"$logs")" = 1
           if grep -q 'pairing code:' <<<"$logs"; then echo "the launcher printed a pairing code"; exit 1; fi
           pcode=$(grep -o 'setup code: [A-Z2-9-]*' <<<"$logs" | head -1 | cut -d' ' -f3)
@@ -252,7 +258,7 @@ jobs:
           test -n "$sse"                                                           # SSE streams, not buffered
           grep -q '"baseUrl":"https://localhost"' <<<"$(body -b "$jar" $H/api/webhooks)"   # OMB_WEBHOOK_PUBLIC_URL is advertised
           test "$(code $H/api/bots)" = 403                                        # and without the cookie it is still closed
-          docker compose -f deploy/docker-compose.yml down -v
+          stack down -v
       - name: Cloud Pro home image (--target cloud-home) boots, stays private and pairs on a signed request
         # The Fly home machine, built from the same runtime as the image above, with the environment
         # openmaus-cloud's provisioner writes (docs/cloud-pro.md): Caddy on
