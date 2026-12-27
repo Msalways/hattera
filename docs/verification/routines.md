@@ -38,8 +38,8 @@ pnpm exec vitest run shared/routine-version.test.ts server/routine-versions.test
 ```
 
 A new field gets its line in `ROUTINE_FIELDS`, which does not compile without
-one. `routine-formats.test.ts` then fails until the field comes back unchanged
-from a package, a team backup and a template, and `routine-version.test.ts`
+one. `server/routine-formats.test.ts` then fails until the field comes back unchanged
+from a package, a team backup and a template, and `shared/routine-version.test.ts`
 until its line says what leaving it out, emptying it and a wrong value mean.
 
 ## Launch the isolated renderer
