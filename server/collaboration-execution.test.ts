@@ -19,7 +19,7 @@ async function fixture() {
     const directory=mkdtempSync(join(tmpdir(),'hattera-execution-test-'));
     const address=`http://100.65.2.${index}`;
     let fingerprint='original', lost=false, dropped=0, busy=0, online=true, hang=false, ready=true, submitGate:Promise<void>|undefined, replyGate:(()=>Promise<void>)|undefined, stopsAtOnce=true, account:'ready'|'needs-setup'|'checking'='ready', prepareFails=0, stopGates:Array<Promise<void>>=[], checkGate:Promise<void>|undefined, admissionGate:Promise<void>|undefined;
-    const sent:string[]=[];let underway=0;
+    const sent:string[]=[];let underway=0,checks=0;
     const calls: Array<ExecutionJob & { threadId?: string }>=[], stops:string[]=[];
     const tasks=new Map<string,{busy:boolean;succeeded:boolean;result:string}>();
     const network={async status():Promise<PrivateNetworkState>{return {available:true,enabled:online,state:online?'connected':'disconnected',origin:address,authorizationUrl:null,message:null,peers:[],peerTransport:true};},
@@ -40,7 +40,7 @@ async function fixture() {
     const idle=async()=>{await until(()=>expect(underway).toBe(0));await new Promise(resolve=>setTimeout(resolve,0));};
     const runtime:ExecutionRuntime={
       fingerprint:()=>fingerprint,
-      describe:async(_botId,cached)=>{await(cached?admissionGate:checkGate);return {botName:`${name} bot`,account:`${name} account`,driver:index===1?'claudeAgent':'codex',model:'native-model',effort:'high',...executionReadiness({state:account==='ready'&&(cached||ready)?'available':'unavailable',...(account==='checking'?{unconfirmed:'no-answer' as const}:{})},true),fingerprint};},
+      describe:async(_botId,cached)=>{if(!cached)checks++;await(cached?admissionGate:checkGate);return {botName:`${name} bot`,account:`${name} account`,driver:index===1?'claudeAgent':'codex',model:'native-model',effort:'high',...executionReadiness({state:account==='ready'&&(cached||ready)?'available':'unavailable',...(account==='checking'?{unconfirmed:'no-answer' as const}:{})},true),fingerprint};},
       prepare:()=>{if(prepareFails>0){prepareFails--;throw new Error('store failed');}return {threadId:randomUUID(),roomThreadId:randomUUID()};},
       start:async job=>{calls.push(job);tasks.set(job.threadId!,{busy:hang,succeeded:!hang,result:`From ${name}`});},
       inspect:job=>({...tasks.get(job.threadId!)??{busy:false,succeeded:false,result:''},waiting:false,usage:{input:10,output:5,tokensReported:true,costUsd:null}}),
@@ -49,7 +49,7 @@ async function fixture() {
     };
     let execution=new CollaborationExecution({dataDir:directory,service,runtime});
     cleanup.push(async()=>{execution.close();service.close();await removeTempDir(directory);});
-    return {name,service,get execution(){return execution;},directory,calls,stops,tasks,sent,idle,
+    return {name,service,get execution(){return execution;},get checks(){return checks;},directory,calls,stops,tasks,sent,idle,
       changeConfig(){fingerprint='changed';},loseReply(){lost=true;},busyFor(count:number){busy=count;},hang(){hang=true;},offline(){online=false;},online(){online=true;},loseRequests(count:number){dropped=count;},account(value:typeof account){account=value;},prepareFails(count:number){prepareFails=count;},stopWith(...gates:Array<Promise<void>>){stopGates=gates;},
       holdNextReply(){let release!:()=>void,arrived!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;}),held=new Promise<void>(resolve=>{arrived=resolve;});replyGate=()=>{arrived();return gate;};return {release,held};},stopsLater(){stopsAtOnce=false;},
       holdSubmits(){let release!:()=>void;submitGate=new Promise<void>(resolve=>{release=()=>{submitGate=undefined;resolve();};});return release;},
@@ -401,6 +401,28 @@ it('keeps a request it took waiting for the owner to sign in, says so, and then 
   await round();await until(()=>expect(sender()).toMatchObject({state:'queued',error:expect.stringContaining('must finish provider setup')}));
   await finish();expect(b.calls).toHaveLength(1);
   expect(owner()?.error).toBeUndefined();expect(sender()?.error).toBeUndefined();
+},20000);
+
+it('says why a waiting request ended, not what it had waited for',async()=>{
+  const {a,b,group,alice,targetId}=await shared();
+  const member=b.service.member(group,alice),ids=[randomUUID(),randomUUID()],read=async(id:string)=>{const reply=await b.execution.receive(group,member,{op:'read',id});return reply.kind==='job'?reply.job:undefined;};
+  b.account('checking');for(const id of ids)await b.execution.receive(group,member,{op:'submit',id,targetId,text:'Waits'});
+  b.account('needs-setup');await b.execution.reconcile();
+  // One check of the account answers for both.
+  expect(b.checks).toBe(1);for(const id of ids)expect(await read(id)).toMatchObject({state:'queued',error:expect.stringContaining('must finish')});
+  await b.execution.receive(group,member,{op:'cancel',id:ids[0]!});expect(await read(ids[0]!)).toMatchObject({state:'cancelled'});expect((await read(ids[0]!))?.error).toBeUndefined();
+  b.changeConfig();b.account('ready');await b.execution.reconcile();
+  expect(await read(ids[1]!)).toMatchObject({state:'cancelled',error:expect.stringContaining('configuration or permission changed')});
+  expect(b.calls).toHaveLength(0);expect(a.calls).toHaveLength(0);
+},20000);
+
+it('keeps room for one bot while the queue of another is full',async()=>{
+  const {b,group,alice,targetId}=await shared(true);
+  const member=b.service.member(group,alice),other=await b.execution.grant({groupId:group,botId:'other bot',label:'Other',members:[alice],approval:true});
+  for(let i=0;i<32;i++)await b.execution.receive(group,member,{op:'submit',id:randomUUID(),targetId,text:'Waits'});
+  await expect(b.execution.receive(group,member,{op:'submit',id:randomUUID(),targetId,text:'One more'})).rejects.toThrow(/full/);
+  const reply=await b.execution.receive(group,member,{op:'submit',id:randomUUID(),targetId:other,text:'Elsewhere'});
+  expect(reply.kind==='job'&&reply.job.state).toBe('pending-approval');
 },20000);
 
 it('ends a request whose owner did not sign in for a day',async()=>{

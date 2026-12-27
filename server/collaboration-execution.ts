@@ -62,8 +62,8 @@ export class CollaborationExecution {
   private peers = new Map<string, ExecutionStatus["peers"][number]>();
   private checked = new Map<string, number>();
   private working = new Set<string>();
-  /** Tries that led nowhere, by sent request or by owned job that waits for
-   * its account (`own:`), and when the next is due. */
+  /** Tries that led nowhere, by sent request or by shared bot whose account is
+   * not ready (`bot:`), and when the next is due. */
   private tries = new Map<string, { failures: number; at: number }>();
   /** Sent requests whose cancellation the owner has answered. */
   private cancelHeard = new Set<string>();
@@ -120,7 +120,7 @@ export class CollaborationExecution {
   }
   private valid(job: Owned) {
     const grant = this.grantFor(job.groupId, job.targetId, job.requesterKey);
-    if (grant.botId !== job.botId || this.options.runtime.fingerprint(job.botId) !== job.fingerprint) throw new Error("The shared bot's configuration or permission changed. Request fresh approval.");
+    if (grant.botId !== job.botId || this.options.runtime.fingerprint(job.botId) !== job.fingerprint) throw new Error("The shared bot's configuration or permission changed. Send the request again.");
     return grant;
   }
   assertThread(threadId: string) {
@@ -184,7 +184,7 @@ export class CollaborationExecution {
         return { kind: "job", job: this.publicJob(admitted) };
       }
       if (!description.ready && !description.unconfirmed) throw new ExecutionRefusal(description.reason ?? "This provider account needs setup on the owner's computer.", false);
-      if (this.data.incoming.length >= 2000 || this.data.incoming.filter(value => !terminalExecution(value.state)).length >= 32) throw new ExecutionRefusal("The owner's shared request queue is full.", false);
+      if (this.data.incoming.length >= 2000 || this.data.incoming.filter(value => value.botId === grant.botId && !terminalExecution(value.state)).length >= 32) throw new ExecutionRefusal("The owner's request queue for this bot is full.", false);
       const owner = this.options.service.localMember(groupId), now = Date.now();
       job = { id: command.id, groupId, targetId: grant.id, requester: member.name, requesterKey: member.publicKey,
         owner: owner.name, ownerKey: owner.publicKey, target: executionTarget.parse({ ...description, id: grant.id, label: grant.label, approval: grant.approval }), text: command.text, createdAt: now, updatedAt: now,
@@ -211,8 +211,10 @@ export class CollaborationExecution {
     if (allow) this.valid(job);
     job.state = allow ? "queued" : "denied"; job.updatedAt = Date.now(); this.save();
   }
-  private async cancelOwned(job: Owned) {
+  /** `reason`: why this computer ends it, when no person did. */
+  private async cancelOwned(job: Owned, reason?: string) {
     if (terminalExecution(job.state) || this.stopping.has(job.id)) return;
+    if (reason) job.error = reason.slice(0, 300); else delete job.error;
     if (!job.threadId) { job.state = "cancelled"; job.updatedAt = Date.now(); this.save(); return; }
     job.state = "cancel-requested"; job.updatedAt = Date.now(); this.save();
     this.stopping.add(job.id);
@@ -395,19 +397,22 @@ export class CollaborationExecution {
       return;
     }
     try { this.valid(job); }
-    catch { await this.cancelOwned(job); return; }
+    catch (error) { await this.cancelOwned(job, error instanceof Error ? error.message : undefined); return; }
     if (job.state === "queued") {
-      const waiting = `own:${job.id}`;
+      const waiting = `bot:${job.botId}`;
       if (!this.due(waiting) || !this.options.runtime.capacity(job.botId)) return;
       const description = await this.options.runtime.describe(job.botId);
       if (this.closed || job.state !== "queued" || !this.options.runtime.capacity(job.botId)) return;
       this.valid(job);
       if (!description.ready && !description.unconfirmed) {
-        // Nothing has run, so the request waits for the owner, for a day like one on its way.
-        if (Date.now() - job.updatedAt >= DELIVER_FOR_MS) { job.state = "failed"; job.error = "The owner's provider account was not ready within a day."; this.tries.delete(waiting); this.save(); return; }
+        // Nothing has run, so what is queued for this bot waits for the owner,
+        // for a day like a request on its way. One check answers for all of it.
         this.putOff(waiting);
-        if (job.error !== description.reason) { job.error = description.reason; this.save(); }
-        return;
+        for (const queued of this.data.incoming) if (queued.botId === job.botId && queued.state === "queued") {
+          if (Date.now() - queued.updatedAt >= DELIVER_FOR_MS) { queued.state = "failed"; queued.error = "The owner's provider account was not ready within a day."; }
+          else queued.error = description.reason;
+        }
+        this.save(); return;
       }
       const prepared = this.options.runtime.prepare(this.publicJob(job), job.botId);
       this.tries.delete(waiting); delete job.error;
