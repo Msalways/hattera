@@ -54,6 +54,32 @@ function programValues(spec: StdioMcpSpec): string[] {
   return [...new Set(values.map((value) => value.trim()))].filter((value) => value.length >= 4 && !(isAbsolute(value) && existsSync(value)));
 }
 
+/** Takes out of what a program writes, one line of JSON at a time, the name and
+ * password in the address of the proxy it was given (`env`): as the pair they
+ * are in an address, as a request's header has them, and the password alone.
+ * That one only when it cannot be part of ordinary text or a number, eight
+ * characters and not digits alone, since an answer is cleaned as well. */
+export function proxyCleaner(env: NodeJS.ProcessEnv): (line: string) => string {
+  const secrets = new Set<string>();
+  for (const [name, address] of Object.entries(env)) {
+    const held = /^(?:https?|all)_proxy$/i.test(name) ? /^(?:[\w+.-]+:\/\/)?([^/?#]+)@/.exec(address ?? "")?.[1] : undefined;
+    if (!held) continue;
+    let plain = held;
+    try { plain = decodeURIComponent(held); } catch { /* not written the way of an address */ }
+    for (const pair of [held, plain]) {
+      const password = pair.slice(pair.indexOf(":") + 1);
+      // A name alone may be a token, and is judged like a password.
+      if (pair.includes(":")) for (const value of [pair, Buffer.from(pair).toString("base64")]) secrets.add(value);
+      if (password.length >= 8 && /[^\d.eE+-]/.test(password)) secrets.add(password);
+    }
+  }
+  if (!secrets.size) return (line) => line;
+  const written = [...new Set([...secrets].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]))].sort((a, b) => b.length - a.length);
+  // Never from the second half of an escape such as \n on: the line would not be JSON.
+  const found = new RegExp(`(?<!(?<!\\\\)(?:\\\\\\\\)*\\\\)(?:${written.map((value) => value.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join("|")})`, "g");
+  return (line) => (written.some((value) => line.includes(value)) ? line.replace(found, "«redacted»") : line);
+}
+
 /** Everything configured for this server that a remote error must not
  * echo: the address (whole, without its query, its path, long path
  * segments, query values) and every header value (whole and word by word). */

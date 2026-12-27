@@ -10,11 +10,12 @@
 import { existsSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 
-import { childEnv, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
+import { childEnv, CONFIGURED_SERVER, DESKTOP_SESSION } from "../child-env.ts";
 import type { StdioMcpSpec } from "../contracts.ts";
 import { idValue } from "../mcp-frame.ts";
 import { type AnswerRoom, answerTo, type BeforeSending, frameText, handshake, MAX_REMOTE_MCP_BYTES, McpHttpError, McpRpcError, type RemoteMcpClient, unwrap } from "../mcp-http.ts";
 import { type TextMessage, textMessages } from "../mcp-message-text.ts";
+import { proxyCleaner } from "../mcp-remote-errors.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 
 /** What a connection's helper asks of an app, however it is reached. */
@@ -42,6 +43,8 @@ const ended = (neverSent: boolean) => new McpHttpError("network", "its program s
 export interface ProgramOptions {
   /** The conversation's folder. */
   cwd: string;
+  /** Whether it may reach the person's desktop. */
+  screen?: boolean;
   room?: AnswerRoom;
   maxBytes?: number;
   onNotification?: (message: TextMessage) => void;
@@ -59,6 +62,8 @@ export class ProgramClient implements AppClient {
   private readonly child: ReturnType<typeof spawnCli> | undefined;
   private readonly pending = new Map<number, Pending>();
   private readonly share: ReturnType<AnswerRoom["share"]> | undefined;
+  /** Applied to each line before it is read, so nothing it says goes past it. */
+  private readonly clean: (line: string) => string;
   private nextId = 1;
   private ready = false;
   /** No more can be sent: it ended, or was told to. */
@@ -69,13 +74,12 @@ export class ProgramClient implements AppClient {
   constructor(spec: StdioMcpSpec, options: ProgramOptions) {
     this.options = options;
     this.share = options.room?.share();
+    // Its entry names everything else it needs (child-env.ts). The helper was
+    // started with the PATH a configured program is found on (fork.ts).
+    const env = childEnv({ pass: options.screen ? [...CONFIGURED_SERVER, ...DESKTOP_SESSION] : CONFIGURED_SERVER, set: spec.env });
+    this.clean = proxyCleaner(env);
     try {
-      // Its entry names everything else it needs (child-env.ts). The helper was
-      // started with the PATH a configured program is found on (fork.ts).
-      this.child = spawnCli(spec.command, spec.args, {
-        cwd: options.cwd, stdio: ["pipe", "pipe", "pipe"],
-        env: childEnv({ pass: [...DIRECT, ...TOOL_HOMES, ...TOOL_SETTINGS], set: spec.env }),
-      });
+      this.child = spawnCli(spec.command, spec.args, { cwd: options.cwd, stdio: ["pipe", "pipe", "pipe"], env });
     } catch {
       this.failedToStart();
       return;
@@ -228,7 +232,7 @@ export class ProgramClient implements AppClient {
 
   private hear(line: string): void {
     // Some programs print a word or two of their own first.
-    for (const message of textMessages(line)) {
+    for (const message of textMessages(this.clean(line))) {
       const id = idValue(message.id);
       if (typeof message.method === "string") {
         if (message.id === undefined) this.options.onNotification?.(message);

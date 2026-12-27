@@ -13,6 +13,8 @@ export interface ConnectionCall {
   params?: string;
   /** For an app that is a program: the conversation's folder. */
   folder?: string;
+  /** For an app that is a program: whether it may reach the desktop. */
+  screen?: boolean;
   /** For an app that is a program: how much of a tool's answer goes back, and
    * where the whole of it is saved (mcp-result-trim.ts). */
   trim?: { budget: number; spillDir: string };

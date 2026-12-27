@@ -55,8 +55,10 @@ export interface ConnectionGateway {
    * connections it has no longer. */
   recheckBot(botId: string): void;
   /** A turn starts, and its engine works in this folder: the conversation's
-   * programs do as well. Undefined: in the home folder, as an engine then does. */
-  worksIn(caller: ConnectionCaller, folder: string | undefined): void;
+   * programs do as well. Undefined: in the home folder, as an engine then does.
+   * `confined`: a guest's turn, or one on text from outside. Its programs do
+   * not get the person's desktop session. */
+  worksIn(caller: ConnectionCaller, folder: string | undefined, confined: boolean): void;
   /** The conversation was stopped or deleted: ends its programs, which could go
    * on with what they were asked to do. */
   endPrograms(threadId: string): void;
@@ -92,11 +94,11 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
   }
 
   /** Where each bot of a thread works, as its last turn had it. */
-  const folders = new Map<string, Map<string, string | undefined>>();
+  const places = new Map<string, Map<string, { folder: string | undefined; screen: boolean }>>();
 
   const helpers = createConnectionHelpers({
     ...options.helpers, settings,
-    place: (caller) => ({ folder: folders.get(caller.threadId)?.get(caller.botId), spillDir: spillDir(caller.threadId) }),
+    place: (caller) => ({ ...places.get(caller.threadId)?.get(caller.botId), spillDir: spillDir(caller.threadId) }),
     working: (caller) => options.working?.(caller) ?? false,
   });
   const hasConnection = (connection: string, { botId }: { botId: string }) => Object.hasOwn(options.serversOf(botId), connection);
@@ -149,13 +151,13 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     recheckBot(botId) {
       helpers.closeWhere((connection, caller) => caller.botId === botId && !hasConnection(connection, caller));
     },
-    worksIn({ botId, threadId }, folder) {
-      const thread = folders.get(threadId) ?? new Map<string, string | undefined>();
-      folders.set(threadId, thread.set(botId, folder));
+    worksIn({ botId, threadId }, folder, confined) {
+      const thread = places.get(threadId) ?? new Map<string, { folder: string | undefined; screen: boolean }>();
+      places.set(threadId, thread.set(botId, { folder, screen: !confined }));
     },
     endPrograms(threadId) {
       // The next turn says where it works.
-      folders.delete(threadId);
+      places.delete(threadId);
       helpers.closeWhere((connection, caller) => caller.threadId === threadId && !byAddress(options.server(connection)));
     },
     stop: () => helpers.stop(),

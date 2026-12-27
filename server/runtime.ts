@@ -14877,7 +14877,7 @@ async function startTurn(
       // turn or a slash command skips it even when replayed context leads.
       const clock = takesTurnClock(userTurnText) ? turnClockLine(Date.now(), hostTimeZone()) : "";
       sharedExecution?.assertThread(threadId);
-      connections.worksIn({ botId: bot.id, threadId }, cwd);
+      connections.worksIn({ botId: bot.id, threadId }, cwd, guestConfined);
       const dispatch = await guardTurnDispatch(engine.sendTurn({
         threadId,
         botId: bot.id,
@@ -17695,7 +17695,7 @@ async function runGroupMemberTurn(
     // was sent with, a Chief's delegated level included (request.opened).
     const turnApprovalMode = roomTurnApprovalMode(readyBot, threadId, orchestration, preparedSelection);
     if (!done) releaseTurnLevel = roomTurnLevels.dispatched(threadId, readyBot.id, turnApprovalMode);
-    connections.worksIn({ botId: readyBot.id, threadId }, cwd);
+    connections.worksIn({ botId: readyBot.id, threadId }, cwd, roomGuestConfined || confinedTurn(threadId));
     guardTurnDispatch(engine.sendTurn({
         threadId,
         ...(roomSessionKey ? { sessionKey: roomSessionKey } : {}),

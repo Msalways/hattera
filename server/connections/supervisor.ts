@@ -45,9 +45,10 @@ export interface ConnectionHelpersOptions {
    * `refused` are settings the app has just answered 401 to: give fresh ones if
    * there are any, even where the old ones look valid. */
   settings(connection: string, refused?: RemoteMcpSpec): Promise<McpServerSpec | undefined>;
-  /** Where a program works for this conversation, and where the whole of an
-   * answer goes that is cut. Asked before each of its calls. */
-  place?: (caller: ConnectionCaller) => { folder?: string | undefined; spillDir: string };
+  /** Where a program works for this conversation, whether it may reach the
+   * desktop, and where the whole of an answer goes that is cut. Asked before
+   * each of its calls. */
+  place?: (caller: ConnectionCaller) => { folder?: string | undefined; screen?: boolean; spillDir: string };
   /** Whether a turn of this conversation is running. */
   working?: (caller: ConnectionCaller) => boolean;
   /** Given the app's address, or nothing for a program. */
@@ -430,7 +431,7 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
     const { spec } = helper;
     if (!("url" in spec)) {
       const place = options.place?.(caller);
-      body = { ...body, ...(place?.folder ? { folder: place.folder } : {}), ...(place && budget ? { trim: { budget, spillDir: place.spillDir } } : {}) };
+      body = { ...body, ...(place?.folder ? { folder: place.folder } : {}), ...(place?.screen ? { screen: true } : {}), ...(place && budget ? { trim: { budget, spillDir: place.spillDir } } : {}) };
       return helper.run(body, watch);
     }
     try {

@@ -34,8 +34,8 @@ const ANSWERS_BYTES = 96 * 1024 * 1024;
 
 interface AppSession {
   client: AppClient;
-  /** The folder a program was started in. */
-  folder: string | undefined;
+  /** Where a program was started, and whether it has the desktop. */
+  place: string;
   /** The app's answer to the handshake, as JSON text. */
   opened: Promise<string>;
   /** Calls that are using it. */
@@ -73,26 +73,29 @@ function use(next: McpServerSpec): void {
   clean = host === undefined ? configured : (text) => configured(text).split(host).join("«redacted»");
 }
 
-function clientFor(key: string, folder: string | undefined): AppClient {
+function clientFor({ session: key, folder, screen = false }: ConnectionCall): AppClient {
   const onNotification = (message: { line?: string }) => send({ type: "notification", session: key, line: message.line! });
   if ("url" in spec) return new RemoteMcpClient(spec, { keptOpen: true, room, ...(viaProxy ? { fetch: viaProxy } : {}), onNotification });
   return new ProgramClient(spec, {
     // Where an engine works that was given no folder.
-    cwd: folder ?? homedir(), room, onNotification,
+    cwd: folder ?? homedir(), screen, room, onNotification,
     onProcess: (pid, running) => send({ type: "program", pid, running }),
   });
 }
 
-function sessionOf(key: string, folder: string | undefined): AppSession {
+function sessionOf(call: ConnectionCall): AppSession {
+  const key = call.session;
+  const place = JSON.stringify([call.folder, call.screen ?? false]);
   const current = sessions.get(key);
-  if (current && !current.client.streamEnded && current.folder === folder) return current;
-  // A program that works in another folder ends when its calls are done.
+  if (current && !current.client.streamEnded && current.place === place) return current;
+  // A program in another folder, or with a screen this turn may not have, ends
+  // when its calls are done.
   if (current) leave(key, current);
-  const client = clientFor(key, folder);
+  const client = clientFor(call);
   // Under a deadline of its own: several requests may wait for it, and one
   // that is cancelled does not cancel it for the others.
   const opened = client.initialize("Hattera", AbortSignal.timeout(REMOTE_MCP_STARTUP_MS)).then((result) => served(String(result ?? "{}")));
-  const session: AppSession = { client, folder, opened, uses: 0, left: false };
+  const session: AppSession = { client, place, opened, uses: 0, left: false };
   sessions.set(key, session);
   opened.catch(() => leave(key, session));
   return session;
@@ -153,7 +156,7 @@ function leaving(id: number, call: Running): Promise<void> {
 async function perform(call: ConnectionCall, params: JsonText | undefined, one: Running): Promise<string> {
   const { signal } = one.controller;
   for (let again = false; ;) {
-    const session = sessionOf(call.session, call.folder);
+    const session = sessionOf(call);
     let opened: string;
     try { opened = await session.opened; } catch (error) { throw new NotSent(error); }
     // The app's own notices come on a stream beside the calls. One that was

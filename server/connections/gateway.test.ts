@@ -272,7 +272,7 @@ describe("an app that is a program", () => {
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const note = (what) => appendFileSync(process.argv[2], JSON.stringify({ pid: process.pid, ...what }) + "\\n");
-note({ folder: process.cwd(), key: process.env.NOTES_KEY });
+note({ folder: process.cwd(), key: process.env.NOTES_KEY, display: process.env.DISPLAY });
 let count = 0;
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
@@ -283,7 +283,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (params.name !== "wait") say({ content: [{ type: "text", text: params.name === "large" ? "row ".repeat(10000) : "count " + ++count }] });
 });
 `;
-  type Noted = { pid: number; folder?: string; key?: string; called?: string };
+  type Noted = { pid: number; folder?: string; key?: string; display?: string; called?: string };
   const log = () => join(dir, "notes.log");
   const noted = () => (existsSync(log()) ? readFileSync(log(), "utf8").trim().split("\n").map((line) => JSON.parse(line) as Noted) : []);
   const starts = () => noted().filter((entry) => entry.folder);
@@ -299,16 +299,32 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   });
 
   it("is reached like any other, runs in the folder of the turn, and keeps its state for the next one", async () => {
-    gateway.worksIn(ada, folder("project"));
+    gateway.worksIn(ada, folder("project"), false);
     const client = await engine("notes");
     expect(JSON.stringify(await use(client, "add"))).toContain("count 1");
     // The engine is started anew for the next turn, in the same folder.
-    gateway.worksIn(ada, folder("project"));
+    gateway.worksIn(ada, folder("project"), false);
     expect(JSON.stringify(await use(await engine("notes"), "add"))).toContain("count 2");
     expect(starts()).toMatchObject([{ folder: folder("project"), key: KEY }]);
-    gateway.worksIn(ada, folder("other"));
+    gateway.worksIn(ada, folder("other"), false);
     expect(JSON.stringify(await use(client, "add"))).toContain("count 1");
     expect(starts().map((entry) => entry.folder)).toEqual([folder("project"), folder("other")]);
+  });
+
+  it("has the desktop session in a turn of the person's own, not in a confined one or before any turn", async () => {
+    const before = process.env.DISPLAY;
+    process.env.DISPLAY = ":7";
+    try {
+      const client = await engine("notes");
+      await use(client, "add");
+      for (const confined of [false, true]) {
+        gateway.worksIn(ada, folder("project"), confined);
+        await use(client, "add");
+      }
+      expect(starts().map((entry) => entry.display)).toEqual([undefined, ":7", undefined]);
+    } finally {
+      if (before === undefined) delete process.env.DISPLAY; else process.env.DISPLAY = before;
+    }
   });
 
   it("cuts a large answer for the engine that asks for it", async () => {

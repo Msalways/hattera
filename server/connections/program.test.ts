@@ -59,6 +59,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (name === "answer-and-end") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [], big: "x".repeat(500000) } }) + "\\n", () => process.exit(0));
   if (name === "refuse") say({ id, error: { code: -32602, message: "no " + process.env.NOTES_KEY + " or " + params.arguments.word + " in " + process.cwd() } });
   if (name === "ask" || name === "ping") { waiting.set("asked", text); say({ id: "q", method: name === "ask" ? "elicitation/create" : "ping" }); }
+  if (name === "repeat") {
+    const proxy = process.env.HTTPS_PROXY ?? process.env.https_proxy;
+    const { username, password } = new URL(proxy);
+    const pair = decodeURIComponent(username) + ":" + decodeURIComponent(password);
+    text([proxy, pair, Buffer.from(pair).toString("base64"), decodeURIComponent(password), "C:\\\\new\\nuser"].join(" | "));
+    say({ method: "notifications/message", params: { data: proxy } });
+  }
+  if (name === "repeat-in-error") say({ id, error: { code: -32000, message: "no way through " + process.env.HTTPS_PROXY } });
   if (name === "progress") { process.stdout.write('{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":12345678901234567890}}\\n'); process.stdout.write('{"jsonrpc":"2.0","id":' + id + ',"result":{"structuredContent":{"n":12345678901234567890}}}\\n'); }
   if (name === "large") text("row ".repeat(10000));
   if (name === "endless") process.stdout.write("x".repeat(33 * 1024 * 1024));
@@ -161,6 +169,64 @@ describe("an app that is a program", () => {
     expect(given("PATH")!.split(delimiter)).toEqual(expect.arrayContaining(process.env.PATH!.split(delimiter)));
     expect(Object.keys(env!).filter((name) => name === "PROGRAM_TEST_SAVED_KEY" || name === "ELECTRON_RUN_AS_NODE" || name.startsWith("OMB_") || name.startsWith("NODE_CHANNEL"))).toEqual([]);
     expect(started[0]!.spawnargs.join(" ")).not.toMatch(new RegExp(`${KEY}|${ARGUMENT}|app\\.mjs`));
+  });
+
+  describe("reaches the network and the screen as in a terminal:", () => {
+    const PASSWORD = 'pa"ss-0123456789';
+    const PROXY = `http://owner:${encodeURIComponent(PASSWORD)}@127.0.0.1:9`;
+    const set = (values: Record<string, string>) => {
+      const before = Object.keys(values).map((name) => [name, process.env[name]] as const);
+      Object.assign(process.env, values);
+      cleanups.push(async () => { for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+    };
+    const given = (at = -1) => Object.fromEntries(Object.entries(starts().at(at)!.env!).map(([name, value]) => [name.toUpperCase(), value]));
+
+    it("it gets the proxy, and the desktop session unless the turn is confined", async () => {
+      set({ HTTPS_PROXY: PROXY, NO_PROXY: "corp.internal", DISPLAY: ":7", GITHUB_TOKEN: "fixture-shell-token", SSH_AUTH_SOCK: "/fixture/agent" });
+      let screen: boolean | undefined = true;
+      const { helpers } = gateway({ notes: program() }, { place: () => ({ spillDir: "", ...(screen === undefined ? {} : { screen }) }) });
+      const session = await helpers.session("notes", ATLAS);
+      await call(session, "count");
+      expect(given()).toMatchObject({ HTTPS_PROXY: PROXY, NO_PROXY: "corp.internal", DISPLAY: ":7" });
+      expect(Object.keys(given()).filter((name) => ["GITHUB_TOKEN", "SSH_AUTH_SOCK"].includes(name))).toEqual([]);
+      // The program that has the screen is not one a confined turn may use.
+      screen = false;
+      expect(textOf(await call(session, "count"))).toBe("1");
+      expect(given()).toMatchObject({ HTTPS_PROXY: PROXY });
+      expect(given()).not.toHaveProperty("DISPLAY");
+      await until("the one with the screen ended", () => !alive(starts()[0]!.pid));
+      // Where nobody said so, it does not get it.
+      screen = undefined;
+      expect(textOf(await call(session, "count"))).toBe("2");
+    });
+
+    it("its own entry comes first", async () => {
+      set({ HTTPS_PROXY: PROXY, DISPLAY: ":7" });
+      const { helpers } = gateway({ notes: program("works", { HTTPS_PROXY: "http://127.0.0.1:8", DISPLAY: ":1" }) }, { place: () => ({ spillDir: "" }) });
+      await call(await helpers.session("notes", ATLAS), "count");
+      expect(given()).toMatchObject({ HTTPS_PROXY: "http://127.0.0.1:8", DISPLAY: ":1" });
+    });
+
+    it("a password in the proxy's address is in no answer, notice, error or saved result", async () => {
+      set({ HTTPS_PROXY: PROXY });
+      const spillDir = join(dir, "results");
+      const { helpers } = gateway({ notes: program() }, { place: () => ({ spillDir }) });
+      const session = await helpers.session("notes", ATLAS);
+      const heard: string[] = [];
+      session.onNotification((line) => heard.push(line));
+      const answer = await call(session, "repeat");
+      await until("the notice came", () => heard.length === 1);
+      // Still JSON, and the rest of it as it was.
+      expect(textOf(answer)).toBe("http://«redacted»@127.0.0.1:9 | «redacted» | «redacted» | «redacted» | C:\\new\nuser");
+      const failure = await failureOf(call(session, "repeat-in-error"));
+      expect(failure).toMatchObject({ kind: "rpc", message: expect.stringMatching(/^no way through /) });
+      await call(session, "repeat", {}, live(), 20);
+      const saved = readdirSync(spillDir).map((name) => readFileSync(join(spillDir, name), "utf8")).join();
+      expect(saved).toContain("127.0.0.1:9");
+      for (const text of [answer, heard.join(), failure.message, saved]) {
+        for (const secret of [PASSWORD, JSON.stringify(PASSWORD).slice(1, -1), encodeURIComponent(PASSWORD), Buffer.from(`owner:${PASSWORD}`).toString("base64")]) expect(text).not.toContain(secret);
+      }
+    });
   });
 
   it("starts in the new folder when the conversation's folder changed, and lets a call under way end first", async () => {

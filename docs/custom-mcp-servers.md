@@ -357,10 +357,15 @@ other, it is given to none.
   Node 24's fetch hangs on a plain http request sent through it); loopback
   and `NO_PROXY` hosts are reached directly. Proxies set only in macOS
   System Settings are not read.
+  A command gets the same variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+  `ALL_PROXY`, `NO_PROXY`), and on Linux your desktop session (`DISPLAY` and
+  the like) unless the turn is a guest's or holds text from outside. Any other
+  variable of your shell has to be in its `env`, which also comes first.
 - **Testing is bounded.** A command is stopped after the handshake (or eight
   seconds), its output is capped, and its stderr is never sent to the UI. It
-  inherits none of Hattera's workspace or provider credentials; only the
-  environment variables configured for that MCP server are added. A test
+  inherits none of Hattera's workspace or provider credentials; only your
+  proxy settings, your desktop session and the environment variables
+  configured for that MCP server are added. A test
   reads at most 32 MB (Whop's tool list alone is 1.2 MB), and a URL test
   reports only the HTTP status of a refusal.
 - **Addresses are checked.** A URL server needs a full `http://` or
