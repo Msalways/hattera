@@ -25,7 +25,7 @@ import type { ChildProcess } from "node:child_process";
 
 import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "../contracts.ts";
 import { BACKOFF_MS, CRASH_WINDOW_MS, IDLE_MS, MAX_CRASHES } from "../knowledge/embedder/client.ts";
-import { remoteMcpSpec } from "../mcp-http.ts";
+import { OUTCOME_UNKNOWN, remoteMcpSpec } from "../mcp-http.ts";
 import { recordStartedElsewhere } from "../procs.ts";
 import { folderHolds } from "../workspaces/real-path.ts";
 import { forkConnectionChild } from "./fork.ts";
@@ -81,10 +81,8 @@ export interface ConnectionSupervisor extends ConnectionHelpers {
 
 const failure = (kind: ConnectionFailure, message: string, code = -32603) => new ConnectionCallError(kind, code, message);
 const cancelled = () => failure("cancelled", "MCP request cancelled. It was never sent to the app.", -32800);
-const cancelledAfterSending = () => failure("cancelled-after-sending", "MCP request cancelled after it had been sent to the app. "
-  + "The call may or may not have been carried out: check before making it again.", -32800);
-const interrupted = () => failure("outcome-unknown", "The connection to this app stopped before the app answered. "
-  + "The call may or may not have been carried out: check before making it again.");
+const cancelledAfterSending = () => failure("cancelled-after-sending", `MCP request cancelled after it had been sent to the app. ${OUTCOME_UNKNOWN}`, -32800);
+const interrupted = () => failure("outcome-unknown", `The connection to this app stopped before the app answered. ${OUTCOME_UNKNOWN}`);
 const notStarted = () => failure("unavailable", "The connection to this app was stopped, so nothing was sent to it.");
 const notSetUp = () => failure("unavailable", "This app is not connected any more, or needs a new sign-in. Open Plugins → MCP servers.");
 const failed = (waitMs: number) => {

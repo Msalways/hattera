@@ -2,7 +2,7 @@
 // owned by the caller; only registered, schema-validated calls reach this file.
 import { createHash } from "node:crypto";
 import type { ValidateFunction } from "ajv";
-import { CHANGED, CHANGED_CODE, connectionIdentity, EDITION_HEADER } from "../connections/types.ts";
+import { CHANGED, CHANGED_CODE, connectionIdentity, EDITION_HEADER, OUTCOME_UNKNOWN_CODE } from "../connections/types.ts";
 import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -10,7 +10,7 @@ import { killCliTree, spawnCli } from "../procs.ts";
 import { chatImage, type ChatImagePart } from "./chat-images.ts";
 import { CALL_TOOL, directoryCallTarget, isDirectoryTool } from "../mcp-directory.ts";
 import { mcpStdioServer } from "../mcp-gate-config.ts";
-import { REMOTE_MCP_STARTUP_MS, remoteMcpSpec } from "../mcp-http.ts";
+import { OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS, remoteMcpSpec } from "../mcp-http.ts";
 import { compileToolSchema } from "../mcp-schema-validator.ts";
 import { allowsTool, canUseMcpServer, parseToolScope, type ToolScope } from "../../shared/tool-scope.ts";
 
@@ -87,7 +87,7 @@ class ChatMcpClient {
   private frames = 0;
   private closed = false;
   private closing?: Promise<void>;
-  private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+  private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void; lost(error: Error): void }>();
 
   /** It answers with what Hattera's own gateway says (connections/gateway.ts). */
   private readonly throughGateway: boolean;
@@ -115,7 +115,7 @@ class ChatMcpClient {
   private fail(error: Error): void {
     if (this.closed) return;
     this.closed = true;
-    for (const entry of this.pending.values()) entry.reject(error);
+    for (const entry of this.pending.values()) entry.lost(error);
     this.pending.clear();
     // Capture rejection here; mount/execute finally await close and surface it.
     void this.close().catch(() => {});
@@ -124,7 +124,7 @@ class ChatMcpClient {
   close(): Promise<void> {
     if (this.closing) return this.closing;
     this.closed = true;
-    for (const entry of this.pending.values()) entry.reject(new Error("MCP session closed"));
+    for (const entry of this.pending.values()) entry.lost(new Error("MCP session closed"));
     this.pending.clear();
     this.buffer = "";
     // Confirm within the codebase-default grace: Windows reaps the tree via
@@ -169,8 +169,9 @@ class ChatMcpClient {
       this.pending.delete(message.id);
       // An app's own words are not passed on; these are Hattera's, known by a
       // code that its gateway lets no app use.
-      if ("error" in message) entry.reject(new Error(this.throughGateway && object(message.error) && message.error.code === CHANGED_CODE
-        ? CHANGED : "MCP request failed; inspect the configured integration"));
+      const code = this.throughGateway && "error" in message && object(message.error) ? message.error.code : undefined;
+      if ("error" in message) entry.reject(new Error(code === CHANGED_CODE ? CHANGED
+        : code === OUTCOME_UNKNOWN_CODE ? `The app did not finish this call. ${OUTCOME_UNKNOWN}` : "MCP request failed; inspect the configured integration"));
       else if (!("result" in message)) entry.reject(new Error("MCP response has no result"));
       else entry.resolve(message.result);
     }
@@ -189,15 +190,17 @@ class ChatMcpClient {
           this.pending.delete(id);
           if (error) reject(error); else resolve(value);
         };
+        /** Given up after it was sent. */
+        const lost = (error: Error) => finish(method === "tools/call" ? new Error(`${error.message}. ${OUTCOME_UNKNOWN}`) : error);
         const cancel = () => {
           try { this.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id, reason: "Cancelled" } }); }
           catch { /* cleanup owns transport failure */ }
-          finish(aborted());
+          lost(aborted());
         };
-        const timer = setTimeout(() => finish(new Error("MCP request timed out; execution outcome may be uncertain")), timeout);
+        const timer = setTimeout(() => lost(new Error("MCP request timed out")), timeout);
         timer.unref();
         signal.addEventListener("abort", cancel, { once: true });
-        this.pending.set(id, { resolve: (value) => finish(undefined, value), reject: (error) => finish(error) });
+        this.pending.set(id, { resolve: (value) => finish(undefined, value), reject: finish, lost });
         try { this.write({ jsonrpc: "2.0", id, method, params }); }
         catch { finish(new Error("MCP request could not be sent")); }
       });

@@ -24,6 +24,10 @@ export const BUDGET_HEADER = "Hattera-Result-Budget";
 export const CHANGED = "This app was changed, so nothing was performed. It can be used again in the next turn.";
 export const CHANGED_CODE = -32050;
 
+/** The code of Hattera's answer to a call that went out and has no answer: the
+ * gateway's alone as well, so that its warning is told from an app's words. */
+export const OUTCOME_UNKNOWN_CODE = -32051;
+
 /** What a connection is, as an engine was given it, without what it holds: for
  * one reached through Hattera its address and edition, whoever's bearer goes
  * with them; for any other all of its settings. */

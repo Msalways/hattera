@@ -15,7 +15,7 @@
 import { homedir } from "node:os";
 
 import type { McpServerSpec } from "../contracts.ts";
-import { AnswerRoom, McpHttpError, McpRpcError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch } from "../mcp-http.ts";
+import { AnswerRoom, McpHttpError, McpRpcError, OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch, refusesRequest } from "../mcp-http.ts";
 import { JsonText, oneLine, textField } from "../mcp-message-text.ts";
 import { CREDENTIALS_REFUSED, addressProblem, remoteErrorCleaner } from "../mcp-remote-errors.ts";
 import { sweepSpill, trimCallResult } from "../mcp-result-trim.ts";
@@ -209,7 +209,6 @@ async function perform(call: ConnectionCall, params: JsonText | undefined, one: 
 }
 
 const UNREACHABLE = "No session with this app could be opened, so nothing was sent to it. Try again later.";
-const UNKNOWN = "The call may or may not have been carried out: check before making it again.";
 
 /** What the caller is told. Only McpRpcError carries the app's words, and
  * those are cleaned; every other text is ours. A failure that may hold an
@@ -223,16 +222,14 @@ function describe(error: unknown, method: string, words: (text: string) => strin
   const elsewhere = addressProblem(failure);
   if (status === 401 && !elsewhere) return { kind: "credentials", code: -32603, message: CREDENTIALS_REFUSED };
   const unavailable = (message: string) => ({ kind: "unavailable" as const, code: -32603, message });
-  // The 4xx answers refuse a request. Not all of them: 408 says only that the
-  // app gave up, and 404 that a session ended, perhaps while it was working.
-  const refused = status !== undefined && status >= 400 && status < 500 && status !== 408 && (status !== 404 || READS.test(method));
+  const refused = refusesRequest(status, READS.test(method));
   if (elsewhere && (notSent || refused || (failure as McpHttpError).neverSent)) return unavailable(elsewhere);
-  if (elsewhere) return { kind: "outcome-unknown", code: -32603, message: `${elsewhere} ${UNKNOWN}` };
+  if (elsewhere) return { kind: "outcome-unknown", code: -32603, message: `${elsewhere} ${OUTCOME_UNKNOWN}` };
   if (status !== undefined && (notSent || refused)) return unavailable(`The app refused the request (HTTP ${status}).`);
   if (notSent || (failure instanceof McpHttpError && failure.neverSent)) return unavailable(UNREACHABLE);
   // An McpHttpError's own message is one of a few fixed texts (mcp-http.ts).
   const why = failure instanceof McpHttpError ? failure.message : "the connection broke";
-  return { kind: "outcome-unknown", code: -32603, message: `The app gave no usable answer (${why}). ${UNKNOWN}` };
+  return { kind: "outcome-unknown", code: -32603, message: `The app gave no usable answer (${why}). ${OUTCOME_UNKNOWN}` };
 }
 
 /** A program's answer to a tool call, as much of it as the engine takes. */

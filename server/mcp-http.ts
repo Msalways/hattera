@@ -377,6 +377,16 @@ function sentOnTo(response: Response, from: URL): URL | undefined {
 
 /** Asked at the moment a request would leave, each time one does. It throws
  * when the request is not to go. */
+/** Said to a bot about a call that went out and has no answer. */
+export const OUTCOME_UNKNOWN = "The call may or may not have been carried out: check before making it again.";
+
+/** Whether this HTTP status refuses a request, so that nothing came of it. Not
+ * every 4xx does: 408 says only that the app gave up, and 404 that a session
+ * ended, perhaps while it was working (`reads`: with a request that changes
+ * nothing that is no matter). */
+export const refusesRequest = (status: number | undefined, reads = false): boolean =>
+  status !== undefined && status >= 400 && status < 500 && status !== 408 && (status !== 404 || reads);
+
 export type BeforeSending = () => Promise<void>;
 
 /** An address the configured headers did not go to. */

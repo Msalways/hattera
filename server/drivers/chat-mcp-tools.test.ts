@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { augmentedPath } from "../env-path.ts";
 import { chatMcpEnvironment, ChatToolSessionError, mountChatTools, type ChatToolSession } from "./chat-mcp-tools.ts";
 import type { ToolScope } from "../../shared/tool-scope.ts";
-import { CHANGED, CHANGED_CODE, EDITION_HEADER } from "../connections/types.ts";
+import { CHANGED, CHANGED_CODE, EDITION_HEADER, OUTCOME_UNKNOWN_CODE } from "../connections/types.ts";
 import { startFakeHttpMcp } from "../testing/fake-http-mcp-server.ts";
 import { plantSecrets } from "../testing/planted-env.ts";
 import { whopLikeCatalog } from "../testing/whop-like-catalog.ts";
@@ -412,6 +412,8 @@ describe("Chat MCP approvals by server", () => {
     const other = "MCP request failed; inspect the configured integration";
     try {
       expect(await said({ [EDITION_HEADER]: "a" })).toBe(CHANGED);
+      code = OUTCOME_UNKNOWN_CODE;
+      expect(await said({ [EDITION_HEADER]: "a" })).toMatch(/^The app did not finish this call.*check before making it again/);
       expect(await said({})).toBe(other);
       code = -32603;
       expect(await said({ [EDITION_HEADER]: "a" })).toBe(other);
@@ -657,11 +659,17 @@ describe("Chat MCP schema validation", () => {
     const f = fixture(delayed);
     const short = await mountChatTools({ custom: { audit: f.server } }, f.controller.signal, false, undefined, 100);
     sessions.push(short);
-    await expect(short.execute("audit_write", { value: "x" }, f.controller.signal)).rejects.toThrow("MCP request timed out");
+    await expect(short.execute("audit_write", { value: "x" }, f.controller.signal)).rejects.toThrow(/^MCP request timed out.*check before making it again/);
     await expect(f.read().calls.filter((call) => call.method === "tools/call")).toHaveLength(1);
 
     const long = await mountChatTools({ custom: { audit: f.server } }, f.controller.signal, false, undefined, 5_000);
     sessions.push(long);
     await expect(long.execute("audit_write", { value: "y" }, f.controller.signal)).resolves.toMatchObject({ ok: true, text: "recorded:y" });
+  });
+
+  it("says that a call may have been carried out when its server is gone before it answered", async () => {
+    const f = fixture(`if (message.method === "tools/call") process.exit(3);`);
+    const session = await f.mount();
+    await expect(session.execute("audit_write", { value: "x" }, f.controller.signal)).rejects.toThrow(/exited.*check before making it again/);
   });
 });

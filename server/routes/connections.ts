@@ -23,7 +23,7 @@ import type { ServerResponse } from "node:http";
 
 import type { ConnectionCallLog, ConnectionOutcome } from "../connections/call-log.ts";
 import { readConnectionMessage, readNotification, requestKey, toolFailed, type AcceptedMessage } from "../connections/frame.ts";
-import { BUDGET_HEADER, CHANGED, CHANGED_CODE, ConnectionCallError, EDITION_HEADER, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
+import { BUDGET_HEADER, CHANGED, CHANGED_CODE, ConnectionCallError, EDITION_HEADER, OUTCOME_UNKNOWN_CODE, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
 import { PASS, type InternalRouteContext, type InternalRouteHandler } from "./table.ts";
 
 export interface ConnectionRoutesDeps {
@@ -264,7 +264,8 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
       const changed = refused && !current();
       const words = changed ? CHANGED
         : refused ? "This call was not sent: the turn it belongs to is over, or the bot no longer has this connection." : failure.message;
-      const code = changed ? CHANGED_CODE : failure.code === CHANGED_CODE ? -32603 : failure.code;
+      const ours = failure.code === CHANGED_CODE || failure.code === OUTCOME_UNKNOWN_CODE;
+      const code = changed ? CHANGED_CODE : failure.kind === "outcome-unknown" ? OUTCOME_UNKNOWN_CODE : ours ? -32603 : failure.code;
       // A cancelled request gets no answer (the protocol's rule).
       if (!abort.signal.aborted) send(res, errorText(id, code, words));
       if (opening) forget(conversation, client);
