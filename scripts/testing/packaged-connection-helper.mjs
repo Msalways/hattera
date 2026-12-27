@@ -3,8 +3,9 @@
 // makes a call to an app, and stops when told. For smoke-packaged-server.mjs,
 // which gives it the copy it staged away from the repository; the app is a
 // few lines on loopback. Starts no Hattera server.
-import { fork } from "node:child_process";
 import { createServer } from "node:http";
+
+import { forkConnectionChild } from "../../server/connections/fork.ts";
 
 const KEY = "Bearer packaged-helper-fixture-key";
 
@@ -24,10 +25,9 @@ export async function probeConnectionHelper(entry, cwd) {
     });
   });
   await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
-  // As supervisor.ts forks it, without the owner's environment.
-  const child = fork(entry, [], { cwd, execArgv: [], env: { PATH: process.env.PATH, ELECTRON_RUN_AS_NODE: "1" }, serialization: "advanced", stdio: ["ignore", "pipe", "pipe", "ipc"] });
+  const url = `http://127.0.0.1:${app.address().port}/mcp`;
+  const child = forkConnectionChild(url, { entry, cwd });
   let output = "";
-  child.stdout.on("data", (chunk) => (output += chunk));
   child.stderr.on("data", (chunk) => (output += chunk));
   const gone = new Promise((resolve) => {
     child.once("error", (error) => resolve({ error: String(error) }));
@@ -35,14 +35,18 @@ export async function probeConnectionHelper(entry, cwd) {
   });
   /** The next message of this type, or how the helper ended before it. */
   const heard = (type) => Promise.race([gone, new Promise((resolve) => {
-    child.on("message", (message) => { if (message.type === type || message.type === "failed") resolve(message); });
+    child.on("message", (message) => {
+      // It asks before a call goes out.
+      if (message.type === "leaving") child.send({ type: "go", id: message.id });
+      if (message.type === type || message.type === "failed") resolve(message);
+    });
   })]);
   const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
   try {
     const ready = await heard("ready");
     if (ready.type !== "ready") return { error: "it did not start", ready, output };
     const answered = heard("result");
-    child.send({ type: "settings", spec: { type: "http", url: `http://127.0.0.1:${app.address().port}/mcp`, headers: { Authorization: KEY } } });
+    child.send({ type: "settings", spec: { type: "http", url, headers: { Authorization: KEY } } });
     child.send({ type: "request", id: 1, session: "packaged", method: "tools/call", params: '{"name":"probe","arguments":{}}' });
     const answer = await answered;
     if (!String(answer.result).includes("packaged call answered")) return { error: "it did not make the call", answer, output };
