@@ -219,9 +219,11 @@ describe("creating a bot from a preset", () => {
       installId: imported.installId, presetKey: "support" });
     // A preset never touches model, approval, computer or connected apps.
     expect(record.modelSelection).toEqual({ instanceId: "claude", model: "default-model" });
-    for (const field of ["approvalMode", "autoApprove", "computer", "cwd", "composio", "mcpServers", "browser"] as const) {
+    for (const field of ["approvalMode", "autoApprove", "computer", "cwd", "composio", "browser"] as const) {
       expect(record).not.toHaveProperty(field);
     }
+    // Nor MCP servers: the bot still has the none it was created with.
+    expect(record.mcpServers).toEqual([]);
   });
 
   it("adds an organization preset's skills switched on, under the organization's own source, stamped for updates", async () => {
