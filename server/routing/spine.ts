@@ -344,7 +344,7 @@ export function startRoutingSpine(options: {
     const launch = checksLaunch();
     const ownerSetup = createOwnerSetup({ env: commandEnv, launch });
     const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, ownerSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
-      reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
+      after: sweep.looked, reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
     activeReviewCheckouts = reviewCheckouts;
     const endedCheckouts = reviewCheckouts;
@@ -366,12 +366,9 @@ export function startRoutingSpine(options: {
     // a turn and a merge both wait for theirs.
     const owed = workspaces.commits.owed();
     if (owed.length) console.log(`[routing-spine] ${owed.length} work copy(s) an earlier process did not finish reading are read now`);
-    void afterSweep().then(async (open) => {
-      if (!open) return [];
-      await Promise.all(owed.map((id) => gitKind.noteWriter(id).catch((error: unknown) =>
-        console.error(`[routing-spine] could not read who made the commits in workspace ${id}: ${error instanceof Error ? error.message : String(error)}`))));
-      return recoverMerges({ workspaces, leases: runLeases, gitKind, projects, notices: outboxNotices(outbox) });
-    }).then((recovered) => {
+    void Promise.all(owed.map((id) => gitKind.noteWriter(id).catch((error: unknown) => {
+      if (hdb.db.isOpen) console.error(`[routing-spine] could not read who made the commits in workspace ${id}: ${error instanceof Error ? error.message : String(error)}`);
+    }))).then(afterSweep).then((open) => (open ? recoverMerges({ workspaces, leases: runLeases, gitKind, projects, notices: outboxNotices(outbox) }) : [])).then((recovered) => {
       if (recovered.length) console.log(`[routing-spine] ${recovered.length} merge(s) cut short by a restart put back${recovered.some((found) => found.failed) ? "; some could not be, and their workspaces are marked failed" : ""}`);
     }, (error: unknown) => console.error(`[routing-spine] could not put back the merges a restart cut short: ${error instanceof Error ? error.message : String(error)}`));
     // P2-21: store workspaces whose folder is gone fail, and their runs stop

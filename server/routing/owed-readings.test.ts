@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { spineProject } from "../testing/spine-project.ts";
 import { worktreeGit } from "../testing/workspace-fixture.ts";
 import { integrate } from "../workspaces/integrate.ts";
+import type { SeenProcess } from "./processes.ts";
 import { settleDelegatedRun, routingSpineIdle, type RoutingSpine } from "./spine.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
@@ -46,7 +47,7 @@ async function open() {
     await next.gitKind.idle();
     return next;
   };
-  return { spine, project, workspace, path, run, head, done, slow, again };
+  return { spine, dataDir, project, workspace, path, run, head, done, slow, again };
 }
 
 describe("a stop before the work copy was read", () => {
@@ -101,6 +102,27 @@ describe("a stop before the work copy was read", () => {
 });
 
 describe("a crash", () => {
+  it("that left an engine running: nobody begins in the work copy before that engine is stopped and the copy read", async () => {
+    const { spine, dataDir, workspace, run, head, slow } = await open();
+    slow();
+    // Its engine: alive in the records, and looked at when the test says so.
+    spine.processes.register({ pid: 4_000_001, pgid: null, sessionKey: "t-work" });
+    stopRoutingSpine();
+    vi.restoreAllMocks();
+    let answer!: () => void;
+    const looked = new Promise<Map<number, SeenProcess>>((resolve) => { answer = () => resolve(new Map()); });
+    const next = startRoutingSpine({ dataDir, appVersion: "9.9.9", processControl: { facts: () => new Map(), look: () => looked, signal: () => undefined } });
+    // What the first turn there waits for.
+    let begun = false;
+    const turn = next.gitKind.settled(workspace.id).then(() => { begun = true; });
+    await seconds(1);
+    expect(begun).toBe(false);
+    expect(next.workspaces.commits.makersOf(head)).toEqual([]);
+    answer();
+    await turn;
+    expect(next.workspaces.commits.makersOf(head)).toEqual([`run:${run.id}`]);
+  });
+
   it("in the middle of a turn: what the turn had committed is its run's", async () => {
     const { workspace, path, run, head, slow, again } = await open();
     slow();

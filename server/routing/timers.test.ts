@@ -136,8 +136,12 @@ describe("durable timers (P2-10)", () => {
     timers.handle("backup", (timer) => void fired.push(timer.ref));
     timers.schedule("backup", "daily", clock.now() + 2 * 3_600_000);
     // Before the start nothing fires, a wake included.
+    timers.schedule("backup", "early", clock.now());
     await timers.catchUp();
+    expect(fired).toEqual([]);
+    expect(clock.armed()).toBe(0);
     await timers.start();
+    expect(fired.splice(0)).toEqual(["early"]);
     // The alarm's clock stood still meanwhile.
     slept = 3 * 3_600_000;
     await clock.advance(1_000);
