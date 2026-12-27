@@ -150,10 +150,10 @@ describe("a copy that a kill cut off", () => {
     const others = [`hattera-scheduled-daily-${stamp}.db.partial.txt`, "hattera-mine.db.partial", `my-hattera-scheduled-daily-${stamp}.db.partial`, "notes.partial"];
     mkdirSync(backupsDir(dataDir), { recursive: true });
     for (const name of [...cut, ...others]) writeFileSync(join(backupsDir(dataDir), name), "half");
-    mkdirSync(join(backupsDir(dataDir), `hattera-scheduled-weekly-${stamp}.db.partial`));
+    mkdirSync(join(backupsDir(dataDir), `hattera-0.0.1-s1-${stamp}.db.partial`));
     expect(scheduledBackups(dataDir, "daily")).toEqual([]);
     openStore({ dataDir, appVersion });
-    expect(copies(dataDir)).toEqual([...others, `hattera-scheduled-weekly-${stamp}.db.partial`].sort());
+    expect(copies(dataDir)).toEqual([...others, `hattera-0.0.1-s1-${stamp}.db.partial`].sort());
   });
 
   it("is refused by a restore under any name, in words that say what it is", async () => {
