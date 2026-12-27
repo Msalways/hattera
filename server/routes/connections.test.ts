@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConnectionCallEntry, ConnectionCallLog } from "../connections/call-log.ts";
-import { ConnectionCallError, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
+import { ConnectionCallError, EDITION_HEADER, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
 import { answerFailure, json, readBody, readText } from "../harness/http.ts";
 import { McpRpcError, RemoteMcpClient } from "../mcp-http.ts";
 import type { BotRecord } from "../store.ts";
@@ -63,6 +63,9 @@ let logged: (ConnectionCallEntry & { outcome?: string; receivedBytes?: number })
 /** Bearer → whose turn it is, and whether it still runs. */
 let turns: Record<string, { botId: string; threadId: string; active: boolean }>;
 let connections: Set<string>;
+/** The connection's edition now, and the one every client here was given. */
+let edition: string;
+const GIVEN = { [EDITION_HEADER]: "first" };
 let server: Server;
 let base: string;
 const clients: RemoteMcpClient[] = [];
@@ -77,7 +80,7 @@ const log: ConnectionCallLog = {
 
 /** Serves the route the way runtime.ts will: the bearer first, then the route. */
 async function serve(options: Partial<ConnectionRoutesDeps> = {}): Promise<void> {
-  const route = createConnectionRoutes({ helpers, log, hasConnection: (name) => connections.has(name), ...options });
+  const route = createConnectionRoutes({ helpers, log, hasConnection: (name) => connections.has(name), edition: () => edition, ...options });
   server = createServer(async (req, res) => {
     const turn = turns[(req.headers.authorization ?? "").replace("Bearer ", "")];
     if (!turn?.active) return json(res, 401, { error: "unauthorized" });
@@ -111,6 +114,7 @@ beforeEach(() => {
   logged = [];
   turns = { one: { botId: "bot-a", threadId: "thread-a", active: true }, two: { botId: "bot-b", threadId: "thread-b", active: true } };
   connections = new Set(["mail", "notes"]);
+  edition = "first";
 });
 afterEach(async () => {
   for (const client of clients.splice(0)) await client.close();
@@ -120,16 +124,16 @@ afterEach(async () => {
 
 const soon = () => AbortSignal.timeout(5_000);
 async function connect(bearer = "one", name = "mail", heard?: (message: { method?: unknown; params?: unknown }) => void): Promise<RemoteMcpClient> {
-  const client = new RemoteMcpClient({ type: "http", url: `${base}/${name}`, headers: { authorization: `Bearer ${bearer}` } }, { onNotification: heard });
+  const client = new RemoteMcpClient({ type: "http", url: `${base}/${name}`, headers: { ...GIVEN, authorization: `Bearer ${bearer}` } }, { onNotification: heard });
   clients.push(client);
   await client.initialize("fixture", soon());
   return client;
 }
 const post = (body: string | object, headers: Record<string, string> = {}, bearer = "one", signal?: AbortSignal) => fetch(`${base}/mail`, {
   method: "POST", signal, body: typeof body === "string" ? body : JSON.stringify(body),
-  headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
+  headers: { ...GIVEN, authorization: `Bearer ${bearer}`, "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
 });
-const get = (session: string, signal?: AbortSignal) => fetch(`${base}/mail`, { signal, headers: { authorization: "Bearer one", accept: "text/event-stream", "mcp-session-id": session } });
+const get = (session: string, signal?: AbortSignal) => fetch(`${base}/mail`, { signal, headers: { ...GIVEN, authorization: "Bearer one", accept: "text/event-stream", "mcp-session-id": session } });
 const request = (method: string, params?: object, id: number | string = 1) => ({ jsonrpc: "2.0", id, method, params });
 const messages = (text: string) => text.split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
 /** Reads a stream as it arrives. */
@@ -266,8 +270,8 @@ describe("who a call is for", () => {
     await serve();
     const session = await sessionOf();
     const seen = reading(await get(session));
-    const theirs = await fetch(`${base}/mail`, { headers: { authorization: "Bearer two", "mcp-session-id": session } });
-    expect((await fetch(`${base}/mail`, { method: "DELETE", headers: { authorization: "Bearer two", "mcp-session-id": session } })).status).toBe(204);
+    const theirs = await fetch(`${base}/mail`, { headers: { ...GIVEN, authorization: "Bearer two", "mcp-session-id": session } });
+    expect((await fetch(`${base}/mail`, { method: "DELETE", headers: { ...GIVEN, authorization: "Bearer two", "mcp-session-id": session } })).status).toBe(204);
     await theirs.text();
     only().say({ method: "notifications/tools/list_changed" });
     await vi.waitFor(() => expect(messages(seen.text)).toHaveLength(1));
@@ -285,6 +289,37 @@ describe("who a call is for", () => {
     expect(answer.error.message).toContain("was not sent");
     expect(only().requests).toEqual([]);
     expect(logged.map((row) => row.outcome)).toEqual(["cancelled"]);
+  });
+
+  it("hears nothing more on its open stream once the app was changed", async () => {
+    await serve();
+    const listening = reading(await get(await sessionOf()));
+    const news = async () => {
+      only().say({ method: "notifications/tools/list_changed" });
+      await new Promise((passed) => setTimeout(passed, 50));
+      return messages(listening.text).length;
+    };
+    expect(await news()).toBe(1);
+    edition = "second";
+    expect(await news()).toBe(1);
+  });
+
+  it("is refused in plain words once the app was changed, also while the helper started, and so is what is not a call", async () => {
+    await serve();
+    const session = await sessionOf();
+    helpers.opening = async () => { edition = "second"; };
+    const words = "This app was changed, so nothing was performed. It can be used again in the next turn.";
+    const [underWay] = messages(await (await post(request("tools/call", { name: "send" }), { "mcp-session-id": session })).text());
+    expect(underWay.error.message).toBe(words);
+    const later = await post(request("tools/call", { name: "send" }, 7), { "mcp-session-id": session });
+    expect(later.status).toBe(200);
+    expect(await later.json()).toMatchObject({ jsonrpc: "2.0", id: 7, error: { message: words } });
+    expect((await post({ jsonrpc: "2.0", method: "notifications/roots/list_changed" })).status).toBe(503);
+    expect((await get(session)).status).toBe(503);
+    expect(only().requests.map(([method]) => method)).toEqual(["initialize"]);
+    expect(only().notes).toEqual([]);
+    // An engine that is done with it may say so.
+    expect((await fetch(`${base}/mail`, { method: "DELETE", headers: { ...GIVEN, authorization: "Bearer one", "mcp-session-id": session } })).status).toBe(204);
   });
 
   it("is not sent once its turn is over, and neither is a notification", async () => {
@@ -427,7 +462,7 @@ describe("a client's own stream", () => {
     await serve();
     const session = await sessionOf();
     const seen = reading(await get(session));
-    const end = () => fetch(`${base}/mail`, { method: "DELETE", headers: { authorization: "Bearer one", "mcp-session-id": session } });
+    const end = () => fetch(`${base}/mail`, { method: "DELETE", headers: { ...GIVEN, authorization: "Bearer one", "mcp-session-id": session } });
     expect((await end()).status).toBe(204);
     await vi.waitFor(() => expect(seen.ended).toBe(true));
     expect((await end()).status).toBe(404);
@@ -475,7 +510,7 @@ describe("many clients", () => {
     const listening = reading(await get(await sessionOf()));
     const [mine, theirs] = ["mail bot-a thread-a", "mail bot-b thread-b"].map((key) => helpers.sessions.get(key)!);
     at = FORGET_MS + 1;
-    await (await fetch(`${base}/notes`, { method: "POST", headers: { authorization: "Bearer two" }, body: JSON.stringify(request("initialize", {})) })).text();
+    await (await fetch(`${base}/notes`, { method: "POST", headers: { ...GIVEN, authorization: "Bearer two" }, body: JSON.stringify(request("initialize", {})) })).text();
     expect([mine.closed, theirs.closed, listening.ended]).toEqual([false, true, false]);
   });
 });
@@ -503,7 +538,7 @@ it("counts a call that does not say its length while it arrives", async () => {
   const piece = new Uint8Array(1024 * 1024).fill(32);
   /** A call of which `size` MB have been sent, and which has not ended. */
   const arriving = (size: number, bearer = "one") => fetch(`${base}/mail`, {
-    method: "POST", duplex: "half", headers: { authorization: `Bearer ${bearer}` },
+    method: "POST", duplex: "half", headers: { ...GIVEN, authorization: `Bearer ${bearer}` },
     body: new ReadableStream({ start(upload) { uploads.push(upload); for (let sent = 0; sent < size; sent += 1) upload.enqueue(piece); } }),
   } as RequestInit);
   const open = [arriving(30), arriving(30)];

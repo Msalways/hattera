@@ -25,7 +25,7 @@ import { BACKOFF_MS, CRASH_WINDOW_MS, IDLE_MS, MAX_CRASHES } from "../knowledge/
 import { remoteMcpSpec } from "../mcp-http.ts";
 import { forkConnectionChild } from "./fork.ts";
 import type { ConnectionCall, FromConnectionChild, ToConnectionChild } from "./protocol.ts";
-import { ConnectionCallError, type ConnectionFailure, type ConnectionHelpers, type ConnectionSession } from "./types.ts";
+import { ConnectionCallError, type ConnectionCaller, type ConnectionFailure, type ConnectionHelpers, type ConnectionSession } from "./types.ts";
 
 /** How often a running helper is looked at: is it answering, is it idle. */
 const LOOK_MS = 30_000;
@@ -58,6 +58,8 @@ export interface ConnectionSupervisor extends ConnectionHelpers {
   /** The connection was edited, signed in anew, removed, or switched on again
    * after it failed: ends its helper and forgets its crashes. */
   reset(connection: string): Promise<void>;
+  /** Ends the sessions this holds for, and their calls. Others go on. */
+  closeWhere(holds: (connection: string, caller: ConnectionCaller) => boolean): void;
 }
 
 const failure = (kind: ConnectionFailure, message: string, code = -32603) => new ConnectionCallError(kind, code, message);
@@ -330,7 +332,7 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
   const listeners = new Map<string, Set<(line: string) => void>>();
   /** What session() gave out, until it is closed. It outlives a helper that
    * stopped or crashed: the next request opens the app's session again. */
-  const sessions = new Map<string, ConnectionSession>();
+  const sessions = new Map<string, { session: ConnectionSession; connection: string; caller: ConnectionCaller }>();
   let stopped = false;
   const settings: Settings = {
     spawn: options.spawn ?? forkConnectionChild,
@@ -413,7 +415,7 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
     async session(connection, caller) {
       const key = JSON.stringify([connection, caller.botId, caller.threadId]);
       const open = sessions.get(key);
-      if (open) return open;
+      if (open) return open.session;
       const body = (type: ConnectionCall["type"], method: string, params: string | undefined) =>
         ({ type, session: key, method, ...(params === undefined ? {} : { params }) });
       const session: ConnectionSession = {
@@ -434,16 +436,19 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
         },
         async close() {
           // Not one that was opened after this one was closed.
-          if (sessions.get(key) !== session) return;
+          if (sessions.get(key)?.session !== session) return;
           sessions.delete(key);
           helpers.get(connection)?.close(key);
         },
       };
-      sessions.set(key, session);
+      sessions.set(key, { session, connection, caller });
       return session;
     },
     state: (connection) => helpers.get(connection)?.state ?? "stopped",
     reset: drop,
+    closeWhere(holds) {
+      for (const { session, connection, caller } of sessions.values()) if (holds(connection, caller)) void session.close();
+    },
     async stop() {
       stopped = true;
       for (const connection of helpers.keys()) void drop(connection);

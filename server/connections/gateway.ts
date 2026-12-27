@@ -26,6 +26,9 @@ export interface ConnectionGatewayOptions {
    * removed, or not allowed by the company. */
   server(connection: string): McpServerSpec | undefined;
   signIn: McpOAuthManager;
+  /** A connection that was given out is not what it was: edited, removed,
+   * switched off or on, signed in to anew or out of. */
+  onChange?(connection: string): void;
   log: ConnectionCallLogDeps;
   helpers?: Omit<ConnectionHelpersOptions, "settings">;
 }
@@ -39,8 +42,11 @@ export interface ConnectionGateway {
   /** Somebody signed in to this app, or out of it. */
   signInChanged(connection: string): void;
   /** Settings or the company's policy changed: ends what is under way with
-   * every connection that is not the one that was given out. */
+   * every connection that is not what it was. */
   recheck(): void;
+  /** This bot changed or was deleted: ends what it has under way with the
+   * connections it has no longer. */
+  recheckBot(botId: string): void;
   stop(): Promise<void>;
 }
 
@@ -49,8 +55,10 @@ const byAddress = (server: McpServerSpec | undefined): server is RemoteMcpSpec =
 const NOT_RENEWED = "This app's sign-in could not be renewed just now, so the call was not carried out. Try again later.";
 
 export function createConnectionGateway(options: ConnectionGatewayOptions): ConnectionGateway {
-  /** Each connection that was given out, as it was configured then. */
-  const editions = new Map<string, { of: string; id: string }>();
+  /** Each connection that was given out, as it was configured when last looked
+   * at (undefined: not there). It stays here when that changes, so the next
+   * change is seen as well. */
+  const editions = new Map<string, { of: string | undefined; id: string }>();
 
   /** The app's address and headers now. `refused`: those it has just answered
    * 401 to, so the sign-in among them is renewed even if it looks valid. */
@@ -70,32 +78,38 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
   }
 
   const helpers = createConnectionHelpers({ ...options.helpers, settings });
-  const route = createConnectionRoutes({
-    helpers,
-    log: createConnectionCallLog(options.log),
-    hasConnection(connection, { botId }) {
-      const servers = options.serversOf(botId);
-      return Object.hasOwn(servers, connection) && byAddress(servers[connection]);
-    },
-  });
+  const hasConnection = (connection: string, { botId }: { botId: string }) => {
+    const servers = options.serversOf(botId);
+    return Object.hasOwn(servers, connection) && byAddress(servers[connection]);
+  };
+  const route = createConnectionRoutes({ helpers, log: createConnectionCallLog(options.log), hasConnection, edition });
 
-  function edition(connection: string, server: RemoteMcpSpec): string {
-    const of = JSON.stringify(server);
+  const configured = (connection: string) => JSON.stringify(options.server(connection)) as string | undefined;
+
+  /** The connection's edition now: another one whenever its settings are not
+   * those of the last look, which also ends what was under way. */
+  function edition(connection: string): string {
     const held = editions.get(connection);
-    if (held?.of === of) return held.id;
-    const id = randomUUID();
-    editions.set(connection, { of, id });
-    return id;
+    if (held && held.of === configured(connection)) return held.id;
+    return renew(connection);
   }
 
-  function changed(connection: string): void {
-    editions.delete(connection);
-    void helpers.reset(connection);
+  function renew(connection: string): string {
+    const known = editions.has(connection);
+    const id = randomUUID();
+    editions.set(connection, { of: configured(connection), id });
+    if (known) {
+      void helpers.reset(connection);
+      options.onChange?.(connection);
+    }
+    return id;
   }
 
   return {
     route,
     async mount(servers, bearer) {
+      // Before anything is waited for: what is given out is what is there now.
+      const current = new Map(Object.keys(servers).map((name) => [name, edition(name)]));
       if (!Object.values(servers).some(byAddress)) return servers;
       const headers = { Authorization: `Bearer ${bearer()}` };
       const usable = await withMcpSignIn(servers, options.signIn);
@@ -103,14 +117,17 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
       for (const [name, server] of Object.entries(servers)) {
         if (!Object.hasOwn(usable, name)) continue;
         given[name] = byAddress(server)
-          ? { type: "http", url: `${options.origin}${CONNECTIONS_PATH}${name}`, headers: { ...headers, [EDITION_HEADER]: edition(name, server) } }
+          ? { type: "http", url: `${options.origin}${CONNECTIONS_PATH}${name}`, headers: { ...headers, [EDITION_HEADER]: current.get(name)! } }
           : server;
       }
       return given;
     },
-    signInChanged: changed,
+    signInChanged: (connection) => void renew(connection),
     recheck() {
-      for (const [connection, { of }] of editions) if (JSON.stringify(options.server(connection)) !== of) changed(connection);
+      for (const connection of editions.keys()) edition(connection);
+    },
+    recheckBot(botId) {
+      helpers.closeWhere((connection, caller) => caller.botId === botId && !hasConnection(connection, caller));
     },
     stop: () => helpers.stop(),
   };

@@ -2439,6 +2439,7 @@ const connections = createConnectionGateway({
     return Object.hasOwn(allowed, name) ? allowed[name] : undefined;
   },
   signIn: mcpOAuth,
+  onChange: (name) => keptAnswers.connectionChanged(name),
   log: { db: () => currentRoutingSpine()?.hdb.db ?? null, keepDays: () => boundRetentionDays() },
 });
 // OpenCode reads provider keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) from
@@ -5360,6 +5361,7 @@ keptAnswers.bind({
   log: (row) => appendDecision(DATA_DIR, { ...row, botName: row.botId ? store.bot(row.botId)?.name : undefined }),
 });
 store.onChange((change) => {
+  if (change.type === "bot" || change.type === "bot.deleted") connections.recheckBot(change.botId);
   if (change.type === "bot" || change.type === "group" || change.type === "group.deleted" || change.type === "thread.deleted") keptAnswers.levelsChanged();
 });
 

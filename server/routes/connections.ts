@@ -23,7 +23,7 @@ import type { ServerResponse } from "node:http";
 
 import type { ConnectionCallLog, ConnectionOutcome } from "../connections/call-log.ts";
 import { readConnectionMessage, readNotification, requestKey, toolFailed, type AcceptedMessage } from "../connections/frame.ts";
-import { ConnectionCallError, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
+import { ConnectionCallError, EDITION_HEADER, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
 import { PASS, type InternalRouteContext, type InternalRouteHandler } from "./table.ts";
 
 export interface ConnectionRoutesDeps {
@@ -32,6 +32,8 @@ export interface ConnectionRoutesDeps {
   /** Whether this bot, in this conversation, has this connection now. The name
    * comes from the path, so nothing else has checked it. */
   hasConnection(connection: string, caller: ConnectionCaller): boolean;
+  /** The connection's edition now (EDITION_HEADER). */
+  edition(connection: string): string;
   keepAliveMs?: number;
   now?: () => number;
 }
@@ -110,6 +112,7 @@ function send(res: ServerResponse, json: string): void {
   res.write(`data: ${line}\n\n`);
 }
 
+const CHANGED = "This app was changed, so nothing was performed. It can be used again in the next turn.";
 const TOO_MANY = `${MAX_CLIENTS} clients of this conversation are using this app at once, so this was not performed. Send it again when one of them has ended.`;
 
 /** One conversation's calls already hold MAX_WAITING_BYTES. */
@@ -228,7 +231,7 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
   }
 
   async function call(res: ServerResponse, conversation: Conversation, client: Client, connection: string, caller: ConnectionCaller,
-    message: AcceptedMessage, id: string, sentBytes: number, allowed: () => boolean): Promise<void> {
+    message: AcceptedMessage, id: string, sentBytes: number, allowed: () => boolean, current: () => boolean): Promise<void> {
     if (res.destroyed) return;
     const opening = message.method === "initialize";
     const abort = new AbortController();
@@ -259,7 +262,8 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
       const failure = failureOf(error);
       outcome = failure.kind;
       const words = stopped && failure.kind === "cancelled"
-        ? "This call was not sent: the turn it belongs to is over, or the bot no longer has this connection." : failure.message;
+        ? current() ? "This call was not sent: the turn it belongs to is over, or the bot no longer has this connection." : CHANGED
+        : failure.message;
       // A cancelled request gets no answer (the protocol's rule).
       if (!abort.signal.aborted) send(res, errorText(id, failure.code, words));
       if (opening) forget(conversation, client);
@@ -272,9 +276,11 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
     finish(outcome, received);
   }
 
-  async function post(ctx: InternalRouteContext, connection: string, caller: ConnectionCaller, key: string, sessionId: string | undefined, requireAllowed: () => void): Promise<void> {
+  async function post(ctx: InternalRouteContext, connection: string, caller: ConnectionCaller, key: string, sessionId: string | undefined, requireAllowed: () => void,
+    current: () => boolean): Promise<void> {
     const { req, res } = ctx;
-    const allowed = holds(requireAllowed);
+    const letIn = holds(requireAllowed);
+    const allowed = () => letIn() && current();
     let mine = 0;
     /** Counts this call as at least this large. */
     const hold = (bytes: number) => {
@@ -303,11 +309,12 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
       // A request is answered by its id; without one only the status can say it.
       if (!message.ok) return refuse(res, message.id === "null" ? 400 : 200, message.id, message.code, message.message);
       requireAllowed();
+      if (!current()) return refuse(res, message.id === undefined ? 503 : 200, message.id ?? "null", -32603, CHANGED);
       const client = clientFor(key, message.method === "initialize" && message.id !== undefined ? randomUUID() : sessionId);
       if (!client) return refuse(res, message.id === undefined ? 503 : 200, message.id ?? "null", -32603, TOO_MANY);
       const conversation = conversations.get(key)!;
       client.current = allowed;
-      if (message.id !== undefined) return await call(res, conversation, client, connection, caller, message, message.id, bytes, allowed);
+      if (message.id !== undefined) return await call(res, conversation, client, connection, caller, message, message.id, bytes, allowed, current);
 
       if (message.method === "notifications/cancelled") {
         // The app knows the call by another id, so its helper tells it. Without
@@ -343,16 +350,21 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
       if (!deps.hasConnection(connection, caller)) throw Object.assign(new Error("this bot does not have this connection"), { status: 403 });
     };
     requireAllowed();
+    // The client was given the app as it was then: its tools, and what a person
+    // allowed for them, are not to be used on another.
+    const current = () => req.headers[EDITION_HEADER.toLowerCase()] === deps.edition(connection);
     const key = JSON.stringify([connection, caller.botId, caller.threadId]);
     const header = req.headers["mcp-session-id"];
     // One without a session id is let in as well: the header is the server's to
     // demand, and newer revisions of the protocol have none.
     const sessionId = typeof header === "string" && header ? header : undefined;
-    if (method === "POST") return post(ctx, connection, caller, key, sessionId, requireAllowed);
+    if (method === "POST") return post(ctx, connection, caller, key, sessionId, requireAllowed, current);
     if (method === "GET") {
+      if (!current()) return refuse(res, 503, "null", -32603, CHANGED);
       const client = clientFor(key, sessionId);
       if (!client) return refuse(res, 503, "null", -32603, TOO_MANY);
-      client.current = holds(requireAllowed);
+      const letIn = holds(requireAllowed);
+      client.current = () => letIn() && current();
       // One stream per client: a second one means the first is lost to it.
       client.stream?.end();
       client.stream = res;
