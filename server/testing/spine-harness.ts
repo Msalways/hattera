@@ -29,6 +29,8 @@ export const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 export const FAKE_ACP = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
 
 export interface SpineHarness {
+  /** The server's process id. */
+  pid: number;
   home: string;
   gates: string;
   api(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: any }>;
@@ -241,6 +243,7 @@ export async function startSpineHarness(options: {
   const bots = async () => (await api("GET", "/api/bots?messages=0")).body.bots as any[];
   const botState = async (botId: string) => (await bots()).find((bot) => bot.id === botId);
   const harness: SpineHarness = {
+    pid: child.pid!,
     home,
     gates,
     api,

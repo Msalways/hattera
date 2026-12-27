@@ -1,7 +1,7 @@
 // Copies of hattera.db count only when they are whole, one is made once for
 // an update that keeps failing, and the way back that a message names works.
 // Every database is a fixture in its own temporary folder.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -110,7 +110,9 @@ describe("the copy before an update", () => {
     expect(update).toThrow(/failed/);
     expect(copies(dataDir)).toHaveLength(2);
     // And a kept copy that broke is not relied on.
-    writeFileSync(join(backupsDir(dataDir), copies(dataDir).at(-1)!), "");
+    const kept = join(backupsDir(dataDir), copies(dataDir).at(-1)!);
+    const bytes = readFileSync(kept);
+    writeFileSync(kept, bytes.fill(0xff, bytes.length - 4096));
     expect(update).toThrow(/failed/);
     expect(copies(dataDir)).toHaveLength(3);
     broken = false;

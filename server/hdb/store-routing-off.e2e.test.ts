@@ -1,11 +1,15 @@
 // The store on a server with routing off, end to end: hattera.db is there and
 // closed cleanly at exit, nothing of routing answers or is recorded, and a
 // file this build cannot open stops nothing and is said once in Needs you.
-import { existsSync, readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { STATIC_CLAUDE_MODELS } from "../drivers/claude.ts";
+import { readProcessFactsSync } from "../routing/processes.ts";
 import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
 import { scheduledBackups } from "./backup.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
@@ -18,6 +22,24 @@ afterEach(async () => {
   await h?.stop();
   h = null;
 });
+
+const alive = (pid: number) => {
+  try { return process.kill(pid, 0); } catch { return false; }
+};
+
+/** An engine whose own Hattera is gone: what started it ended at once. */
+async function leftEngine(): Promise<{ engine: number; helper: number }> {
+  const parent = spawn(process.execPath, ["-e", `
+    const child = require("node:child_process").spawn(process.execPath, [process.argv[1]], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    child.stdout.once("data", (line) => process.stdout.write(line, () => process.exit(0)));
+  `, fileURLToPath(new URL("../testing/orphan-engine.mjs", import.meta.url))], { stdio: ["ignore", "pipe", "ignore"] });
+  let out = "";
+  parent.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
+  await new Promise((resolve) => parent.once("close", resolve));
+  return JSON.parse(out) as { engine: number; helper: number };
+}
+
+const health = async () => (await h!.api("GET", "/api/needs-you")).body.items.filter((item: { kind: string }) => item.kind === "health");
 
 const start = (prepare?: (data: string) => void) => startSpineHarness({
   prefix: "omb-store-off-",
@@ -70,6 +92,74 @@ posixOnly("a server with routing off", () => {
       expect(h!.query("SELECT state FROM run_processes WHERE id = 'left'")).toEqual([{ state: "gone" }]);
       expect(h!.query("SELECT state FROM timers WHERE id = 'due'")).toEqual([{ state: "fired" }]);
     }, 30_000);
+  }, 90_000);
+
+  it("ends the engine a crash left running, with its helper", async () => {
+    const left = await leftEngine();
+    try {
+      const facts = readProcessFactsSync([left.engine]).get(left.engine)!;
+      h = await start((data) => {
+        const crashed = openHdb({ dataDir: data, appVersion: "0.0.1" });
+        crashed.db.prepare("INSERT INTO run_processes (id, pid, pgid, os_start_time, exe, boot_id, state, started_at) VALUES ('left', ?, ?, ?, ?, ?, 'live', 1)").run(left.engine, left.engine, facts.startTime, facts.exe, crashed.bootId);
+        crashed.db.close();
+      });
+      await vi.waitFor(() => {
+        expect(h!.query("SELECT state FROM run_processes WHERE id = 'left'")).toEqual([{ state: "reaped" }]);
+        expect([alive(left.engine), alive(left.helper)]).toEqual([false, false]);
+      }, 30_000);
+    } finally {
+      try { process.kill(-left.engine, "SIGKILL"); } catch { /* It ended. */ }
+    }
+  }, 90_000);
+
+  it("takes a copy that came due in a sleep once the machine is awake", async () => {
+    let folder = "";
+    h = await start((data) => { folder = data; });
+    expect(scheduledBackups(folder, "daily")).toEqual([]);
+    // Due, while the alarm still counts to tomorrow: what a sleep leaves.
+    const db = new DatabaseSync(join(folder, "hattera.db"));
+    db.exec("UPDATE timers SET due_at = 1 WHERE ref = 'daily'");
+    db.close();
+    process.kill(h.pid, "SIGSTOP");
+    await new Promise((resolve) => setTimeout(resolve, 18_000));
+    process.kill(h.pid, "SIGCONT");
+    await vi.waitFor(() => expect(scheduledBackups(folder, "daily")).toHaveLength(1), 20_000);
+  }, 90_000);
+
+  it("says that the store fails while it runs, goes on chatting, and takes it back when it works", async () => {
+    let folder = "";
+    h = await start((data) => { folder = data; });
+    const change = (sql: string) => {
+      const db = new DatabaseSync(join(folder, "hattera.db"));
+      db.exec(`PRAGMA legacy_alter_table = ON; ${sql}`);
+      db.close();
+    };
+    const bot = await h.createBot("Ada", "gated", STATIC_CLAUDE_MODELS.default);
+    const turn = async (text: string) => {
+      await h!.holdLead(bot, text);
+      h!.release(bot.threadId);
+      await vi.waitFor(async () => expect((await h!.botState(bot.id)).busy).toBeFalsy(), 20_000);
+      return h!.messages(bot.threadId);
+    };
+    change("ALTER TABLE run_processes RENAME TO away");
+    expect((await turn("first")).map((message) => message.role)).toContain("bot");
+    expect(await health()).toMatchObject([{ health: { component: "store", status: "failing" }, blocking: false }]);
+    change("ALTER TABLE away RENAME TO run_processes");
+    // Another engine, so that it is started anew.
+    const next = await h.createBot("Bob", "gated", STATIC_CLAUDE_MODELS.default);
+    await h.holdLead(next, "second");
+    h.release(next.threadId);
+    await vi.waitFor(async () => expect(await health()).toEqual([]), 20_000);
+    expect(h.query("SELECT count(*) AS n FROM run_processes")[0].n).toBeGreaterThan(0);
+  }, 90_000);
+
+  it("makes a full backup without a damaged store, and says what is missing", async () => {
+    h = await start((data) => writeFileSync(join(data, "hattera.db"), "not a database, and long enough to be read as one".repeat(100)));
+    expect(await health()).toMatchObject([{ health: { component: "store", status: "not_opened" } }]);
+    const { status, body } = await h.api("POST", "/api/workspace-backup/export", { password: "a long enough password" });
+    expect(status, JSON.stringify(body)).toBe(200);
+    expect(body.missing).toContain("hattera.db");
+    expect(body.summary.warnings).toContain(body.missing);
   }, 90_000);
 
   it("starts with a store it cannot open, and says so in Needs you", async () => {
