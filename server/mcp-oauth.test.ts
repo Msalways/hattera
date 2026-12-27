@@ -239,6 +239,20 @@ describe("McpOAuthManager tokens", () => {
     expect(manager.authState("docs", mcp.url)).toBe("none");
   });
 
+  it("ends no newer sign-in under the same name, also when that is at another address", async () => {
+    await signedIn({ expiresIn: 60 });
+    oauth.options.beforeRefreshAnswer = async () => {
+      const file = join(dir, "mcp-oauth.json");
+      const data = JSON.parse(readFileSync(file, "utf8")) as { servers: { docs: { url: string } } };
+      data.servers.docs.url = `${mcp.url}?moved`;
+      writeFileSync(file, JSON.stringify(data));
+    };
+    expect(await manager.accessToken("docs", mcp.url)).toBeNull();
+    await new Promise((passed) => setTimeout(passed, 100));
+    expect(oauth.counts).toMatchObject({ refresh: 1, revoke: 0 });
+    expect(manager.authState("docs", `${mcp.url}?moved`)).toBe("signed-in");
+  });
+
   it("says when someone has signed in or out, and is signed out before the server has answered", async () => {
     const changed: string[] = [];
     const states: string[] = [];

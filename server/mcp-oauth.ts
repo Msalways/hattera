@@ -422,8 +422,9 @@ export class McpOAuthManager {
     const now = this.store.get(name, record.url);
     if (now?.tokens?.access !== tokens.access) {
       // Signed out: nobody is to hold what came too late either. Not after a
-      // new sign-in, which some servers would end along with the old one.
-      const late = !now?.tokens && answer && answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body, tokens) : null;
+      // new sign-in, at this address or another, which some servers would end
+      // along with the old one.
+      const late = !this.store.holdsTokens(name) && answer && answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body, tokens) : null;
       if (late) void this.revoke(record, late, client);
       return now?.state === "signed-in" ? now.tokens?.access ?? null : null;
     }
