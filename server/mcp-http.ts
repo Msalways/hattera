@@ -9,6 +9,7 @@ import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
 import type { RemoteMcpSpec } from "./contracts.ts";
 import { idValue } from "./mcp-frame.ts";
 import { JsonText, textField, textMessages } from "./mcp-message-text.ts";
@@ -22,6 +23,9 @@ export class McpHttpError extends Error {
   readonly wwwAuthenticate: string | undefined;
   /** No connection was made, so the server never saw the request. */
   readonly neverSent: boolean;
+  /** What stood in NOT_PERFORMED_HEADER. Only from Hattera's gateway does it
+   * mean anything. */
+  notPerformed: string | undefined;
 
   constructor(kind: McpHttpFailure, message: string, status?: number, wwwAuthenticate?: string, neverSent = false) {
     super(message);
@@ -385,8 +389,6 @@ function sentOnTo(response: Response, from: URL): URL | undefined {
   return meant.href === from.href ? to : meant;
 }
 
-/** Asked at the moment a request would leave, each time one does. It throws
- * when the request is not to go. */
 /** Said to a bot about a call that went out and has no answer. */
 export const OUTCOME_UNKNOWN = "The call may or may not have been carried out: check before making it again.";
 
@@ -401,6 +403,8 @@ export function refusesRequest(failure: unknown, reads = false): boolean {
   return status >= 400 && status < 500 && status !== 408 && (status !== 404 || reads || failure instanceof McpSessionGoneError);
 }
 
+/** Asked at the moment a request would leave, each time one does. It throws
+ * when the request is not to go. */
 export type BeforeSending = () => Promise<void>;
 
 /** An address the configured headers did not go to. */
@@ -564,7 +568,9 @@ export class RemoteMcpClient {
     drain(response);
     if (response.status === 404 && inSession) throw new McpSessionGoneError();
     if (elsewhere) throw new McpMovedError(elsewhere, response.status);
-    throw new McpHttpError("status", `HTTP ${response.status}`, response.status, response.headers.get("www-authenticate") ?? undefined);
+    const refusal = new McpHttpError("status", `HTTP ${response.status}`, response.status, response.headers.get("www-authenticate") ?? undefined);
+    refusal.notPerformed = response.headers.get(NOT_PERFORMED_HEADER) ?? undefined;
+    throw refusal;
   }
 
   /** Send a message whose own HTTP answer says nothing. */

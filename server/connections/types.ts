@@ -28,6 +28,12 @@ export const CHANGED_CODE = -32050;
  * app cannot be used now, or the bot does not have it. The gateway's alone too. */
 export const NOT_PERFORMED_CODE = -32052;
 
+/** Goes with each HTTP status by which Hattera itself refuses a request to that
+ * address, and holds the words for the bot (encodeURIComponent). The status
+ * alone does not say that nothing was performed. The gateway's alone as well: it
+ * passes no header of an app's on. */
+export const NOT_PERFORMED_HEADER = "Hattera-Not-Performed";
+
 /** Said when an app was taken from the bot during its turn, switched off or
  * removed. */
 export const TAKEN = "This bot does not have this app any more, so nothing was performed. Go on without it, and say so if the request needs it.";

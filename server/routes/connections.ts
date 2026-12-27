@@ -23,7 +23,7 @@ import type { ServerResponse } from "node:http";
 
 import type { ConnectionCallLog, ConnectionOutcome } from "../connections/call-log.ts";
 import { readConnectionMessage, readNotification, requestKey, toolFailed, type AcceptedMessage } from "../connections/frame.ts";
-import { BUDGET_HEADER, CHANGED, CHANGED_CODE, ConnectionCallError, EDITION_HEADER, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE, TAKEN, type ConnectionCaller, type ConnectionFailure, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
+import { BUDGET_HEADER, CHANGED, CHANGED_CODE, ConnectionCallError, EDITION_HEADER, NOT_PERFORMED_CODE, NOT_PERFORMED_HEADER, OUTCOME_UNKNOWN_CODE, TAKEN, type ConnectionCaller, type ConnectionFailure, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
 import { PASS, type InternalRouteContext, type InternalRouteHandler } from "./table.ts";
 
 export interface ConnectionRoutesDeps {
@@ -132,7 +132,13 @@ const holds = (check: () => void) => () => {
 /** `id` is JSON text. */
 const errorText = (id: string, code: number, message: string) => `{"jsonrpc":"2.0","id":${id},"error":${JSON.stringify({ code, message })}}`;
 
+/** Marks the answer that follows, unless it is a success, as Hattera's own. */
+export function notPerformed(res: ServerResponse, words: string): void {
+  if (!res.headersSent) res.setHeader(NOT_PERFORMED_HEADER, encodeURIComponent(words));
+}
+
 function refuse(res: ServerResponse, status: number, id: string, code: number, message: string): void {
+  if (status !== 200) notPerformed(res, message);
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(errorText(id, code, message));
 }
 

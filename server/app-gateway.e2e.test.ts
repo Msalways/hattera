@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
+import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
 import type { RemoteMcpSpec } from "./contracts.ts";
 import { RemoteMcpClient } from "./mcp-http.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -122,11 +123,12 @@ async function connect(bot: string, url = mail.url, headers: Record<string, stri
   await api("POST", "/api/mcp/servers", { name: "mail", type: "http", url, headers, bots: [bot] });
   await api("PATCH", "/api/mcp/servers/mail", { enabled: true });
 }
-/** What a bearer gets for a call, as an HTTP status. */
-const statusFor = async (spec: RemoteMcpSpec, authorization = spec.headers.Authorization!) => (await fetch(spec.url, {
+const callWith = (spec: RemoteMcpSpec, authorization = spec.headers.Authorization!) => fetch(spec.url, {
   method: "POST", headers: { ...spec.headers, Authorization: authorization, "content-type": "application/json" },
   body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: TOOL, arguments: {} } }),
-})).status;
+});
+/** What a bearer gets for a call, as an HTTP status. */
+const statusFor = async (...call: Parameters<typeof callWith>) => (await callWith(...call)).status;
 async function stop(bot: string): Promise<void> {
   await control("interrupt", "--bot", bot);
   expect((await control("wait", "--bot", bot, "--timeout", WAIT)).target.busy).toBe(false);
@@ -382,7 +384,9 @@ it("a room member is given it too, and between turns it is told to come back", a
   expect((await control("wait", "--channel", channel.id, "--timeout", WAIT)).status).toBe("settled");
 
   const calls = mail.calls.length;
-  expect(await statusFor(spec)).toBe(503);
+  const between = await callWith(spec);
+  expect(between.status).toBe(503);
+  expect(decodeURIComponent(between.headers.get(NOT_PERFORMED_HEADER) ?? "")).toContain("nothing was performed");
   expect(await statusFor(spec, "Bearer nobody-holds-this")).toBe(401);
   expect(mail.calls).toHaveLength(calls);
 }, hostTimeout(90_000));

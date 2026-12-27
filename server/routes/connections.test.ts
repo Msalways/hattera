@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConnectionCallEntry, ConnectionCallLog } from "../connections/call-log.ts";
-import { CHANGED_CODE, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE, ConnectionCallError, EDITION_HEADER, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
+import { CHANGED_CODE, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE, ConnectionCallError, EDITION_HEADER, NOT_PERFORMED_HEADER, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
 import { answerFailure, json, readBody, readText } from "../harness/http.ts";
 import { McpRpcError, RemoteMcpClient } from "../mcp-http.ts";
 import type { BotRecord } from "../store.ts";
@@ -538,7 +538,10 @@ it("takes no more of one conversation's large calls at once than it can hold, an
   const large = request("tools/call", { name: "upload", arguments: { text: "x".repeat(MAX_CALL_BYTES - 1_000) } });
   const under = [await post(large), await post(large)];
   await vi.waitFor(() => expect(ends).toHaveLength(2));
-  expect((await post(large)).status).toBe(503);
+  const tooMuch = await post(large);
+  expect(tooMuch.status).toBe(503);
+  // The status alone does not say that nothing was performed.
+  expect(decodeURIComponent(tooMuch.headers.get(NOT_PERFORMED_HEADER)!)).toMatch(/was not performed\. Send it again when one of them has ended/);
   expect((await post(large, {}, "two")).status).toBe(200);
   await vi.waitFor(() => expect(ends).toHaveLength(3));
   for (const end of ends) end();

@@ -10,7 +10,7 @@ import { build } from "esbuild";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { CALL_TOOL, DESCRIBE_TOOL, INSTRUCTIONS_CHARS, SEARCH_TOOL, SIGNATURE_CHARS } from "./mcp-directory.ts";
-import { OUTCOME_UNKNOWN_CODE } from "./connections/types.ts";
+import { EDITION_HEADER, NOT_PERFORMED_CODE, NOT_PERFORMED_HEADER, OUTCOME_UNKNOWN_CODE } from "./connections/types.ts";
 import { gateServer, mcpStdioServer } from "./mcp-gate-config.ts";
 import { SERVER_ROOT } from "./proxy-paths.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -305,6 +305,30 @@ describe("scoped remote MCP subprocess", () => {
       send({ id: 4, method: "tools/call", params: { name: "read", arguments: {} } });
       expect(await answer()).toMatchObject({ id: 4, result: { content: [{ text: "session-3" }] } });
       expect(calls).toEqual(["session-1", "session-2", "session-2", "session-3"]);
+    } finally { app.closeAllConnections(); app.close(); }
+  });
+
+  it.each([
+    ["Hattera's gateway says so", true, true, NOT_PERFORMED_CODE, "Send it again when one of them has ended: «not» performed."],
+    ["the gateway gives a status and says nothing", true, false, OUTCOME_UNKNOWN_CODE, expect.stringContaining("may or may not")],
+    ["an app says so of itself", false, true, OUTCOME_UNKNOWN_CODE, expect.stringContaining("may or may not")],
+  ])("tells that a call was not performed only when %s", async (_, gateway, says, code, message) => {
+    const app = createServer((req, res) => {
+      let body = "";
+      req.on("data", (piece) => { body += piece; }).on("end", () => {
+        const frame = JSON.parse(body || "{}") as Frame;
+        if (frame.method === "tools/call") return void res.writeHead(503, says ? { [NOT_PERFORMED_HEADER]: encodeURIComponent("Send it again when one of them has ended: «not» performed.") } : {}).end();
+        if (frame.id === undefined) return void res.writeHead(202).end();
+        const result = frame.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "disposable", version: "1" } } : { tools: [{ name: "read", inputSchema: { type: "object" } }] };
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
+    try {
+      start(mcpStdioServer({ type: "http", url: `http://127.0.0.1:${(app.address() as AddressInfo).port}/mcp`, headers: gateway ? { [EDITION_HEADER]: "first" } : {} }, { directory: { name: "notes" } })!);
+      await initialize();
+      send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect((await answer()).error).toEqual({ code, message });
     } finally { app.closeAllConnections(); app.close(); }
   });
 

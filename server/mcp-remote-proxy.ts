@@ -41,7 +41,7 @@ import {
   refusesRequest,
   remoteMcpSpec,
 } from "./mcp-http.ts";
-import { OUTCOME_UNKNOWN_CODE } from "./connections/types.ts";
+import { EDITION_HEADER, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE } from "./connections/types.ts";
 import { CREDENTIALS_REFUSED, addressProblem, remoteErrorCleaner } from "./mcp-remote-errors.ts";
 import { NEGOTIATED_TOOL_CALL_FIELDS, idValue, mcpLine, misspellsToolMethod, readMcpMessage, type McpRequest } from "./mcp-frame.ts";
 import { lenientToolValidator, schemaProblems } from "./mcp-schema-validator.ts";
@@ -117,6 +117,8 @@ function directorySettings(raw: string | undefined): { server: string; scope: To
 const directory = directorySettings(settings.OMB_REMOTE_MCP_DIRECTORY);
 
 const remoteErrorText = remoteErrorCleaner(spec);
+/** The address is Hattera's own gateway, which says when nothing was performed. */
+const throughGateway = spec.headers[EDITION_HEADER] !== undefined;
 const allowed = (name: string) => !directory?.scope || allowsTool(directory.scope, { kind: "mcp", server: directory.server, name });
 
 // ── the directory (only with OMB_REMOTE_MCP_DIRECTORY) ──
@@ -361,7 +363,9 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
     // id), relayed with its code once nothing configured or secret is left.
     const elsewhere = addressProblem(failure);
     const unsure = sent && !(failure instanceof McpHttpError && (failure.neverSent || refusesRequest(failure)));
-    if (failure instanceof Refusal) error(exact.id, failure.code, failure.message);
+    const refused = throughGateway && failure instanceof McpHttpError ? failure.notPerformed : undefined;
+    if (refused !== undefined) error(exact.id, NOT_PERFORMED_CODE, decodeURIComponent(refused));
+    else if (failure instanceof Refusal) error(exact.id, failure.code, failure.message);
     else if (failure instanceof McpRpcError) error(exact.id, failure.code ?? -32603, remoteErrorText(failure.detail));
     else if (elsewhere) error(exact.id, unsure ? OUTCOME_UNKNOWN_CODE : -32603, unsure ? `${elsewhere} ${OUTCOME_UNKNOWN}` : elsewhere);
     else if (failure instanceof McpHttpError && failure.status === 401) error(exact.id, -32603, CREDENTIALS_REFUSED);

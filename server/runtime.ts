@@ -297,6 +297,7 @@ import {
   parseStoredMcpServer,
 } from "./mcp-registry.ts";
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
+import { notPerformed } from "./routes/connections.ts";
 import { missingAppsNotice, missingAppsPrompt } from "./connections/missing.ts";
 import { MCP_OAUTH_CALLBACK_PATH, McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
@@ -22321,7 +22322,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (path.startsWith("/api/internal/")) {
       const internalCapability = authorizedInternalCapability(req.headers.authorization);
       /** Whether the bearer's conversation goes on: its next turn uses it again. */
-      const returns = () => betweenTurns(path, req.headers.authorization, heldConnectionBearers());
+      const returns = () => {
+        const held = betweenTurns(path, req.headers.authorization, heldConnectionBearers());
+        if (held) notPerformed(res, BETWEEN_TURNS);
+        return held;
+      };
       if (!internalCapability) {
         return returns() ? json(res, 503, { error: BETWEEN_TURNS }) : json(res, 401, { error: "unauthorized" });
       }
