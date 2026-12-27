@@ -1,5 +1,7 @@
 // The store: hattera.db open for this server's life, with what is general
-// about it: durable timers, the outbox, scheduled copies and the boot row.
+// about it: durable timers, the outbox, scheduled copies, the boot row, and
+// the record of the programs Hattera starts, with the clean-up of those an
+// earlier start left running.
 // The server opens it at every start, whatever features.routingSpine says,
 // and closes it at exit. The routing spine (routing/spine.ts) is given it and
 // neither opens nor closes it, so currentStore() is not a sign that routing
@@ -11,6 +13,8 @@
 // again.
 import { SPINE_TIMER_KINDS, createTimerService, type Alarm, type TimerService } from "../routing/timers.ts";
 import { createOutbox, type Outbox } from "../routing/outbox.ts";
+import { createProcessRecorder, createProcessStore, type ProcessControl, type ProcessStore, type ProcessWatch, type SweepReport } from "../routing/processes.ts";
+import { setCliProcessRecorder } from "../procs.ts";
 import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "./backup.ts";
 import { pruneBoots } from "./boots.ts";
 import { openHdb, type Hdb } from "./open.ts";
@@ -19,6 +23,13 @@ export interface Store {
   readonly hdb: Hdb;
   readonly timers: TimerService;
   readonly outbox: Outbox;
+  /** Every program Hattera starts through spawnCli, recorded while the store
+   * is open. */
+  readonly processes: ProcessStore;
+  /** The clean-up of what an earlier start left running. */
+  readonly sweep: SweepReport;
+  /** Tells `watch` how the record of processes goes; null: nobody listens. */
+  watchProcesses(watch: ProcessWatch | null): void;
   /** Hourly copies are taken only while `working` answers true; until this is
    * called there are none. */
   hourlyCopiesWhile(working: () => boolean): void;
@@ -32,8 +43,9 @@ export interface StoreFailure {
   at: number;
 }
 
-/** How long a fired `backup` timer is kept, for the durability report. */
-const FIRED_BACKUPS_KEPT_MS = 90 * 86_400_000;
+/** How long a fired `backup` timer and an ended process of no run are kept,
+ * for the durability report. */
+const HISTORY_KEPT_MS = 90 * 86_400_000;
 
 let current: Store | null = null;
 let failure: StoreFailure | null = null;
@@ -45,6 +57,10 @@ export function openStore(options: {
   now?: () => number;
   /** The timers' alarm; tests pass a test clock. */
   timerAlarm?: Alarm;
+  /** How long an orphan of an earlier start gets before SIGKILL. */
+  orphanGraceMs?: number;
+  /** How processes are looked at and ended; tests pass their own. */
+  processControl?: ProcessControl;
 }): Store {
   if (current) throw new Error("The store is already open.");
   const now = options.now ?? Date.now;
@@ -66,11 +82,22 @@ export function openStore(options: {
     // handler.
     timers.rest([...SPINE_TIMER_KINDS, "outbox_retry"]);
     let working = () => false;
-    scheduleBackups(hdb, options.dataDir, timers, now, () => working());
+    const processes = createProcessStore(hdb, now, options.processControl);
+    scheduleBackups(hdb, options.dataDir, timers, processes, now, () => working());
+    let watch: ProcessWatch | null = null;
+    const { db } = hdb;
+    const sweep = processes.sweep(options.orphanGraceMs === undefined ? {} : { graceMs: options.orphanGraceMs });
+    void sweep.looked?.then(() => saySwept(sweep));
+    setCliProcessRecorder(createProcessRecorder(processes, () => db.isOpen, () => watch));
     current = {
       hdb,
       timers,
       outbox,
+      processes,
+      sweep,
+      watchProcesses(next) {
+        watch = next;
+      },
       hourlyCopiesWhile(answer) {
         working = answer;
       },
@@ -104,6 +131,7 @@ export function closeStore(): void {
   current = null;
   failure = null;
   if (!store) return;
+  setCliProcessRecorder(null);
   store.timers.stop();
   closeHdb(store.hdb);
 }
@@ -116,10 +144,16 @@ function closeHdb(hdb: Hdb): void {
   }
 }
 
+/** What the clean-up did, and what it left alone. */
+function saySwept({ reaped, gone, left }: SweepReport): void {
+  if (reaped.length || gone.length) console.log(`[processes] ${reaped.length} engine process(es) left running by an earlier start stopped; ${gone.length} already gone`);
+  for (const { row, why } of left) console.log(`[processes] process ${row.pid} of an earlier start left alone: ${why}`);
+}
+
 /** Scheduled copies of hattera.db (P2-15): one durable timer per kind, each
  * setting its next one. A copy that fails is reported; the next one is still
  * set. */
-function scheduleBackups(hdb: Hdb, dataDir: string, timers: TimerService, now: () => number, working: () => boolean): void {
+function scheduleBackups(hdb: Hdb, dataDir: string, timers: TimerService, processes: ProcessStore, now: () => number, working: () => boolean): void {
   timers.handle("backup", (timer) => {
     const kind = timer.ref as BackupKind;
     if (!BACKUP_KINDS.includes(kind)) throw new Error(`there is no backup kind ${timer.ref}`);
@@ -129,8 +163,9 @@ function scheduleBackups(hdb: Hdb, dataDir: string, timers: TimerService, now: (
         takeScheduledBackup(hdb.db, dataDir, kind, at);
         pruneBackups(dataDir);
       }
-      // One row an hour, on every install.
-      hdb.db.prepare("DELETE FROM timers WHERE kind = 'backup' AND state = 'fired' AND fired_at < ?").run(at - FIRED_BACKUPS_KEPT_MS);
+      // One row an hour and one for each program started, on every install.
+      processes.prune(at - HISTORY_KEPT_MS);
+      hdb.db.prepare("DELETE FROM timers WHERE kind = 'backup' AND state = 'fired' AND fired_at < ?").run(at - HISTORY_KEPT_MS);
     } finally {
       timers.schedule("backup", kind, nextBackupDue(kind, timer.dueAt, at));
     }

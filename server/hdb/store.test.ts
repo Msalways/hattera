@@ -75,7 +75,7 @@ describe("the store without routing", () => {
     expect(store.hdb.db.prepare("SELECT count(*) AS n FROM boots").get()).toEqual({ n: 1 });
   });
 
-  it("keeps 7 daily and 4 weekly copies, no hourly one, and bounds its own timer rows", async () => {
+  it("keeps 7 daily and 4 weekly copies, no hourly one, and bounds its timer and process rows", async () => {
     const clock = movingClock();
     const dataDir = tempDir();
     const store = openStore({ dataDir, appVersion: "1.2.3", timerAlarm: clock.alarm });
@@ -85,6 +85,7 @@ describe("the store without routing", () => {
       const at = Date.now() - day * DAY_MS;
       fired.run(`old-${day}`, at, at, at);
     }
+    store.hdb.db.prepare("INSERT INTO run_processes (id, pid, boot_id, state, started_at, ended_at) VALUES ('old', 1, ?, 'exited', 1, 2)").run(store.hdb.bootId);
     await store.start();
     await clock.advance(5 * 7 * DAY_MS);
     expect(scheduledBackups(dataDir, "hourly")).toEqual([]);
@@ -92,6 +93,7 @@ describe("the store without routing", () => {
     expect(scheduledBackups(dataDir, "weekly")).toHaveLength(BACKUP_KEEP.weekly);
     const oldest = store.hdb.db.prepare("SELECT min(fired_at) AS at FROM timers WHERE state = 'fired'").get() as { at: number };
     expect(oldest.at).toBeGreaterThanOrEqual(Date.now() - 90 * DAY_MS - 3_600_000);
+    expect(store.hdb.db.prepare("SELECT count(*) AS n FROM run_processes").get()).toEqual({ n: 0 });
     expect(store.timers.pending().map((timer) => timer.ref).sort()).toEqual(["daily", "hourly", "weekly"]);
   }, 60_000);
 

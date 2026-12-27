@@ -35,7 +35,7 @@ async function world(): Promise<World> {
   spine.timers.handle("run_resume", () => {});
   await startSpineTimers();
   const signals: { pid: number; signal: string }[] = [];
-  const control: ProcessControl = { facts: () => new Map(), signal: (row, signal) => void signals.push({ pid: row.pid, signal }) };
+  const control: ProcessControl = { facts: () => new Map(), look: async () => new Map(), signal: (row, signal) => void signals.push({ pid: row.pid, signal }) };
   const processes = createProcessStore(spine.hdb, Date.now, control);
   const stoppedLive: string[] = [];
   const deps: CancelDeps = { runs: spine.runs, outbox: spine.outbox, timers: spine.timers, processes, stopLive: (run) => void stoppedLive.push(run.id), graceMs: 0 };

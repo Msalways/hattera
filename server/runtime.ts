@@ -31773,6 +31773,13 @@ server.listen(PORT, "127.0.0.1", async () => {
   // After the edition is known (loadEnterpriseLayer above): the refresh
   // policy reads it.
   modelCatalogRefresher.start();
+  // Nothing starts beside an engine an earlier start left running: those get
+  // their SIGTERM first. There is nothing to wait for after a clean exit.
+  const looking = currentStore()?.sweep.looked;
+  if (looking) {
+    await looking;
+    if (companyShutdown) return;
+  }
   // Words queued before the restart start first, ahead of anything sent from
   // now on. Their turns wait for the engines read at start like every turn.
   followupsReady = true;

@@ -68,8 +68,8 @@ import { handoverText } from "../workspaces/delegated.ts";
 import { createReviewCheckouts, reviewCheckoutUse, type ReviewCheckouts } from "../workspaces/review-checkouts.ts";
 import { loadEnvironmentId } from "../environment.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
-import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
-import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } from "../procs.ts";
+import type { ProcessStore, SweepReport } from "./processes.ts";
+import { setCliWorkspaceEnv } from "../procs.ts";
 import { createSessionModels, RouteRefusedError, routeAtLevel, routeSession, type SessionModels, type ThreadSelection, type SessionRefusal } from "./session-models.ts";
 import { failedTurnTool, type FailedTurnTool } from "../../shared/failed-turn.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
@@ -238,8 +238,6 @@ export function startRoutingSpine(options: {
   v1Models?: () => V1ModelState;
   knowledge?: boolean;
   now?: () => number;
-  /** SIGTERM to SIGKILL grace for an orphan the boot pass stops. */
-  orphanGraceMs?: number;
   /** Where this machine's new workspaces live (absolute); the default is
    * outside the data folder (root.ts). Workspaces made before 0089 stay
    * where they were made. */
@@ -274,7 +272,7 @@ export function startRoutingSpine(options: {
     recordSpineStartFailed(error, options.dataDir);
     throw error;
   }
-  const { hdb, timers, outbox } = options.store;
+  const { hdb, timers, outbox, processes, sweep } = options.store;
   resetSpineHealth();
   try {
     timers.wake(SPINE_TIMER_KINDS);
@@ -294,7 +292,6 @@ export function startRoutingSpine(options: {
       chains?.runEnded(run);
       reviewCheckouts?.runEnded(run);
     }, turned: (run) => leases?.turned(run) });
-    const processes = createProcessStore(hdb, options.now);
     const queue = createRunQueue(hdb, options.now);
     // Every view of a run names its project as its lead reads it
     // (run-project.ts), so the registry is opened before the stores that
@@ -318,7 +315,10 @@ export function startRoutingSpine(options: {
     const chainStore = chains;
     timers.handle("review_wait_deadline", (timer) => void chainStore.ownerWaitExpired(timer.ref));
     options.store.hourlyCopiesWhile(() => Number((hdb.db.prepare("SELECT count(*) AS n FROM runs WHERE status IN ('queued', 'running', 'waiting')").get() as { n: number }).n) > 0);
-    const boot = bootPass(hdb, runs, processes, timers, outbox, options.orphanGraceMs, options.now ?? Date.now);
+    // Work in a folder an orphan may still write in waits until the orphan
+    // was told to stop.
+    const afterSweep = async (): Promise<boolean> => { await sweep.looked; return hdb.db.isOpen; };
+    const boot = bootPass(hdb, runs, sweep, timers, outbox, options.now ?? Date.now);
     // P2-18: a writer lease held or awaited by a run that has ended (the
     // pass above ended every run an earlier boot left unfinished) is freed.
     const workspaces = createWorkspaceStore(hdb, runHasEnded(runs), options.now);
@@ -347,7 +347,8 @@ export function startRoutingSpine(options: {
       reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
     activeReviewCheckouts = reviewCheckouts;
-    void reviewCheckouts.sweep().then((gone) => {
+    const endedCheckouts = reviewCheckouts;
+    void afterSweep().then((open) => (open ? endedCheckouts.sweep() : [])).then((gone) => {
       if (gone.length) console.log(`[routing-spine] ${gone.length} review checkout(s) whose review had ended discarded`);
     }, (error: unknown) => console.error(`[routing-spine] could not discard ended review checkouts: ${error instanceof Error ? error.message : String(error)}`));
     leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
@@ -365,8 +366,12 @@ export function startRoutingSpine(options: {
     // a turn and a merge both wait for theirs.
     const owed = workspaces.commits.owed();
     if (owed.length) console.log(`[routing-spine] ${owed.length} work copy(s) an earlier process did not finish reading are read now`);
-    void Promise.all(owed.map((id) => gitKind.noteWriter(id).catch((error: unknown) =>
-      console.error(`[routing-spine] could not read who made the commits in workspace ${id}: ${error instanceof Error ? error.message : String(error)}`)))).then(() => recoverMerges({ workspaces, leases: runLeases, gitKind, projects, notices: outboxNotices(outbox) })).then((recovered) => {
+    void afterSweep().then(async (open) => {
+      if (!open) return [];
+      await Promise.all(owed.map((id) => gitKind.noteWriter(id).catch((error: unknown) =>
+        console.error(`[routing-spine] could not read who made the commits in workspace ${id}: ${error instanceof Error ? error.message : String(error)}`))));
+      return recoverMerges({ workspaces, leases: runLeases, gitKind, projects, notices: outboxNotices(outbox) });
+    }).then((recovered) => {
       if (recovered.length) console.log(`[routing-spine] ${recovered.length} merge(s) cut short by a restart put back${recovered.some((found) => found.failed) ? "; some could not be, and their workspaces are marked failed" : ""}`);
     }, (error: unknown) => console.error(`[routing-spine] could not put back the merges a restart cut short: ${error instanceof Error ? error.message : String(error)}`));
     // P2-21: store workspaces whose folder is gone fail, and their runs stop
@@ -447,7 +452,13 @@ export function startRoutingSpine(options: {
       allowanceReader = createAllowanceReader({ ledger: quota, load: options.readAllowance, ...(options.allowanceMinGapMs !== undefined ? { minGapMs: options.allowanceMinGapMs } : {}) });
       allowanceReader.start();
     }
-    setCliProcessRecorder(processRecorder);
+    // May: a process that could not be recorded still runs; what is lost is
+    // that a crash would leave it unswept.
+    options.store.watchProcesses({
+      settled: (operation, failure) => (failure === null ? recordSpineSuccess(operation) : recordSpineFailure(operation, "may", failure)),
+      // A4: a review checkout whose run ended goes once its engine is gone.
+      exited: (id) => activeReviewCheckouts?.processExited(id),
+    });
     recordSpineStarted();
     noteRoutingFactsChanged();
     return current;
@@ -473,11 +484,7 @@ export function currentRoutingSpine(): RoutingSpine | null {
  * again the resumes a restart cut short (P2-10), then the reconciler
  * decides every run the earlier boot left unfinished (P2-11). Timers and
  * the outbox start later, in startSpineTimers. */
-function bootPass(hdb: Hdb, runs: RunStore, processes: ProcessStore, timers: TimerService, outbox: Outbox, graceMs: number | undefined, now: () => number): BootReport {
-  const sweep = processes.sweep(graceMs === undefined ? {} : { graceMs });
-  if (sweep.reaped.length || sweep.gone.length) {
-    console.log(`[routing-spine] ${sweep.reaped.length} engine process(es) left running by an earlier boot stopped; ${sweep.gone.length} already gone`);
-  }
+function bootPass(hdb: Hdb, runs: RunStore, sweep: SweepReport, timers: TimerService, outbox: Outbox, now: () => number): BootReport {
   const cutTurns = runs.segments.cut();
   if (cutTurns.length) console.log(`[routing-spine] ${cutTurns.length} engine turn(s) left running by an earlier boot (${cutTurns.filter((segment) => segment.toolCalls === 0).length} without a tool call)`);
   const resumesRearmed = rearmWaitingRuns(runs, timers, now);
@@ -510,6 +517,7 @@ function rearmWaitingRuns(runs: RunStore, timers: TimerService, now: () => numbe
 function leaveStore(store: Store): void {
   store.timers.rest(SPINE_TIMER_KINDS);
   store.hourlyCopiesWhile(() => false);
+  store.watchProcesses(null);
 }
 
 /** Starts the store's delivery and timers (P2-10), once the
@@ -565,27 +573,6 @@ export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
     (spine) => reconcileAfterWake({ db: spine.hdb.db, runs: spine.runs, timers: spine.timers, outbox: spine.outbox, now: Date.now, bootId: spine.hdb.bootId, processes: spine.processes }));
   return decided;
 }
-
-/** spawnCli's recorder while the spine runs. May: a child that could not be
- * recorded still runs (failing its spawn would stop the turn over
- * bookkeeping); what is lost is that a crash would leave it unswept. The
- * start time and executable are read just after the spawn, without
- * blocking it. */
-const processRecorder: CliProcessRecorder = {
-  spawned(child, spawn) {
-    const row = guarded("may", "process-register", `could not record process ${spawn.pid}`, null,
-      (spine) => spine.processes.register({ pid: spawn.pid, pgid: spawn.pgid, sessionKey: spawn.owner.threadId ?? null, cwd: spawn.cwd }));
-    if (!row) return;
-    child.once("exit", (code) => {
-      guarded("may", "process-exit", `could not record the exit of process ${spawn.pid}`, undefined, (spine) => spine.processes.exited(row.id, code));
-      // A4: a review checkout whose run ended goes once its engine is gone.
-      activeReviewCheckouts?.processExited(row.id);
-    });
-    void readProcessFacts(spawn.pid).then((facts) => {
-      guarded("may", "process-facts", `could not record the start time of process ${spawn.pid}`, undefined, (spine) => spine.processes.noteFacts(row.id, facts));
-    });
-  },
-};
 
 // ── Hooks ──────────────────────────────────────────────────────────────
 // Each hook is a no-op while the spine is off (it returns `whileOff`) and
@@ -1406,7 +1393,6 @@ export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
   activeReviewCheckouts = null;
-  setCliProcessRecorder(null);
   setCliWorkspaceEnv(null);
   if (spine) noteRoutingFactsChanged();
   recordSpineStopped();
