@@ -2,7 +2,8 @@
 //
 // One writer connection per process. WAL with synchronous NORMAL; migrations
 // commit with FULL. Before any pending migration on an existing database a
-// VACUUM INTO copy goes to backups/. A database newer than the code is
+// VACUUM INTO copy goes to backups/, once for an update that fails at every
+// start. A database newer than the code is
 // refused before anything is written. Each open records a boot; close marks
 // it clean.
 //
@@ -14,7 +15,8 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { migrationCopyStem, pruneMigrationCopies } from "./backup.ts";
+import { migrationCopyOf, migrationCopyStem, pruneMigrationCopies, vacuumInto } from "./backup.ts";
+import { assertSound, DAMAGED, isDamage } from "./damage.ts";
 import { applyPending, checkMigrationList, HdbOpenError, pendingMigrations, schemaVersion, verifyApplied, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { ulid } from "./ulid.ts";
@@ -73,7 +75,7 @@ export function openHdb(options: OpenHdbOptions): Hdb {
     db.exec("PRAGMA journal_mode = WAL");
     db.exec("PRAGMA synchronous = NORMAL");
     let backupFile: string | null = null;
-    if (applied.size > 0 && pendingMigrations(migrations, applied).length > 0) backupFile = backup(db, options.dataDir, options.appVersion, schemaVersion(db), now());
+    if (applied.size > 0 && pendingMigrations(migrations, applied).length > 0) backupFile = migrationCopyOf(db, options.dataDir) ?? backup(db, options.dataDir, options.appVersion, schemaVersion(db), now());
     try {
       applyPending(db, migrations, applied, options.appVersion, now().getTime());
     } catch (error) {
@@ -115,27 +117,8 @@ export function openHdb(options: OpenHdbOptions): Hdb {
   }
 }
 
-/** What a person can do about a damaged hattera.db. It is short enough for a
- * Needs you item, and the way it says is tested (workspace-backup.test.ts). */
-export const DAMAGED = "hattera.db is damaged. Stop Hattera, move hattera.db, hattera.db-wal and hattera.db-shm out of its data folder, and start it again: it makes a new file. "
-  + "Lost with the old one: model routing's choices, runs, projects and knowledge memory. Bots and chats stay.";
-
-/** Throws, as damage, when the pages of an open database do not hold together. */
-export function assertSound(db: DatabaseSync): void {
-  const { integrity_check: result } = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
-  if (result !== "ok") throw Object.assign(new Error(result), { errcode: 11 });
-}
-
-/** Whether SQLite says that the file itself is damaged or no database, and
- * not that it is locked or that the disk is full. */
-export function isDamage(error: unknown): boolean {
-  const code = (error as { errcode?: unknown } | null)?.errcode;
-  // SQLITE_CORRUPT and SQLITE_NOTADB, with their extended codes.
-  return typeof code === "number" && [11, 26].includes(code & 0xff);
-}
-
-/** A VACUUM INTO copy under backups/. Outside any transaction, and never onto
- * an existing file, so a second backup in the same millisecond gets a suffix. */
+/** A copy under backups/ (vacuumInto). A second one in the same millisecond
+ * gets a suffix. */
 function backup(db: DatabaseSync, dataDir: string, appVersion: string, version: number, at: Date): string {
   const dir = join(dataDir, "backups");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -143,8 +126,10 @@ function backup(db: DatabaseSync, dataDir: string, appVersion: string, version: 
   let target = join(dir, `${stem}.db`);
   for (let suffix = 2; existsSync(target); suffix += 1) target = join(dir, `${stem}-${suffix}.db`);
   try {
-    db.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
+    vacuumInto(db, target);
   } catch (error) {
+    // A copy is not whole when what it was made of is not.
+    if (isDamage(error)) assertSound(db);
     throw new HdbOpenError("migration_failed", `hattera.db could not be backed up to ${target} before migrating, so nothing was migrated: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   return target;

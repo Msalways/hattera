@@ -1,7 +1,8 @@
 // Scheduled backups of hattera.db (P2-15, invariant 5, Q60's track
-// recommendation). A backup is a `VACUUM INTO` copy under backups/, checked
-// with `integrity_check` before it counts; one that fails the check is
-// removed and the failure reported. Kinds and how many are kept:
+// recommendation). A backup is a `VACUUM INTO` copy under backups/. It gets
+// its name only once it is whole: written beside, opened, checked, and then
+// renamed. One that fails is removed and the failure reported, so it takes
+// no place among the kept ones. Kinds and how many are kept:
 //
 // - hourly, only while work is under way, which the routing spine says: 24;
 // - daily: 7;
@@ -11,9 +12,12 @@
 // each setting its next one. Of the copies taken before a migration
 // (open.ts) the newest MIGRATION_COPIES_KEPT stay, and always the last
 // one's. The copy taken before a restore (restore.ts) is never pruned.
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+
+import { assertSound } from "./damage.ts";
+import { schemaVersion } from "./migrate.ts";
 
 export type BackupKind = "hourly" | "daily" | "weekly";
 export const BACKUP_KINDS: readonly BackupKind[] = ["hourly", "daily", "weekly"];
@@ -26,22 +30,41 @@ export const backupsDir = (dataDir: string) => join(dataDir, "backups");
 
 const stampOf = (at: number) => new Date(at).toISOString().replace(/[:.]/g, "-");
 
-/** A `VACUUM INTO` copy of `db` at `target`, then checked. Outside any
- * transaction; never onto an existing file. Throws, leaving no file, when
- * the copy is not sound. */
+/** A copy that is being written, or was when its process was killed. */
+const PARTIAL = /^hattera-.+\.db\.partial(?:-journal)?$/;
+
+/** A `VACUUM INTO` copy of `db` at `target`, there whole or not at all.
+ * Outside any transaction; never onto an existing file. */
 export function vacuumInto(db: DatabaseSync, target: string): void {
   if (existsSync(target)) throw new Error(`a backup already exists at ${target}`);
-  db.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
-  const check = new DatabaseSync(target, { readOnly: true });
-  let result: string;
+  const dir = dirname(target);
+  // One process writes here at a time, so what is there was cut short.
+  for (const name of readdirSync(dir)) if (PARTIAL.test(name)) rmSync(join(dir, name), { force: true });
+  const partial = `${target}.partial`;
   try {
-    result = (check.prepare("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check;
-  } finally {
-    check.close();
+    db.exec(`VACUUM INTO '${partial.replaceAll("'", "''")}'`);
+    assertWhole(partial, schemaVersion(db));
+    const fd = openSync(partial, "r+");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(partial, target);
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
   }
-  if (result !== "ok") {
-    rmSync(target, { force: true });
-    throw new Error(`the backup at ${target} failed its integrity check (${result}) and was removed`);
+}
+
+/** Throws unless the copy opens, holds together and has this schema. */
+function assertWhole(file: string, schema: number): void {
+  const copy = new DatabaseSync(file, { readOnly: true });
+  try {
+    if (schemaVersion(copy) !== schema) throw new Error(`the copy ${basename(file)} is not whole`);
+    assertSound(copy);
+  } finally {
+    copy.close();
   }
 }
 
@@ -80,7 +103,7 @@ export function pruneBackups(dataDir: string, keep: Record<BackupKind, number> =
 export const MIGRATION_COPIES_KEPT = 3;
 /** As migrationCopyStem names them, with vacuum's suffix for a second one in
  * the same millisecond. Nothing else in the folder matches. */
-const MIGRATION_COPY = /^hattera-[0-9A-Za-z.+_-]+-s\d+-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)(?:-(\d+))?\.db$/;
+const MIGRATION_COPY = /^hattera-[0-9A-Za-z.+_-]+-s(\d+)-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)(?:-(\d+))?\.db$/;
 
 /** The name, without its ending, of the copy taken before a migration from
  * schema `version`. */
@@ -88,16 +111,45 @@ export function migrationCopyStem(appVersion: string, version: number, at: numbe
   return `hattera-${appVersion.replace(/[^0-9A-Za-z.+-]/g, "_")}-s${version}-${stampOf(at)}`;
 }
 
+/** The copies taken before a migration, newest first. */
+function migrationCopies(dataDir: string): { file: string; version: number }[] {
+  const dir = backupsDir(dataDir);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const match = entry.isFile() ? MIGRATION_COPY.exec(entry.name) : null;
+    return match ? [{ file: join(dir, entry.name), version: Number(match[1]), stamp: match[2]!, suffix: Number(match[3] ?? 1) }] : [];
+  }).sort((a, b) => (a.stamp < b.stamp ? 1 : a.stamp > b.stamp ? -1 : b.suffix - a.suffix));
+}
+
+/** The copy an update that failed at an earlier start took of this very
+ * database, or null. Every start that opens it adds a row to `boots`, so a
+ * copy with the same ones misses nothing. */
+export function migrationCopyOf(db: DatabaseSync, dataDir: string): string | null {
+  const version = schemaVersion(db);
+  const boots = (of: DatabaseSync) => JSON.stringify(of.prepare("SELECT id, clean_exit FROM boots ORDER BY id").all());
+  for (const { file, version: copied } of migrationCopies(dataDir)) {
+    if (copied !== version) continue;
+    try {
+      const copy = new DatabaseSync(file, { readOnly: true });
+      try {
+        if (boots(copy) !== boots(db)) continue;
+      } finally {
+        copy.close();
+      }
+      assertWhole(file, version);
+      return file;
+    } catch {
+      // One that cannot be read is none: a new one is taken.
+    }
+  }
+  return null;
+}
+
 /** After a migration succeeded: removes the oldest copies taken before one,
  * beyond the newest MIGRATION_COPIES_KEPT. `latest`, this migration's own,
  * stays whatever the clock says. Returns the removed files. */
 export function pruneMigrationCopies(dataDir: string, latest: string): string[] {
-  const dir = backupsDir(dataDir);
-  const copies = readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const match = entry.isFile() ? MIGRATION_COPY.exec(entry.name) : null;
-    return match ? [{ file: join(dir, entry.name), stamp: match[1]!, suffix: Number(match[2] ?? 1) }] : [];
-  }).sort((a, b) => (a.stamp < b.stamp ? 1 : a.stamp > b.stamp ? -1 : b.suffix - a.suffix));
-  const removed = copies.slice(MIGRATION_COPIES_KEPT).map((copy) => copy.file).filter((file) => file !== latest);
+  const removed = migrationCopies(dataDir).slice(MIGRATION_COPIES_KEPT).map((copy) => copy.file).filter((file) => file !== latest);
   for (const file of removed) rmSync(file, { force: true });
   return removed;
 }

@@ -27,6 +27,7 @@ import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { vacuumInto, backupsDir } from "./backup.ts";
+import { DAMAGED, isDamage, MOVE_ASIDE } from "./damage.ts";
 import { checkMigrationList, schemaVersion, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { HDB_FILE_NAME, openHdb } from "./open.ts";
@@ -116,11 +117,19 @@ export async function restoreHdb(options: RestoreOptions): Promise<RestoreReport
   if (await options.serverRunning()) throw new RestoreRefused("Hattera is running on this data folder. Stop it (hattera stop), then restore.");
   if (!existsSync(options.backupFile)) throw new RestoreRefused(`there is no backup at ${options.backupFile}`);
   const currentFile = join(options.dataDir, HDB_FILE_NAME);
-  if (!existsSync(currentFile)) throw new RestoreRefused(`there is no hattera.db in ${options.dataDir} to restore into`);
+  if (!existsSync(currentFile)) throw new RestoreRefused(`there is no hattera.db in ${options.dataDir} to restore into; start Hattera once so that it makes one, stop it, then restore`);
 
   const backupSchema = versionOf(options.backupFile);
   if (backupSchema > latest) throw new RestoreRefused(`the backup has schema version ${backupSchema}, newer than this version of Hattera knows (${latest}); restore it with the version that made it`);
-  const currentSchema = versionOf(currentFile);
+  // VACUUM INTO of a full disk, or a file that was never one.
+  if (backupSchema === 0) throw new RestoreRefused(`${options.backupFile} holds no records of Hattera`);
+  let currentSchema: number;
+  try {
+    currentSchema = versionOf(currentFile);
+  } catch (error) {
+    throw isDamage(error) || error instanceof RestoreRefused ? new RestoreRefused(`${DAMAGED} Then stop it and restore.`) : error;
+  }
+  if (currentSchema > latest) throw new RestoreRefused(`hattera.db has schema version ${currentSchema}, newer than this version of Hattera knows (${latest}). Update Hattera, or, while it is stopped, ${MOVE_ASIDE} Then stop it and restore.`);
   if (currentSchema !== latest) throw new RestoreRefused(`hattera.db has schema version ${currentSchema}, not this version's ${latest}; start Hattera once so it migrates, stop it, then restore`);
 
   const at = now();
