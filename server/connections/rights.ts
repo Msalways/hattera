@@ -117,6 +117,7 @@ function reviewed(server: StoredMcpServer, tool: string): KnownOfTool | undefine
 export function knownOfTool(app: string, server: StoredMcpServer, tool: string, marks: ToolMarks = {}): KnownOfTool {
   const listed = reviewed(server, tool);
   if (listed?.runsAnything) return listed;
+  if (server.onlyChanges?.includes(tool)) return { rights: ["change"] };
   if (listed) return listed;
   const words = nameWords(tool);
   // Many names begin with the app's own.
