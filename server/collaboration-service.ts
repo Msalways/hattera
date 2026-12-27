@@ -32,6 +32,8 @@ const bindingSchema = z.object({ groupId: id, rootKey: key, localGroupId: z.stri
   pendingJoin: pendingJoinSchema.optional(), lastSyncedAt: z.number().optional(), error: z.string().max(300).optional(), blocked: z.boolean().optional() }).strict();
 const indexSchema = z.object({ version: z.literal(1), groups: z.array(bindingSchema).max(64) }).strict();
 type Binding = z.infer<typeof bindingSchema>;
+/** Per member, so nobody fills this computer with them. */
+const MAX_UNTAKEN = 500;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const sameToken = (value: string, expected: string) => timingSafeEqual(Buffer.from(hash(value), "hex"), Buffer.from(expected, "hex"));
 
@@ -46,7 +48,8 @@ export class ExecutionRefusal extends Error {
 /** Membership authenticates transport. Execution is delegated only to the
  * separate owner-grant handler; membership alone never starts a provider. */
 export class CollaborationService {
-  private readonly options: { dataDir: string; network: Pick<PrivateNetwork, "status" | "peer">; changed?: (groupId: string) => void; allowed?: () => string | null };
+  private untaken: Array<{ groupId: string; member: CollaborationMember; id: string }> = [];
+  private readonly options: { dataDir: string; network: Pick<PrivateNetwork, "status" | "peer">; changed?: (groupId: string) => void; allowed?: () => string | null; suspended?: () => boolean };
   private readonly directory: string;
   private identity?: CollaborationIdentity;
   private bindings: Binding[] = [];
@@ -88,7 +91,7 @@ export class CollaborationService {
     return data.result;
   }
 
-  constructor(options: { dataDir: string; network: Pick<PrivateNetwork, "status" | "peer">; changed?: (groupId: string) => void; allowed?: () => string | null }) {
+  constructor(options: { dataDir: string; network: Pick<PrivateNetwork, "status" | "peer">; changed?: (groupId: string) => void; allowed?: () => string | null; suspended?: () => boolean }) {
     this.options = options;
     this.directory = join(options.dataDir, "collaboration");
     const path = join(this.directory, "index.json");
@@ -195,6 +198,40 @@ export class CollaborationService {
     return invitation.groupId;
   }
   setEnabled(groupId: string, enabled: boolean) { const binding = this.binding(groupId); binding.enabled = enabled; this.save(); }
+  /** Keeps a cancellation that came in and was not taken: during a pause or
+   * maintenance, while others were served, or after a failed status check. Its
+   * sender may be gone before they can repeat it, so it is carried out here as
+   * soon as that is possible. Every other message is left to its sender. */
+  async turnedAway(raw: unknown) {
+    try {
+      const claimed = z.object({ groupId: id, from: key }).parse(raw);
+      this.binding(claimed.groupId);
+      const member = this.ledger(claimed.groupId).members().find(value => value.active && value.publicKey === claimed.from);
+      if (!member) return;
+      const opened = await openCollaboration(this.getIdentity(), raw, member.publicKey), input = requestSchema.parse(opened.value);
+      if (opened.groupId !== claimed.groupId || input.groupId !== claimed.groupId || Math.abs(Date.now() - input.at) > 5 * 60_000) return;
+      if (input.request.action !== "execution" || input.request.command.op !== "cancel") return;
+      const entry = { groupId: claimed.groupId, member, id: input.request.command.id };
+      const others = this.untaken.filter(value => value.groupId !== entry.groupId || value.member.publicKey !== member.publicKey || value.id !== entry.id);
+      if (others.filter(value => value.member.publicKey === member.publicKey).length < MAX_UNTAKEN) this.untaken = [...others, entry];
+    } catch { /* Not a message from a member of a group here. */ }
+  }
+  /** Cancellations of this group that are still to be carried out. */
+  waitingCancels(groupId: string) { return this.untaken.filter(value => value.groupId === groupId); }
+  /** Those that can be carried out now, so none of a paused group or during
+   * maintenance; they are handed over once. */
+  takeCancels() {
+    const now = this.untaken.filter(value => { try { this.localMember(value.groupId); return true; } catch { return false; } });
+    this.untaken = this.untaken.filter(value => !now.includes(value));
+    return now;
+  }
+  /** Maintenance holds sharing up for a moment. A pause or a policy ends it. */
+  suspended() { return this.options.suspended?.() ?? false; }
+  /** Whether other computers can reach this one now, as far as it knows. */
+  async reachable() {
+    const network = await this.options.network.status();
+    return network.state === "connected" && network.online !== false;
+  }
   exportsSince(groupId: string) { return this.binding(groupId).exportsSince; }
   append(groupId: string, payload: CollaborationPayload) {
     const binding = this.binding(groupId); this.ready(binding);
@@ -219,6 +256,10 @@ export class CollaborationService {
     }
   }
   async handlePeer(raw: unknown): Promise<unknown> {
+    try { return await this.takePeer(raw); }
+    catch (error) { await this.turnedAway(raw); throw error; }
+  }
+  private async takePeer(raw: unknown): Promise<unknown> {
     if (this.inbound >= 4) throw new Error("The peer is busy. Retry later.");
     const groupId = z.object({ groupId: id }).parse(raw).groupId;
     const binding = this.binding(groupId); this.ready(binding);
