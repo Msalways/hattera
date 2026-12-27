@@ -440,6 +440,7 @@ describe("MCP relay Session reuse", () => {
     const mcpFailures: Array<number | "throw"> = [];
     const env = {
       COMPOSIO_API_BASE: "https://backend.composio.dev/api/v3.1",
+      COMPOSIO_TOOLKIT_BASE: "https://backend.composio.dev/api/v3",
       COMPOSIO_API_KEY: "ak_test",
       SESSION_LIMITER: { limit: async () => ({ success: true }) },
       DB: {
@@ -602,6 +603,34 @@ describe("MCP relay Session reuse", () => {
     relay.mcpFailures.push("throw");
     expect((await relay.mcp("mcp-1")).response.status).toBe(503);
     expect((await relay.mcp("mcp-1")).calls).toEqual(["GET /tool_router/session/trs_unauthorized", "MCP trs_unauthorized"]);
+  });
+
+  it.each([
+    ["the project API", "/tool_router/session/", (relay: ReturnType<typeof relayHarness>) => relay.send("/v1/connectors/connected")],
+    ["the MCP relay", "https://mcp.composio.dev/", (relay: ReturnType<typeof relayHarness>) => relay.mcp()],
+    ["the catalog", "/api/v3/toolkits", (relay: ReturnType<typeof relayHarness>) => relay.send("/v1/catalog")],
+  ])("follows no redirect and says so: %s", async (name, from, ask) => {
+    const relay = relayHarness(`trs_moved_${name.replaceAll(" ", "_")}`);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const answer = globalThis.fetch;
+    let elsewhere = 0;
+    // As the Workers runtime does it: only these two modes exist.
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      if (!String(input).includes(from)) return answer(input, init);
+      const mode = init?.redirect ?? "follow";
+      if (mode !== "follow" && mode !== "manual") throw new TypeError("Invalid redirect value");
+      expect(new Headers(init?.headers).get("x-api-key")).toBe("ak_test");
+      if (mode === "manual") return new Response("moved", { status: 307, headers: { location: "https://elsewhere.example/", "mcp-session-id": "mcp-9" } });
+      elsewhere += 1;
+      return Response.json({ items: [] });
+    });
+
+    const { response } = await ask(relay);
+    expect(elsewhere).toBe(0);
+    expect(response.status).toBe(502);
+    expect(response.headers.get("location")).toBeNull();
+    await expect(response.json()).resolves.toEqual({ error: expect.stringMatching(/redirected this request.*not completed/) });
+    vi.mocked(console.error).mockRestore();
   });
 
   it("writes last_seen_at at most once per ten minutes", async () => {

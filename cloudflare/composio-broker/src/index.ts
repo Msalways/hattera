@@ -173,12 +173,24 @@ async function upstreamError(response: Response, fallback: string) {
   }
 }
 
+/** Every request that carries the project key. The key stays with the address
+ *  the request names: a redirect is not followed, and the caller is told so.
+ *  Workers implement only `follow` and `manual`, so the 3xx is refused here. */
+async function keyedFetch(env: Env, url: string, init: RequestInit) {
+  const headers = new Headers(init.headers);
+  headers.set("x-api-key", env.COMPOSIO_API_KEY);
+  const response = await fetch(url, { ...init, headers, redirect: "manual" });
+  if (response.status < 300 || response.status > 399) return response;
+  await response.body?.cancel();
+  console.error(JSON.stringify({ message: "upstream redirect refused", path: new URL(url).pathname, status: response.status }));
+  throw json({ error: "The connected-apps service redirected this request. Hattera does not follow redirects, so the request was not completed." }, 502);
+}
+
 function composioRequest(env: Env, path: string, init?: RequestInit) {
   const headers = new Headers(init?.headers);
   headers.set("accept", "application/json");
-  headers.set("x-api-key", env.COMPOSIO_API_KEY);
   if (init?.body) headers.set("content-type", "application/json");
-  return fetch(`${env.COMPOSIO_API_BASE}${path}`, {
+  return keyedFetch(env, `${env.COMPOSIO_API_BASE}${path}`, {
     ...init,
     headers,
     signal: init?.signal ?? AbortSignal.timeout(30_000),
@@ -332,11 +344,10 @@ async function proxyMcp(request: Request, installation: InstallationRow, env: En
   const incomingMcpSession = request.headers.get("mcp-session-id");
   const forward = (target: ComposioSession) => {
     const upstreamHeaders = new Headers(target.headers);
-    upstreamHeaders.set("x-api-key", env.COMPOSIO_API_KEY);
     upstreamHeaders.set("content-type", request.headers.get("content-type") ?? "application/json");
     upstreamHeaders.set("accept", "application/json, text/event-stream");
     if (incomingMcpSession) upstreamHeaders.set("mcp-session-id", incomingMcpSession);
-    return fetch(target.url, {
+    return keyedFetch(env, target.url, {
       method: "POST",
       headers: upstreamHeaders,
       body,
@@ -379,8 +390,8 @@ async function catalog(env: Env, url: URL) {
   const params = new URLSearchParams({ limit: "500", sort_by: "usage" });
   const cursor = url.searchParams.get("cursor");
   if (cursor && CATALOG_CURSOR.test(cursor)) params.set("cursor", cursor);
-  const response = await fetch(`${env.COMPOSIO_TOOLKIT_BASE}/toolkits?${params}`, {
-    headers: { accept: "application/json", "x-api-key": env.COMPOSIO_API_KEY },
+  const response = await keyedFetch(env, `${env.COMPOSIO_TOOLKIT_BASE}/toolkits?${params}`, {
+    headers: { accept: "application/json" },
     signal: AbortSignal.timeout(20_000),
   });
   if (!response.ok) return json({ error: await upstreamError(response, "Catalog unavailable") }, 502);
