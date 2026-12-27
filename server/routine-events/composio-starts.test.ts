@@ -83,7 +83,7 @@ class InventedService {
     if (path === "/connected_accounts") return list(this.accounts);
     if (path === "/triggers_types") return list(TYPES.filter(({ toolkit }) => url.searchParams.get("toolkit_slugs")!.split(",").includes(toolkit.slug)));
     if (path === "/trigger_instances/active") return list([...this.triggers.values()].filter((one) => one.account === url.searchParams.get("connected_account_ids")
-      && (url.searchParams.get("trigger_names") ?? one.name) === one.name && (url.searchParams.get("show_disabled") === "true" || !one.disabled_at)));
+      && (url.searchParams.get("trigger_names") ?? one.name) === one.name && (url.searchParams.get("show_disabled") === "true" || !one.disabled_at)).map((one) => ({ ...one, trigger_config: { ...JSON.parse(one.config), added: null } })));
     const upsert = /^\/trigger_instances\/([^/]+)\/upsert$/.exec(path);
     if (upsert) {
       const config = JSON.stringify(body.trigger_config), name = upsert[1]!, account = body.connected_account_id;
@@ -214,13 +214,18 @@ describe("a watch over the line", () => {
     await h.made.begin(watchOf(mail), soon());
     for (const other of [told("ti_9", "ca_mail", {}, { user: null }), { type: "composio.connected_account.expired", data: {} }, "x"]) h.service.tell(other);
     expect(h.made.health(watchOf(mail))).toBeNull();
-    for (const nameless of [told("ti_1", "ca_mail", {}, { user: null }), { trigger_name: "x", trigger_id: "ti_1", connection_id: "ca_mail", payload: {} }, { something: "new" }]) {
-      h.service.tell(nameless);
+    // Nor what names someone else, or one alone that does not say what it is about.
+    for (let i = 0; i < 5; i++) h.service.tell({ type: "x", log_id: "l", timestamp: "t", data: { user_id: "someone-else", connection_nano_id: "ca_other" } });
+    for (let i = 0; i < 2; i++) h.service.tell({ something: "new" });
+    expect(h.made.health(watchOf(mail))).toBeNull();
+    h.service.tell(told("ti_1", "ca_mail", {}));
+    for (const [nameless, times] of [[told("ti_1", "ca_mail", {}, { user: null }), 1], [{ trigger_name: "x", trigger_id: "ti_1", connection_id: "ca_mail", payload: {} }, 1], [{ something: "new" }, 3]] as const) {
+      for (let i = 0; i < times; i++) h.service.tell(nameless);
       expect(h.made.health(watchOf(mail))).toBe("changed");
       h.service.tell(told("ti_1", "ca_mail", {}));
       expect(h.made.health(watchOf(mail))).toBeNull();
     }
-    h.service.tell({ something: "new" });
+    for (let i = 0; i < 3; i++) h.service.tell({ something: "new" });
     vi.setSystemTime(begun + 25 * 60 * MINUTE);
     expect(h.made.health(watchOf(mail))).not.toBe("changed");
   });
@@ -300,6 +305,16 @@ describe("a watch over the line", () => {
     expect(credentials()).toBe(2);
     for (let at = 0; at < 5; at++) await expect(h.made.begin(watchOf(request, `r${at}`), soon())).rejects.toMatchObject({ why: "busy", retryAfterMs: 600_000 });
     expect(credentials()).toBe(2);
+    // Nor when nothing is watched, as after a new start of Hattera.
+    h.made.close();
+    h.make();
+    for (let at = 0; at < 5; at++) await expect(h.made.begin(watchOf(request, `r${at}`), soon())).rejects.toMatchObject({ why: "busy" });
+    expect(credentials()).toBe(3);
+    // Another project is another matter.
+    h.service.refuse = null;
+    h.project = { apiKey: "ak_new", userId: "me" };
+    await h.made.begin(watchOf(mail), soon());
+    expect(credentials()).toBe(4);
   });
 
   it.each([[4_004, "busy"], [4_009, "changed"], [4_201, "unreachable"]])("knows what the line refuses with %i", async (code, why) => {
@@ -328,8 +343,9 @@ describe("a watch over the line", () => {
     const h = source();
     await h.made.begin(watchOf(mail), soon());
     h.project = null;
-    expect(h.made.health(watchOf(mail))).toBe("signed-out");
+    h.made.round();
     expect(h.service.lines).toBe(0);
+    expect(h.made.health(watchOf(mail))).toBe("signed-out");
     const { length } = h.service.asked;
     await vi.advanceTimersByTimeAsync(60 * MINUTE);
     expect(h.service.asked).toHaveLength(length);
@@ -502,6 +518,65 @@ describe("one that Hattera did not hear about", () => {
     expect(other.service.triggers.size).toBe(2);
   });
 
+  it("is not looked for when Composio refused it, or long after", async () => {
+    const h = source();
+    let noted: string | undefined;
+    const note = (bookmark: string) => { noted = bookmark; };
+    h.service.refuse = (path) => path.endsWith("upsert") ? new Response("", { status: 422 }) : null;
+    await expect(h.made.begin(watchOf(mail), soon(), note)).rejects.toMatchObject({ why: "refused" });
+    h.service.refuse = null;
+    h.service.triggers.set("ti_own", own());
+    await h.made.stop({ ...watchOf(mail), bookmark: noted! }, soon());
+    expect(h.service.triggers.size).toBe(1);
+    // It begins again, and theirs is known as theirs.
+    const { bookmark } = await h.made.begin({ ...watchOf(mail), bookmark: noted! }, soon(), note);
+    await h.made.stop({ ...watchOf(mail), bookmark: bookmark! }, soon());
+    expect(h.service.triggers.size).toBe(1);
+
+    const later = source(), watch = await lost(later);
+    later.service.triggers.clear();
+    later.service.triggers.set("ti_own", own());
+    vi.setSystemTime(Date.now() + 61 * MINUTE);
+    await later.made.stop(watch, soon());
+    expect(later.service.triggers.size).toBe(1);
+  });
+
+  it("is not one with other settings", async () => {
+    const h = source(), watch = await lost(h);
+    h.service.triggers.clear();
+    h.service.triggers.set("ti_own", { ...own(), config: '{"folder":"bills"}' });
+    await h.made.stop(watch, soon());
+    expect(h.service.triggers.size).toBe(1);
+  });
+
+  it("is taken away also when it was made anew for a routine that was on already", async () => {
+    const h = source(), { bookmark } = await h.made.begin(watchOf(mail), soon());
+    h.service.triggers.clear();
+    h.service.triggers.set("x", { id: "x", account: "ca_code", name: "X", config: "{}", disabled_at: null });
+    h.service.silent = (path) => path.endsWith("upsert");
+    await expect(h.made.catchUp(watchOf(mail), bookmark, soon())).rejects.toMatchObject({ why: "unreachable" });
+    h.service.silent = null;
+    await h.made.catchUp(watchOf(mail), bookmark, soon());
+    expect(h.service.triggers.size).toBe(2);
+    await h.made.stop(watchOf(mail), soon());
+    expect([...h.service.triggers.keys()]).toEqual(["x"]);
+  });
+
+  it("is not taken away from a routine that asks for the same at that moment", async () => {
+    const h = source();
+    await h.made.begin(watchOf(mail, "r1"), soon());
+    const second = h.made.begin(watchOf(mail, "r2"), soon());
+    for (let i = 0; i < 40; i++) {
+      await Promise.resolve();
+      if (h.service.asked.filter(({ path }) => path.endsWith("upsert")).length === 2) break;
+    }
+    await Promise.all([h.made.stop(watchOf(mail, "r1"), soon()), second]);
+    expect(h.service.triggers.size).toBe(1);
+    expect(h.made.health(watchOf(mail, "r2"))).toBeNull();
+    await h.made.stop(watchOf(mail, "r2"), soon());
+    expect(h.service.triggers.size).toBe(0);
+  });
+
   it("is the person's when they made it after Hattera's was deleted over there", async () => {
     const h = source(), { bookmark } = await h.made.begin(watchOf(mail), soon());
     h.service.triggers.clear();
@@ -527,7 +602,7 @@ describe("with a routine", () => {
     });
     undo.push(() => watcher.stop());
     const round = async () => { await watcher.tick(); await settle(); };
-    return { ...h, h, store, manager, watcher, prompts, round, files: () => readFileSync(join(dir, "routines.json"), "utf8") + JSON.stringify(db.prepare("SELECT * FROM routine_events").all()) };
+    return { ...h, h, db, store, manager, watcher, prompts, round, files: () => readFileSync(join(dir, "routines.json"), "utf8") + JSON.stringify(db.prepare("SELECT * FROM routine_events").all()) };
   }
   const input = (start: AppStart, extra = {}) => ({ name: "Look", prompt: "Look at it.", botId: "bot-a", starts: [start], enabled: true, ...extra });
 
@@ -563,6 +638,39 @@ describe("with a routine", () => {
     h.manager.update(id, { enabled: false }, { by: "person" });
     await h.round();
     expect(h.service.triggers.size).toBe(0);
+  });
+
+  it("closes the line of a key that is gone at the next round, also while something else is wrong", async () => {
+    const h = routine();
+    await h.watcher.readOffers();
+    h.manager.create(input(mail), { by: "person" });
+    await h.round();
+    h.service.refuse = (path) => path === "/connected_accounts" ? new Response("", { status: 503 }) : null;
+    h.service.sockets[0]!.drop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    await h.round();
+    expect([h.store.watches()[0]!.failures, h.service.lines]).toEqual([1, 1]);
+    h.h.project = null;
+    await h.round();
+    expect(h.service.lines).toBe(0);
+  });
+
+  it("does not blame the app when Hattera cannot keep what it needs to", async () => {
+    const h = routine(), said = vi.spyOn(console, "error").mockImplementation(() => {});
+    undo.push(() => said.mockRestore());
+    await h.watcher.readOffers();
+    h.db.exec("PRAGMA query_only = ON");
+    const { id } = h.manager.create(input(mail), { by: "person" });
+    await h.round();
+    const one = () => h.manager.listRoutines().find((routine) => routine.id === id)!;
+    expect(one()).toMatchObject({ enabled: true, notWatching: { why: "no-store" } });
+    expect(h.service.triggers.size).toBe(0);
+    h.db.exec("PRAGMA query_only = OFF");
+    vi.setSystemTime(Date.now() + 6 * MINUTE);
+    await h.round();
+    expect(one().notWatching).toBeUndefined();
+    expect(h.service.triggers.size).toBe(1);
   });
 
   it("takes away what it asked for when the answer got lost and the routine went off again", async () => {

@@ -67,6 +67,9 @@ export class ComposioLine {
   private timer: NodeJS.Timeout | null = null;
   /** When a line that waits is opened again. */
   private againAt = 0;
+  /** Until when the service asked not to be asked. It holds also when nobody
+   * needs the line meanwhile. */
+  private notBefore = 0;
   private upSince = 0;
   private heardAt = 0;
   private sweep: NodeJS.Timeout | null = null;
@@ -95,19 +98,26 @@ export class ComposioLine {
     }
     if (this.state === "up") return Promise.resolve();
     // It is opened again by itself, and not sooner because many ask.
-    const left = this.againAt - Date.now();
-    if (this.state === "waiting" && left > 0) return Promise.reject(new WatchProblem(this.trouble ?? "unreachable", left));
+    const left = (this.state === "waiting" ? this.againAt : this.notBefore) - Date.now();
+    if (this.state !== "opening" && left > 0) return Promise.reject(new WatchProblem(this.trouble ?? "unreachable", left));
     const answer = new Promise<void>((done, failed) => this.waiting.push({ done, failed }));
     if (this.state !== "opening") void this.connect();
     return answer;
   }
 
+  /** Nobody needs it now. */
   close(): void {
     this.lost = false;
     this.failures = 0;
-    this.trouble = null;
+    if (this.notBefore <= Date.now()) this.trouble = null;
     this.drop();
     this.settle(new WatchProblem("unreachable"));
+  }
+
+  /** It is about another project from now on. */
+  forget(): void {
+    this.notBefore = 0;
+    this.close();
   }
 
   private drop(): void {
@@ -162,6 +172,7 @@ export class ComposioLine {
     this.failures++;
     const wait = Math.max(problem.retryAfterMs ?? 0, Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** Math.min(this.failures - 1, 10)));
     this.againAt = Date.now() + wait;
+    this.notBefore = problem.retryAfterMs ? this.againAt : 0;
     this.later(wait, () => void this.connect());
     this.settle(problem);
   }

@@ -230,6 +230,7 @@ export class RoutineWatcher {
     const store = this.options.store();
     const wanted = this.options.manager().wantedWatches();
     if (!wanted || this.halted) return;
+    for (const source of this.options.sources) source.round?.();
     if (!store) return this.sayNoStore(wanted);
     const before = this.cannotKeep, now = this.now();
     // Routines that went on meanwhile say it too.
@@ -315,14 +316,19 @@ export class RoutineWatcher {
     const source = sourceOf(this.options.sources, watch.start);
     this.early.set(nameOf(watch), []);
     try {
-      let present: Look;
+      let present: Look, unkept: { error: unknown } | undefined;
       try {
         if (!source) throw new WatchProblem("unavailable");
         const bookmark = store.watch(watch)?.bookmark;
-        present = checked(await inTime((signal) => source.begin({ ...watch, ...(bookmark === undefined ? {} : { bookmark }) }, signal, (kept) => {
-          if (!this.halted && this.stillWanted(watch)) store.note(watch, watch.since, kept, this.now());
-        })), Infinity);
+        const note = (kept: string) => {
+          if (this.halted || !this.stillWanted(watch)) return;
+          try { store.note(watch, watch.since, kept, this.now()); }
+          catch (error) { unkept = { error }; throw error; }
+        };
+        present = checked(await inTime((signal) => source.begin({ ...watch, ...(bookmark === undefined ? {} : { bookmark }) }, signal, note)), Infinity);
       } catch (error) {
+        // Not the app: Hattera could not keep it.
+        if (unkept) throw unkept.error;
         if (this.halted || !this.stillWanted(watch)) return;
         this.couldNotBegin(store, watch, troubleOf(error));
         return;
