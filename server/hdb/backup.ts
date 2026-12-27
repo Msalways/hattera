@@ -16,7 +16,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, ren
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { assertSound } from "./damage.ts";
+import { assertSound, isDamage } from "./damage.ts";
 import { schemaVersion } from "./migrate.ts";
 
 export type BackupKind = "hourly" | "daily" | "weekly";
@@ -53,7 +53,11 @@ export function vacuumInto(db: DatabaseSync, target: string): void {
     renameSync(partial, target);
   } catch (error) {
     rmSync(partial, { force: true });
-    throw error;
+    // Damage is the database's own, which a person must hear of, or only
+    // this copy's.
+    if (!isDamage(error)) throw error;
+    assertSound(db);
+    throw new Error(`the copy ${basename(target)} is not whole`, { cause: error });
   }
 }
 

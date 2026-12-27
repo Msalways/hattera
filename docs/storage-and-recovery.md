@@ -13,7 +13,10 @@ modes and on every install. It starts at about 1.3 MB. Sound copies of it go to
 while model routing has runs at work (the last 24). An update that changes the
 database's layout first keeps a copy there too; the last three of those stay.
 If the file cannot be opened, Hattera starts without it and says so in Needs
-you.
+you. It says the same while the file cannot be read or written, for example
+because the disk is full. A full backup leaves `backups/` out, and is made
+without a damaged `hattera.db`: it says what is missing, and a restore of it
+starts with a new file.
 
 To put a copy back, stop Hattera and run `hattera db restore FILE`. That needs
 a sound `hattera.db` to restore into. If the file is damaged, first move

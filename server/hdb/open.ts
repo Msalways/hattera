@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { migrationCopyOf, migrationCopyStem, pruneMigrationCopies, vacuumInto } from "./backup.ts";
-import { assertSound, DAMAGED, isDamage } from "./damage.ts";
+import { DAMAGED, isDamage } from "./damage.ts";
 import { applyPending, checkMigrationList, HdbOpenError, pendingMigrations, schemaVersion, verifyApplied, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { ulid } from "./ulid.ts";
@@ -128,8 +128,7 @@ function backup(db: DatabaseSync, dataDir: string, appVersion: string, version: 
   try {
     vacuumInto(db, target);
   } catch (error) {
-    // A copy is not whole when what it was made of is not.
-    if (isDamage(error)) assertSound(db);
+    if (isDamage(error)) throw error;
     throw new HdbOpenError("migration_failed", `hattera.db could not be backed up to ${target} before migrating, so nothing was migrated: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   return target;

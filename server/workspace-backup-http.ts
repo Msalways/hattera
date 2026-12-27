@@ -146,7 +146,7 @@ export function createWorkspaceBackupRoutes(options: {
           artifacts.set(archive.id, { owner: owner(auth), kind: "download", path: archive.path, summary: archive.summary, expires: Date.now() + EXPIRES_MS });
           return archive;
         });
-        json(res, 200, { id: result.id, filename: `Hattera-${result.summary.createdAt.slice(0, 10)}.ombbackup`, bytes: statSync(result.path).size, summary: result.summary });
+        json(res, 200, { id: result.id, filename: `Hattera-${result.summary.createdAt.slice(0, 10)}.ombbackup`, bytes: statSync(result.path).size, summary: result.summary, ...(result.missing ? { missing: result.missing } : {}) });
         return true;
       }
       const download = /^\/api\/workspace-backup\/download\/([\w-]+)$/.exec(path);

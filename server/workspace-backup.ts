@@ -14,8 +14,9 @@ import { Worker } from "node:worker_threads";
 import * as tar from "tar";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { writeFileAtomic } from "./atomic.ts";
-import { assertSound, DAMAGED, isDamage } from "./hdb/damage.ts";
+import { assertSound, DAMAGED, isDamage, ONLY_IN_STORE } from "./hdb/damage.ts";
 import { HDB_FILE_NAME } from "./hdb/open.ts";
+import { recordStoreUse } from "./hdb/store-health.ts";
 import { escapeAttribute, splitTranscriptAttachments } from "../src/lib/composer-attachments.ts";
 import { WORKSPACE_BACKUP_CLIENT_KEYS } from "../shared/workspace-backup-client.ts";
 import { ephemeralWorkspaceTokenPath, excludedWorkspaceAuthPath, liveDataEnginePath, portableWorkspaceConfig, redownloadedOrgLibraryPath, restoredWorkspaceConfig, storeCompanionPath } from "./workspace-backup-policy.ts";
@@ -45,6 +46,11 @@ const EXCLUDED = new Set([
   // machine's own, kept in place by a restore, which settles what it brought.
   "cloud-owner.json",
 ]);
+/** Hattera's own copies of hattera.db (hdb/backup.ts): that database is in
+ * the backup itself, and copies come and go while a backup is made. */
+const STORE_COPIES = "backups";
+/** Said by a backup that a damaged hattera.db is not in. */
+const WITHOUT_STORE = `hattera.db is damaged, so this backup was made without it. Missing in it: ${ONLY_IN_STORE}. Bots and chats are in it. A restore of it starts with a new hattera.db.`;
 /** SQLite databases the server may hold open: exported as snapshots. */
 const DATABASES = ["messages.db", HDB_FILE_NAME];
 const snapshotOf = (directory: string, name: string) => join(directory, name.replace(/\.db$/, "-snapshot.db"));
@@ -52,6 +58,7 @@ const EXCLUSION_NOTES = [
   "Device pairing, server identity, live leases and runtime files (existing destination identities are preserved).",
   "Saved credentials, provider and MCP connections, managed provider login homes and browser login profiles are not transferred. Destination connections are preserved; reconnect on a new device.",
   "Downloaded tools and caches; these can be installed again.",
+  "Hattera's own copies of its records (the backups folder); the records themselves are included.",
   "Installed dependency folders (node_modules) and symbolic links inside conversation work folders; reinstall or recreate them in the project.",
   "External project folders, CLI login homes, browser session homes, OS keychains, companion devices and other servers.",
   "VM/container disk layers and remote cloud data; durable files inside this workspace are included.",
@@ -74,7 +81,12 @@ export interface CreateWorkspaceBackupOptions {
   clientState?: WorkspaceBackupClientState;
   appVersion?: string;
 }
-type CreatedWorkspaceBackup = { id: string; path: string; summary: WorkspaceBackupSummary };
+type CreatedWorkspaceBackup = {
+  id: string; path: string; summary: WorkspaceBackupSummary;
+  /** What it had to be made without, for the person who made it. The same is
+   * among its own warnings, for the one who restores it. */
+  missing?: string;
+};
 export interface WorkspaceRestoreResult {
   restored: boolean;
   rolledBack?: boolean;
@@ -300,6 +312,7 @@ export async function createWorkspaceBackup(dataDir: string, options: CreateWork
       worker!.once("exit", failed);
     });
     completed = true;
+    recordStoreUse("full backup", result.missing ? DAMAGED : null, Date.now());
     return result;
   } finally {
     await worker?.terminate();
@@ -323,6 +336,7 @@ export async function createWorkspaceBackupSnapshot(dataDir: string, options: Cr
   let skippedLinks = 0;
   let skippedDependencies = 0;
   let skippedWorkLinks = 0;
+  let missing: string | undefined;
   try {
     const root = realpathSync(dataDir);
     // The caller closes its message handle after flushing, while maintenance
@@ -352,13 +366,19 @@ export async function createWorkspaceBackupSnapshot(dataDir: string, options: Cr
           if (name === HDB_FILE_NAME) assertSound(snapshotDb);
         } finally { snapshotDb.close(); }
       } catch (error) {
-        if (name === HDB_FILE_NAME && isDamage(error)) throw new Error(`No backup was made. ${DAMAGED} Then make the backup again. A copy from the backups folder can be put back with "hattera db restore FILE" while Hattera is stopped.`, { cause: error });
+        // A damaged store holds none of the chats, and a backup is wanted
+        // most when something is damaged.
+        if (name === HDB_FILE_NAME && isDamage(error)) {
+          missing = WITHOUT_STORE;
+          warnings.push(missing);
+          continue;
+        }
         throw new Error(`${name} could not be read, so no backup was made: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
     }
     const walk = (directory: string, prefix = "") => {
       for (const name of readdirSync(directory).sort()) {
-        if (!prefix && excluded(name)) continue;
+        if (!prefix && (excluded(name) || name === STORE_COPIES || missing && name === HDB_FILE_NAME)) continue;
         const path = prefix ? `${prefix}/${name}` : name;
         if (excludedWorkspaceAuthPath(path) || ephemeralWorkspaceTokenPath(path) || redownloadedOrgLibraryPath(path) || liveDataEnginePath(path) || storeCompanionPath(path)) continue;
         // Do not silently skip noncanonical source spellings: reject them so
@@ -451,7 +471,7 @@ export async function createWorkspaceBackupSnapshot(dataDir: string, options: Cr
     const fd = openSync(path, "a");
     try { writeSync(fd, cipher.getAuthTag()); fsyncSync(fd); } finally { closeSync(fd); }
     rmSync(snapshot, { recursive: true, force: true });
-    return { id: job.id, path, summary };
+    return { id: job.id, path, summary, ...(missing ? { missing } : {}) };
   } catch (error) {
     rmSync(job.directory, { recursive: true, force: true });
     throw error;
@@ -994,5 +1014,5 @@ export function removeWorkspaceBackupJob(dataDir: string, id: string): void {
  * rules as the export walk (cloud-move.ts sizes a move with it). Symbolic
  * links are the caller's to skip. */
 export function omittedFromWorkspaceBackup(path: string): boolean {
-  return excluded(path.split("/")[0]) || excludedWorkspaceAuthPath(path) || ephemeralWorkspaceTokenPath(path) || redownloadedOrgLibraryPath(path) || liveDataEnginePath(path) || storeCompanionPath(path);
+  return excluded(path.split("/")[0]) || path.split("/")[0] === STORE_COPIES || excludedWorkspaceAuthPath(path) || ephemeralWorkspaceTokenPath(path) || redownloadedOrgLibraryPath(path) || liveDataEnginePath(path) || storeCompanionPath(path);
 }

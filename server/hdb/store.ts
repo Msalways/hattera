@@ -19,7 +19,11 @@ import { createProcessRecorder, createProcessStore, type ProcessControl, type Pr
 import { setCliProcessRecorder } from "../procs.ts";
 import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "./backup.ts";
 import { pruneBoots } from "./boots.ts";
+import { DAMAGED, isDamage } from "./damage.ts";
 import { openHdb, type Hdb } from "./open.ts";
+import { recordStoreNotOpened, recordStoreUse, resetStoreHealth } from "./store-health.ts";
+
+export { onStoreFailureChanged, storeFailure, type StoreFailure } from "./store-health.ts";
 
 export interface Store {
   readonly hdb: Hdb;
@@ -40,44 +44,11 @@ export interface Store {
   start(): Promise<void>;
 }
 
-export interface StoreFailure {
-  /** It did not open at this start, or it fails while it runs. */
-  status: "not_opened" | "failing";
-  error: unknown;
-  at: number;
-}
-
 /** How long a fired `backup` timer and an ended process of no run are kept,
  * for the durability report. */
 const HISTORY_KEPT_MS = 90 * 86_400_000;
 
 let current: Store | null = null;
-let notOpened: StoreFailure | null = null;
-/** What fails while the store runs, by what needed it, the oldest first. */
-const failing = new Map<string, StoreFailure>();
-const listeners = new Set<() => void>();
-
-/** Calls `listener` when a running store begins to fail, and when it works
- * again. */
-export function onStoreFailureChanged(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-/** `use` of the store failed for this reason, or worked (null). */
-function noteUse(use: string, why: string | null, at: number): void {
-  const before = storeFailure();
-  if (why === null) failing.delete(use);
-  else if (!failing.has(use)) failing.set(use, { status: "failing", error: new Error(why), at });
-  if ((storeFailure() === null) === (before === null)) return;
-  for (const listener of listeners) {
-    try {
-      listener();
-    } catch (error) {
-      console.error(`[store] a failure listener failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-}
 
 /** Opens hattera.db, or throws and keeps the reason for storeFailure(). */
 export function openStore(options: {
@@ -94,7 +65,7 @@ export function openStore(options: {
   if (current) throw new Error("The store is already open.");
   const now = options.now ?? Date.now;
   const alarm = options.timerAlarm ?? REAL_ALARM;
-  notOpened = null;
+  resetStoreHealth();
   let hdb: Hdb | null = null;
   try {
     // allowExtension: only for the sqlite-vec loadable the owner downloads
@@ -106,7 +77,7 @@ export function openStore(options: {
       // Rows too many are no reason to run without the store.
       console.error(`[store] old boots could not be removed: ${error instanceof Error ? error.message : String(error)}`);
     }
-    const timers = createTimerService(hdb, { now, alarm, database: (why) => noteUse("timers", why, now()) });
+    const timers = createTimerService(hdb, { now, alarm, database: (why) => void recordStoreUse("timers", why, now()) });
     const outbox = createOutbox(hdb, timers, { now });
     // Until the spine wakes them; the outbox takes its own with its first
     // handler.
@@ -120,7 +91,7 @@ export function openStore(options: {
     void sweep.looked?.then(() => saySwept(sweep));
     setCliProcessRecorder(createProcessRecorder(processes, () => db.isOpen, {
       settled(operation, why) {
-        noteUse(operation, why, now());
+        recordStoreUse(operation, why, now());
         watch?.settled(operation, why);
       },
       exited: (id) => watch?.exited(id),
@@ -130,11 +101,10 @@ export function openStore(options: {
       try {
         const delivered = outbox.deliverAll();
         if (delivered) console.log(`[store] ${delivered} announcement(s) a stopped server did not deliver delivered now`);
-        noteUse("outbox", null, now());
+        recordStoreUse("outbox", null, now());
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);
-        console.error(`[store] what a stopped server did not deliver could not be read, and is tried again: ${why}`);
-        noteUse("outbox", why, now());
+        if (recordStoreUse("outbox", why, now())) console.error(`[store] what a stopped server did not deliver could not be read, and is tried again: ${why}`);
         alarm.set(deliver, DATABASE_RETRY_MS);
       }
     };
@@ -157,7 +127,7 @@ export function openStore(options: {
     };
     return current;
   } catch (error) {
-    notOpened = { status: "not_opened", error, at: now() };
+    recordStoreNotOpened(error, now());
     if (hdb) closeHdb(hdb);
     throw error;
   }
@@ -168,17 +138,11 @@ export function currentStore(): Store | null {
   return current;
 }
 
-/** Why the last openStore did not open it, or why it fails now; or null. */
-export function storeFailure(): StoreFailure | null {
-  return notOpened ?? failing.values().next().value ?? null;
-}
-
 /** Stops the timers and closes hattera.db. Never throws: an exit goes on. */
 export function closeStore(): void {
   const store = current;
   current = null;
-  notOpened = null;
-  failing.clear();
+  resetStoreHealth();
   if (!store) return;
   setCliProcessRecorder(null);
   store.timers.stop();
@@ -200,24 +164,29 @@ function saySwept({ reaped, gone, left }: SweepReport): void {
 }
 
 /** Scheduled copies of hattera.db (P2-15): one durable timer per kind, each
- * setting its next one. A copy that fails is reported; the next one is still
- * set. */
+ * setting its next one. A copy that fails is said, and tried again within
+ * the hour until there is one. */
 function scheduleBackups(hdb: Hdb, dataDir: string, timers: TimerService, processes: ProcessStore, now: () => number, working: () => boolean): void {
   timers.handle("backup", (timer) => {
     const kind = timer.ref as BackupKind;
     if (!BACKUP_KINDS.includes(kind)) throw new Error(`there is no backup kind ${timer.ref}`);
     const at = now();
+    let next = nextBackupDue(kind, timer.dueAt, at);
     try {
       if (kind !== "hourly" || working()) {
         takeScheduledBackup(hdb.db, dataDir, kind, at);
         pruneBackups(dataDir);
       }
-      // One row an hour and one for each program started, on every install.
-      processes.prune(at - HISTORY_KEPT_MS);
-      hdb.db.prepare("DELETE FROM timers WHERE kind = 'backup' AND state = 'fired' AND fired_at < ?").run(at - HISTORY_KEPT_MS);
-    } finally {
-      timers.schedule("backup", kind, nextBackupDue(kind, timer.dueAt, at));
+      recordStoreUse(`${kind} copy`, null, at);
+    } catch (error) {
+      const why = isDamage(error) ? DAMAGED : `No copy of hattera.db could be made: ${error instanceof Error ? error.message : String(error)}`;
+      if (recordStoreUse(`${kind} copy`, why, at)) console.error(`[store] the ${kind} copy failed and is tried again every hour: ${why}`);
+      next = Math.min(next, at + BACKUP_PERIOD_MS.hourly);
     }
+    timers.schedule("backup", kind, next);
+    // One row an hour and one for each program started, on every install.
+    processes.prune(at - HISTORY_KEPT_MS);
+    hdb.db.prepare("DELETE FROM timers WHERE kind = 'backup' AND state = 'fired' AND fired_at < ?").run(at - HISTORY_KEPT_MS);
   });
   for (const kind of BACKUP_KINDS) {
     if (!timers.pending({ kind: "backup", ref: kind }).length) timers.schedule("backup", kind, now() + BACKUP_PERIOD_MS[kind]);

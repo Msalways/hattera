@@ -1,7 +1,7 @@
 // The store on its own (hdb/store.ts): what every start opens, with the
 // routing spine and without it, and across a switch of features.routingSpine.
 // Every database is a fixture in its own temporary folder.
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -219,6 +219,25 @@ describe("a store that fails while it runs", () => {
     expect(storeFailure()).toBeNull();
     quiet();
   }, 60_000);
+
+  it("tries a copy that could not be made again every hour, and says so until there is one", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const clock = movingClock();
+    const dataDir = tempDir();
+    const store = openStore({ dataDir, appVersion: "1.2.3", timerAlarm: clock.alarm });
+    await store.start();
+    // A file where the folder of the copies should be.
+    writeFileSync(join(dataDir, "backups"), "");
+    await clock.advance(DAY_MS + 3 * 3_600_000);
+    expect(storeFailure()).toMatchObject({ status: "failing" });
+    expect(said.mock.calls.filter(([line]) => String(line).includes("copy"))).toHaveLength(1);
+    rmSync(join(dataDir, "backups"));
+    await clock.advance(3_600_000);
+    expect(storeFailure()).toBeNull();
+    expect(scheduledBackups(dataDir, "daily")).toHaveLength(1);
+    await clock.advance(DAY_MS);
+    expect(scheduledBackups(dataDir, "daily")).toHaveLength(2);
+  });
 
   it("still starts its timers when what was not delivered cannot be read, and delivers it later", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
