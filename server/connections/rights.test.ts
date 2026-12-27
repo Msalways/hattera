@@ -285,7 +285,7 @@ describe("what a tool does", () => {
       for (const [value, rights] of Object.entries(operations)) {
         const call = (args: unknown) => judgeAppCall(bot(), tool(name, { server: entry, args }), person).rights;
         expect(call({ method: value }), `${name} ${value}`).toEqual(rights);
-        for (const args of [{}, { method: `${value} ` }, { method: value, action: "other" }, { note: value }, { method: "toString" }]) expect(call(args), `${name} ${JSON.stringify(args)}`).toEqual(whole);
+        for (const args of [{}, { method: `${value} ` }, { method: value, action: "other" }, { options: { method: value } }, { note: value }, { method: "toString" }]) expect(call(args), `${name} ${JSON.stringify(args)}`).toEqual(whole);
       }
     }
   });

@@ -91,9 +91,9 @@ export function namesOperation(field: string): boolean {
 /** A reading word first or last, and no other that does more. */
 function onlyReads(words: readonly string[]): boolean {
   const at = READING.has(words[0] ?? "") ? 0 : READING_LAST.has(words.at(-1) ?? "") ? words.length - 1 : -1;
-  const isThing = (word: string, index: number) => THINGS.has(word) && index > 0 && (index > 1 || index === words.length - 1) && !["AND", "THEN", "OR", "TO"].includes(words[index - 1]!);
+  const isThing = (word: string, index: number) => THINGS.has(word) && (index > 1 || index === words.length - 1) && !["AND", "THEN", "OR", "TO"].includes(words[index - 1]!);
   return at >= 0 && !wordsSend(words.filter((_, index) => index !== at))
-    && !words.some((word, index) => SEND_VERBS.has(word) || DELETING.has(word) || (MORE.has(word) && !isThing(word, index)));
+    && !words.some((word, index) => SEND_VERBS.has(word) || (MORE.has(word) && !isThing(word, index)));
 }
 
 const can = (schema: Schema, type: string) => schema.type === undefined || schema.type === type || (Array.isArray(schema.type) && schema.type.includes(type));
@@ -180,7 +180,7 @@ function shapeOf(value: unknown, names = false): unknown {
   return Object.entries(value)
     .filter(([key]) => names || !["description", "title", "examples", "$comment", "default"].includes(key))
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([key, inner]) => [key, !names && ["enum", "required", "type"].includes(key) && Array.isArray(inner)
+    .map(([key, inner]) => [key, ["enum", "required", "type"].includes(key) && Array.isArray(inner)
       ? inner.map((item) => JSON.stringify(item)).sort() : shapeOf(inner, !names && ["properties", "$defs", "definitions"].includes(key))]);
 }
 
@@ -202,7 +202,7 @@ function keyOf(tool: string, input: Schema, fields: readonly Field[], values: Sc
     const byName = namesOperation(field.name) && field.schemas.some((schema) => can(schema, "string"));
     const isSwitch = !byName && switchesOperation(field);
     if (!byName && !isSwitch && !choosesOperation(field)) continue;
-    if (!field.top || (byName && free && open.length > 0)) return undefined;
+    if (!field.top || (free && open.length > 0)) return undefined;
     const value = values[field.name] ?? null;
     if (isSwitch && typeof value === "boolean") chosen.push([field.name, value ? field.name : null]);
     else if (value === null || (typeof value === "string" && (free || field.schemas.some((schema) => fixed(schema)?.includes(value))))) chosen.push([field.name, value]);
@@ -240,8 +240,8 @@ export function readCall(app: string, tool: string, takes: unknown, args: unknow
   const texts = given.filter((one): one is { field: string; value: string } => typeof one.value === "string");
   const switches = given.filter(({ value }) => value === true).map(({ field }) => field);
   const operations = texts.filter(({ field }) => namesOperation(field));
-  /** What other fields than those for operations say is done. */
-  const aside = [...texts.filter(({ field, value }) => !namesOperation(field) && acts(value) && named(field).some(choosesOperation)).map(({ value }) => value), ...switches.filter(acts)].map(wordsOf);
+  /** What the fields that are not called so say is done. */
+  const aside = [...texts.filter(({ field, value }) => acts(value) && named(field).some(choosesOperation)).map(({ value }) => value), ...switches.filter(acts)].map(wordsOf);
   const instructed = texts.some(({ field, value }) => {
     const known = named(field);
     return (!known.length || known.some(freeText)) && instructs({ name: field, schemas: known.flatMap(({ schemas }) => schemas) }, runs, value);
@@ -262,7 +262,7 @@ export function readCall(app: string, tool: string, takes: unknown, args: unknow
   return {
     rights,
     ...(operations.length === 1 && values[operations[0]!.field] === operations[0]!.value ? { operation: operations[0]!.value } : {}),
-    pays: !nameReads && hasAny(words, PAYING),
+    pays: hasAny(words, PAYING),
     hasAmount: [...(fields ?? []).map(({ name }) => name), ...given.map(({ field }) => field)].some((name) => nameWords(name).includes("AMOUNT")),
     says: new Set([...texts.map(({ value }) => value), ...switches].map((text) => text.trim().toLowerCase())),
     ...(key ? { lasting: key } : {}),

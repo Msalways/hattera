@@ -43,6 +43,7 @@ describe("an answer that holds from now on", () => {
     expect(name({ step: { allOf: [input({ title: text }), input({ sql: text })] } })).toBeUndefined();
     expect(name({ query: { ...text, description: "A SQL query" } })).toBeUndefined();
     expect(name({ query: text, variables: { type: "object" } })).toBeUndefined();
+    expect(name({ title: text, variables: { type: "object" } })).toBe("file_card");
     for (const address of ["path", "url", "uri"]) expect(name({ method: { enum: ["GET", "POST"] }, [address]: text }, { method: "GET" }), address).toBeUndefined();
   });
 
@@ -57,7 +58,7 @@ describe("an answer that holds from now on", () => {
   });
 
   it("tells an instruction from what only has the same word", () => {
-    for (const [tool, field, value] of [["send_statement", "statement_id", "st_1"], ["send_coupon", "code", "SAVE-10"], ["delete_env", "python_version", "3.12"], ["send_note", "script_number", "7"], ["list_cards", "jql", "status = Open"], ["search_pages", "cql", "type = page"]] as const) {
+    for (const [tool, field, value] of [["send_statement", "statement_id", "st_1"], ["send_coupon", "code", "SAVE-10"], ["delete_env", "python_version", "3.12"], ["send_note", "script_number", "7"], ["send_note", "postal_code", "AB1 2CD"], ["list_cards", "jql", "status = Open"], ["search_pages", "cql", "type = page"]] as const) {
       expect(answerKey(tool, input({ [field]: text }), { [field]: value })?.name, field).toBe(tool);
     }
     // The answer for a coupon does not hold for what is no coupon.
@@ -118,6 +119,7 @@ describe("an answer that holds from now on", () => {
     expect(name(mode("delete"))).toBe('["file_card",["mode","delete"]]');
     expect(name(mode("delete"), { mode: "create" })).toBe('["file_card",["mode","create"]]');
     expect(does("file_card", {}, mode("delete"))).toBe("delete");
+    expect(name({ card: input({ title: { ...text, default: "a" } }) })).toBe("file_card");
     expect(does("file_card", {}, { publish: { type: "boolean", default: true } })).toBe("send");
   });
 
@@ -129,8 +131,8 @@ describe("an answer that holds from now on", () => {
     for (const other of [input({ title: { ...text, maxLength: 10 }, due: text }), input({ title: { ...text, maxLength: 9 } }), input({ title: { ...text, maxLength: 9 }, due: text }, { required: ["due"] }),
       input({ title: { ...text, maxLength: 9 }, due: text, description: text })]) expect(key(other), JSON.stringify(other)).not.toBe(one);
     expect(key(input({ title: { ...text, maxLength: 9 }, due: text }), "file_box")).not.toBe(one);
-    const two = (kinds: string[], needed: string[], day: string) => key(input({ kind: { type: ["string", "null"], enum: kinds }, default: { ...text, default: day } }, { required: needed }));
-    expect(two(["a", "b"], ["kind", "default"], "Monday")).toBe(two(["b", "a"], ["default", "kind"], "Tuesday"));
+    const two = (kinds: string[], needed: string[], day: string, type = ["string", "null"]) => key(input({ kind: { type, enum: kinds }, default: { ...text, default: day } }, { required: needed }));
+    expect(two(["a", "b"], ["kind", "default"], "Monday")).toBe(two(["b", "a"], ["default", "kind"], "Tuesday", ["null", "string"]));
     expect(two(["a", "b"], ["kind"], "Monday")).not.toBe(two(["a", "c"], ["kind"], "Monday"));
   });
 });
@@ -138,7 +140,7 @@ describe("an answer that holds from now on", () => {
 describe("what a call says it does", () => {
   it("is reading, where the name says so and nothing in the call says more", () => {
     for (const [tool, args] of [["get_card", {}], ["fetch", { url: "https://a.example.com", method: "GET" }], ["search_records", { action: "list" }], ["search_records", { action: "list_all" }], ["list_issues", { jql: "status = Open" }],
-      ["find_pages", { cql: "type = page" }], ["search_web", { query: "update on the move" }], ["get_card", { code: "A-1" }], ["get_card", { note: "delete the spam" }], ["list_cards", { payment_method: "card" }], ["get_card", { publish: false }]] as const) {
+      ["find_pages", { cql: "type = page" }], ["search_web", { query: "update on the move" }], ["get_card", { code: "A-1" }], ["get_card", { note: "delete the spam" }], ["list_cards", { payment_method: "card" }], ["get_card", { publish: false, everything: true }], ["get_workflow_run", { query: "late" }]] as const) {
       expect(does(tool, args), `${tool} ${JSON.stringify(args)}`).toBe("read");
     }
     // Where the input has only these values, one of them is no command.
@@ -154,6 +156,7 @@ describe("what a call says it does", () => {
       ["fetch", { options: { method: "PATCH" } }], ["query_table", { query: "SELECT * FROM cards" }], ["query_sql", { query: "cards" }], ["get_message", { delete: true }], ["get_card", { publish: true }]] as const) {
       expect(does(tool, args), `${tool} ${JSON.stringify(args)}`).not.toContain("read");
     }
+    expect(does("get_data", { query: "late" }, { query: { ...text, description: "A SQL query" } })).toBe("");
     expect(does("search_records", { mode: "delete" }, { mode: { enum: ["search", "delete"] } })).toBe("");
   });
 
@@ -161,6 +164,7 @@ describe("what a call says it does", () => {
     expect(does("fetch", { url: "a", method: "DELETE" })).toBe("delete");
     expect(does("fetch", { url: "a", method: "POST" })).toBe("send");
     expect(does("search_records", { action: "delete" })).toBe("delete");
+    for (const field of ["http_method", "toolAction", "action_name", "op", "procedure", "command", "cmd", "function", "tool_slug", "actionId", "operation_type", "function_key"]) expect(does("manage_card", { [field]: "delete" }), field).toBe("delete");
     expect(does("manage_card", { action: "delete" })).toBe("delete");
     expect(does("manage_card", { action: "create" })).toBe("");
     expect(does("manage_comment", { action: "create" })).toBe("send");
@@ -187,14 +191,14 @@ describe("what a call says it does", () => {
   });
 
   it("knows more words and orders of words for reading", () => {
-    for (const tool of ["query_table", "describe_card", "show_card", "browse_cards", "show_comment", "web_search", "brave_web_search", "events.get", "card_lookup", "get_workflow_run", "get_run", "get_workflow_run_logs", "get_order", "find_book"]) expect(does(tool), tool).toBe("read");
-    for (const tool of ["send_and_get", "run_search", "delete_search", "create_user_list", "mark_as_read", "get_and_run", "get_or_run", "fetch_run_code", "query_sql", "get_order_ticket", "list_item_for_sale", "search_buy_ticket", "view_submit_order", "get_cancel_subscription",
+    for (const tool of ["query_table", "describe_card", "show_card", "browse_cards", "show_comment", "web_search", "brave_web_search", "events.get", "card_lookup", "card_fetch", "card_find", "card_retrieve", "get_workflow_run", "get_run", "get_workflow_run_logs", "get_order", "find_book"]) expect(does(tool), tool).toBe("read");
+    for (const tool of ["send_and_get", "run_search", "delete_search", "create_user_list", "mark_as_read", "get_list_send", "get_and_run", "get_or_run", "fetch_run_code", "query_sql", "get_order_ticket", "list_item_for_sale", "search_buy_ticket", "view_submit_order", "get_cancel_subscription",
       "list_unsubscribe", "download_install_app", "find_sell_card", "list_clear", "get_approve", "check_book_room"]) expect(does(tool), tool).not.toContain("read");
     expect(does("getDELETEall")).toBe("delete");
   });
 
   it("knows a payment", () => {
-    for (const tool of ["send_money", "create_payment", "pay_bill", "refund_order", "charge_card", "send_payout", "buy_ticket", "transfer_funds", "send_payments"]) expect(readCall("desk", tool, input({}), {}).pays, tool).toBe(true);
+    for (const tool of ["send_money", "create_payment", "pay_bill", "refund_order", "charge_card", "send_payout", "buy_ticket", "transfer_funds", "send_payments", "send_payouts", "purchase_card", "checkout_cart"]) expect(readCall("desk", tool, input({}), {}).pays, tool).toBe(true);
     expect(readCall("desk", "send_note", input({}), {}).pays).toBe(false);
     expect(readCall("desk", "send_note", input({}), {}).hasAmount).toBe(false);
     expect(readCall("desk", "send_note", input({ total_amount: { type: "number" } }), {}).hasAmount).toBe(true);
