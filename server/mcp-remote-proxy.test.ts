@@ -14,6 +14,7 @@ import { gateServer, mcpStdioServer } from "./mcp-gate-config.ts";
 import { SERVER_ROOT } from "./proxy-paths.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
+import { SHORT_LIMITS } from "./testing/short-limits.ts";
 import { makeTestTls, TEST_TLS_HOST } from "./testing/test-tls.ts";
 import { whopLikeCatalog } from "./testing/whop-like-catalog.ts";
 
@@ -82,6 +83,7 @@ async function remoteFixture(mode: "http" | "event-stream" | "sse") {
   return {
     spec: { type: mode === "sse" ? "sse" as const : "http" as const, url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${TOKEN}` } },
     calls, frames, bodies, events, closed,
+    endStreams: () => { for (const stream of streams) stream.end(); },
     close: () => new Promise<void>((resolve) => { for (const stream of streams) stream.end(); server.closeAllConnections(); server.close(() => resolve()); }),
   };
 }
@@ -94,10 +96,10 @@ describe("scoped remote MCP subprocess", () => {
   let waiter: ((line: string) => void) | undefined;
   let stderr: string;
 
-  function start(descriptor: NonNullable<ReturnType<typeof gateServer>>) {
+  function start(descriptor: NonNullable<ReturnType<typeof mcpStdioServer>>, ...options: string[]) {
     lines = [];
     stderr = "";
-    child = spawn(descriptor.command, ["--experimental-strip-types", "--no-warnings", ...descriptor.args], {
+    child = spawn(descriptor.command, ["--experimental-strip-types", "--no-warnings", ...options, ...(descriptor.args ?? [])], {
       stdio: "pipe", env: { ...process.env, ...descriptor.env },
     });
     child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
@@ -166,6 +168,33 @@ describe("scoped remote MCP subprocess", () => {
     send({ method: "notifications/cancelled", params: { requestId: "held-request" } });
     expect((await cancelled)[0].params.requestId).toBe(remote.id);
     expect(await answer()).toMatchObject({ id: "held-request", error: { code: -32800 } });
+  });
+
+  it("keeps the older transport's stream past the handshake's deadline, and opens another when it ended", async () => {
+    fixture = await remoteFixture("sse");
+    start(mcpStdioServer(fixture.spec)!, "--import", SHORT_LIMITS);
+    await initialize();
+    // Past the deadline the handshake had, and past fetch's on a silent body.
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+    send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+    expect((await answer()).result.content[0].text).toBe("read completed");
+    fixture.endStreams();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    send({ id: 3, method: "tools/call", params: { name: "read", arguments: {} } });
+    expect(await answer()).toMatchObject({ id: 3, result: { content: [{ text: "read completed" }] } });
+    expect(fixture.frames.filter((frame) => frame.method === "initialize")).toHaveLength(2);
+    expect(fixture.calls).toEqual(["read", "read"]);
+  });
+
+  it("waits for a tool however long it is silent", async () => {
+    const app = await startFakeHttpMcp({ tools: [{ name: "read" }], callDelayMs: 1_500 });
+    try {
+      start(mcpStdioServer({ type: "http", url: app.url, headers: {} })!, "--import", SHORT_LIMITS);
+      send({ id: 1, method: "initialize", params: {} });
+      await answer();
+      send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect(await answer()).toMatchObject({ id: 2, result: { content: [{ text: "remote execution recorded" }] } });
+    } finally { await app.close(); }
   });
 
   it("sends a call on whole when there is no tool selection to check it against", async () => {

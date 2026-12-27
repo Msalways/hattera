@@ -1,4 +1,6 @@
 // The remote MCP client against a real HTTP server on loopback.
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { McpRpcError, RemoteMcpClient, bypassesProxy, plainHttpProxyFetch } from "./mcp-http.ts";
@@ -51,7 +53,7 @@ describe("a client kept open for a conversation", () => {
     const target = { type: "sse" as const, url: fake.url, headers: {} };
     client = new RemoteMcpClient(target, { maxBytes: 12_000, keptOpen: true });
     await client.initialize("fixture", AbortSignal.timeout(5_000));
-    for (let call = 0; call < 5; call += 1) expect(await read()).toEqual(answer);
+    for (let call = 0; call < 5; call += 1) expect(await read()).toBe(JSON.stringify(answer));
     answer.content[0]!.text = "x".repeat(20_000);
     await expect(read()).rejects.toMatchObject({ kind: "protocol", message: "event stream too large" });
     expect(client.streamEnded).toBe(true);
@@ -69,6 +71,218 @@ describe("a client kept open for a conversation", () => {
     await fake.close();
     fake = undefined;
     await expect(read()).rejects.toMatchObject({ kind: "network", neverSent: true });
+  });
+});
+
+/** A server that hands every request to the test, with its body read. */
+type Asked = { method: string; url: string; headers: IncomingMessage["headers"]; body: string; frame: { id?: number; method?: string } };
+const servers: Server[] = [];
+afterEach(async () => {
+  for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise((done) => server.close(done)); }
+});
+async function serve(answer: (asked: Asked, res: ServerResponse) => void) {
+  const seen: Asked[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += String(chunk); });
+    req.on("end", () => {
+      const asked = { method: req.method!, url: req.url!, headers: req.headers, body, frame: body ? JSON.parse(body) as Asked["frame"] : {} };
+      seen.push(asked);
+      answer(asked, res);
+    });
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  servers.push(server);
+  return { seen, server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+const HEADERS = { Authorization: "Bearer fixture", "X-Api-Key": "fixture" };
+const soon = () => AbortSignal.timeout(5_000);
+const tool = (signal = soon()) => client!.request("tools/call", { name: "read" }, signal);
+const event = (message: object) => `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", ...message })}\n\n`;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A server of the older transport; the test answers what is not a handshake. */
+async function serveSse(answer: (asked: Asked, stream: ServerResponse) => void) {
+  const streams: ServerResponse[] = [];
+  const served = await serve((asked, res) => {
+    if (asked.method === "GET") {
+      streams.push(res);
+      return void res.writeHead(200, { "content-type": "text/event-stream" }).write("event: endpoint\ndata: /messages\n\n");
+    }
+    res.writeHead(202).end();
+    if (asked.frame.method === "initialize") streams.at(-1)!.write(event({ id: asked.frame.id, result: {} }));
+    else if (asked.frame.id !== undefined) answer(asked, streams.at(-1)!);
+  });
+  client = new RemoteMcpClient({ type: "sse", url: `${served.origin}/sse`, headers: HEADERS });
+  return { ...served, streams };
+}
+
+describe("the older transport's stream", () => {
+  it("outlives the signal it was opened with, for as long as the client", async () => {
+    const { streams } = await serveSse((asked, stream) => stream.write(event({ id: asked.frame.id, result: "answered" })));
+    const handshake = new AbortController();
+    await client!.initialize("fixture", handshake.signal);
+    handshake.abort();
+    await sleep(50);
+    expect(await tool()).toBe("answered");
+    const gone = new Promise((resolve) => streams[0]!.once("close", resolve));
+    await client!.close();
+    await gone;
+  });
+
+  it("fails a request made after it ended at once, before anything is sent", async () => {
+    const { seen, streams } = await serveSse(() => {});
+    await client!.initialize("fixture", soon());
+    streams[0]!.end();
+    await sleep(50);
+    const before = seen.length;
+    await expect(Promise.race([tool(), sleep(2_000)])).rejects.toMatchObject({ message: "event stream ended", neverSent: true });
+    expect(seen).toHaveLength(before);
+  });
+});
+
+describe("a server's request that carries the number of ours", () => {
+  const ping = (asked: Asked) => ({ id: asked.frame.id, method: "ping" });
+  it("is not taken for the answer, whichever way it comes", async () => {
+    const bodies: Record<string, (asked: Asked, res: ServerResponse) => void> = {
+      json: (asked, res) => res.writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify([ping(asked), { id: asked.frame.id, result: "answered" }])),
+      events: (asked, res) => res.writeHead(200, { "content-type": "text/event-stream" })
+        .end(event(ping(asked)) + event({ id: asked.frame.id, result: "answered" })),
+    };
+    for (const answer of Object.values(bodies)) {
+      for (const keptOpen of [false, true]) {
+        const { origin } = await serve((asked, res) => (asked.frame.method === "tools/call" ? answer(asked, res) : res.writeHead(202).end()));
+        client = new RemoteMcpClient({ type: "http", url: origin, headers: {} }, { keptOpen });
+        expect(await tool()).toBe(keptOpen ? '"answered"' : "answered");
+        await client.close();
+      }
+    }
+    await serveSse((asked, stream) => stream.write(event(ping(asked)) + event({ id: asked.frame.id, result: "answered" })));
+    await client!.initialize("fixture", soon());
+    expect(await tool()).toBe("answered");
+  });
+});
+
+describe("a redirect", () => {
+  const answered = (asked: Asked, res: ServerResponse) => res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "given-here" })
+    .end(JSON.stringify({ jsonrpc: "2.0", id: asked.frame.id, result: "answered" }));
+
+  it.each([307, 308])("of %i sends the same request on, and to another origin without any configured header", async (status) => {
+    const other = await serve(answered);
+    const app = await serve((asked, res) => {
+      if (asked.url === "/moved") return void res.writeHead(status, { location: `${other.origin}/away` }).end();
+      if (asked.url === "/start") return void res.writeHead(status, { location: "/here" }).end();
+      answered(asked, res);
+    });
+    client = new RemoteMcpClient({ type: "http", url: `${app.origin}/start`, headers: HEADERS });
+    expect(await tool()).toBe("answered");
+    expect(app.seen.map((asked) => [asked.method, asked.url, asked.headers["x-api-key"]])).toEqual([["POST", "/start", "fixture"], ["POST", "/here", "fixture"]]);
+    expect(app.seen[1]!.body).toBe(app.seen[0]!.body);
+    await client.close();
+
+    client = new RemoteMcpClient({ type: "http", url: `${app.origin}/moved`, headers: HEADERS });
+    expect(await tool()).toBe("answered");
+    expect(await tool()).toBe("answered");
+    expect(other.seen.map((asked) => asked.frame.method)).toEqual(["tools/call", "tools/call"]);
+    expect(JSON.stringify(other.seen.map((asked) => asked.headers))).not.toContain("fixture");
+    // A session belongs to who gave it out.
+    expect(other.seen[1]!.headers["mcp-session-id"]).toBe("given-here");
+    expect(app.seen.at(-1)!.headers["mcp-session-id"]).toBeUndefined();
+  });
+
+  it("stays without the headers when it leads back again", async () => {
+    let home = "";
+    const other = await serve((_asked, res) => res.writeHead(307, { location: `${home}/chosen` }).end());
+    const app = await serve((asked, res) => (asked.url === "/chosen" ? answered(asked, res) : res.writeHead(307, { location: other.origin }).end()));
+    home = app.origin;
+    client = new RemoteMcpClient({ type: "http", url: `${home}/start`, headers: HEADERS });
+    expect(await tool()).toBe("answered");
+    expect(app.seen.at(-1)).toMatchObject({ url: "/chosen" });
+    expect(app.seen.at(-1)!.headers["x-api-key"]).toBeUndefined();
+  });
+
+  it("is followed a few times only", async () => {
+    const app = await serve((_asked, res) => res.writeHead(307, { location: "/again" }).end());
+    client = new RemoteMcpClient({ type: "http", url: app.origin, headers: HEADERS });
+    await expect(tool()).rejects.toMatchObject({ kind: "status", status: 307 });
+    expect(app.seen).toHaveLength(4);
+  });
+
+  it("of any other kind is the answer to a POST that has arrived", async () => {
+    const closed = await serve(() => {});
+    await new Promise((done) => servers.pop()!.close(done));
+    for (const status of [301, 302, 303]) {
+      const app = await serve((_asked, res) => res.writeHead(status, { location: closed.origin }).end());
+      client = new RemoteMcpClient({ type: "http", url: app.origin, headers: HEADERS });
+      await expect(tool()).rejects.toMatchObject({ kind: "status", status, neverSent: false });
+      expect(app.seen).toHaveLength(1);
+    }
+    // Sent on to where nobody is: still, the first one had it.
+    const app = await serve((_asked, res) => res.writeHead(307, { location: closed.origin }).end());
+    client = new RemoteMcpClient({ type: "http", url: app.origin, headers: HEADERS });
+    await expect(tool()).rejects.toMatchObject({ kind: "network", neverSent: false });
+  });
+
+  it("of the older transport's stream is followed, and its endpoint elsewhere gets no configured header", async () => {
+    const other = await serve((_asked, res) => res.writeHead(401).end());
+    const app = await serve((asked, res) => {
+      if (asked.url === "/sse") return void res.writeHead(302, { location: "/stream" }).end();
+      res.writeHead(200, { "content-type": "text/event-stream" }).write(`event: endpoint\ndata: ${other.origin}/messages\n\n`);
+    });
+    client = new RemoteMcpClient({ type: "sse", url: `${app.origin}/sse`, headers: HEADERS });
+    await expect(tool()).rejects.toMatchObject({ status: 401 });
+    expect(app.seen.map((asked) => asked.url)).toEqual(["/sse", "/stream"]);
+    expect(app.seen[1]!.headers["x-api-key"]).toBe("fixture");
+    expect(other.seen[0]!.headers["x-api-key"]).toBeUndefined();
+  });
+});
+
+describe("how long a server may be silent", () => {
+  // The limits are fetch's own, 300 seconds each, here made short.
+  const CONNECTIONS = Symbol.for("undici.globalDispatcher.1");
+  const global = globalThis as unknown as Record<symbol, { constructor: new (options: object) => { close(): Promise<void> } }>;
+  it("is up to who waits, before the answer, inside it and on an open stream", async () => {
+    void new Headers();
+    const real = global[CONNECTIONS]!;
+    const hasty = new real.constructor({ headersTimeout: 200, bodyTimeout: 200 });
+    global[CONNECTIONS] = hasty as never;
+    try {
+      const answer = async (asked: Asked, res: ServerResponse) => {
+        if (asked.url === "/late") await sleep(1_500);
+        res.writeHead(200, { "content-type": "application/json" }).write(" ");
+        if (asked.url === "/slow") await sleep(1_500);
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: asked.frame.id, result: "answered" }));
+      };
+      const { origin } = await serve((asked, res) => void answer(asked, res));
+      // The limits are in force for a fetch that does nothing about them.
+      await expect(fetch(`${origin}/late`, { method: "POST", body: "{}" })).rejects.toThrow();
+      for (const path of ["/late", "/slow"]) {
+        client = new RemoteMcpClient({ type: "http", url: origin + path, headers: {} });
+        expect(await tool()).toBe("answered");
+      }
+      await serveSse((asked, stream) => setTimeout(() => stream.write(event({ id: asked.frame.id, result: "answered" })), 1_500));
+      await client!.initialize("fixture", soon());
+      expect(await tool()).toBe("answered");
+    } finally {
+      global[CONNECTIONS] = real;
+      await client?.close();
+      await hasty.close();
+    }
+  }, 20_000);
+});
+
+describe("an event stream", () => {
+  it("is read whichever line ends it has and wherever it is cut", async () => {
+    for (const end of ["\n", "\r\n", "\r"]) {
+      const { origin } = await serve((asked, res) => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const text = [": note", "event: message", `data: {"jsonrpc":"2.0","id":${asked.frame.id},`, 'data: "result":"answered \u00e9"}', "", ""].join(end);
+        void (async () => { for (const byte of Buffer.from(text)) { res.write(Buffer.from([byte])); await new Promise(setImmediate); } res.end(); })();
+      });
+      client = new RemoteMcpClient({ type: "http", url: origin, headers: {} });
+      expect(await tool()).toBe("answered \u00e9");
+    }
   });
 });
 

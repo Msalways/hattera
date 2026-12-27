@@ -32,6 +32,7 @@ import {
   McpHttpError,
   McpRpcError,
   REMOTE_MCP_CONFIG_ENV,
+  REMOTE_MCP_STARTUP_MS,
   RemoteMcpClient,
   plainHttpProxyFetch,
   remoteMcpSpec,
@@ -130,7 +131,7 @@ const context: DirectoryContext = { server: directory?.server ?? "" };
 const closed = new AbortController();
 /** An http:// server behind the person's HTTP proxy is reached through it. */
 const viaProxy = plainHttpProxyFetch(process.env);
-const client = new RemoteMcpClient(spec, {
+const connect = () => new RemoteMcpClient(spec, {
   maxBytes: MAX_REMOTE_MCP_BYTES,
   ...(viaProxy ? { fetch: viaProxy } : {}),
   onNotification: (message) => {
@@ -143,6 +144,28 @@ const client = new RemoteMcpClient(spec, {
     send(message);
   },
 });
+const NAME = "Hattera tool proxy";
+let client = connect();
+let opened: Promise<unknown> = Promise.resolve();
+/** The server's session as it is now. The older transport carries every answer
+ * on one stream; when that has ended, the session went with it, and the next
+ * request opens another, as an engine's own client would. */
+async function session(): Promise<RemoteMcpClient> {
+  if (client.streamEnded) {
+    void client.close();
+    const next = client = connect();
+    opened = next.initialize(NAME, AbortSignal.timeout(REMOTE_MCP_STARTUP_MS));
+    // One that could not be opened is closed, which ends its stream as well.
+    opened.catch(() => next.close());
+  }
+  await opened;
+  return client;
+}
+/** The engine's own handshake. */
+function initialize(signal: AbortSignal): Promise<unknown> {
+  if (client.streamEnded) client = connect();
+  return client.initialize(NAME, signal);
+}
 const pending = new Map<string, AbortController>();
 const tasks = new Set<Promise<void>>();
 let initialized = false;
@@ -156,7 +179,7 @@ async function readCatalog(): Promise<CatalogTool[]> {
   const cursors = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < CATALOG_PAGES; page += 1) {
-    const result = await client.request("tools/list", cursor === undefined ? {} : { cursor }, signal);
+    const result = await (await session()).request("tools/list", cursor === undefined ? {} : { cursor }, signal);
     if (!isRecord(result) || !Array.isArray(result.tools)) throw new Error("invalid tool catalog");
     for (const tool of result.tools) {
       if (isRecord(tool) && typeof tool.name === "string" && tool.name.trim()) tools.push(tool as CatalogTool);
@@ -230,11 +253,11 @@ async function callTool(params: unknown, exact: unknown, signal: AbortSignal): P
     if ("answer" in call) return call.answer;
     // The catalog holds only selected tools; checked again all the same.
     if (!allowed(call.name)) return { content: [{ type: "text", text: SELECTION_EXCLUDES }], isError: true };
-    return client.request("tools/call", { ...(isRecord(params._meta) ? { _meta: params._meta } : {}), name: call.name, arguments: exactArguments(exact) }, signal);
+    return (await session()).request("tools/call", { ...(isRecord(params._meta) ? { _meta: params._meta } : {}), name: call.name, arguments: exactArguments(exact) }, signal);
   }
   // A tool listed while the catalog was small stays callable by its name.
   if (!allowed(params.name)) throw new Refusal(-32602, SELECTION_EXCLUDES);
-  return client.request("tools/call", exact, signal);
+  return (await session()).request("tools/call", exact, signal);
 }
 
 /** The arguments inside call_tool's own, with every number as written. */
@@ -245,7 +268,7 @@ function exactArguments(params: unknown): Json {
 
 async function directed(message: Json, exact: Json, signal: AbortSignal): Promise<unknown> {
   if (message.method === "initialize") {
-    const result = await client.initialize("Hattera tool proxy", signal);
+    const result = await initialize(signal);
     if (!isRecord(result)) return result;
     const info = isRecord(result.serverInfo) ? result.serverInfo : {};
     const title = typeof info.title === "string" ? info.title : typeof info.name === "string" ? info.name : undefined;
@@ -261,7 +284,7 @@ async function directed(message: Json, exact: Json, signal: AbortSignal): Promis
     return { tools: searched ? tools.listed(context) : tools.tools };
   }
   if (message.method === "tools/call") return callTool(message.params, exact.params, signal);
-  return client.request(message.method as string, exact.params, signal);
+  return (await session()).request(message.method as string, exact.params, signal);
 }
 
 async function handle(message: McpRequest, exact: Json): Promise<void> {
@@ -278,7 +301,7 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
   if (!id) {
     // initialize() has already sent this once with its negotiated version.
     if (message.method === "notifications/initialized" && initialized) return;
-    try { await client.notify(message.method, exact.params, AbortSignal.timeout(30_000)); }
+    try { await (await session()).notify(message.method, exact.params, AbortSignal.timeout(30_000)); }
     catch { /* notifications have no reply and must not print remote details */ }
     return;
   }
@@ -295,8 +318,8 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
     const result = directory
       ? await directed(message, exact, signal)
       : message.method === "initialize"
-        ? await client.initialize("Hattera tool proxy", signal)
-        : await client.request(message.method, exact.params, signal);
+        ? await initialize(signal)
+        : await (await session()).request(message.method, exact.params, signal);
     if (message.method === "initialize") initialized = true;
     send({ jsonrpc: "2.0", id: exact.id, result });
   } catch (failure) {
