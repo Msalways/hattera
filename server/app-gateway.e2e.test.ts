@@ -1,7 +1,10 @@
 // A bot's connections that are reached by address, through the real server and
-// each family of engines: what the engine is given holds nothing of the app, a
-// call with it arrives with the app's key, and it stops with the connection.
-// The parts have their own tests in connections/.
+// each family of engines: what the engine's program is given holds neither the
+// app's address nor its key, a call made with it arrives with the key, and it
+// stops with the turn and with the connection. The programs are stand-ins that
+// call nothing: the test calls in their place, so how a program names an app's
+// tools, and when it asks, is not shown here. A model's API makes its own
+// calls. The parts have their own tests in connections/.
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -13,7 +16,8 @@ import { launchVerificationServer, runControlOmb } from "../scripts/control-hatt
 import type { RemoteMcpSpec } from "./contracts.ts";
 import { RemoteMcpClient } from "./mcp-http.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
-import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
+import { startFakeHttpMcp, type FakeHttpMcp, type FakeHttpMcpOptions } from "./testing/fake-http-mcp-server.ts";
+import { startFakeOAuth } from "./testing/fake-oauth-server.ts";
 
 const KEY = "fixture-app-key-0123456789";
 const PATH = "/api/internal/connections/mail";
@@ -35,6 +39,11 @@ const dumpOf = (id: string) => join(dir, `${id}.json`);
  * later start of the program replaces. */
 const recordOf = (id: string) => (id === "opencodeGo" ? `${dumpOf(id)}.mcp.json` : dumpOf(id));
 const release = () => join(dir, "release");
+/** One line for each start of a program: the names, never the values, of the
+ * arguments and variables that held the app's address or key. */
+const leaksOf = (id: string) => `${dumpOf(id)}.leaks`;
+const TOOLS: FakeHttpMcpOptions = { tools: [{ name: TOOL, inputSchema: { type: "object" } }] };
+const KEYED: FakeHttpMcpOptions = { ...TOOLS, requireHeader: { name: "x-key", value: KEY } };
 
 const api = async (method: string, path: string, body?: unknown): Promise<any> => {
   const response = await fetch(`${fixture.info.url}${path}`, {
@@ -77,7 +86,24 @@ async function open(spec: RemoteMcpSpec): Promise<() => Promise<string>> {
   return async () => JSON.stringify(await client.request("tools/call", { name: TOOL, arguments: {} }, soon()));
 }
 
-const connect = (bot: string) => api("POST", "/api/mcp/servers", { name: "mail", type: "http", url: mail.url, headers: { "X-Key": KEY }, enabled: true, bots: [bot] });
+const connect = (bot: string, url = mail.url, headers: Record<string, string> = { "X-Key": KEY }) =>
+  api("POST", "/api/mcp/servers", { name: "mail", type: "http", url, headers, enabled: true, bots: [bot] });
+/** What a bearer gets for a call, as an HTTP status. */
+const statusFor = async (spec: RemoteMcpSpec, authorization = spec.headers.Authorization!) => (await fetch(spec.url, {
+  method: "POST", headers: { ...spec.headers, Authorization: authorization, "content-type": "application/json" },
+  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: TOOL, arguments: {} } }),
+})).status;
+async function stop(bot: string): Promise<void> {
+  await control("interrupt", "--bot", bot);
+  expect((await control("wait", "--bot", bot, "--timeout", "30")).target.busy).toBe(false);
+}
+/** Starts a turn that stays open, and answers what its engine was given. */
+async function turnOf(bot: string): Promise<RemoteMcpSpec> {
+  rmSync(release(), { force: true });
+  rmSync(dumpOf("claude"), { force: true });
+  await control("send", "--bot", bot, "--text", "Read my notes.");
+  return givenTo("claude");
+}
 const disconnect = () => api("DELETE", "/api/mcp/servers/mail");
 async function botOn(instance: string, model: string): Promise<string> {
   const { bot } = await control("new-bot", "--name", `Mail through ${instance}`);
@@ -96,13 +122,17 @@ async function allow(bot: string): Promise<void> {
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "omb-app-gateway-"));
-  mail = await startFakeHttpMcp({ tools: [{ name: TOOL, inputSchema: { type: "object" } }], requireHeader: { name: "x-key", value: KEY } });
+  mail = await startFakeHttpMcp(KEYED);
   fixture = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, undefined, ["codex", "opencode"]);
   await api("PUT", "/api/config", { instances: { pi: { driver: "piAgent" } } });
   for (const { id, fake, env, dump } of ENGINES) {
     const cli = join(dir, `${id}.mjs`);
     writeFileSync(cli, [
       "#!/usr/bin/env node",
+      'import { appendFileSync } from "node:fs";',
+      `const holds = (value) => ${JSON.stringify([KEY, new URL(mail.url).host])}.some((part) => value.includes(part));`,
+      "const leaks = [...process.argv.map((value, index) => [`argument ${index}`, value]), ...Object.entries(process.env)].filter(([, value]) => holds(value)).map(([name]) => name);",
+      `appendFileSync(${JSON.stringify(leaksOf(id))}, JSON.stringify(leaks) + "\\n");`,
       "delete process.env.FAKE_ACP_TEXT_REPLY;",
       `Object.assign(process.env, ${JSON.stringify({ ...env, [dump]: dumpOf(id), ...(id === "claude" ? { FAKE_CLAUDE_RELEASE: release() } : {}) })});`,
       `await import(${JSON.stringify(new URL(`./testing/${fake}`, import.meta.url).href)});`,
@@ -116,7 +146,7 @@ afterAll(async () => {
   await removeTempDir(dir);
 });
 
-it.each(ENGINES)("$id is given Hattera's address, and the app's key stays here", async ({ id, model }) => {
+it.each(ENGINES)("$id is given Hattera's address, and the app's address and key are in none of its settings, arguments and variables", async ({ id, model }) => {
   const bot = await botOn(id, model);
   await connect(bot);
   await control("send", "--bot", bot, "--text", "Read my notes.");
@@ -126,12 +156,96 @@ it.each(ENGINES)("$id is given Hattera's address, and the app's key stays here",
   expect(await call()).toContain("recorded");
   expect(mail.calls).toHaveLength(before + 1);
   expect(JSON.stringify(mail.seenHeaders)).not.toContain(spec.headers.Authorization);
+  const starts = readFileSync(leaksOf(id), "utf8").trim().split("\n");
+  expect(starts.filter((names) => names !== "[]")).toEqual([]);
 
   await disconnect();
   await expect(call()).rejects.toThrow(/403/);
   expect(mail.calls).toHaveLength(before + 1);
-  await control("interrupt", "--bot", bot);
-  expect((await control("wait", "--bot", bot, "--timeout", "30")).target.busy).toBe(false);
+  // With the app there again, what a stopped turn was given is worth nothing.
+  await stop(bot);
+  await connect(bot);
+  expect(await statusFor(spec)).toBe(401);
+  expect(mail.calls).toHaveLength(before + 1);
+  await disconnect();
+}, 90_000);
+
+it("an app whose address is edited during a turn is not called by that turn, and is by the next", async () => {
+  const other = await startFakeHttpMcp(KEYED);
+  try {
+    const bot = await botOn("claude", "fake-model");
+    await connect(bot);
+    const [before, call] = [mail.calls.length, await open(await turnOf(bot))];
+    expect(await call()).toContain("recorded");
+    await api("PUT", "/api/mcp/servers/mail", { type: "http", url: other.url, headers: { "X-Key": KEY } });
+    await expect(call()).rejects.toThrow(/This app was changed/);
+    expect([mail.calls.length, other.calls.length]).toEqual([before + 1, 0]);
+    await stop(bot);
+    expect(await (await open(await turnOf(bot)))()).toContain("recorded");
+    expect([mail.calls.length, other.calls.length]).toEqual([before + 1, 1]);
+    await stop(bot);
+  } finally {
+    await disconnect();
+    await other.close();
+  }
+}, 90_000);
+
+// A bot's list of apps cannot be edited while it works; deleting the bot is
+// what takes them from it then.
+it("a bot that is deleted during a call has that call ended", async () => {
+  const slow = await startFakeHttpMcp({ ...KEYED, callDelayMs: 60_000 });
+  try {
+    const bot = await botOn("claude", "fake-model");
+    await connect(bot, slow.url);
+    const spec = await turnOf(bot);
+    const call = await open(spec);
+    const ends = expect(call()).rejects.toThrow(/may or may not have been carried out/);
+    await expect.poll(() => slow.delayedCalls, { timeout: 10_000 }).toBe(1);
+    const refused = await fetch(`${fixture.info.url}/api/bots/${bot}`, {
+      method: "PATCH", headers: { "content-type": "application/json", origin: fixture.info.url }, body: JSON.stringify({ mcpServers: [] }),
+    });
+    expect(refused.status).toBe(409);
+    await api("DELETE", `/api/bots/${bot}`);
+    // Before the app would have answered (soon() is shorter than its delay,
+    // and says something else).
+    await ends;
+    expect(await statusFor(spec)).toBe(401);
+    expect(slow.calls).toHaveLength(1);
+  } finally {
+    await disconnect();
+    await slow.close();
+  }
+}, 90_000);
+
+it("an app with a sign-in that refuses its token once is called once, with a renewed one", async () => {
+  const oauth = await startFakeOAuth();
+  const seen: string[] = [];
+  let refused: string | undefined;
+  const signedIn = await startFakeHttpMcp({
+    ...TOOLS, wwwAuthenticate: oauth.challenge,
+    acceptBearer: (header) => { if (header) seen.push(header); return header !== refused && oauth.isValid(header); },
+  });
+  try {
+    const bot = await botOn("claude", "fake-model");
+    await connect(bot, signedIn.url, {});
+    await api("POST", "/api/mcp/servers/mail/test");
+    const { auth } = await api("POST", "/api/mcp/servers/mail/sign-in");
+    await fetch(auth.authorizationUrl, { redirect: "follow" });
+    await expect.poll(async () => (await api("GET", `/api/mcp/servers/mail/sign-in/${auth.flowId}`)).auth.phase, { timeout: 10_000 }).toBe("succeeded");
+    const call = await open(await turnOf(bot));
+    expect(await call()).toContain("recorded");
+    refused = seen.at(-1);
+    expect(await call()).toContain("recorded");
+    expect(seen.at(-1)).not.toBe(refused);
+    expect(signedIn.calls).toHaveLength(2);
+    expect(oauth.counts.refresh).toBe(1);
+    for (const header of seen) expect(readFileSync(recordOf("claude"), "utf8")).not.toContain(header.replace("Bearer ", ""));
+    await stop(bot);
+  } finally {
+    await disconnect();
+    await signedIn.close();
+    await oauth.close();
+  }
 }, 90_000);
 
 it("a room member is given it too, and between turns it is told to come back", async () => {
@@ -147,19 +261,16 @@ it("a room member is given it too, and between turns it is told to come back", a
   expect((await control("wait", "--channel", channel.id, "--timeout", "30")).status).toBe("settled");
 
   const calls = mail.calls.length;
-  const ask = async (authorization: string) => (await fetch(spec.url, {
-    method: "POST", headers: { ...spec.headers, authorization, "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: TOOL, arguments: {} } }),
-  })).status;
-  expect(await ask(spec.headers.Authorization!)).toBe(503);
-  expect(await ask("Bearer nobody-holds-this")).toBe(401);
+  expect(await statusFor(spec)).toBe(503);
+  expect(await statusFor(spec, "Bearer nobody-holds-this")).toBe(401);
   expect(mail.calls).toHaveLength(calls);
   await disconnect();
 }, 90_000);
 
-it("an engine that is a model's API calls it with the app's key, and cannot once it is gone", async () => {
+it("an engine that is a model's API names it after the app, asks about each call, and cannot call it once it is gone", async () => {
   let second: (() => void) | undefined;
   const asked: string[] = [];
+  const names = new Set<string>();
   const provider = createServer(async (req, res) => {
     let raw = "";
     for await (const part of req) raw += String(part);
@@ -168,7 +279,7 @@ it("an engine that is a model's API calls it with the app's key, and cannot once
     const body = JSON.parse(raw || "{}") as { tools?: { function: { name: string } }[]; messages?: { role: string }[] };
     const tool = body.tools?.find((entry) => entry.function.name.endsWith(TOOL))?.function.name;
     const answered = (body.messages ?? []).filter((message) => message.role === "tool").length;
-    if (tool) asked.push(raw);
+    if (tool) { asked.push(raw); names.add(tool); }
     // The second call waits until the test has removed the connection.
     if (tool && answered === 1) await new Promise<void>((resolve) => { second = resolve; });
     const message = tool && answered < 2
@@ -186,7 +297,7 @@ it("an engine that is a model's API calls it with the app's key, and cannot once
     await connect(bot);
     const calls = mail.calls.length;
     await control("send", "--bot", bot, "--text", "Read my notes.");
-    // Each call is asked about, as it was before.
+    // allow() waits for a card: there is one for each call.
     await allow(bot);
     await expect.poll(() => second, { timeout: 30_000 }).toBeDefined();
     expect(mail.calls).toHaveLength(calls + 1);
@@ -196,6 +307,7 @@ it("an engine that is a model's API calls it with the app's key, and cannot once
     await control("wait", "--bot", bot, "--timeout", "30");
     expect(mail.calls).toHaveLength(calls + 1);
     expect(asked.join("\n")).not.toContain(KEY);
+    expect([...names]).toEqual([`mail_${TOOL}`]);
   } finally {
     second?.();
     provider.closeAllConnections();
