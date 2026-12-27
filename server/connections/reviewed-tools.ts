@@ -1,8 +1,10 @@
 // What the tools of some known apps can do, read twice from their published
 // lists; where the two readers differ the stricter one is kept. Data only: the
 // rule is in rights.ts, and what the words mean in shared/app-rights.ts. A tool
-// stands under everything it can do. A list holds only at the app's own address,
-// and a tool that is not on it is unclear until it was read.
+// stands under everything it can do. A list holds on the app's own host, and a
+// tool that is not on it is unclear until it was read.
+
+import type { AppRight } from "../../shared/app-rights.ts";
 
 export interface ReviewedApp {
   name: string;
@@ -13,6 +15,9 @@ export interface ReviewedApp {
   change: readonly string[];
   send: readonly string[];
   delete: readonly string[];
+  /** By tool and operation, where the input names one: what that one can do. An
+   * operation that is not here can do all that the tool can. */
+  operations?: Readonly<Record<string, Readonly<Record<string, readonly AppRight[]>>>>;
   /** These run whatever they are told, so no answer about them can last. */
   runsAnything: readonly string[];
   /** These only read, by the app's own documents, but through another tool that
@@ -42,9 +47,10 @@ export const REVIEWED_APPS: readonly ReviewedApp[] = [
     change: [
       "add_comment_to_pending_review", "assign_copilot_to_issue", "assign_copilot_to_issue_with_intent", "create_branch", "create_gist",
       "create_or_update_file", "create_pull_request", "create_pull_request_with_copilot", "create_repository", "create_repository_ruleset",
-      "custom_properties_write", "dismiss_notification", "fork_repository", "issue_write", "mark_all_notifications_read", "push_files",
-      "request_copilot_review", "star_repository", "unstar_repository", "update_code_scanning_alert", "update_dependabot_alert", "update_gist",
-      "update_issue_comment", "update_issue_status", "update_pull_request", "update_pull_request_branch", "update_secret_scanning_alert",
+      "custom_properties_write", "dismiss_notification", "fork_repository", "issue_write", "manage_notification_subscription",
+      "manage_repository_notification_subscription", "mark_all_notifications_read", "push_files", "request_copilot_review", "star_repository",
+      "sub_issue_write", "unstar_repository", "update_code_scanning_alert", "update_dependabot_alert", "update_gist", "update_issue_comment",
+      "update_issue_status", "update_pull_request", "update_pull_request_branch", "update_secret_scanning_alert",
     ],
     send: [
       "actions_run_trigger", "add_issue_comment", "add_reply_to_pull_request_comment", "assign_copilot_to_issue",
@@ -52,10 +58,16 @@ export const REVIEWED_APPS: readonly ReviewedApp[] = [
       "pull_request_review_write", "push_files", "request_copilot_review", "update_gist", "update_issue_comment",
     ],
     delete: [
-      "actions_run_trigger", "delete_file", "delete_repository", "discussion_comment_write", "label_write", "manage_notification_subscription",
-      "manage_repository_notification_subscription", "mark_all_notifications_read", "merge_pull_request", "projects_write",
-      "pull_request_review_write", "sub_issue_write",
+      "actions_run_trigger", "delete_file", "delete_repository", "discussion_comment_write", "label_write", "mark_all_notifications_read",
+      "merge_pull_request", "projects_write", "pull_request_review_write",
     ],
+    operations: {
+      label_write: { create: ["change"], update: ["change"], delete: ["delete"] },
+      projects_write: { create_project: ["change"], create_iteration_field: ["change"], add_project_item: ["change"], update_project_item: ["change"], delete_project_item: ["delete"] },
+      pull_request_review_write: { create: ["send"], submit_pending: ["send"], delete_pending: ["delete"], resolve_thread: ["change"], unresolve_thread: ["change"] },
+      discussion_comment_write: { add: ["send"], reply: ["send"], update: ["send"], delete: ["delete"] },
+      actions_run_trigger: { run_workflow: ["send"], rerun_workflow_run: ["send"], rerun_failed_jobs: ["send"], delete_workflow_run_logs: ["delete"] },
+    },
     runsAnything: [],
   },
   {
@@ -102,14 +114,14 @@ export const REVIEWED_APPS: readonly ReviewedApp[] = [
     ],
     change: [
       "slack_add_list_record", "slack_add_reaction", "slack_complete_file_upload", "slack_create_canvas", "slack_create_conversation",
-      "slack_create_list", "slack_create_todo", "slack_get_file_upload_url", "slack_pin_message", "slack_update_canvas", "slack_update_list",
-      "slack_update_list_record", "slack_update_todo",
+      "slack_create_list", "slack_create_todo", "slack_get_file_upload_url", "slack_pin_message", "slack_unpin_message", "slack_update_canvas",
+      "slack_update_list", "slack_update_list_record", "slack_update_todo",
     ],
     send: [
       "slack_add_reaction", "slack_complete_file_upload", "slack_create_conversation", "slack_schedule_message", "slack_send_message",
     ],
     delete: [
-      "slack_unpin_message", "slack_update_list",
+      "slack_update_list",
     ],
     runsAnything: [],
   },
@@ -167,17 +179,17 @@ export const REVIEWED_APPS: readonly ReviewedApp[] = [
       "createLoomObjectFolder", "createLoomObjectUpload", "createProject", "createTalentSkill", "createTeam", "decideJsmRequestApproval",
       "declineBitbucketRepoPullRequest", "disableConfluencePublicLink", "duplicateAsk", "editConfluenceInfographicForPage", "editConfluenceMauiApp",
       "editGoalUpdate", "editJiraEntityProperty", "editJiraIssue", "editProjectUpdate", "executeWrite", "linkToFocusArea", "manageConfluenceApproval",
-      "manageFocusComment", "manageJiraProjectVersion", "manageJiraProjectVersionRelatedWork", "manageJiraSprint", "manageStarred",
+      "manageFocusComment", "manageFollowers", "manageJiraProjectVersion", "manageJiraProjectVersionRelatedWork", "manageJiraSprint", "manageStarred",
       "moveConfluenceContent", "moveLoomObjectToFolder", "publishArtifact", "publishLoomObject", "queryInsightsSql", "recoverLoomVideo",
-      "reopenBitbucketRepoPullRequestComment", "reopenConfluenceTask", "requestChangesOnBitbucketRepoPullRequest",
+      "removeConfluenceReaction", "reopenBitbucketRepoPullRequestComment", "reopenConfluenceTask", "requestChangesOnBitbucketRepoPullRequest",
       "resolveBitbucketRepoPullRequestComment", "restoreConfluenceContentVersion", "runBitbucketRepoPipeline", "setBitbucketRepoPullRequestTaskState",
       "setConfluenceContentRestrictionState", "setConfluenceContentStatus", "setConfluenceSpaceInstructions", "setJsmAgentAvailability",
       "starConfluenceContent", "starConfluenceSpace", "transitionJiraIssue", "transitionJsmRequest", "unarchiveConfluenceContent",
-      "unwatchConfluenceContent", "unwatchConfluenceLabel", "unwatchConfluenceSpace", "updateAsk", "updateBitbucketRepoPullRequest",
-      "updateBitbucketRepoPullRequestComment", "updateCapacityPlanAllocation", "updateCapacityPlanNonProjectWork", "updateConfluenceComment",
-      "updateConfluenceCommentResolution", "updateConfluenceContent", "updateFocusArea", "updateGoal", "updateJiraAlignItem", "updateJiraProject",
-      "updateJiraScreen", "updateJsmOpsAlert", "updateLoomObjectMetadata", "updateLoomObjectVisibility", "updateProject",
-      "updateTalentPositionFocusAreaMappings", "updateTalentWorkerSkillMappings", "updateTeam", "uploadAttachmentToJiraIssue",
+      "unstarConfluenceContent", "unstarConfluenceSpace", "unwatchConfluenceContent", "unwatchConfluenceLabel", "unwatchConfluenceSpace", "updateAsk",
+      "updateBitbucketRepoPullRequest", "updateBitbucketRepoPullRequestComment", "updateCapacityPlanAllocation", "updateCapacityPlanNonProjectWork",
+      "updateConfluenceComment", "updateConfluenceCommentResolution", "updateConfluenceContent", "updateFocusArea", "updateGoal",
+      "updateJiraAlignItem", "updateJiraProject", "updateJiraScreen", "updateJsmOpsAlert", "updateLoomObjectMetadata", "updateLoomObjectVisibility",
+      "updateProject", "updateTalentPositionFocusAreaMappings", "updateTalentWorkerSkillMappings", "updateTeam", "uploadAttachmentToJiraIssue",
       "watchConfluenceContent", "watchConfluenceLabel", "watchConfluenceSpace", "watchJiraIssue",
     ],
     send: [
@@ -193,10 +205,10 @@ export const REVIEWED_APPS: readonly ReviewedApp[] = [
     ],
     delete: [
       "decideJsmRequestApproval", "declineBitbucketRepoPullRequest", "deleteJiraComment", "deleteJiraIssue", "deleteJiraIssueAttachment",
-      "disableConfluencePublicLink", "editJiraEntityProperty", "executeDestructive", "executeWrite", "manageConfluenceApproval", "manageFollowers",
-      "manageGoalAccess", "manageJiraSprint", "manageProjectAccess", "mergeBitbucketRepoPullRequest", "queryInsightsSql",
-      "removeConfluenceContentPermissions", "removeConfluenceReaction", "removeConnectionsFromGoals", "removeConnectionsFromProjects",
-      "replaceConfluenceContentPermissions", "revokeArtifactShare", "unstarConfluenceContent", "unstarConfluenceSpace", "updateJsmOpsAlert",
+      "disableConfluencePublicLink", "editJiraEntityProperty", "executeDestructive", "executeWrite", "manageConfluenceApproval", "manageGoalAccess",
+      "manageJiraSprint", "manageProjectAccess", "mergeBitbucketRepoPullRequest", "queryInsightsSql", "removeConfluenceContentPermissions",
+      "removeConnectionsFromGoals", "removeConnectionsFromProjects", "replaceConfluenceContentPermissions", "revokeArtifactShare",
+      "updateJsmOpsAlert",
     ],
     runsAnything: [
       "executeDestructive", "executeWrite", "queryInsightsSql",
@@ -211,15 +223,15 @@ export const REVIEWED_APPS: readonly ReviewedApp[] = [
       "get_draft", "get_message", "get_thread", "list_drafts", "list_filters", "list_labels", "search_threads",
     ],
     change: [
-      "create_draft", "create_filter", "create_label", "label_message", "label_thread", "mark_message_spam", "mark_thread_spam",
-      "unmark_message_spam", "unmark_thread_spam", "untrash_message", "untrash_thread", "update_draft", "update_label",
+      "create_draft", "create_filter", "create_label", "label_message", "label_thread", "mark_message_spam", "mark_thread_spam", "unlabel_message",
+      "unlabel_thread", "unmark_message_spam", "unmark_thread_spam", "untrash_message", "untrash_thread", "update_draft", "update_label",
     ],
     send: [
       "create_filter", "forward", "reply", "send_message",
     ],
     delete: [
       "apply_sensitive_message_label", "apply_sensitive_thread_label", "create_filter", "mark_message_spam", "mark_thread_spam", "trash_message",
-      "trash_thread", "unlabel_message", "unlabel_thread", "update_draft", "update_message_labels",
+      "trash_thread", "update_draft", "update_message_labels",
     ],
     runsAnything: [],
   },
@@ -278,8 +290,8 @@ export const REVIEWED_APPS: readonly ReviewedApp[] = [
     change: [
       "add_team_to_project", "analyze_issue_with_seer", "approve_snapshot", "create_alert_rule", "create_dashboard", "create_dsn",
       "create_explore_saved_query", "create_metric_monitor", "create_monitor", "create_project", "create_team", "create_uptime_monitor", "link_issue",
-      "onboarding_status_update", "update_alert_rule", "update_dsn", "update_explore_saved_query", "update_issue", "update_metric_monitor",
-      "update_project", "update_uptime_monitor",
+      "onboarding_status_update", "unlink_issue", "update_alert_rule", "update_dsn", "update_explore_saved_query", "update_issue",
+      "update_metric_monitor", "update_project", "update_uptime_monitor",
     ],
     send: [
       "add_issue_note", "add_team_to_project", "analyze_issue_with_seer", "approve_snapshot", "create_alert_rule", "create_metric_monitor",
@@ -288,7 +300,7 @@ export const REVIEWED_APPS: readonly ReviewedApp[] = [
     ],
     delete: [
       "delete_alert_rule", "delete_dashboard", "delete_metric_monitor", "delete_monitor_environment", "delete_uptime_monitor",
-      "remove_team_from_project", "unlink_issue", "update_dashboard", "update_dsn",
+      "remove_team_from_project", "update_dashboard", "update_dsn",
     ],
     runsAnything: [],
   },

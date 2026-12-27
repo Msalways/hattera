@@ -19,7 +19,7 @@ import { describeFailure, holdRequests } from "../shared/request-listener.mjs";
 import { readRequestTarget } from "../shared/request-target.mjs";
 import type { McpServerSpec } from "./contracts.ts";
 import { discoverMcpAuth, type McpAuthMetadata } from "./mcp-oauth-discovery.ts";
-import { McpOAuthStore, type McpOAuthRecord, type McpOAuthTokens } from "./mcp-oauth-store.ts";
+import { McpOAuthStore, type McpOAuthRecord, type McpOAuthTokens, UnreadableSignIns } from "./mcp-oauth-store.ts";
 import { appAddress, isRemoteMcpServer, type McpOAuthClientConfig } from "./mcp-registry.ts";
 
 export type McpSignInPhase = "waiting" | "succeeded" | "failed" | "cancelled" | "expired";
@@ -268,12 +268,18 @@ export class McpOAuthManager {
   /** Which app this is and who uses it: another address or command, another key
    * or environment and another sign-in each give another one, also when that
    * changed while Hattera was not running. A renewed token does not. `server`
-   * is the entry as it is stored, without the token of a sign-in. */
-  fingerprint(name: string, server: McpServerSpec): string {
+   * is the entry as it is stored, without the token of a sign-in. Undefined
+   * while the saved sign-ins cannot be read. */
+  fingerprint(name: string, server: McpServerSpec): string | undefined {
     const remote = isRemoteMcpServer(server);
     const keys = Object.entries(remote ? server.headers : server.env).sort(([a], [b]) => (a < b ? -1 : 1));
-    const signIn = remote ? this.store.signInNumber(name, server.url) : undefined;
-    return createHmac("sha256", this.store.salt()).update(JSON.stringify([appAddress(server), keys, signIn ?? null])).digest("hex");
+    try {
+      const signIn = remote ? this.store.signInNumber(name, server.url) : undefined;
+      return createHmac("sha256", this.store.salt()).update(JSON.stringify([appAddress(server), keys, signIn ?? null])).digest("hex");
+    } catch (error) {
+      if (error instanceof UnreadableSignIns) return undefined;
+      throw error;
+    }
   }
 
   /** The server answered 401 asking for OAuth: stop mounting it and show
@@ -684,8 +690,8 @@ export class McpOAuthManager {
       });
       this.onChange(flow.name);
       return null;
-    } catch {
-      return "Could not reach the sign-in server. Start again.";
+    } catch (error) {
+      return error instanceof UnreadableSignIns ? error.message : "Could not reach the sign-in server. Start again.";
     }
   }
 

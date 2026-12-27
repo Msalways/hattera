@@ -17,7 +17,7 @@ export interface AppYes {
   for: string;
   /** Everything the tool could do. One that can do more asks again. */
   can: readonly AppRight[];
-  /** The shape of the tool's input (server/connections/tool-input.ts). */
+  /** The shape of the tool's input (server/connections/call-reading.ts). */
   input: string;
 }
 

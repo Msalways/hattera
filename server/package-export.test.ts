@@ -259,7 +259,7 @@ describe("whole-team export (package v2)", () => {
   const fixture = () => {
     const bots = [
       bot("lead", "Morgan", { chiefOfStaff: true, soul: "Coordinate the desk.\n", avatarUrl: "/api/attachments/a.png", avatarCrop: "rounded",
-        mcpServers: ["crm", "local-tool", "plain-http"], apps: { crm: { tools: { send_note: "no" } } }, playbooks: [{ key: "qualify", name: "Qualify", summary: "Check fit", triggers: ["qualify"], instructions: "Ask four questions." }] }),
+        mcpServers: ["crm", "local-tool", "plain-http"], apps: { crm: { tools: { send_note: "no", send_letter: { for: "crm-as-ann", can: ["send"], input: "a1" } } } }, playbooks: [{ key: "qualify", name: "Qualify", summary: "Check fit", triggers: ["qualify"], instructions: "Ask four questions." }] }),
       bot("scout", "Scout", { mcpServers: ["crm"] }),
       bot("hidden", "Archived", { hidden: true }),
       bot("other", "Elsewhere", { section: "Support" }),
@@ -308,7 +308,7 @@ describe("whole-team export (package v2)", () => {
       mcp: { transport: "http", url: "https://mcp.example.com/crm", valueNames: ["Authorization"] } }]);
     expect(pkg.skills?.entries.map((entry) => entry.name)).toEqual(["pricing", "research"]);
     const text = JSON.stringify(result.document);
-    expect(text).not.toMatch(/Archived|Elsewhere|Support|Only outsiders|"DM"|real-value-never-shared|secret-model|secret-session|thread-|private\/x\.txt|"seed"|send_note/);
+    expect(text).not.toMatch(/Archived|Elsewhere|Support|Only outsiders|"DM"|real-value-never-shared|secret-model|secret-session|thread-|private\/x\.txt|"seed"|send_note|send_letter|crm-as-ann/);
     expect(result.skipped).toEqual([
       { part: "connections[local-tool]", reason: "stdio_server" },
       { part: "connections[plain-http]", reason: "insecure_address" },

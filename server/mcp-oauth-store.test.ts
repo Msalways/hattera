@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { McpOAuthStore } from "./mcp-oauth-store.ts";
+import { McpOAuthStore, UnreadableSignIns } from "./mcp-oauth-store.ts";
 
 const URL_A = "https://mcp.example.com/mcp";
 let dir: string;
@@ -37,13 +37,34 @@ describe("McpOAuthStore", () => {
     expect(store.get("docs", URL_A)).toBeUndefined();
   });
 
-  it("reads a corrupt file as empty and leaves it until the next write", () => {
-    writeFileSync(file, "{not json", { mode: 0o600 });
+  it("changes nothing in a file it cannot read, and hands out nothing from it", () => {
+    for (const broken of ["{not json", "", "[]", '{"servers":[]}', '{"servers":{},"salt":7}']) {
+      writeFileSync(file, broken);
+      const store = new McpOAuthStore(file);
+      expect(store.get("docs", URL_A)).toBeUndefined();
+      expect(store.holdsTokens("docs")).toBe(false);
+      for (const change of [() => store.salt(), () => store.signInNumber("docs", URL_A), () => store.put("docs", { url: URL_A, state: "needs-sign-in" }), () => store.delete("docs")]) expect(change, broken).toThrow(UnreadableSignIns);
+      expect(readFileSync(file, "utf8")).toBe(broken);
+    }
+    // Something else than a missing file.
+    rmSync(file);
+    mkdirSync(file);
+    expect(() => new McpOAuthStore(file).salt()).toThrow(UnreadableSignIns);
+  });
+
+  it("loses one record it does not know, and keeps it as it was", () => {
+    const later = { url: URL_A, state: "asleep", more: { a: 1 } };
+    const docs = { url: URL_A, state: "signed-in", tokens: { access: "at" }, note: "from a later version" };
+    writeFileSync(file, JSON.stringify({ servers: { later, docs, odd: 7 }, extra: true }));
     const store = new McpOAuthStore(file);
-    expect(store.get("docs", URL_A)).toBeUndefined();
-    expect(readFileSync(file, "utf8")).toBe("{not json");
-    store.put("docs", { url: URL_A, state: "needs-sign-in" });
-    expect(store.get("docs", URL_A)?.state).toBe("needs-sign-in");
+    expect(store.get("later", URL_A)).toBeUndefined();
+    expect(store.get("docs", URL_A)?.tokens?.access).toBe("at");
+    expect(() => store.signInNumber("later", URL_A)).toThrow(UnreadableSignIns);
+    const salt = store.salt();
+    store.put("other", { url: URL_A, state: "needs-sign-in" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ servers: { later, docs, odd: 7, other: { url: URL_A, state: "needs-sign-in" } }, extra: true, salt });
+    store.put("later", { url: URL_A, state: "needs-sign-in" });
+    expect(store.get("later", URL_A)?.state).toBe("needs-sign-in");
   });
 
   it("gives a sign-in one number for as long as it lasts, also one from before there were numbers", () => {

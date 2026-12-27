@@ -177,14 +177,14 @@ describe("what a bot may do in its apps", () => {
     for (const notice of ["initialized", "cancelled", "progress", "roots/list_changed"]) expect(judged(bot(), act({ kind: "notification" }, `notifications/${notice}`)), notice).toBe("run: opening");
     expect(judged(bot(), act({ kind: "resource", name: "desk://cards/1" }, "resources/read"))).toBe("run: within-app");
     expect(judged(bot(), act({ kind: "prompt", name: "send_note" }, "prompts/get"))).toBe("run: within-app");
-    // A method nobody here knows is an unclear tool, also when it begins like a reading one.
-    expect(judged(bot(), act({ kind: "other" }, "get/everything"))).toBe("ask: unclear");
-    expect(judged(bot(), act({ kind: "other" }, "get/everything"), routine)).toBe("refuse: unclear");
-    expect(judged(bot(), act({ kind: "notification" }, "notifications/desk/clear"))).toBe("ask: unclear");
-    // It says nothing of what it takes, so no answer about it lasts.
-    expect(judgeAppCall(bot(), act({ kind: "other" }, "desk/file"), person)).toEqual({ answer: "ask", reason: "unclear" });
-    expect(judged(bot({ tools: { "desk/file": "no" } }), act({ kind: "other" }, "desk/file"))).toBe("refuse: said-no");
-    expect(judged(bot(), act({ kind: "later" } as unknown as ConnectionAct, "tools/later"))).toBe("ask: unclear");
+    for (const method of ["completion/complete", "resources/subscribe", "resources/unsubscribe", "logging/setLevel"]) {
+      for (const turn of [person, routine, guest]) expect(judged(bot(), act({ kind: "other" }, method), turn), method).toBe("run: opening");
+      expect(judged(bot({}, { toolScope: { deny: ["mcp:desk:*"] } }), act({ kind: "other" }, method)), method).toBe("refuse: not-selected");
+    }
+    // Nobody can tell what another method does, so there is no question about it.
+    for (const call of [act({ kind: "other" }, "get/everything"), act({ kind: "other" }, "desk/file"), act({ kind: "notification" }, "notifications/desk/clear"), act({ kind: "later" } as unknown as ConnectionAct, "tools/later")]) {
+      for (const turn of [person, routine, guest]) expect(judgeAppCall(bot(), call, turn)).toEqual({ answer: "refuse", reason: "unknown-method" });
+    }
   });
 
   it("never goes past the tools selected for the bot", () => {
@@ -260,36 +260,33 @@ describe("what a tool does", () => {
     expect(judged(bot(), { ...later, onlyChanges: onlyChanges(later) })).toBe("run: within-app");
   });
 
-  it("uses a list only at the app's own address", () => {
+  it("uses a list on the app's own host, at whatever path, and nowhere else", () => {
     const own = listed.addresses[0]!;
     const { host, pathname } = new URL(own);
-    const name = listed.change.find((tool) => knownOfTool("desk", server(), tool).rights === undefined && !listed.runsAnything.includes(tool))!;
-    for (const same of [own, `${own}/`, own.toUpperCase().replace(pathname.toUpperCase(), pathname)]) expect(knownOfTool("desk", at(same), name).rights, same).toContain("change");
+    const free = listed.change.find((tool) => knownOfTool("desk", server(), tool).rights === undefined && !listed.runsAnything.includes(tool) && !listed.send.includes(tool) && !listed.delete.includes(tool))!;
+    for (const same of [own, `${own}/`, own.toUpperCase(), `https://${host}/v1/sse`, `https://${host}/another/readonly`, `https://${host}`, `https://${host}.${pathname}`, `https://${host}:8443${pathname}`, own.replace("https:", "http:")]) {
+      expect(judged(bot(), tool(free, { server: at(same) }), routine), same).toBe("run: within-app");
+      expect(judged(bot(), tool("get_something_later", { server: at(same) })), same).toBe("ask: unclear");
+      for (const name of listed.runsAnything) expect(judgeAppCall(bot(), tool(name, { server: at(same) }), person), `${same} ${name}`).not.toHaveProperty("lasting");
+    }
     for (const other of [`https://${host}.example.com${pathname}`, `https://example.com/${host}${pathname}`, `https://example.com${pathname}?at=${own}`,
       `https://${host}@example.com${pathname}`, `https://sub.${host}${pathname}`, "not an address"]) {
-      expect(knownOfTool("desk", at(other), name).rights, other).toBeUndefined();
+      expect(knownOfTool("desk", at(other), free).rights, other).toBeUndefined();
       expect(knownOfTool("desk", at(other), "get_card").rights, other).toEqual(["read"]);
     }
-    expect(knownOfTool("desk", { command: own, args: [own], env: {}, enabled: true }, name).rights).toBeUndefined();
+    expect(knownOfTool("desk", { command: own, args: [own], env: {}, enabled: true }, free).rights).toBeUndefined();
   });
 
-  it("knows nothing where a listed app has another path or is written another way, and keeps no answer there", () => {
-    const own = listed.addresses[0]!;
-    const { host, pathname } = new URL(own);
-    const change = listed.change.find((name) => !listed.send.includes(name) && !listed.delete.includes(name));
-    for (const odd of [own.replace("https:", "http:"), `https://${host}.${pathname}`, `https://${host}:8443${pathname}`, `https://${host}/another`, `https://${host}/${pathname}`, `https://${host}/%6d`]) {
-      const entry = at(odd);
-      for (const name of [change!, "get_card", ...listed.runsAnything]) {
-        const call = tool(name, { server: entry });
-        const verdict = judgeAppCall(bot(), call, person);
-        expect(verdict.answer, `${odd} ${name}`).toBe("ask");
-        expect(verdict, `${odd} ${name}`).not.toHaveProperty("lasting");
-        // Not even one that was written down in some other way.
-        const input = judgeAppCall(bot(), tool(name), person).lasting?.input ?? "";
-        const kept = bot({ tools: { [name]: { for: "desk-as-ann", can: ["read", "change", "send", "delete"], input } } });
-        expect(judged(kept, { ...call, onlyChanges: { [appKey(entry)]: { [name]: input } } }), `${odd} ${name}`).toMatch(/^ask/);
+  it("goes by the operation where the list has rights for it", () => {
+    const app = REVIEWED_APPS.find(({ operations }) => operations)!;
+    const entry = at(app.addresses[0]!);
+    for (const [name, operations] of Object.entries(app.operations!)) {
+      const whole = knownOfTool("desk", entry, name).rights!;
+      for (const [value, rights] of Object.entries(operations)) {
+        const call = (args: unknown) => judgeAppCall(bot(), tool(name, { server: entry, args }), person).rights;
+        expect(call({ method: value }), `${name} ${value}`).toEqual(rights);
+        for (const args of [{}, { method: `${value} ` }, { method: value, action: "other" }, { note: value }, { method: "toString" }]) expect(call(args), `${name} ${JSON.stringify(args)}`).toEqual(whole);
       }
-      expect(knownOfTool("desk", entry, "send_note").rights).toEqual(["send"]);
     }
   });
 
@@ -308,15 +305,15 @@ describe("what a tool does", () => {
     for (const name of ["get_card", "listCards", "search-cards", "desk_get_card", "getHTMLPage", "GET_COMMENT"]) expect(known(name), name).toEqual(["read"]);
     expect(known("get_card", { readOnly: false })).toBeUndefined();
     expect(known("get_card", { readOnly: "yes" as unknown as boolean })).toBeUndefined();
-    for (const name of ["", "getcard", "card_get", "desk", "do_get_card", "создать"]) expect(known(name), name).toBeUndefined();
+    for (const name of ["", "getcard", "desk", "do_get_card", "создать"]) expect(known(name), name).toBeUndefined();
   });
 
   it("does not take a reading word in front for the whole name", () => {
     for (const name of ["get_and_send_note", "getAndSend", "fetch_and_forward", "read_and_reply", "list_and_cancel_orders", "get_or_create_comment", "find_then_file", "check_out_cart",
-      "get_run", "fetch_execute", "read_exec", "read_eval", "get_invoke", "list_trigger", "search_post", "get_card_ä", "list_löschen", "get_d\u0435lete_all", "get_\uff53end"]) {
+      "fetch_execute", "read_exec", "read_eval", "get_invoke", "list_trigger", "search_post", "get_card_ä", "list_löschen", "get_d\u0435lete_all", "get_\uff53end"]) {
       expect(known(name), name).toBeUndefined();
     }
-    for (const word of ["delete", "deletes", "remove", "drop", "destroy", "purge", "erase", "wipe", "truncate", "trash", "unpublish", "reset", "overwrite", "revoke", "uninstall", "kill", "move", "rename"]) {
+    for (const word of ["delete", "deletes", "remove", "drop", "destroy", "purge", "erase", "wipe", "truncate", "trash", "unpublish", "reset", "overwrite", "revoke", "uninstall", "kill"]) {
       expect(known(`card_${word}`), word).toEqual(["delete"]);
       expect(known(`get_card_${word}`), word).toEqual(["delete"]);
     }
@@ -330,6 +327,53 @@ describe("what a tool does", () => {
     expect(known("trash_list", {}, "trash")).toEqual(["delete"]);
     expect(known("run_get_card", {}, "run")).toBeUndefined();
     expect(known("read_send_note", {}, "read")).toEqual(["send"]);
+  });
+
+  it("judges the call and not only the name", () => {
+    const takes = (properties: Record<string, unknown>) => ({ type: "object", properties });
+    for (const args of [{ sql: "DROP TABLE users" }, { action: "archive" }, { command: "rm -rf ~" }]) {
+      expect(judged(bot(), tool("get_data", { args }), routine), JSON.stringify(args)).toBe("refuse: unclear");
+    }
+    expect(judged(bot(), tool("fetch", { args: { url: "a", method: "DELETE" } }), routine)).toBe("refuse: sends-or-deletes");
+    // What was said of one operation is not said of the next, under whatever name.
+    const card = (mode: string) => tool("manage_card", { input: takes({ mode: { enum: ["create", "archive", "delete"] } }), args: { mode } });
+    const said = { onlyChanges: onlyChanges(card("create")) };
+    expect(judged(bot(), { ...card("create"), ...said }, routine)).toBe("run: within-app");
+    expect(judged(bot(), { ...card("archive"), ...said }, routine)).toBe("refuse: unclear");
+    expect(judged(bot(), { ...card("delete"), ...said }, routine)).toBe("refuse: sends-or-deletes");
+    // Nor of the bin, when it was said of moving.
+    const move = (to: string) => tool("move_card", { input: takes({ to: { type: "string" } }), args: { to } });
+    const moves = { onlyChanges: onlyChanges(move("Later")) };
+    expect(judged(bot(), { ...move("Done"), ...moves }, routine)).toBe("run: within-app");
+    expect(judged(bot(), { ...move("Trash"), ...moves }, routine)).toBe("refuse: sends-or-deletes");
+  });
+
+  it("hears a no to an operation of several fields, however it is written", () => {
+    const no = bot({ tools: { '["file_card",["action","archive"],["scope","all"]]': "no" } });
+    const call = (args: unknown) => tool("file_card", { args });
+    expect(judged(no, call({ action: " Archive ", scope: "ALL\n" }))).toBe("refuse: said-no");
+    expect(judged(no, call({ action: "archive", scope: "one" }))).toBe("ask: unclear");
+    const flag = { input: { type: "object", properties: { publish: { type: "boolean" } } } };
+    const never = bot({ tools: { [judgeAppCall(bot(), tool("file_card", { ...flag, args: { publish: true } }), person).lasting!.name]: "no" } });
+    expect(judged(never, tool("file_card", { args: { publish: true } }))).toBe("refuse: said-no");
+    expect(judged(never, tool("file_card", { ...flag, args: { publish: false, other: true } }))).toBe("ask: unclear");
+    const byDefault = { input: { type: "object", properties: { publish: { type: "boolean", default: true } } } };
+    expect(judged(never, tool("file_card", byDefault))).toBe("refuse: said-no");
+  });
+
+  it("asks each time before money moves", () => {
+    const amount = { input: { type: "object", properties: { amount: { type: "number" } } } };
+    for (const call of [tool("send_money"), tool("create_payment"), tool("send_gift", amount)]) {
+      const verdict = judgeAppCall(bot(), call, person);
+      expect(verdict.answer).toBe("ask");
+      expect(verdict).not.toHaveProperty("lasting");
+      const { input } = judgeAppCall(bot(), tool("send_note", { input: call.input }), person).lasting ?? { input: "" };
+      const name = (call.message.act as { name: string }).name;
+      expect(judged(bot({ tools: { [name]: { for: "desk-as-ann", can: ["send"], input } } }), call, routine)).toMatch(/^refuse/);
+    }
+    // An amount alone is only a number that is written down.
+    expect(judgeAppCall(bot(), tool("log_expense", amount), person)).toMatchObject({ reason: "unclear", lasting: { name: "log_expense" } });
+    expect(judged(bot(), tool("list_payments"))).toBe("run: within-app");
   });
 
   it("asks each time about a tool that runs whatever it is told", () => {

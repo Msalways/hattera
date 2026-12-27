@@ -338,6 +338,15 @@ describe("the fingerprint of an app that is used with keys", () => {
     // It says nothing about the key to somebody who only has the fingerprint.
     expect(at("another.json").fingerprint("desk", url)).not.toBe(prints[0]);
   });
+
+  it("has none while the sign-ins cannot be read, and leaves the file alone", () => {
+    const file = join(dir, "broken.json");
+    writeFileSync(file, "{not json");
+    const manager = new McpOAuthManager({ file });
+    expect(manager.fingerprint("desk", { type: "http", url: "https://desk.example.com/mcp", headers: {} })).toBeUndefined();
+    expect(manager.fingerprint("desk", { command: "desk-mcp", args: [], env: {} })).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe("{not json");
+  });
 });
 
 describe("turn servers", () => {

@@ -33,8 +33,10 @@ const recordSchema = z.object({
   signIn: z.string().optional(),
 });
 
-const fileSchema = z.object({
-  servers: z.record(z.string(), recordSchema).default({}),
+/** The records are read one by one, and whatever is not known here is kept as
+ * it was: a file from a later version comes back whole. */
+const fileSchema = z.looseObject({
+  servers: z.record(z.string(), z.unknown()).default({}),
   /** Goes into every fingerprint, so that no key can be guessed from one. */
   salt: z.string().min(1).optional(),
 });
@@ -42,6 +44,15 @@ const fileSchema = z.object({
 export type McpOAuthTokens = z.infer<typeof tokensSchema>;
 export type McpOAuthRecord = z.infer<typeof recordSchema>;
 type StoreFile = z.infer<typeof fileSchema>;
+
+/** The file is there but cannot be read. Nothing is written over it. */
+export class UnreadableSignIns extends Error {
+  constructor() {
+    super("The saved sign-ins cannot be read, so nothing was changed.");
+  }
+}
+
+const recordFrom = (value: unknown): McpOAuthRecord | undefined => recordSchema.safeParse(value).data;
 
 export class McpOAuthStore {
   private readonly file: string;
@@ -52,17 +63,17 @@ export class McpOAuthStore {
 
   /** The record for this server, only while it is still for this URL. */
   get(name: string, url: string): McpOAuthRecord | undefined {
-    const record = this.read().servers[name];
-    return record && record.url === url ? record : undefined;
+    const record = recordFrom(this.read()?.servers[name]);
+    return record?.url === url ? record : undefined;
   }
 
   /** Whether somebody is signed in under this name, at whatever URL. */
   holdsTokens(name: string): boolean {
-    return this.read().servers[name]?.tokens !== undefined;
+    return recordFrom(this.read()?.servers[name])?.tokens !== undefined;
   }
 
   put(name: string, record: McpOAuthRecord): void {
-    const data = this.read();
+    const data = this.toChange();
     data.servers[name] = recordSchema.parse(record);
     this.write(data);
   }
@@ -70,8 +81,10 @@ export class McpOAuthStore {
   /** The number of the sign-in there is now; one from before they had numbers
    * gets its own here. Undefined when nobody is signed in. */
   signInNumber(name: string, url: string): string | undefined {
-    const record = this.get(name, url);
-    if (!record?.tokens) return undefined;
+    const { servers } = this.toChange();
+    const record = recordFrom(servers[name]);
+    if (!record && Object.hasOwn(servers, name)) throw new UnreadableSignIns();
+    if (!record?.tokens || record.url !== url) return undefined;
     if (record.signIn) return record.signIn;
     const signIn = randomUUID();
     this.put(name, { ...record, signIn });
@@ -79,7 +92,7 @@ export class McpOAuthStore {
   }
 
   salt(): string {
-    const data = this.read();
+    const data = this.toChange();
     if (data.salt) return data.salt;
     const salt = randomBytes(32).toString("base64url");
     this.write({ ...data, salt });
@@ -87,7 +100,7 @@ export class McpOAuthStore {
   }
 
   delete(name: string): void {
-    const data = this.read();
+    const data = this.toChange();
     if (!Object.hasOwn(data.servers, name)) return;
     delete data.servers[name];
     this.write(data);
@@ -95,14 +108,19 @@ export class McpOAuthStore {
 
   // Read through on every call: the file is small, and another process
   // (the config CLI, a second window's server) may have changed it.
-  private read(): StoreFile {
+  // Undefined when it is there but cannot be read; only a missing one is empty.
+  private read(): StoreFile | undefined {
     try {
-      const parsed = fileSchema.safeParse(JSON.parse(readFileSync(this.file, "utf8")));
-      if (parsed.success) return parsed.data;
-    } catch {
-      // missing or unreadable: empty until the next write
+      return fileSchema.safeParse(JSON.parse(readFileSync(this.file, "utf8"))).data;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? { servers: {} } : undefined;
     }
-    return { servers: {} };
+  }
+
+  private toChange(): StoreFile {
+    const data = this.read();
+    if (!data) throw new UnreadableSignIns();
+    return data;
   }
 
   private write(data: StoreFile): void {

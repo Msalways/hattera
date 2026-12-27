@@ -4,13 +4,12 @@
 // "run". The level a bot has for files and commands is not among it, because
 // that level does not decide about apps.
 import type { AppRight, BotApps } from "../../shared/app-rights.ts";
-import { nameWords, READ_VERBS, SEND_VERBS, wordsSend } from "../../shared/outbound.ts";
 import { allowsTool, canUseMcpServer, type ToolScope } from "../../shared/tool-scope.ts";
 import { appKey, isRemoteMcpServer, type StoredMcpServer } from "../mcp-registry.ts";
+import { type AnswerKey, isRecord, namesOperation, readCall } from "./call-reading.ts";
 import type { AcceptedMessage } from "./frame.ts";
 import { jsonValue } from "./json-text.ts";
 import { REVIEWED_APPS, type ReviewedApp } from "./reviewed-tools.ts";
-import { type AnswerKey, answerKey, isRecord, namesOperation } from "./tool-input.ts";
 
 /** The bot whose turn it is. In a room that is the bot that speaks, and for
  * work that was handed on the bot that does it: nobody lends it anything. */
@@ -31,8 +30,9 @@ export interface AppCall {
   app: string;
   /** The app's own entry, with its own address; undefined when there is none. */
   server: StoredMcpServer | undefined;
-  /** Which app this is and who uses it (McpOAuthManager.fingerprint). */
-  fingerprint: string;
+  /** Which app this is and who uses it (McpOAuthManager.fingerprint). While
+   * that cannot be told, no answer holds and none can be kept. */
+  fingerprint: string | undefined;
   message: Pick<AcceptedMessage, "act" | "method">;
   marks?: ToolMarks;
   /** The input the tool takes, from the server's list, and what this call
@@ -55,7 +55,8 @@ export interface AppTurn {
 }
 
 export type AppReason =
-  /** Opening the connection, keeping it, or a list of what the app has. */
+  /** Opening the connection, keeping it, what the protocol itself needs, or a
+   * list of what the app has. */
   | "opening"
   /** It only reads or changes things. */
   | "within-app"
@@ -80,7 +81,9 @@ export type AppReason =
   /** Nobody can tell what it does. */
   | "unclear"
   /** How the turn began is not known. */
-  | "unknown-turn";
+  | "unknown-turn"
+  /** Not a method of the protocol: nobody could say what a yes is to. */
+  | "unknown-method";
 
 export interface AppVerdict {
   answer: "run" | "ask" | "refuse";
@@ -109,70 +112,49 @@ export interface KnownOfTool {
 /** Notifications of the opening exchange, and those that keep a connection. */
 const OPENING_NOTICES: ReadonlySet<string> = new Set(["notifications/initialized", "notifications/cancelled", "notifications/progress", "notifications/roots/list_changed"]);
 
-/** Words in a name that say something will be gone, or not be as it was. */
-const DELETE_WORDS: ReadonlySet<string> = new Set(["DELETE", "DELETES", "REMOVE", "DROP", "DESTROY", "PURGE", "ERASE", "WIPE", "TRUNCATE", "TRASH", "UNPUBLISH", "RESET", "OVERWRITE", "REVOKE", "UNINSTALL", "KILL", "MOVE", "RENAME"]);
-/** Words that say something runs, or that reading is not all it does. */
-const MORE_WORDS: ReadonlySet<string> = new Set(["RUN", "EXECUTE", "EXEC", "EVAL", "INVOKE", "TRIGGER", "AND", "THEN", "OUT"]);
+/** Requests that only serve the protocol: suggestions while typing, news about
+ * a resource, how much is written to the log. */
+const SERVING: ReadonlySet<string> = new Set(["completion/complete", "resources/subscribe", "resources/unsubscribe", "logging/setLevel"]);
 
-/** The reviewed app at this address. `exact` is false for another path of its
- * host, or another way to write the address: what is there was not read. The
- * address is parsed, so that no part of another one can pass for it. */
-function reviewedAt(server: StoredMcpServer): { app: ReviewedApp; exact: boolean } | undefined {
+/** The reviewed app on this host: one company runs all of it, so its list holds
+ * at each path. The address is parsed, so that no part of another one can pass
+ * for it. */
+function reviewedAt(server: StoredMcpServer): ReviewedApp | undefined {
   if (!isRemoteMcpServer(server) || !URL.canParse(server.url)) return undefined;
-  const place = ({ origin, pathname }: URL) => origin + pathname.replace(/\/+$/, "");
-  const host = ({ hostname }: URL) => hostname.replace(/\.+$/, "");
-  const at = new URL(server.url);
-  const find = (part: (url: URL) => string) => REVIEWED_APPS.find((app) => app.addresses.some((address) => part(new URL(address)) === part(at)));
-  const exact = find(place);
-  const app = exact ?? find(host);
-  return app && { app, exact: exact !== undefined };
+  const hostOf = (url: string) => new URL(url).hostname.replace(/\.+$/, "");
+  return REVIEWED_APPS.find((app) => app.addresses.some((address) => hostOf(address) === hostOf(server.url)));
 }
 
 /** The first that knows the tool decides: the reviewed list of the app, then
- * the name and the server's marks. Those two are the app's own words, so
- * nothing more than reading is believed on them alone, not even that where
- * there is a list, and a mark never makes a name safer. */
-export function knownOfTool(app: string, server: StoredMcpServer, tool: string, marks: ToolMarks = {}): KnownOfTool {
-  const at = reviewedAt(server);
-  if (at?.exact) {
-    const rights = (["read", "change", "send", "delete"] as const).filter((right) => at.app[right].includes(tool));
-    if (rights.length) {
-      return {
-        rights,
-        ...(at.app.runsAnything.includes(tool) ? { runsAnything: true } : {}),
-        ...(at.app.readsThrough?.includes(tool) ? { readsThrough: true } : {}),
-      };
-    }
+ * what the call says of itself and the server's marks. Those are the app's own
+ * words, so nothing more than reading is believed on them alone, not even that
+ * where there is a list, and a mark never makes a call safer. */
+export function knownOfTool(app: string, server: StoredMcpServer, tool: string, marks: ToolMarks = {}, reading = readCall(app, tool, undefined)): KnownOfTool {
+  const list = reviewedAt(server);
+  const whole = (["read", "change", "send", "delete"] as const).filter((right) => list?.[right].includes(tool));
+  if (list && whole.length) {
+    const operations = list.operations && Object.hasOwn(list.operations, tool) ? list.operations[tool]! : {};
+    return {
+      rights: reading.operation !== undefined && Object.hasOwn(operations, reading.operation) ? operations[reading.operation]! : whole,
+      ...(list.runsAnything.includes(tool) ? { runsAnything: true } : {}),
+      ...(list.readsThrough?.includes(tool) ? { readsThrough: true } : {}),
+    };
   }
-  // "HTMLDelete" is two words.
-  const wordsOf = (name: string) => nameWords(name.replace(/([A-Z])([A-Z][a-z])/g, "$1_$2"));
-  const words = wordsOf(tool);
-  // Many names begin with the app's own. It is taken off only to find the verb.
-  const own = wordsOf(app);
-  const action = own.length > 0 && own.every((word, at) => words[at] === word) ? words.slice(own.length) : words;
-  const rights: AppRight[] = [];
-  const reading = action.length > 0 && READ_VERBS.has(action[0]!);
-  if (wordsSend(action) || (!reading && wordsSend(words))) rights.push("send");
-  if ((marks.destructive !== undefined && marks.destructive !== false) || words.some((word) => DELETE_WORDS.has(word))) rights.push("delete");
-  // A reading word in front proves nothing when a later one sends or runs, nor
-  // in a name with letters outside ASCII, whose words are not known here.
-  const onlyReads = reading && !wordsSend(action.slice(1)) && !words.some((word) => SEND_VERBS.has(word) || MORE_WORDS.has(word)) && !/[^\x20-\x7e]/.test(tool);
-  if (!rights.length && !at && onlyReads && (marks.readOnly === undefined || marks.readOnly === true)) rights.push("read");
-  return rights.length ? { rights } : {};
+  const rights = reading.rights.filter((right) => right !== "read" || (!list && (marks.readOnly === undefined || marks.readOnly === true)));
+  if (marks.destructive === undefined || marks.destructive === false) return rights.length ? { rights } : {};
+  return { rights: [...rights.filter((right) => right === "send"), "delete"] };
 }
 
 /** Whether a person said no to this tool, or to the operation this call is. A
  * no to an operation is found by its value, so another name for the field does
  * not end it. */
-function saidNo(tools: Readonly<Record<string, unknown>>, tool: string, args: unknown): boolean {
+function saidNo(tools: Readonly<Record<string, unknown>>, tool: string, says: ReadonlySet<string>): boolean {
   if (Object.hasOwn(tools, tool) && tools[tool] === "no") return true;
-  const texts = (value: unknown): string[] => typeof value === "string" ? [value.trim().toLowerCase()] : value !== null && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
   return Object.entries(tools).some(([key, answer]) => {
     if (answer !== "no" || !key.startsWith(`[${JSON.stringify(tool)},`)) return false;
     const operations = jsonValue(key);
-    const given = texts(args);
     // One that cannot be read is a no to the whole tool.
-    return !Array.isArray(operations) || operations.slice(1).every((operation) => !Array.isArray(operation) || typeof operation[1] !== "string" || given.includes(operation[1].trim().toLowerCase()));
+    return !Array.isArray(operations) || operations.slice(1).every((operation) => !Array.isArray(operation) || typeof operation[1] !== "string" || says.has(operation[1].trim().toLowerCase()));
   });
 }
 
@@ -188,23 +170,26 @@ export function judgeAppCall(bot: AppCaller, call: AppCall, turn: AppTurn): AppV
   if (act.kind === "tool" ? !allowsTool(bot.toolScope, { kind: "mcp", server: app, name: act.name }) : !canUseMcpServer(bot.toolScope, app)) {
     return { answer: "refuse", reason: "not-selected" };
   }
+  if (SERVING.has(method)) return { answer: "run", reason: "opening" };
+  if (act.kind !== "tool" && act.kind !== "resource" && act.kind !== "prompt") return { answer: "refuse", reason: "unknown-method" };
 
-  /** What a person's answers name: the tool, or a method nobody here knows. */
+  /** What a person's answers name. */
   const name = act.kind === "tool" ? act.name : method;
-  const known: KnownOfTool = act.kind === "tool" ? knownOfTool(app, server, name, call.marks)
-    : act.kind === "resource" || act.kind === "prompt" ? { rights: ["read"] } : {};
-  // Where a reviewed app may be something else, no answer about it lasts.
-  const key = act.kind === "tool" && call.fingerprint && reviewedAt(server)?.exact !== false ? answerKey(name, call.input, call.args) : undefined;
+  const reading = act.kind === "tool" ? readCall(app, name, call.input, call.args) : undefined;
+  const known: KnownOfTool = reading ? knownOfTool(app, server, name, call.marks, reading) : { rights: ["read"] };
+  const pays = reading?.pays || (reading?.hasAmount && known.rights?.includes("send"));
+  // Nothing says yet how much may go to whom, so each payment is asked about.
+  const key = call.fingerprint && !pays ? reading?.lasting : undefined;
   const said = call.onlyChanges && Object.hasOwn(call.onlyChanges, appKey(server)) ? call.onlyChanges[appKey(server)] : undefined;
   // Asked only about a tool that nothing else tells anything of.
   const rights = known.rights ?? (key && isRecord(said) && said[key.name] === key.input ? ["change"] as const : undefined);
   const verdict = (answer: AppVerdict["answer"], reason: AppReason, lasting?: AnswerKey): AppVerdict =>
-    ({ answer, reason, ...(rights ? { rights } : {}), ...(lasting ? { lasting: { ...lasting, for: call.fingerprint } } : {}) });
+    ({ answer, reason, ...(rights ? { rights } : {}), ...(lasting && call.fingerprint ? { lasting: { ...lasting, for: call.fingerprint } } : {}) });
   /** It takes a person: with nobody there it is refused. */
   const ask = (reason: AppReason, lasting?: AnswerKey) => verdict(turn.began === "routine" ? "refuse" : "ask", reason, lasting);
 
   const tools: Readonly<Record<string, unknown>> = isRecord(record.tools) ? record.tools : {};
-  if (saidNo(tools, name, call.args)) return verdict("refuse", "said-no");
+  if (saidNo(tools, name, reading?.says ?? new Set())) return verdict("refuse", "said-no");
   if (turn.began === "guest") return ask("guest");
   if (known.runsAnything) return ask("runs-anything");
   if (known.readsThrough) {
