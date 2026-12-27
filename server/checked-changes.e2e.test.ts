@@ -81,7 +81,7 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
 `, { mode: 0o755 });
     writeFileSync(join(data, "config.json"), JSON.stringify({ features: { skillAuthoring: true }, instances: {
       claude: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_TEXT_ROUTES: routes, FAKE_CLAUDE_TEXT_DUMP: dump } },
-      codex: { driver: "codex", config: { cli: fake("fake-codex-app-server.ts") }, environment: { FAKE_CODEX_MODE: "review-answer", FAKE_CODEX_REVIEW_ANSWER: PASSES } },
+      codex: { driver: "codex", config: { cli: fake("fake-codex-app-server.ts") }, environment: { FAKE_CODEX_MODE: "review-answer", FAKE_CODEX_REVIEW_ANSWER: PASSES, FAKE_CODEX_MCP_OVERRIDES: "1" } },
       slow: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: slowDump } },
       leaving: { driver: "claudeAgent", config: { cli: leaving } },
       broken: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "api-error", FAKE_CLAUDE_API_ERROR: "API Error: 404 model not found" } },
@@ -111,7 +111,7 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     const bot = which();
     const room = await roomOf(bot);
     const made = await asks(bot, room, "skills/stage", { action: "create", skill_md: skillMd("link-check", "Open the site and list broken links."), source: "conversation" });
-    expect(made, log.slice(-1_500)).toMatchObject({ state: "applied" });
+    expect(made, `${JSON.stringify(made)}\n${log.slice(-1_500)}`).toMatchObject({ state: "applied" });
     expect(await skills(bot)).toContain("link-check");
     expect(await card(room, made.requestId)).toMatchObject({ autoApplied: true, answered: "allow" });
     const titled = await asks(bot, room, "profile-requests", { changes: { title: "Link checker" }, reason: "SECRET REASON" });
