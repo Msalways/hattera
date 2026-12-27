@@ -4,7 +4,9 @@ import {
   connectorToolAdvertised,
   filterToolsListFrame,
   parseConnectorAllowedToolsEnv,
+  parseConnectorServiceSlugsEnv,
   serializeConnectorAllowedTools,
+  serializeConnectorServiceSlugs,
 } from "./connector-advertisement.ts";
 import type { ConnectorToolGrant } from "../shared/wire.ts";
 
@@ -79,6 +81,21 @@ describe("connector tool advertisement", () => {
 
   it("does not let a plain-prefix grant advertise an underscored connected service's tools", () => {
     expect(connectorToolAdvertised("BLAND_AI_MAKE_CALL", grants({ bland: { tools: "*" } }), ["bland_ai"])).toBe(false);
+  });
+
+  it("shows what a grant may cover while the apps are unread, and nothing else", () => {
+    for (const slug of ["bland", "bland_ai"]) {
+      expect(connectorToolAdvertised("BLAND_AI_MAKE_CALL", grants({ [slug]: { tools: "*" } }), null)).toBe(true);
+    }
+    expect(connectorToolAdvertised("BLAND_AI_MAKE_CALL", grants({ bland_ai: { tools: ["BLAND_AI_SEND_SMS"] } }), null)).toBe(false);
+    expect(connectorToolAdvertised("SLACK_POST_MESSAGE", grants({ bland: { tools: "*" } }), null)).toBe(false);
+  });
+
+  it("tells the bridge apart apps that are unread and apps that are not there", () => {
+    expect(serializeConnectorServiceSlugs(null)).toEqual({ oversized: false });
+    expect(parseConnectorServiceSlugsEnv(undefined)).toBeNull();
+    expect(parseConnectorServiceSlugsEnv("not json")).toBeNull();
+    expect(parseConnectorServiceSlugsEnv(serializeConnectorServiceSlugs([]).env)).toEqual([]);
   });
 
   it("advertises nothing at all — not even the meta-tools — when no tools are granted", () => {

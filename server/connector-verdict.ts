@@ -151,9 +151,11 @@ export function serviceSlugForCandidates(tool: string, candidates: readonly stri
   return match;
 }
 
-/** The candidates while the connected apps have never been read. This very
- * list, not merely an empty one: that says no app is connected. */
-export const APPS_UNREAD: readonly string[] = Object.freeze([]);
+/** The grants whose service name could be the start of this tool's name. While
+ * the connected apps are unread nobody can say which one is really its own. */
+export function grantsThatMayCover(tool: string, grants: Record<string, ConnectorToolGrant>): string[] {
+  return Object.keys(grants).filter((slug) => tool.startsWith(slug.toUpperCase() + "_"));
+}
 
 /** Classify one relayed JSON-RPC frame. A request that is not a tools/call,
  * or is a discovery/connection/platform meta-tool, passes through. */
@@ -228,13 +230,14 @@ function multiExecuteCall(invoked: string, args: unknown): ConnectorCall {
  * a grant.
  * candidates are the caller's connected-service slugs: the real backend
  * slugs, so an underscored service (bland_ai) keeps its own tools instead
- * of a plain-prefix grant (bland) capturing them. With APPS_UNREAD nobody can
+ * of a plain-prefix grant (bland) capturing them. null means that the apps were
+ * never read, unlike an empty list, which says that none is connected: nobody can
  * say whether BLAND_AI_MAKE_CALL is bland's or bland_ai's, so only a tool the
  * person granted by its full name runs. */
 export function evaluateConnectorTools(
   names: string[],
   grants: Record<string, ConnectorToolGrant> | undefined,
-  candidates: readonly string[] = [],
+  candidates: readonly string[] | null = [],
 ): ConnectorVerdict {
   if (grants === undefined) {
     return { allowed: true, legacy: true, denials: [], rule: "composio" };
@@ -242,8 +245,8 @@ export function evaluateConnectorTools(
   const denials: ConnectorDenial[] = [];
   let rule = "";
   for (const tool of new Set(names)) {
-    if (candidates === APPS_UNREAD) {
-      const granted = Object.keys(grants).filter((slug) => tool.startsWith(slug.toUpperCase() + "_"));
+    if (candidates === null) {
+      const granted = grantsThatMayCover(tool, grants);
       const byName = granted.find((slug) => grants[slug].tools !== "*" && grants[slug].tools.includes(tool));
       if (byName) {
         if (!rule) rule = "connectorTools." + byName;
@@ -255,7 +258,7 @@ export function evaluateConnectorTools(
         continue;
       }
     }
-    const service = serviceSlugForCandidates(tool, candidates) ?? serviceSlugFor(tool);
+    const service = serviceSlugForCandidates(tool, candidates ?? []) ?? serviceSlugFor(tool);
     const grant = service !== null && Object.hasOwn(grants, service)
       ? grants[service]
       : undefined;

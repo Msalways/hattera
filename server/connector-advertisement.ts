@@ -11,14 +11,14 @@
 // run — no env var, malformed env, oversized payload — the bridge relays
 // the list untouched and the grants stay enforced at call time.
 import { CONNECTOR_SLUG_PATTERN, CONNECTOR_TOOL_NAME_PATTERN, type ConnectorToolGrant } from "../shared/wire.ts";
-import { serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
+import { grantsThatMayCover, serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
 
 /** The env var mcpIntegration sets and connector-proxy.ts reads. */
 export const CONNECTOR_ALLOWED_TOOLS_ENV = "OMB_CONNECTOR_ALLOWED_TOOLS";
 
 /** The env var carrying the connected-service slugs the filter resolves
- * tool-name prefixes against. Without it the filter falls back to the
- * plain first-segment split, exactly as when the catalog is unreachable. */
+ * tool-name prefixes against. Without it the apps count as unread, and the
+ * filter keeps every tool a grant may cover. */
 export const CONNECTOR_SERVICE_SLUGS_ENV = "OMB_CONNECTOR_SERVICE_SLUGS";
 
 /** Upper bound for the serialized allowlist. Past it the env var is
@@ -27,7 +27,7 @@ export const CONNECTOR_SERVICE_SLUGS_ENV = "OMB_CONNECTOR_SERVICE_SLUGS";
 export const CONNECTOR_ALLOWED_TOOLS_MAX_BYTES = 32 * 1024;
 
 /** Upper bound for the serialized slug list; past it the env var is
- * omitted and the filter falls back to the plain split. */
+ * omitted, as when the apps are unread. */
 export const CONNECTOR_SERVICE_SLUGS_MAX_BYTES = 32 * 1024;
 
 /** The platform meta-tools. They name no connected-app tool themselves —
@@ -63,12 +63,13 @@ export function serializeConnectorAllowedTools(
 
 /** Harness side: serialize the connected-service slugs for the bridge
  * env, or report that they exceeded the cap. Duplicate or non-slug
- * entries are dropped rather than failing the whole mount. */
+ * entries are dropped rather than failing the whole mount. Nothing is written
+ * for null, apps never read; an empty list is, since it says something else. */
 export function serializeConnectorServiceSlugs(
-  slugs: readonly string[],
+  slugs: readonly string[] | null,
 ): { env?: string; oversized: boolean } {
+  if (!slugs) return { oversized: false };
   const unique = [...new Set(slugs.filter((slug) => CONNECTOR_SLUG_PATTERN.test(slug)))];
-  if (!unique.length) return { oversized: false };
   const env = JSON.stringify(unique);
   if (Buffer.byteLength(env, "utf8") > CONNECTOR_SERVICE_SLUGS_MAX_BYTES) return { oversized: true };
   return { env, oversized: false };
@@ -106,21 +107,20 @@ export function parseConnectorAllowedToolsEnv(raw: string | undefined): Record<s
 }
 
 /** Bridge side: decode the connected-service slug list. Anything off —
- * absent, unparseable, or one bad entry — reads as an empty list so the
- * filter degrades to the plain split instead of trusting a partial
- * inventory. */
-export function parseConnectorServiceSlugsEnv(raw: string | undefined): readonly string[] {
-  if (!raw) return [];
+ * absent, unparseable, or one bad entry: reads as null, apps unread, instead
+ * of trusting a partial inventory. */
+export function parseConnectorServiceSlugsEnv(raw: string | undefined): readonly string[] | null {
+  if (!raw) return null;
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch {
-    return [];
+    return null;
   }
-  if (!Array.isArray(value)) return [];
+  if (!Array.isArray(value)) return null;
   return value.every((slug): slug is string => typeof slug === "string" && CONNECTOR_SLUG_PATTERN.test(slug))
     ? value
-    : [];
+    : null;
 }
 
 /** Whether one advertised tool name survives the filter. A tool is
@@ -132,19 +132,22 @@ export function parseConnectorServiceSlugsEnv(raw: string | undefined): readonly
 export function connectorToolAdvertised(
   name: string,
   grants: Record<string, ConnectorToolGrant>,
-  candidates: readonly string[] = [],
+  candidates: readonly string[] | null = [],
 ): boolean {
   if (Object.keys(grants).length > 0 && CONNECTOR_META_TOOLS.includes(name)) return true;
   // The connected-service slugs are the resolver's candidates, so an
   // underscored service (bland_ai) claims its own tools instead of a
   // plain-prefix grant (bland) widening them; an unreachable catalog
-  // leaves the list empty and the plain split stands.
-  const service = serviceSlugForCandidates(name, candidates) ?? serviceSlugFor(name);
-  const grant = service === null ? undefined : grants[service];
-  if (!grant) return false;
-  if (grant.tools === "*") return true;
-  if (grant.tools.includes(name)) return true;
-  return CONNECTION_TOOL_SUFFIXES.some((suffix) => name.endsWith(suffix));
+  // leaves null, and then every grant that may cover the tool counts: this
+  // list stays for the engine's whole run, and a tool missing from it could
+  // not be called once the apps are read.
+  const service = serviceSlugForCandidates(name, candidates ?? []) ?? serviceSlugFor(name);
+  const services = candidates === null ? grantsThatMayCover(name, grants) : service === null ? [] : [service];
+  return services.some((slug) => {
+    const grant = grants[slug];
+    if (!grant) return false;
+    return grant.tools === "*" || grant.tools.includes(name) || CONNECTION_TOOL_SUFFIXES.some((suffix) => name.endsWith(suffix));
+  });
 }
 
 /** Filter one upstream tools/list response — the bridge normalizes SSE and
@@ -155,7 +158,7 @@ export function connectorToolAdvertised(
 export function filterToolsListFrame(
   frame: Record<string, unknown>,
   grants: Record<string, ConnectorToolGrant>,
-  candidates: readonly string[] = [],
+  candidates: readonly string[] | null = [],
 ): Record<string, unknown> {
   const result = frame.result;
   if (!result || typeof result !== "object" || Array.isArray(result)) return frame;

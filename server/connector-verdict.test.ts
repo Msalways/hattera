@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import type { ConnectorToolGrant } from "../shared/wire.ts";
 import {
-  APPS_UNREAD,
   COMPOSIO_MULTI_EXECUTE_TOOL,
   connectorCallFromFrame,
   connectorRefusalText,
@@ -251,7 +250,7 @@ describe("evaluateConnectorTools", () => {
   });
 
   describe("while the connected apps are unread", () => {
-    const judge = (tool: string, grants: Record<string, ConnectorToolGrant>) => evaluateConnectorTools([tool], grants, APPS_UNREAD);
+    const judge = (tool: string, grants: Record<string, ConnectorToolGrant>) => evaluateConnectorTools([tool], grants, null);
 
     it("does not allow a tool by a grant that may be another app's", () => {
       for (const slug of ["bland", "bland_ai"]) {
@@ -277,7 +276,7 @@ describe("evaluateConnectorTools", () => {
     });
 
     it("keeps the two reasons apart in one batch", () => {
-      const text = connectorRefusalText(evaluateConnectorTools(["GMAIL_SEND_EMAIL", "SLACK_POST_MESSAGE"], { gmail: { tools: "*" } }, APPS_UNREAD).denials);
+      const text = connectorRefusalText(evaluateConnectorTools(["GMAIL_SEND_EMAIL", "SLACK_POST_MESSAGE"], { gmail: { tools: "*" } }, null).denials);
       expect(text).toContain('"GMAIL_SEND_EMAIL" could not be checked');
       expect(text).toContain('"SLACK_POST_MESSAGE" is not granted');
     });

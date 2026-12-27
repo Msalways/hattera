@@ -14,7 +14,7 @@ import {
   serializeConnectorAllowedTools,
   serializeConnectorServiceSlugs,
 } from "./connector-advertisement.ts";
-import { APPS_UNREAD, serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
+import { serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
 import { keyedFetch, RedirectRefused } from "./keyed-fetch.ts";
 import { readAnswer } from "./mcp-frame.ts";
 
@@ -647,8 +647,8 @@ export async function mcpIntegration(
   }
   // The connected-service slugs ride alongside the allowlist so the
   // bridge resolves underscored services (bland_ai) instead of letting a
-  // plain-prefix grant (bland) widen them. An unreachable catalog omits
-  // the var and the filter keeps its plain-split fallback; legacy
+  // plain-prefix grant (bland) widen them. While the apps are unread the
+  // var is omitted and the filter shows what a grant may cover; legacy
   // all-tools bots mount without it because their list is unfiltered.
   const serviceSlugs = context.connectorTools === undefined
     ? undefined
@@ -656,7 +656,7 @@ export async function mcpIntegration(
   if (serviceSlugs?.oversized) {
     console.warn(
       `[composio] connector service slugs for bot ${context.botId} exceed ${CONNECTOR_SERVICE_SLUGS_MAX_BYTES} bytes;`
-      + " tools/list falls back to plain-prefix resolution",
+      + " tools/list shows every tool a grant may cover",
     );
   }
   return {
@@ -1094,11 +1094,11 @@ function readServiceNames(cfg: AppConfig, names: ServiceNames): Promise<void> {
  * plain-prefix grant (bland). Good for a minute, then read again.
  *
  * Every app call asks here first, so only the first failing read is waited
- * for. After it the last known slugs are given at once, or APPS_UNREAD when
- * there are none, while the reads go on in the background. */
-export async function connectedServiceSlugs(cfg: AppConfig): Promise<readonly string[]> {
+ * for. After it the last known slugs are given at once, or null when the apps
+ * were never read, while the reads go on in the background. */
+export async function connectedServiceSlugs(cfg: AppConfig): Promise<readonly string[] | null> {
   const identity = connectorToolsIdentity(cfg);
-  if (identity === NO_BACKEND) return APPS_UNREAD;
+  if (identity === NO_BACKEND) return null;
   const names = serviceNamesOf(identity);
   if (names.failures > 0) {
     // Its reads stop while another backend is configured.
@@ -1106,7 +1106,7 @@ export async function connectedServiceSlugs(cfg: AppConfig): Promise<readonly st
   } else if (!names.slugs || Date.now() - names.readAt >= SERVICE_NAMES_FRESH_MS) {
     await readServiceNames(cfg, names);
   }
-  return names.slugs ?? APPS_UNREAD;
+  return names.slugs;
 }
 
 /** Tool names longer than any Composio description worth searching. */

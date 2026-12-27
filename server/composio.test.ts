@@ -23,11 +23,12 @@ import {
   validateConnectorGrants,
 } from "./composio.ts";
 import {
+  connectorToolAdvertised,
   CONNECTOR_ALLOWED_TOOLS_ENV,
   CONNECTOR_SERVICE_SLUGS_ENV,
   parseConnectorServiceSlugsEnv,
 } from "./connector-advertisement.ts";
-import { APPS_UNREAD, connectorRefusalText, evaluateConnectorTools } from "./connector-verdict.ts";
+import { connectorRefusalText, evaluateConnectorTools } from "./connector-verdict.ts";
 import type { ConnectorToolGrant } from "../shared/wire.ts";
 
 let api: Server;
@@ -157,7 +158,7 @@ beforeAll(async () => {
     }
 
     const apiKey = String(req.headers["x-api-key"] ?? "");
-    if (!["ak_test", "ak_catalog_a", "ak_catalog_b", "ak_catalog_pages", "ak_catalog_partial", "ak_catalog_stuck",
+    if (!["ak_test", "ak_no_account_list_401", "ak_no_account_list_403", "ak_catalog_a", "ak_catalog_b", "ak_catalog_pages", "ak_catalog_partial", "ak_catalog_stuck",
         "ak_catalog_page_stuck", "ak_catalog_exhausted", "ak_catalog_stalled_total", "ak_catalog_end_short",
         "ak_catalog_http_no_total", "ak_catalog_moved", "ak_catalog_down", "ak_catalog_unreadable", "ak_catalog_page"].includes(apiKey)) {
       res.writeHead(401, { "content-type": "application/json" });
@@ -1006,7 +1007,7 @@ describe.sequential("Composio Sessions", () => {
 
   it("says that the apps are unread while there is no service to ask", async () => {
     // No project key and no broker: that is not a list without apps.
-    await expect(connectedServiceSlugs({})).resolves.toBe(APPS_UNREAD);
+    await expect(connectedServiceSlugs({})).resolves.toBeNull();
   });
 
   it("validates grant patches against connected services and the catalog", async () => {
@@ -1219,6 +1220,17 @@ describe.sequential("Composio Sessions", () => {
     }
   });
 
+  it.each([401, 403])("counts the apps as read with a key that may not list accounts (%i)", async (status) => {
+    connectedAccountsStatus = status;
+    try {
+      // An identity of its own: no earlier test has read its apps.
+      const slugs = await connectedServiceSlugs({ composio: { apiKey: `ak_no_account_list_${status}`, userId: "openmausbot_existing", sessionId: "trs_test" } });
+      expect(slugs).toEqual(expect.arrayContaining(["github", "gmail"]));
+    } finally {
+      connectedAccountsStatus = null;
+    }
+  });
+
   it("still authorizes with a key that may not list accounts", async () => {
     connectedAccountsStatus = 403;
     try {
@@ -1278,11 +1290,11 @@ describe.sequential("Composio Sessions", () => {
     });
 
     it("asks again by itself after a failed read, and uses the first good answer", async () => {
-      expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs({})))).toEqual([[], [], []]);
+      expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs({})))).toEqual([null, null, null]);
       expect(asked).toBe(1);
       up = true;
       // Answered at once: no call asks the service itself while the next read is due.
-      expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs({})))).toEqual([[], [], []]);
+      expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs({})))).toEqual([null, null, null]);
       expect(asked).toBe(1);
       await vi.waitFor(async () => expect(await connectedServiceSlugs({})).toEqual(["bland", "bland_ai"]), { timeout: 4_000 });
       expect(asked).toBe(2);
@@ -1302,6 +1314,15 @@ describe.sequential("Composio Sessions", () => {
       } finally {
         timers.mockRestore();
       }
+    });
+
+    it("still shows a new engine the tools a grant may cover", async () => {
+      const connectorTools: Record<string, ConnectorToolGrant> = { bland_ai: { tools: "*" } };
+      const integration = await mcpIntegration({}, { harnessUrl: "http://127.0.0.1:8799", commsToken: "secret", botId: "bot-1", threadId: "thread-1", connectorTools });
+      expect(integration?.env[CONNECTOR_ALLOWED_TOOLS_ENV]).toBe(JSON.stringify(connectorTools));
+      const slugs = parseConnectorServiceSlugsEnv(integration?.env[CONNECTOR_SERVICE_SLUGS_ENV]);
+      expect(slugs).toBeNull();
+      expect(connectorToolAdvertised("BLAND_AI_MAKE_CALL", connectorTools, slugs)).toBe(true);
     });
 
     it("takes the names from any good read of the connected apps", async () => {
