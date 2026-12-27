@@ -250,7 +250,8 @@ export const ROUTINE_FIELDS: { [F in RoutineField]: FieldLine<FieldValue<F>> } =
       const read = starts.map((start: Record<string, unknown> | null, at): RoutineStart => {
         if (start?.kind !== "app" && (start?.kind !== "time" || start.schedule == null)) return wrong(start?.kind === "time" ? "missing" : "invalid", "Choose a supported schedule");
         try {
-          return start.kind === "app" ? readAppStart(start, at) : { kind: "time", schedule: parseSchedule(start.schedule as RoutineScheduleInput, now) };
+          // Counted without the time, so that adding one renames no start.
+          return start.kind === "app" ? readAppStart(start, starts.slice(0, at).filter((one) => one?.kind === "app").length) : { kind: "time", schedule: parseSchedule(start.schedule as RoutineScheduleInput, now) };
         } catch (error) { return wrong("invalid", (error as Error).message); }
       });
       const apps = read.filter((start) => start.kind === "app");

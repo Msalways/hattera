@@ -27,7 +27,7 @@ export interface ConnectionCallLog {
 }
 
 export interface ConnectionCallLogDeps {
-  /** hattera.db now, or null while there is none. */
+  /** hattera.db now, or null where there is none: then nothing is logged. */
   db(): DatabaseSync | null;
   /** How many days a row is kept: the decision log's window (boundRetentionDays). */
   keepDays(): number;
@@ -108,7 +108,7 @@ export function createConnectionCallLog(deps: ConnectionCallLogDeps): Connection
   const write = <T>(current: () => DatabaseSync | null, work: (db: DatabaseSync) => T): T | undefined => {
     try {
       const db = current();
-      if (!db) throw new Error("there is no database");
+      if (!db) return undefined;
       const done = writeSoon(db, () => {
         for (const row of ended) if (row.db === db) complete(row);
         return work(db);

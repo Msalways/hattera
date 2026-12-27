@@ -12,6 +12,8 @@ export interface FakeOAuthOptions {
   /** Deterministic barriers for cancellation/revocation races. */
   beforeRegister?: () => Promise<void>;
   beforeToken?: () => Promise<void>;
+  /** After a renewal was carried out, before its answer is sent. */
+  beforeRefreshAnswer?: () => Promise<void>;
   /** omit registration_endpoint from the metadata */
   noRegistration?: boolean;
   /** refuse to register a client for a redirect URI this matches */
@@ -181,7 +183,9 @@ export async function startFakeOAuth(options: FakeOAuthOptions = {}): Promise<Fa
           const token = form.get("refresh_token") ?? "";
           if (options.rejectRefresh || !refresh.has(token)) return json(res, 400, { error: "invalid_grant" });
           refresh.delete(token);
-          return json(res, 200, issue());
+          const renewed = issue();
+          await options.beforeRefreshAnswer?.();
+          return json(res, 200, renewed);
         }
         return json(res, 400, { error: "unsupported_grant_type" });
       }

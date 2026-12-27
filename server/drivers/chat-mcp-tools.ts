@@ -2,6 +2,7 @@
 // owned by the caller; only registered, schema-validated calls reach this file.
 import { createHash } from "node:crypto";
 import type { ValidateFunction } from "ajv";
+import { CHANGED, CHANGED_CODE, connectionIdentity, EDITION_HEADER } from "../connections/types.ts";
 import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -88,7 +89,11 @@ class ChatMcpClient {
   private closing?: Promise<void>;
   private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 
-  constructor(server: Server, computerUse = false, computerBridge = false) {
+  /** It answers with what Hattera's own gateway says (connections/gateway.ts). */
+  private readonly throughGateway: boolean;
+
+  constructor(server: Server, computerUse = false, computerBridge = false, throughGateway = false) {
+    this.throughGateway = throughGateway;
     this.frameBytes = computerUse ? 32 * 1024 * 1024 : FRAME_BYTES;
     try {
       // The desktop shell inherits Finder's bare PATH, where `npx`-style
@@ -162,7 +167,10 @@ class ChatMcpClient {
       const entry = this.pending.get(message.id);
       if (!entry) continue;
       this.pending.delete(message.id);
-      if ("error" in message) entry.reject(new Error("MCP request failed; inspect the configured integration"));
+      // An app's own words are not passed on; these are Hattera's, known by a
+      // code that its gateway lets no app use.
+      if ("error" in message) entry.reject(new Error(this.throughGateway && object(message.error) && message.error.code === CHANGED_CODE
+        ? CHANGED : "MCP request failed; inspect the configured integration"));
       else if (!("result" in message)) entry.reject(new Error("MCP response has no result"));
       else entry.resolve(message.result);
     }
@@ -260,6 +268,9 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   /** URL servers this runtime searches rather than lists (mcp-directory.ts):
    * every tool here rides every request, under a 128-tool cap. */
   const searchable = new Set<string>();
+  /** What each of the bot's own connections is, by its descriptor here. */
+  const connections = new Map<unknown, string>();
+  const throughGateway = new Set<unknown>();
   const eligible = (server: string) => scope === undefined || canUseMcpServer(scope, server);
   if (computerUse && integrations?.localComputer && eligible("computer")) servers.push(["computer", integrations.localComputer]);
   if (computerUse && integrations?.browser && eligible("browser")) servers.push(["browser", integrations.browser]);
@@ -272,7 +283,10 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     const stdio = mcpStdioServer(server, { nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, ...(remote ? { directory: { name, ...(scope ? { toolScope: scope } : {}) } } : {}) });
     if (!stdio) throw new Error("MCP server configuration is invalid");
     if (remote) searchable.add(name);
-    servers.push([name, { command: stdio.command, args: stdio.args ?? [], env: stdio.env ?? {} }]);
+    const descriptor = { command: stdio.command, args: stdio.args ?? [], env: stdio.env ?? {} };
+    connections.set(descriptor, connectionIdentity(server));
+    if (remoteMcpSpec(server)?.headers[EDITION_HEADER]) throughGateway.add(descriptor);
+    servers.push([name, descriptor]);
   }
   if (servers.length > 32) throw new Error("MCP server count exceeds the 32-server limit");
   const clients: ChatMcpClient[] = [];
@@ -299,7 +313,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       if (signal.aborted || closed) throw aborted();
       // Every mounted MCP server can return images when the caller enables
       // image delivery, including custom servers. Text stays bounded below.
-      const client = new ChatMcpClient(descriptor, computerUse, descriptor === integrations?.localComputer);
+      const client = new ChatMcpClient(descriptor, computerUse, descriptor === integrations?.localComputer, throughGateway.has(descriptor));
       clients.push(client);
       // A searched server's three directory tools are already narrowed to
       // the selection by the proxy, which checks call_tool's target as well.
@@ -313,7 +327,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       // What the server is, for a grant: hashed, so no credential is kept.
       // A bridge into a machine minted a fresh bearer this turn, so its
       // grants last a turn, as a warm engine restarts for it (perTurn).
-      const launch = createHash("sha256").update(JSON.stringify(descriptor)).digest("hex");
+      const launch = connections.get(descriptor) ?? createHash("sha256").update(JSON.stringify(descriptor)).digest("hex");
       return { name, client, launch, builtInBrowser: descriptor === integrations?.browser, agents: descriptor === integrations?.agents,
         hostComputer: descriptor === integrations?.localComputer && integrations?.localComputer?.scope === "local-computer",
         machine: descriptor === integrations?.localComputer && integrations?.localComputer?.scope !== "local-computer", tools };

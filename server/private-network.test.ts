@@ -112,8 +112,9 @@ describe("private network", () => {
     network.close();
   });
 
-  it("matches the helper's own busy reply text", () => {
-    const helper = readFileSync(join(import.meta.dirname, "..", "network", "main.go"), "utf8");
+  // The end-to-end tests run the second one in place of the first.
+  it.each(["network/main.go", "server/testing/fake-peer-network.go"])("matches the busy reply text of %s", source => {
+    const helper = readFileSync(join(import.meta.dirname, "..", source), "utf8");
     expect(helper).toContain(JSON.stringify(HELPER_PEER_BUSY));
   });
 });

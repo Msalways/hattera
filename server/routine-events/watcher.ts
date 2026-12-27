@@ -28,6 +28,8 @@ const PASSES: ReadonlySet<WatchTrouble> = new Set(["busy", "unreachable"]);
 /** What is wrong with a whole connection, not with one thing in the app. */
 const OF_CONNECTION: ReadonlySet<WatchTrouble> = new Set(["signed-out", "busy", "unreachable", "unavailable"]);
 const isTold = (row: WatchRow | undefined, why: WatchTrouble) => row?.told === true && row.failure === why;
+/** When a file that could not be read or written is tried again. */
+const KEEP_AGAIN_MS = 5 * MINUTE;
 /** An end that the app does not confirm is not asked for longer than this. */
 const STOP_TRIES = 20;
 
@@ -65,6 +67,9 @@ export class RoutineWatcher {
   private startedAt = 0;
   /** Routines whose person knows that nothing can be kept now. */
   private readonly toldNoStore = new Set<string>();
+  /** What it sees cannot be kept, as on a full disk. Nothing is looked at
+   * until then: an event that is not saved starts nothing. */
+  private cannotKeep: { since: number; retryAt: number } | null = null;
   /** One at a time for each routine, so that its limits hold. */
   private readonly starting = new Map<string, Promise<void>>();
 
@@ -141,7 +146,7 @@ export class RoutineWatcher {
         if (!offer.fields.some((one) => one.key === field && one.kind === kind)) return `${offer.appName} does not give "${field}" for this start, so a condition cannot use it`;
       }
     }
-    if (appStarts(version).length && !this.options.store()) return "Hattera cannot keep what it sees in an app now, so this routine cannot be turned on";
+    if (appStarts(version).length && (!this.options.store() || this.cannotKeep)) return "Hattera cannot keep what it sees in an app now, so this routine cannot be turned on";
     return null;
   }
   private startProblem(start: AppStart): string | null {
@@ -188,12 +193,15 @@ export class RoutineWatcher {
   /** Since when an app of this routine cannot be watched, once that is certain. */
   notWatching(routineId: string): NonNullable<Routine["notWatching"]> | null {
     const store = this.options.store();
-    if (!store) {
+    let rows: WatchRow[] | undefined;
+    // Unreadable now: the round that finds it out says so and tries again.
+    try { if (!this.cannotKeep) rows = store?.watches(); } catch { /* as without the file */ }
+    if (!rows) {
       // The manager asks this while it is still being made.
       const start = this.options.manager()?.wantedWatches()?.find((watch) => watch.routineId === routineId)?.start;
-      return start ? { since: this.startedAt, why: "no-store", app: this.appName(start) } : null;
+      return start ? { since: this.cannotKeep?.since ?? this.startedAt, why: "no-store", app: this.appName(start) } : null;
     }
-    const failing = store.watches().filter((row) => row.routineId === routineId && row.told && row.failure && row.failingSince !== undefined)
+    const failing = rows.filter((row) => row.routineId === routineId && row.told && row.failure && row.failingSince !== undefined)
       .sort((a, b) => a.failingSince! - b.failingSince!)[0];
     return failing ? { since: failing.failingSince!, why: failing.failure!, app: this.appName(failing.start) } : null;
   }
@@ -223,9 +231,18 @@ export class RoutineWatcher {
     const wanted = this.options.manager().wantedWatches();
     if (!wanted || this.halted) return;
     if (!store) return this.sayNoStore(wanted);
+    const before = this.cannotKeep, now = this.now();
+    // Routines that went on meanwhile say it too.
+    if (before && now >= before.since && now < before.retryAt) return this.sayNoStore(wanted);
+    try { await this.lookAtAll(store, wanted, now); }
+    catch (error) { if (!this.couldNotKeep(error)) throw error; }
+    if (this.cannotKeep !== before) return;
+    this.cannotKeep = null;
     for (const routineId of this.toldNoStore) this.options.manager().watchingChanged(routineId);
     this.toldNoStore.clear();
-    const now = this.now();
+  }
+
+  private async lookAtAll(store: RoutineEventStore, wanted: WantedWatch[], now: number): Promise<void> {
     const { slept } = this;
     this.slept = false;
     if (slept) this.askAgainAt.clear();
@@ -246,7 +263,19 @@ export class RoutineWatcher {
       else settled.add(watch.routineId);
     }
     for (const routineId of settled) jobs.push(() => this.startWaiting(store, routineId));
-    await together(jobs);
+    await together(jobs, (error) => this.couldNotKeep(error));
+  }
+
+  /** True when `error` says that a file could not be read or written: that is
+   * said once, and tried again in a while. */
+  private couldNotKeep(error: unknown): boolean {
+    if (!ofTheFile(error)) return false;
+    if (this.halted) return true;
+    const now = this.now();
+    if (!this.cannotKeep) console.error("routine: what an app told could not be kept, and is tried again every few minutes", error);
+    this.cannotKeep = { since: this.cannotKeep?.since ?? now, retryAt: now + KEEP_AGAIN_MS };
+    this.sayNoStore(this.options.manager().wantedWatches() ?? []);
+    return true;
   }
 
   private sayNoStore(wanted: WantedWatch[]): void {
@@ -386,7 +415,7 @@ export class RoutineWatcher {
     catch (error) {
       // It says nothing that can be used, or could not be kept, so a look
       // settles what there is.
-      if (!(error instanceof WatchProblem)) console.error("routine: an event could not be kept", error);
+      if (!(error instanceof WatchProblem) && !this.cannotKeep) console.error("routine: an event could not be kept", error);
       this.lookAgain(store, [row]);
       return;
     }
@@ -401,7 +430,7 @@ export class RoutineWatcher {
     // It is told in the source's own turn, which this must never end.
     try { for (const row of rows) store.lookSoon(row, this.now()); }
     catch (error) {
-      console.error("routine: a look at an app could not be noted", error);
+      if (!this.couldNotKeep(error)) console.error("routine: a look at an app could not be noted", error);
       this.slept = true;
     }
     this.wake();
@@ -412,7 +441,7 @@ export class RoutineWatcher {
   private startWaiting(store: RoutineEventStore, routineId: string): Promise<void> {
     const before = this.starting.get(routineId) ?? Promise.resolve();
     const mine = before.then(() => this.startEach(store, routineId))
-      .catch((error) => console.error("routine: an event could not start its routine", error))
+      .catch((error) => { if (!this.couldNotKeep(error)) console.error("routine: an event could not start its routine", error); })
       .finally(() => { if (this.starting.get(routineId) === mine) this.starting.delete(routineId); });
     this.starting.set(routineId, mine);
     return mine;
@@ -511,12 +540,22 @@ function checked(look: Look, most = MOST_PER_LOOK): Look {
   return { events: [...events].sort((a, b) => a.at - b.at).slice(-most), bookmark: look.bookmark, more: true };
 }
 
-async function together(jobs: (() => Promise<void>)[]): Promise<void> {
+/** Not a mistake in one routine: the database, or the disk under a file. */
+const ofTheFile = (error: unknown): boolean => {
+  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+  return code === "ERR_SQLITE_ERROR" || ["ENOSPC", "EDQUOT", "EROFS", "EIO", "EACCES", "EPERM"].includes(code ?? "");
+};
+
+/** `ends`: whether this failure is one for all, so that the rest can wait. */
+async function together(jobs: (() => Promise<void>)[], ends: (error: unknown) => boolean): Promise<void> {
   const left = [...jobs];
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, left.length) }, async () => {
     for (let job = left.shift(); job; job = left.shift()) {
       try { await job(); }
-      catch (error) { console.error("routine: watching an app failed", error); }
+      catch (error) {
+        if (ends(error)) left.length = 0;
+        else console.error("routine: watching an app failed", error);
+      }
     }
   }));
 }
