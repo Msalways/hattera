@@ -190,6 +190,8 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     expect((await botNow(made.id)).busy).toBe(false);
     expect((await botNow(helper.id)).busy).toBe(true);
+    for (const task of (await botNow(helper.id)).tasks) if (task.busy) await api("POST", `/api/bots/${helper.id}/interrupt`, { threadId: task.threadId });
+    await expect.poll(async () => (await botNow(helper.id)).busy, { timeout: 20_000 }).toBe(false);
 
     const setup = await asks(chief, room, "team-setup-requests", { plan: { reason: "More hands", newTeams: ["Research"], operations: [
       { action: "create", key: "mira", fields: { name: "Mira", title: "Researcher", soul: "Research.", section: "Research", modelSelection: { instanceId: "claude", model: models.claude } } },
