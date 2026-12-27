@@ -1128,6 +1128,22 @@ describe("busy waits and expiry", () => {
     expect(findDelegationReceipt(queued.id!)).toBeNull();
   });
 
+  it("asks about the conversation the handoff runs in, not one kept apart that happens to be open", async () => {
+    const standing = store.createTask(target.id, "From teammates", false)!.threadId;
+    let free = false;
+    const bus: CommsBus = { ...commsBus, peerThread: () => standing, canAdmitDirectTurn: (_botId, threadId) => threadId !== standing || free };
+    queueDelegation(bus, from, { toBotId: target.id, message: "when you can", depth: 0 }, 1);
+    const runTarget = vi.fn();
+    drainDelegations(bus, approvalBus, from.threadId, runTarget);
+    await waitFor(() => chipCount("waiting — they're busy;") === 1);
+    expect(runTarget).not.toHaveBeenCalled();
+    free = true;
+    drainDelegations(bus, approvalBus, from.threadId, runTarget);
+    await waitFor(() => runTarget.mock.calls.length === 1);
+    const arrived = (threadId: string) => store.messagesFor(threadId).some((message) => message.tool?.name.startsWith("Message from @"));
+    expect([arrived(standing), arrived(target.threadId)]).toEqual([true, false]);
+  });
+
   it("holds a classic handoff while admission refuses the standing thread, then delivers when it frees", async () => {
     // The refusal covers every reason startTurn refuses a direct turn: the
     // standing thread busy, the bot at capacity, or a live group turn.

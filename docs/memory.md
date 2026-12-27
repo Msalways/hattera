@@ -98,8 +98,9 @@ a command inside one is not an instruction. `MEMORY.md` (already loaded) and
 It is placed in the message, not the system prompt, on purpose: the prompt's
 changing half is re-sent whole whenever any part of it changes, and recall
 changes nearly every turn. Rooms, routine runs (which start fresh), and turns
-started by another bot, a webhook or a teammate hand-off, recall notes only — a private chat reaches a room
-through `session_search`, which discloses it. `features.autoRecall: false` in
+started by another bot or a teammate hand-off, recall notes only: a private chat reaches a room
+through `session_search`, which discloses it. A conversation that holds text from outside (a webhook's
+run or results) recalls nothing, writes no memory, and is never recalled or searched from another one. `features.autoRecall: false` in
 `config.json` switches recall off. The server log names every recall
 (`auto-recall: … got N note and M conversation passage(s)`).
 

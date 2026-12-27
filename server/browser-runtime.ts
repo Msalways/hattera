@@ -1,3 +1,4 @@
+import { isAnswer } from "./mcp-frame.ts";
 import { killCliTree, spawnCli } from "./procs.ts";
 import { DEFAULT_BROWSER_RESULT_BUDGET, describePageChange, OBSERVE_PAGE_SCRIPT, parsePageState, shapeBrowserToolResult, slimBrowserToolList, stripHarnessOwnedArguments, type PageState } from "./browser-tool-shape.ts";
 
@@ -134,7 +135,7 @@ class BrowserClient {
       const line = this.buffer.subarray(0, newline).toString("utf8");
       this.buffer = this.buffer.subarray(newline + 1);
       if (!line.trim()) continue;
-      let message: { id?: number; result?: unknown; error?: { message?: string } };
+      let message: { id?: number; method?: unknown; result?: unknown; error?: { message?: string } };
       try {
         message = JSON.parse(line);
         if (!message || typeof message !== "object" || Array.isArray(message)) throw new Error();
@@ -142,8 +143,8 @@ class BrowserClient {
         void this.stop(new TransportError("Browser engine returned invalid JSON."));
         return;
       }
-      const pending = typeof message.id === "number" ? this.pending.get(message.id) : undefined;
-      if (!pending) continue; // MCP notifications do not contain tool results.
+      const pending = isAnswer(message) && typeof message.id === "number" ? this.pending.get(message.id) : undefined;
+      if (!pending) continue; // The engine's own requests and notifications hold no tool result.
       this.pending.delete(message.id!);
       clearTimeout(pending.timer);
       if (message.error) pending.reject(new Error(message.error.message || "Browser request failed."));

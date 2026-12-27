@@ -236,6 +236,18 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n'); });`
   await assert.rejects(cua.call({ action: "computer_tools" }, signal), /disconnected/);
 });
 
+test("the driver's own request under a call's id is not that call's answer", async t => {
+  const { dir } = await fixture(t);
+  const script = path.join(dir, "asking-fixture.mjs");
+  await writeFile(script, `import readline from 'node:readline';
+const send=message=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...message})+'\\n');
+readline.createInterface({input:process.stdin}).on('line', line => { const m=JSON.parse(line); if(!m.id)return;
+process.stdout.write('null\\n'); send({id:m.id,method:'ping',params:{}}); send({id:m.id,result:{tools:[{name:'get_window_state'}]}}); });`);
+  const cua = createSharedCua({ mcpCommand: process.execPath, mcpArgs: [script] });
+  t.after(() => cua.close());
+  assert.equal(payload(await cua.call({ action: "computer_tools" }, new AbortController().signal)).tools[0].name, "get_window_state");
+});
+
 test("a protected directory spelled in another case is still refused", async t => {
   const { dir, folder, grant, run } = await fixture(t);
   if (!(await spellings(dir)).case) return t.skip("this filesystem is case-sensitive, so no case variant names the same directory");

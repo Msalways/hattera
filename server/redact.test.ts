@@ -196,7 +196,7 @@ describe("redactSecretsInText", () => {
     ["slack app", "xapp-", `1-A0AB12CD3-1234567890123-${hex(64)}`, "1-some-long-kebab-name-here"], ["aws temporary", "ASIA", a(16).toUpperCase(), a(12).toUpperCase()],
     ["google client secret", "GOCSPX", `-${a(28)}`, "-a-kebab-name-of-28-letters-"], ["google access token", "ya29", `.${a(60)}`, `.${a(8)}`],
     ["pypi", "pypi", `-AgE${a(60)}`, `-${"long-name-".repeat(6)}`], ["stripe live", "sk", `_live_${a(24)}`, "_test_integration_helper"], ["stripe restricted", "rk", `_live_${a(24)}`, "_live_reload_enabled_flag"],
-    ["stripe webhook", "whsec", `_${a(32)}`, `_${"signing/secret/helper/".repeat(2)}`], ["gitlab", "glpat", `-${a(20)}`, "-Example-token-placeholder-here"], ["gitlab runner", "glrt", `-t1_${a(20)}`, "-some-long-kebab-name-here"],
+    ["stripe webhook", "whsec", `_${a(32)}`, `_${"signing/secret/helper/".repeat(2)}`], ["webhook signing secret", "whsec", `_${"aB3-E6_H9k".repeat(5).slice(0, 43)}`, `_${"signing-secret_helper-".repeat(2)}`], ["gitlab", "glpat", `-${a(20)}`, "-Example-token-placeholder-here"], ["gitlab runner", "glrt", `-t1_${a(20)}`, "-some-long-kebab-name-here"],
     ["gitlab routable", "glpat", `-${a(40)}.01.0w1abcdef`, `-${a(40)}.md`], ["gitlab job", "glcbt", `-64_${a(20)}`, `-64_${a(12)}`],
     ["sendgrid", "SG", `.${a(22)}.${a(43)}`, `.${a(22)}`], ["digitalocean", "dop", `_v1_${hex(64)}`, `_v1_${hex(40)}`], ["docker", "dckr", `_pat_${a(27)}`, "_pat_rotation_helper_function_"],
     ["shopify", "shpat", `_${hex(32)}`, `_${hex(20)}`], ["vault", "hvs", `.${a(24)}`, ".some_long_property_name_here"], ["linear", "lin", `_api_${a(40)}`, `_api_${"client_".repeat(6)}`],

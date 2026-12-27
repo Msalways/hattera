@@ -147,6 +147,38 @@ describe("mcp-gate", () => {
     });
   });
 
+  it("lets only a connection's tools through when it is told to", async () => {
+    // Answers every method with its name, so an answer proves it was reached.
+    const everything = `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const m = JSON.parse(line);
+      require("node:fs").appendFileSync(process.env.SCRIPT + ".got", (m.method ?? "answer") + "\\n");
+      if (m.id === undefined || !m.method) return;
+      const result = m.method === "initialize" ? { protocolVersion: "1", capabilities: { tools: { listChanged: true }, resources: {}, prompts: {}, completions: {} }, serverInfo: { name: "x" } }
+        : m.method === "tools/list" ? { tools: [{ name: "read" }] } : { content: [] };
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
+    });`;
+    start({}, { OMB_GATE_TOOL_SCOPE: '{"allow":["mcp:shop:*"]}', OMB_GATE_TOOLS_ONLY: "1" }, everything);
+    const ask = async (id: number, method: string) => { send({ jsonrpc: "2.0", id, method, params: { name: "read" } }); return JSON.parse(await nextLine()); };
+    expect((await ask(1, "initialize")).result).toEqual({ protocolVersion: "1", capabilities: { tools: { listChanged: true } }, serverInfo: { name: "x" } });
+    send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    expect((await ask(2, "tools/list")).result.tools).toEqual([{ name: "read" }]);
+    expect((await ask(3, "tools/call")).result).toEqual({ content: [] });
+    expect((await ask(4, "ping")).result).toEqual({ content: [] });
+    for (const [index, method] of ["resources/list", "resources/read", "resources/templates/list", "resources/subscribe", "prompts/list", "prompts/get", "completion/complete", "Resources/Read", "a/new-method"].entries()) {
+      expect(await ask(10 + index, method), method).toEqual({ jsonrpc: "2.0", id: 10 + index, error: { code: -32601, message: "Method not found" } });
+    }
+    send({ jsonrpc: "2.0", method: "resources/read", params: {} });
+    expect((await ask(30, "ping")).result).toEqual({ content: [] });
+    expect(readFileSync(join(scratch, "reply.json.got"), "utf8").trim().split("\n")).toEqual(["initialize", "notifications/initialized", "tools/list", "tools/call", "ping", "ping"]);
+  });
+
+  it("does not start with tools only and no selection", async () => {
+    start({}, { OMB_GATE_TOOLS_ONLY: "1" }, SCOPED_UPSTREAM);
+    const [code] = await once(gate!, "close");
+    expect(code).toBe(1);
+    expect(existsSync(join(scratch, "reply.json.started"))).toBe(false);
+  });
+
   it("leaves a small tool result exactly as the server sent it", async () => {
     const result = { content: [{ type: "text", text: JSON.stringify({ cart: { total: 131 } }) }] };
     start(result);

@@ -316,6 +316,24 @@ export function botsUsingService(bots: Bot[], instances: InstanceInfo[], slug: s
     connectorServiceAccess(bot.connectorTools, slug).level !== "none");
 }
 
+/** Why only the featured apps are listed: what went wrong when the server
+ * knows, else the key, for someone who can change it here. */
+export function FeaturedAppsNotice({ problem, onUpdateKey }: { problem: string | null; onUpdateKey?: () => void }) {
+  if (problem) {
+    return <div role="status" className="mb-3 text-[12px] text-ink-secondary">{t("connectors.catalogFailed", { reason: problem })}</div>;
+  }
+  if (!onUpdateKey) return null;
+  return (
+    <div className="mb-3 text-[12px] text-ink-secondary">
+      {t("connectors.featuredBefore")}{" "}
+      <button className="underline underline-offset-2 hover:text-ink" onClick={onUpdateKey}>
+        {t("connectors.updateKey")}
+      </button>{" "}
+      {t("connectors.featuredAfter")}
+    </div>
+  );
+}
+
 export function PluginsPanel() {
   const { state, dispatch } = useStore();
   const remoteClient = window.ogb?.remoteClient?.active === true;
@@ -353,6 +371,7 @@ export function PluginsPanel() {
   const [whopRefresh, setWhopRefresh] = useState(0);
   // a marketplace category the list is narrowed to (null: every app)
   const [category, setCategory] = useState<string | null>(null);
+  const [catalogProblem, setCatalogProblem] = useState<string | null>(null);
 
   const pollTimers = useRef(new Map<string, ReturnType<typeof setInterval>>());
   const statusGenerations = useRef(new Map<string, number>());
@@ -463,6 +482,7 @@ export function PluginsPanel() {
         setCards(r.cards ?? []);
         setSource(r.source ?? "curated");
         setPagination(r.pagination ?? null);
+        setCatalogProblem(r.problem ?? null);
         setConfigured(Boolean(r.configured));
         setMode(r.mode ?? "unavailable");
         setSetup(r.setup);
@@ -858,20 +878,14 @@ export function PluginsPanel() {
               </div>
             </div>
           )}
-          {configured && !remoteClient && source === "curated" && mode === "self-hosted" && filter !== "mcp" && (
-            <div className="mb-3 text-[12px] text-ink-secondary">
-              {t("connectors.featuredBefore")}{" "}
-              <button
-                className="underline underline-offset-2 hover:text-ink"
-                onClick={() => {
-                  close();
-                  dispatch({ type: "toggleAppSettings", open: true });
-                }}
-              >
-                {t("connectors.updateKey")}
-              </button>{" "}
-              {t("connectors.featuredAfter")}
-            </div>
+          {configured && source === "curated" && filter !== "mcp" && (
+            <FeaturedAppsNotice
+              problem={catalogProblem}
+              onUpdateKey={!remoteClient && mode === "self-hosted" ? () => {
+                close();
+                dispatch({ type: "toggleAppSettings", open: true });
+              } : undefined}
+            />
           )}
           {error && <div role="alert" className="mb-3 rounded-xl bg-danger/10 px-3 py-2 text-[12px] text-danger">{typeof error === "string" ? error : t(error.key)}</div>}
 

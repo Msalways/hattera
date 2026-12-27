@@ -178,7 +178,10 @@ export function createSharedCua(connection) {
   const lines = readline.createInterface({ input: child.stdout });
   lines.on("line", line => {
     let message; try { message = JSON.parse(line); } catch { return; }
-    const waiting = pending.get(message.id);
+    // Only an answer answers a call. The driver numbers its own requests, so
+    // the id of one can equal the id of a call that still waits.
+    if ((message?.method ?? undefined) !== undefined) return;
+    const waiting = pending.get(message?.id);
     if (!waiting) return;
     pending.delete(message.id); bytes = 0;
     if (message.error) waiting.reject(new Error(message.error.message)); else waiting.resolve(message.result);

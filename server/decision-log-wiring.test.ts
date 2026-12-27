@@ -70,21 +70,6 @@ async function waitForBotCard(botId: string, ms = 30_000) {
   return null;
 }
 
-/** A live permission card on a THREAD — webhook turns run in detached
- * tasks, so their cards never appear on the bot's open conversation. */
-async function waitForThreadCard(threadId: string, ms = 30_000) {
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
-    const { body } = await api("GET", `/api/threads/${threadId}/messages`);
-    const card = (body.messages ?? []).find(
-      (m: { kind: string; card?: { requestId?: string } }) => m.kind === "options" && m.card?.requestId,
-    );
-    if (card) return card;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  return null;
-}
-
 /** The detached task a webhook delivery created. */
 async function waitForRunThread(runId: string, ms = 20_000) {
   const deadline = Date.now() + ms;
@@ -288,10 +273,8 @@ posixOnly("authorization decisions are logged", () => {
   );
 
   it(
-    "a webhook turn's card is logged as unattended, in the bot's own mode",
+    "a webhook's run on an engine that cannot work without commands ends with a line that says why, and decides nothing",
     async () => {
-      // A webhook turn runs in the mode the bot has, like any other; the
-      // row only records that nobody was at the keyboard when it asked.
       const bot = await makePermissionBot({ name: "Nightshift", autoApprove: true });
 
       const hook = await api("POST", "/api/webhooks", {
@@ -311,14 +294,12 @@ posixOnly("authorization decisions are logged", () => {
 
       const threadId = await waitForRunThread(runId);
       expect(threadId, "the webhook never started a task").toBeTruthy();
-      const card = await waitForThreadCard(threadId!);
-      expect(card, "the webhook turn never asked").not.toBeNull();
-
-      const row = await waitForDecision((r) => r.threadId === threadId && r.decision === "card-shown");
-      expect(row, "the card never reached the decision log").not.toBeNull();
-      expect(row!.source).toBe("native-approval");
-      expect(row!.unattended).toBe(true);
-      expect(row!.botId).toBe(bot.id);
+      await expect.poll(async () => ((await api("GET", "/api/routines")).body.runs ?? []).find((r: { id: string }) => r.id === runId), { timeout: 20_000 })
+        .toMatchObject({ status: "failed", error: expect.stringContaining("Nightshift's engine cannot work without commands") });
+      const messages = (await api("GET", `/api/threads/${threadId}/messages`)).body.messages as Array<{ card?: unknown }>;
+      expect(messages.some((message) => message.card)).toBe(false);
+      const decisions = (await api("GET", "/api/decisions")).body.decisions as DecisionRow[];
+      expect(decisions.some((row) => row.threadId === threadId)).toBe(false);
     },
     90_000,
   );

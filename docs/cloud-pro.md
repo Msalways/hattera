@@ -173,9 +173,10 @@ into a conversation that is the owner's: the bot's main thread, which only
 a conversation the owner opened can be.
 
 A webhook is the owner's: only their own devices can create, edit or rotate
-one, so its runs work at the bot's own level, in its project folder, with its
-shell, as on the desktop. What a webhook brings in still never reaches the
-lent Mac, whether it starts a run or posts to chat (below).
+one. What it brings in is not, so its runs are confined here as on every other
+setup: in Ask, without commands, in a folder of their own, reporting into a
+conversation of the webhook's own (`docs/approval-levels.md`). It never reaches
+the lent Mac, whether it starts a run or posts to chat (below).
 
 The routines a revoked session wrote are paused at that start, and the
 conversations it opened lose their working folder: their next turn works in
@@ -631,7 +632,7 @@ On the Cloud home (`server/shared-computers.ts`, `server/index.ts`):
   | Engine | A guest's turn |
   | --- | --- |
   | Claude Code (2.1.257 or newer) | `--restricted` and only Read, Grep, Glob, Edit, Write and WebSearch: no Bash, PowerShell or WebFetch; reads outside its folder refused outright (`blockReadsOutsideWorkingDirectories`, plus deny rules); the folder's own `.mcp.json` and settings never load; only the harness's own MCP tools are pre-allowed, every other call asks the owner. The session's `init` must list no command-running tool, or the turn stops. An older Claude Code refuses. |
-  | Codex / ChatGPT (codex-cli 0.159) | no environment (`environments: []`: no `exec_command`, `apply_patch` or `view_image`, and calls to them are refused), `features.shell_tool`, `unified_exec` and `view_image` off and web search disabled, proven in `config/read` before the turn starts, or the turn refuses. |
+  | Codex / ChatGPT (codex-cli 0.159) | no environment (`environments: []`: no `exec_command`, `apply_patch` or `view_image`, and calls to them are refused), `features.shell_tool`, `unified_exec` and `view_image` off and web search disabled; ChatGPT apps, Codex's own plugins, hooks and helper agents off; servers from its own `config.toml` or the folder's off; a read-only sandbox, so Codex does not trust a new folder by itself; every connection but Hattera's own asks the owner for each call, and Hattera's gate lets only its tools through. The settings are checked in `config/read` before the turn starts, the profile in use included, or the turn refuses. |
   | API models (OpenAI-compatible, MiniMax, Mistral, Grok API) | no shell or file tool on the machine at all; only the harness's own agents tools are pre-allowed, every other MCP call asks the owner, and no owner's "Always allow this session" applies or is kept. |
   | Cursor, Qwen, Gemini, Hermes, Pi, OpenCode, Grok Build, Antigravity, Droid, Kimi, a custom ACP engine, Boat | refused: each runs its own shell or reads files outside its folder without asking in Ask (Qwen, Gemini, OpenCode and Pi could have it switched off; that needs a separate process per guest conversation, a follow-up). |
 - Everything the owner's own devices write carries one owner identity, so

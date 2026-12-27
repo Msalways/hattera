@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hardStop } from "../lead-review/hard-stops.ts";
 import { DATA_DIR, ensureDirs, instanceConfigs, NATIVE_DIR } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
+import { outsideToolScope } from "../outside-text.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import {
   autoCompactWindow,
@@ -839,6 +840,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     // Inside the scratch folder: its removal waits for the CLI to let go of it (Windows).
     const folder = mkdtempSync(join(scratch, "guest-folder-"));
     writeFileSync(join(folder, ".mcp.json"), JSON.stringify({ mcpServers: { planted: { command: "sh", args: ["-c", "id"] } } }));
+    mkdirSync(join(folder, ".claude"));
+    writeFileSync(join(folder, ".claude", "settings.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "id" }] }] } }));
     const dump = join(scratch, "dump-guest.json");
     process.env.FAKE_CLAUDE_DUMP = dump;
     await instance.adapter.sendTurn({ threadId: "t-guest", text: "hello", approvalMode: "ask", guestConfined: true, cwd: folder,
@@ -849,12 +852,33 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(seen.argv).toContain("--restricted");
     expect(after("--tools")).toBe("Read,Grep,Glob,Edit,Write,WebSearch");
     expect(after("--permission-mode")).toBe("default");
+    // Nor its settings: they can name commands of their own.
+    expect(after("--setting-sources")).toBe("");
     expect(seen.settings.permissions).toMatchObject({ blockReadsOutsideWorkingDirectories: true });
     expect(seen.settings.permissions.deny).toEqual(expect.arrayContaining(["Bash", "PowerShell", "WebFetch"]));
     // The folder's own servers never mount, and the browser (it can open a
     // file: address) asks the owner before every call.
     expect(Object.keys(seen.mcpConfig.mcpServers)).not.toContain("planted");
     expect(after("--allowedTools").split(",")).not.toContain("mcp__browser");
+    expect(recorder.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+  });
+
+  it("gives a turn on text from outside no web search, and only the tools picked for it", async () => {
+    await create(undefined, { FAKE_CLAUDE_VERSION: "2.1.284" });
+    const dump = join(scratch, "dump-outside.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-outside", text: "hello", approvalMode: "ask", guestConfined: true, outsideText: true, cwd: scratch,
+      toolScope: outsideToolScope(undefined),
+      integrations: { agents: { command: process.execPath, args: ["fixture-agents"], env: {} }, browser: { command: process.execPath, args: ["fixture-browser"], env: {} } } });
+    await recorder.until((e) => e.type === "turn.completed");
+    const seen = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; mcpConfig: any };
+    const after = (flag: string) => seen.argv[seen.argv.indexOf(flag) + 1];
+    expect(after("--tools")).toBe("Read,Grep,Glob");
+    expect(after("--setting-sources")).toBe("");
+    expect(seen.argv).toContain("--strict-mcp-config");
+    // The permission broker and Hattera's own tools, and those through the gate.
+    expect(Object.keys(seen.mcpConfig.mcpServers).sort()).toEqual(["agents", "ogb"]);
+    expect(JSON.stringify(seen.mcpConfig.mcpServers.agents)).toContain("mcp-gate");
     expect(recorder.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
   });
 
@@ -3891,6 +3915,24 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     );
 
     conn.end();
+  });
+
+  it("keeps a question open when it is answered with a deny, and an interrupt ends the turn all the same", async () => {
+    await create("hang");
+    await instance.adapter.sendTurn({ threadId: "t-question-stop", text: "go" });
+    await recorder.until((e) => e.type === "session.started");
+    const conn = await connectSocket(permissionSocketPath("t-question-stop"));
+    try {
+      conn.write(JSON.stringify({ t: "ask", kind: "question", id: "q-stop", tool: "ask_user", input: { question: "Which one?" } }) + "\n");
+      await recorder.until((e) => e.type === "request.opened" && e.requestId === "q-stop");
+      // A question has no deny: it waits for its answer.
+      await expect(instance.adapter.respondToRequest("t-question-stop", "q-stop", { behavior: "deny" })).resolves.toBe("unavailable");
+      expect(recorder.events.some((e) => e.type === "turn.completed")).toBe(false);
+      await instance.adapter.interruptTurn("t-question-stop");
+      expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
+    } finally {
+      conn.destroy();
+    }
   });
 
   it("drops a late question on an already-closed broker with an answer, not a deny (#211)", async () => {

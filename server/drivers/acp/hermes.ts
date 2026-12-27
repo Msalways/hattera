@@ -12,6 +12,7 @@ import { parse as parseYaml } from "yaml";
 
 import type { ModelCatalog } from "../../contracts.ts";
 import { harnessHome } from "../../env-path.ts";
+import { isAnswer } from "../../mcp-frame.ts";
 import { managedHermesHome } from "../../official-engine-install.ts";
 import { resolveCli } from "../../procs.ts";
 import { decodeInjectId, hostApiKey, INJECT_SEP, localHost, mergeLocalInject } from "../local-inject.ts";
@@ -375,6 +376,7 @@ export async function fetchHermesAcpModels(
         } catch {
           continue;
         }
+        if (!isAnswer(msg)) continue;
         if (msg?.id === initId) {
           if (!msg.result) return done([]);
           sessionId = send("session/new", { cwd: env.HOME || env.USERPROFILE || homedir(), mcpServers: [] });

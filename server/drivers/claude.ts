@@ -23,6 +23,7 @@ import { augmentedPath, binaryIdentity } from "../env-path.ts";
 import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, probeTimedOut, spawnCli } from "../procs.ts";
 import { release, removeAtExit } from "../exit-cleanup.ts";
 import { inReviewFolder, reviewAnswer, reviewModel } from "./review-call.ts";
+import { RedirectRefused } from "../keyed-fetch.ts";
 import { ANTHROPIC_API_ORIGIN, CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, listAnthropicApiModels, listClaudeCliModels, type ListedClaudeModel } from "./claude-models.ts";
 import { firstPartyVendor } from "./catalog-vendor.ts";
 import { catalogPriceLookup } from "../model-catalog/catalog.ts";
@@ -468,6 +469,11 @@ export const CLAUDE_FLAG_FLOORS = {
 const withWhy = (refusal: string, why: string | undefined) => why ? `${refusal} ${why}` : refusal;
 
 export const GUEST_CLAUDE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "WebSearch"] as const;
+/** In a conversation that holds text from outside (SendTurnInput.outsideText)
+ * no web search either: a search phrase goes to an outside service. And no
+ * file is written: each write is asked for, and a request ends the run. */
+const OUTSIDE_CLAUDE_TOOLS = ["Read", "Grep", "Glob"] as const;
+const NOT_FROM_OUTSIDE = new Set<string>(GUEST_CLAUDE_TOOLS.filter((tool) => !OUTSIDE_CLAUDE_TOOLS.some((kept) => kept === tool)));
 /** Tools a guest's session must never report in its init frame. */
 const GUEST_FORBIDDEN_TOOLS = new Set(["Bash", "PowerShell", "WebFetch", "BashOutput", "KillShell", "KillBash", "NotebookEdit", "Task", "Agent"]);
 /** The permission block a guest's session runs under, as a second layer. */
@@ -675,6 +681,9 @@ function readClaudeSettings(env: Record<string, string | undefined>): Record<str
     return {};
   }
 }
+
+/** Where the owner sets the address a key is used at. */
+const BASE_URL_ADVICE = "If the new address is right, change it where ANTHROPIC_BASE_URL or OMB_ANTHROPIC_API_URL is set for Hattera.";
 
 /** Where a turn's Claude Code sends its API key, when that speaks
  *  Anthropic's API: the base URL in the turn's environment, "" for
@@ -1585,7 +1594,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     };
     // The models served came from the Models API (this process's last answer).
     let listedByApi = false;
-    type Listing = { listed: ClaudeListedCatalog } | { listed: null; reason: string; final: boolean };
+    /** `redirected`: the configured address sent the key on to another one,
+     * with the reason in words. The CLI's list may stand in, and the owner is
+     * still told, because only they can correct the address. */
+    type Listing = ({ listed: ClaudeListedCatalog } | { listed: null; reason: string; final: boolean }) & { redirected?: string };
     /** The models from the most reliable source this instance has (see
      * claude-models.ts): the Models API for an API key on Anthropic's own
      * API, else the installed CLI's own list. */
@@ -1593,6 +1605,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const env = environment();
       const apiKey = env.ANTHROPIC_API_KEY;
       const reasons: string[] = [];
+      let moved: { redirected?: string } = {};
       // A CLI that reads this machine's own settings (the escape hatch) may
       // be pointed elsewhere by them: only its own list is sure then.
       const apiBase = inheritsUserConfig(env) ? null : claudeApiBase(env);
@@ -1605,10 +1618,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           }
           reasons.push("The Anthropic Models API listed no models for this key.");
         } catch (error) {
-          reasons.push(error instanceof Error ? error.message : String(error));
+          const refused = error instanceof RedirectRefused && apiBase ? new RedirectRefused(BASE_URL_ADVICE).message : null;
+          if (refused) moved = { redirected: refused };
+          reasons.push(refused ?? (error instanceof Error ? error.message : String(error)));
           // An outage keeps the list the API gave, rather than swapping it
           // for the CLI's until the API answers again.
-          if (listedByApi) return { listed: null, reason: reasons.join(" "), final: false };
+          if (listedByApi) return { listed: null, reason: reasons.join(" "), final: false, ...moved };
         }
       }
       listedByApi = false;
@@ -1618,8 +1633,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const key = listingKey(env);
       if (!force && key && cliListing?.key === key) {
         return cliListing.listed
-          ? { listed: cliListing.listed }
-          : { listed: null, reason: [...reasons, cliListing.reason ?? ""].filter(Boolean).join(" "), final: true };
+          ? { listed: cliListing.listed, ...moved }
+          : { listed: null, reason: [...reasons, cliListing.reason ?? ""].filter(Boolean).join(" "), final: true, ...moved };
       }
       // The isolation a turn gets: no MCP server starts, and this machine's
       // own settings stay out. Gated by what is known of the version without
@@ -1636,12 +1651,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ...(options.some((option) => option.id === CLAUDE_CLI_DEFAULT_MODEL) ? { default: CLAUDE_CLI_DEFAULT_MODEL } : {}),
         };
         if (key) cliListing = { key, listed, reason: null };
-        return { listed };
+        return { listed, ...moved };
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         const final = error instanceof ClaudeListingError && error.answered;
         if (key && final) cliListing = { key, listed: null, reason };
-        return { listed: null, reason: [...reasons, reason].join(" "), final };
+        return { listed: null, reason: [...reasons, reason].join(" "), final, ...moved };
       }
     };
     const refreshModels = async (force = false) => {
@@ -1651,7 +1666,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       try {
         if (listing.listed) {
           models = await mergeLocalInject(readClaudeModelCatalog(catalogEnv, listing.listed), catalogEnv);
-          catalogProbe = { state: "ok", reason: null, observedAt };
+          catalogProbe = listing.redirected
+            ? { state: "probe_failed", reason: listing.redirected, redirected: true, observedAt }
+            : { state: "ok", reason: null, observedAt };
         } else {
           // A list Claude Code gave earlier stays through a failure that may
           // pass (a slow start, a timeout). A binary that answered it lists
@@ -1659,7 +1676,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           if (models.source !== "provider-listed" || listing.final) {
             models = await mergeLocalInject(readClaudeModelCatalog(catalogEnv), catalogEnv);
           }
-          catalogProbe = { state: "probe_failed", reason: listing.reason, observedAt };
+          catalogProbe = { state: "probe_failed", reason: listing.reason, ...(listing.redirected ? { redirected: true } : {}), observedAt };
         }
       } catch {
         // Keep the last usable catalog when settings.json is unreadable.
@@ -1938,7 +1955,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (turn.guestConfined && permissionMode !== "default") {
         throw new Error("A guest's turn on this Cloud runs only in Ask.");
       }
-      if (turn.guestConfined) args.push("--restricted", "--tools", GUEST_CLAUDE_TOOLS.join(","));
+      if (turn.guestConfined) args.push("--restricted", "--tools", (turn.outsideText ? OUTSIDE_CLAUDE_TOOLS : GUEST_CLAUDE_TOOLS).join(","));
       else if (config.tools !== undefined) args.push("--tools", config.tools.join(","));
       if (config.disallowedTools?.length) {
         args.push("--disallowedTools", config.disallowedTools.join(","));
@@ -1956,7 +1973,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (replaysUserMessages) args.push("--replay-user-messages");
       const isolated = !inheritsUserConfig(turnEnvironment);
       if (turn.toolScope !== undefined && (!isolated || turn.mcpFromUserConfig || cliVersion === null || !claudeCliSupports(cliVersion, "--strict-mcp-config"))) {
-        throw new Error("Claude cannot confirm a restricted MCP configuration for this account. Disable inherited Claude MCP servers and use a current, identifiable Claude CLI before using tool selection.");
+        throw new Error(withWhy("Claude cannot confirm a restricted MCP configuration for this account. Disable inherited Claude MCP servers and use a current, identifiable Claude CLI before using tool selection.", turn.confinedWhy));
       }
       if (isolated) {
         // A bot gets the tools and instructions its owner gave it, not
@@ -1974,7 +1991,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // Codex reads its own config.toml — while skills, hooks and the
         // personal CLAUDE.md stay out.
         if (!turn.mcpFromUserConfig && claudeCliSupports(cliVersion, "--strict-mcp-config")) args.push("--strict-mcp-config");
-        if (claudeCliSupports(cliVersion, "--setting-sources")) args.push("--setting-sources", "project");
+        // A confined turn loads no settings from its folder: it can write
+        // there, and a settings file can name commands to run (hooks, a key
+        // helper). None at all is an empty list.
+        if (claudeCliSupports(cliVersion, "--setting-sources")) args.push("--setting-sources", turn.guestConfined ? "" : "project");
       }
       const compactWindow = autoCompactWindow(turnEnvironment);
       if (compactWindow && cliHasAutocompact === true) {
@@ -2525,8 +2545,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // A guest's session proves its tool set before it does anything:
               // a CLI that kept a command-running tool is stopped here.
               const tools: unknown[] = Array.isArray(o.tools) ? o.tools : [];
-              if (session.turn?.input.guestConfined && (o.permissionMode !== "default" || tools.some((tool) => typeof tool === "string" && GUEST_FORBIDDEN_TOOLS.has(tool)))) {
-                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: withWhy("This Claude Code kept its shell, so it can't run this turn. Update Claude Code.", session.turn?.input.confinedWhy) });
+              const confined = session.turn?.input.guestConfined ? session.turn.input : undefined;
+              const kept = (tool: unknown) => typeof tool === "string" && (GUEST_FORBIDDEN_TOOLS.has(tool) || (confined?.outsideText === true && NOT_FROM_OUTSIDE.has(tool)));
+              if (confined && (o.permissionMode !== "default" || tools.some(kept))) {
+                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: withWhy("This Claude Code kept its shell, so it can't run this turn. Update Claude Code.", confined.confinedWhy) });
                 session.closing = true;
                 stopSession(session);
                 break;

@@ -13,12 +13,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { spineHealth } from "./spine-health.ts";
 import {
   chooseLeadTurn, chooseLevelModel, chooseSessionModel, endRoomRun, hasRoomOverride, levelProblem, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf,
-  releaseSessionModel, setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine, turnRouteRefusedTool, type SessionRoute,
+  fittingRoute, releaseSessionModel, setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine, turnRouteRefusedTool, type SessionRoute,
 } from "./spine.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { RouteRefusedError } from "./session-models.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
-import { poolOf } from "../testing/pool-fixture.ts";
+import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
+import type { EngineCapability } from "../../shared/routing.ts";
 
 const SPINE = join(dirname(fileURLToPath(import.meta.url)), "spine.ts");
 
@@ -230,5 +231,40 @@ describe("spine hooks over a failing hattera.db", () => {
     stopRoutingSpine();
     start();
     expect(spineHealth()).toMatchObject({ status: "ok", failures: 0, lastMessage: null });
+  });
+});
+
+describe("a thread that not every engine can work in", () => {
+  const engine = (instanceId: string): EngineCapability => ({
+    instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
+    effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
+    contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {},
+  });
+  const entry = (instanceId: string): FixtureEntry => ({
+    instanceId, model: `model-${instanceId}`, variant: "", vendor: instanceId, vendorSource: "engine", tier: "standard", status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, priceChange: null, modelChange: null,
+  });
+  const over = (...ids: string[]): SessionRoute => ({ ...route, world: () => ({
+    pool: poolOf(ids.map(entry)), engines: ids.map(engine), models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false }), quota: UNKNOWN_HEADROOM, now: 1 }) });
+  const limits = { unfit: (instanceId: string) => instanceId === "first", unfitWhy: "it cannot work without commands", noneFits: "Give this bot another model." };
+  const chosen = (threadId: string, by: SessionRoute) => chooseSessionModel(threadId, "bot-1", by, undefined, true)!.selection.instanceId;
+
+  it("gets one that can, at its first turn, at a level and in place of an earlier choice of the router's", () => {
+    start();
+    const both = over("first", "second");
+    expect(chosen("thread-1", both)).toBe("first");
+    expect(chosen("thread-2", fittingRoute(both, limits))).toBe("second");
+    expect(chooseLevelModel("bot-1", "normal", "ask", fittingRoute(both, limits)).instanceId).toBe("second");
+    // It is marked after its first turn, and stays on what it got then.
+    expect(chosen("thread-1", fittingRoute(both, limits))).toBe("second");
+    expect(chosen("thread-1", both)).toBe("second");
+  });
+
+  it("says why when none can, and leaves the person's own choice to the turn's refusal", () => {
+    start();
+    expect(() => chosen("thread-1", fittingRoute(over("first"), limits))).toThrow(/Give this bot another model\./);
+    expect(() => chooseLevelModel("bot-1", "normal", "ask", fittingRoute(over("first"), limits))).toThrow(/Give this bot another model\./);
+    setSessionModel("thread-2", "bot-1", { instanceId: "first", model: "model-first" }, "person");
+    expect(chosen("thread-2", fittingRoute(over("first", "second"), limits))).toBe("first");
   });
 });

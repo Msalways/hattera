@@ -61,16 +61,24 @@ export function normalizeConnectorScopes(value: unknown): ConnectorScopes | null
 
 export type ConnectorAccess =
   | { ok: true }
-  | { ok: false; slug: string; toolkit: string; reason: "app" | "write" };
+  /** unread: a scope may cover the tool, but the connected apps were never read,
+   * so nobody can say whose tool it is. */
+  | { ok: false; slug: string; toolkit: string; reason: "app" | "write" | "unread" };
 
 /** May this bot run these calls? The first refusal wins, so a batch that
  * mixes an allowed read with a forbidden write is refused whole rather
- * than half-run. */
-export function connectorAccessDecision(scopes: ConnectorScopes | undefined, calls: ScopedCall[], toolkits: readonly string[] = []): ConnectorAccess {
+ * than half-run. toolkits are the connected apps, or null while they were never
+ * read: then the name alone does not say which app a tool belongs to. */
+export function connectorAccessDecision(scopes: ConnectorScopes | undefined, calls: ScopedCall[], toolkits: readonly string[] | null = []): ConnectorAccess {
   if (!scopes) return { ok: true };
   for (const call of calls) {
-    const toolkit = toolkits.filter(candidate => call.slug.startsWith(candidate.toUpperCase() + "_"))
-      .sort((a, b) => b.length - a.length)[0] ?? toolkitOf(call.slug);
+    const longest = (slugs: readonly string[]) => slugs.filter(candidate => call.slug.toUpperCase().startsWith(candidate.toUpperCase() + "_"))
+      .sort((a, b) => b.length - a.length)[0];
+    if (toolkits === null && call.slug !== "COMPOSIO_PROXY_EXECUTE") {
+      const scoped = longest(Object.keys(scopes.apps));
+      if (scoped) return { ok: false, slug: call.slug, toolkit: scoped, reason: "unread" };
+    }
+    const toolkit = longest(toolkits ?? []) ?? toolkitOf(call.slug);
     const scope = call.slug === "COMPOSIO_PROXY_EXECUTE" || !Object.hasOwn(scopes.apps, toolkit) ? undefined : scopes.apps[toolkit];
     if (!scope) return { ok: false, slug: call.slug, toolkit, reason: "app" };
     if (scope === "read" && !isReadOnlyAction(call.slug, toolkit)) return { ok: false, slug: call.slug, toolkit, reason: "write" };

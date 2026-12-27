@@ -1438,6 +1438,9 @@
       "connectors.featuredBefore": "b4168ab2c4624572cdbeaa8df5bfa1913737f9b55d8f84f0bea388beccb58af9",
       "connectors.updateKey": "36535436e3a6d7652c49fa30b51e1dca9ee979674f7fa96128f9317e69314c0b",
       "connectors.featuredAfter": "8b160145b2cb0d2d86c0f6c702cd9799c8afe46eaa11e285370c9c46f8e29845",
+      "connectors.catalogFailed": "3a51860f45ec7a8fab229c2a16c81b7de456da06e6170cef22959afdbb4a0cfb",
+      "engines.catalog.notRefreshed": "ad097c469e2856909d179d4ed9d608fc328afbbbb214015afac965d28507ad8e",
+      "engines.catalog.notRefreshedBody": "54db78facfab638cf5b8924e06d48e2690b11cd7aa0af950573a7ffab22e0fb9",
       "connectors.loadingCatalog": "f5b90251be2ba2dd073e24c937ead75483f053ac80c25ab3d034618b5fb7f449",
       "connectors.section.yours": "ea11b7bc5fdca978aefa20be8933e95ab4fc47c0365c3f5c46d1d9df3eb42906",
       "connectors.section.results": "e978b00de465a271a13bf2f6b9d74d67fdfaa7d973a37378fa32f988c3280599",
@@ -1819,9 +1822,7 @@
       "schedule.nth.3": "b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927",
       "schedule.nth.4": "dc81b1d371a4072be7fcfc3e1939f5bddae8bdc168846a50a78face975b9af63",
       "schedule.nth.5": "1774b8eebdec58c5f11998669e983f81e3d2c1d1a63649113096ddef143a7c2b",
-      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3",
-      "triggers.keepsSetup": "692ef0b6559994a44bda97460cabd80f49095df58b043e7cfbf1b54855eb9bb3",
-      "triggers.requestInstruction": "c9ce8bf3bc484a93063874fd607b8b24889cfae58622052c8bebe843e2456252"
+      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3"
     },
     "es": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -3253,6 +3254,9 @@
       "connectors.featuredBefore": "b4168ab2c4624572cdbeaa8df5bfa1913737f9b55d8f84f0bea388beccb58af9",
       "connectors.updateKey": "36535436e3a6d7652c49fa30b51e1dca9ee979674f7fa96128f9317e69314c0b",
       "connectors.featuredAfter": "8b160145b2cb0d2d86c0f6c702cd9799c8afe46eaa11e285370c9c46f8e29845",
+      "connectors.catalogFailed": "3a51860f45ec7a8fab229c2a16c81b7de456da06e6170cef22959afdbb4a0cfb",
+      "engines.catalog.notRefreshed": "ad097c469e2856909d179d4ed9d608fc328afbbbb214015afac965d28507ad8e",
+      "engines.catalog.notRefreshedBody": "54db78facfab638cf5b8924e06d48e2690b11cd7aa0af950573a7ffab22e0fb9",
       "connectors.loadingCatalog": "f5b90251be2ba2dd073e24c937ead75483f053ac80c25ab3d034618b5fb7f449",
       "connectors.section.yours": "ea11b7bc5fdca978aefa20be8933e95ab4fc47c0365c3f5c46d1d9df3eb42906",
       "connectors.section.results": "e978b00de465a271a13bf2f6b9d74d67fdfaa7d973a37378fa32f988c3280599",
@@ -3623,9 +3627,7 @@
       "schedule.nth.3": "b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927",
       "schedule.nth.4": "dc81b1d371a4072be7fcfc3e1939f5bddae8bdc168846a50a78face975b9af63",
       "schedule.nth.5": "1774b8eebdec58c5f11998669e983f81e3d2c1d1a63649113096ddef143a7c2b",
-      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3",
-      "triggers.keepsSetup": "692ef0b6559994a44bda97460cabd80f49095df58b043e7cfbf1b54855eb9bb3",
-      "triggers.requestInstruction": "c9ce8bf3bc484a93063874fd607b8b24889cfae58622052c8bebe843e2456252"
+      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3"
     },
     "fr": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -5057,6 +5059,9 @@
       "connectors.featuredBefore": "b4168ab2c4624572cdbeaa8df5bfa1913737f9b55d8f84f0bea388beccb58af9",
       "connectors.updateKey": "36535436e3a6d7652c49fa30b51e1dca9ee979674f7fa96128f9317e69314c0b",
       "connectors.featuredAfter": "8b160145b2cb0d2d86c0f6c702cd9799c8afe46eaa11e285370c9c46f8e29845",
+      "connectors.catalogFailed": "3a51860f45ec7a8fab229c2a16c81b7de456da06e6170cef22959afdbb4a0cfb",
+      "engines.catalog.notRefreshed": "ad097c469e2856909d179d4ed9d608fc328afbbbb214015afac965d28507ad8e",
+      "engines.catalog.notRefreshedBody": "54db78facfab638cf5b8924e06d48e2690b11cd7aa0af950573a7ffab22e0fb9",
       "connectors.loadingCatalog": "f5b90251be2ba2dd073e24c937ead75483f053ac80c25ab3d034618b5fb7f449",
       "connectors.section.yours": "ea11b7bc5fdca978aefa20be8933e95ab4fc47c0365c3f5c46d1d9df3eb42906",
       "connectors.section.results": "e978b00de465a271a13bf2f6b9d74d67fdfaa7d973a37378fa32f988c3280599",
@@ -5427,9 +5432,7 @@
       "schedule.nth.3": "b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927",
       "schedule.nth.4": "dc81b1d371a4072be7fcfc3e1939f5bddae8bdc168846a50a78face975b9af63",
       "schedule.nth.5": "1774b8eebdec58c5f11998669e983f81e3d2c1d1a63649113096ddef143a7c2b",
-      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3",
-      "triggers.keepsSetup": "692ef0b6559994a44bda97460cabd80f49095df58b043e7cfbf1b54855eb9bb3",
-      "triggers.requestInstruction": "c9ce8bf3bc484a93063874fd607b8b24889cfae58622052c8bebe843e2456252"
+      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3"
     },
     "hi": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -6861,6 +6864,9 @@
       "connectors.featuredBefore": "b4168ab2c4624572cdbeaa8df5bfa1913737f9b55d8f84f0bea388beccb58af9",
       "connectors.updateKey": "36535436e3a6d7652c49fa30b51e1dca9ee979674f7fa96128f9317e69314c0b",
       "connectors.featuredAfter": "8b160145b2cb0d2d86c0f6c702cd9799c8afe46eaa11e285370c9c46f8e29845",
+      "connectors.catalogFailed": "3a51860f45ec7a8fab229c2a16c81b7de456da06e6170cef22959afdbb4a0cfb",
+      "engines.catalog.notRefreshed": "ad097c469e2856909d179d4ed9d608fc328afbbbb214015afac965d28507ad8e",
+      "engines.catalog.notRefreshedBody": "54db78facfab638cf5b8924e06d48e2690b11cd7aa0af950573a7ffab22e0fb9",
       "connectors.loadingCatalog": "f5b90251be2ba2dd073e24c937ead75483f053ac80c25ab3d034618b5fb7f449",
       "connectors.section.yours": "ea11b7bc5fdca978aefa20be8933e95ab4fc47c0365c3f5c46d1d9df3eb42906",
       "connectors.section.results": "e978b00de465a271a13bf2f6b9d74d67fdfaa7d973a37378fa32f988c3280599",
@@ -7231,9 +7237,7 @@
       "schedule.nth.3": "b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927",
       "schedule.nth.4": "dc81b1d371a4072be7fcfc3e1939f5bddae8bdc168846a50a78face975b9af63",
       "schedule.nth.5": "1774b8eebdec58c5f11998669e983f81e3d2c1d1a63649113096ddef143a7c2b",
-      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3",
-      "triggers.keepsSetup": "692ef0b6559994a44bda97460cabd80f49095df58b043e7cfbf1b54855eb9bb3",
-      "triggers.requestInstruction": "c9ce8bf3bc484a93063874fd607b8b24889cfae58622052c8bebe843e2456252"
+      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3"
     },
     "ja": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -10251,6 +10255,9 @@
       "connectors.featuredBefore": "b4168ab2c4624572cdbeaa8df5bfa1913737f9b55d8f84f0bea388beccb58af9",
       "connectors.updateKey": "36535436e3a6d7652c49fa30b51e1dca9ee979674f7fa96128f9317e69314c0b",
       "connectors.featuredAfter": "8b160145b2cb0d2d86c0f6c702cd9799c8afe46eaa11e285370c9c46f8e29845",
+      "connectors.catalogFailed": "3a51860f45ec7a8fab229c2a16c81b7de456da06e6170cef22959afdbb4a0cfb",
+      "engines.catalog.notRefreshed": "ad097c469e2856909d179d4ed9d608fc328afbbbb214015afac965d28507ad8e",
+      "engines.catalog.notRefreshedBody": "54db78facfab638cf5b8924e06d48e2690b11cd7aa0af950573a7ffab22e0fb9",
       "connectors.loadingCatalog": "f5b90251be2ba2dd073e24c937ead75483f053ac80c25ab3d034618b5fb7f449",
       "connectors.section.yours": "ea11b7bc5fdca978aefa20be8933e95ab4fc47c0365c3f5c46d1d9df3eb42906",
       "connectors.section.results": "e978b00de465a271a13bf2f6b9d74d67fdfaa7d973a37378fa32f988c3280599",
@@ -11017,14 +11024,8 @@
       "triggers.waitingTest": "e870abefa48c5c63eca1956f88a1bb281da924b76529f044decb69a7506f8469",
       "triggers.advanced": "9443ff69463ef46b44b157857314868717154d30db2cac7ba70fc75b0225785c",
       "triggers.receiverUnavailable": "30335cb75124a45149789a291b27dd671f5184d5ef7ecba99d6270ef4f4414cc",
-      "triggers.requestTask": "3e7eb9027ca27462fcea79f306e01900e879ed4b6cd4402e660136be6b91903f",
-      "triggers.sampleTask": "61b0da0889273b69f1437d1f4500038f677d3028b3eb7dc40f05fe94828dc365",
-      "triggers.keepsSetup": "692ef0b6559994a44bda97460cabd80f49095df58b043e7cfbf1b54855eb9bb3",
-      "triggers.defaultInstruction": "15941a621317544e8dc41e86675ba92cf894c98bcb627e9f16e333c2ee67db01",
-      "triggers.requestInstruction": "c9ce8bf3bc484a93063874fd607b8b24889cfae58622052c8bebe843e2456252",
       "triggers.acceptedEvents": "319f6fdad67ca2530201fa3918b656640a98d7d6ffbc5729b212232510a17ba8",
       "triggers.allEvents": "003255de3eca7a92f4a50532bb79a405ebd6fc47432e0d1956e45f9ae7696ec7",
-      "triggers.cloudVm": "2f658fccaf37b611cf2e9a5d928d106608e63e65230cf8db1c1bbffa86196960",
       "triggers.pendingTasks": "01b78ed9c2df89ec4e52fa24452a6294b96ffe0067a8a2de38ffc6f5453d3c9b",
       "triggers.pendingTasksHelp": "2f5078caa08f026977171de5be5a0ffbc3cb33c485bd9f4c68f27da63cccc616",
       "triggers.rotateUrl": "4c452cad3e62264351c70b1bf7561066f1d6d73e8a9763eaf5ecc72823fcef4f",
@@ -12771,6 +12772,9 @@
       "connectors.featuredBefore": "b4168ab2c4624572cdbeaa8df5bfa1913737f9b55d8f84f0bea388beccb58af9",
       "connectors.updateKey": "36535436e3a6d7652c49fa30b51e1dca9ee979674f7fa96128f9317e69314c0b",
       "connectors.featuredAfter": "8b160145b2cb0d2d86c0f6c702cd9799c8afe46eaa11e285370c9c46f8e29845",
+      "connectors.catalogFailed": "3a51860f45ec7a8fab229c2a16c81b7de456da06e6170cef22959afdbb4a0cfb",
+      "engines.catalog.notRefreshed": "ad097c469e2856909d179d4ed9d608fc328afbbbb214015afac965d28507ad8e",
+      "engines.catalog.notRefreshedBody": "54db78facfab638cf5b8924e06d48e2690b11cd7aa0af950573a7ffab22e0fb9",
       "connectors.loadingCatalog": "f5b90251be2ba2dd073e24c937ead75483f053ac80c25ab3d034618b5fb7f449",
       "connectors.section.yours": "ea11b7bc5fdca978aefa20be8933e95ab4fc47c0365c3f5c46d1d9df3eb42906",
       "connectors.section.results": "e978b00de465a271a13bf2f6b9d74d67fdfaa7d973a37378fa32f988c3280599",
@@ -13141,9 +13145,7 @@
       "schedule.nth.3": "b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927",
       "schedule.nth.4": "dc81b1d371a4072be7fcfc3e1939f5bddae8bdc168846a50a78face975b9af63",
       "schedule.nth.5": "1774b8eebdec58c5f11998669e983f81e3d2c1d1a63649113096ddef143a7c2b",
-      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3",
-      "triggers.keepsSetup": "692ef0b6559994a44bda97460cabd80f49095df58b043e7cfbf1b54855eb9bb3",
-      "triggers.requestInstruction": "c9ce8bf3bc484a93063874fd607b8b24889cfae58622052c8bebe843e2456252"
+      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3"
     },
     "zh": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -15201,6 +15203,9 @@
       "connectors.featuredBefore": "b4168ab2c4624572cdbeaa8df5bfa1913737f9b55d8f84f0bea388beccb58af9",
       "connectors.updateKey": "36535436e3a6d7652c49fa30b51e1dca9ee979674f7fa96128f9317e69314c0b",
       "connectors.featuredAfter": "8b160145b2cb0d2d86c0f6c702cd9799c8afe46eaa11e285370c9c46f8e29845",
+      "connectors.catalogFailed": "3a51860f45ec7a8fab229c2a16c81b7de456da06e6170cef22959afdbb4a0cfb",
+      "engines.catalog.notRefreshed": "ad097c469e2856909d179d4ed9d608fc328afbbbb214015afac965d28507ad8e",
+      "engines.catalog.notRefreshedBody": "54db78facfab638cf5b8924e06d48e2690b11cd7aa0af950573a7ffab22e0fb9",
       "connectors.loadingCatalog": "f5b90251be2ba2dd073e24c937ead75483f053ac80c25ab3d034618b5fb7f449",
       "connectors.section.yours": "ea11b7bc5fdca978aefa20be8933e95ab4fc47c0365c3f5c46d1d9df3eb42906",
       "connectors.section.results": "e978b00de465a271a13bf2f6b9d74d67fdfaa7d973a37378fa32f988c3280599",
@@ -15806,9 +15811,7 @@
       "schedule.nth.3": "b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927",
       "schedule.nth.4": "dc81b1d371a4072be7fcfc3e1939f5bddae8bdc168846a50a78face975b9af63",
       "schedule.nth.5": "1774b8eebdec58c5f11998669e983f81e3d2c1d1a63649113096ddef143a7c2b",
-      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3",
-      "triggers.keepsSetup": "692ef0b6559994a44bda97460cabd80f49095df58b043e7cfbf1b54855eb9bb3",
-      "triggers.requestInstruction": "c9ce8bf3bc484a93063874fd607b8b24889cfae58622052c8bebe843e2456252"
+      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3"
     },
     "zh-tw": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -18704,6 +18707,9 @@
       "connectors.featuredBefore": "b4168ab2c4624572cdbeaa8df5bfa1913737f9b55d8f84f0bea388beccb58af9",
       "connectors.updateKey": "36535436e3a6d7652c49fa30b51e1dca9ee979674f7fa96128f9317e69314c0b",
       "connectors.featuredAfter": "8b160145b2cb0d2d86c0f6c702cd9799c8afe46eaa11e285370c9c46f8e29845",
+      "connectors.catalogFailed": "3a51860f45ec7a8fab229c2a16c81b7de456da06e6170cef22959afdbb4a0cfb",
+      "engines.catalog.notRefreshed": "ad097c469e2856909d179d4ed9d608fc328afbbbb214015afac965d28507ad8e",
+      "engines.catalog.notRefreshedBody": "54db78facfab638cf5b8924e06d48e2690b11cd7aa0af950573a7ffab22e0fb9",
       "connectors.loadingCatalog": "f5b90251be2ba2dd073e24c937ead75483f053ac80c25ab3d034618b5fb7f449",
       "connectors.section.yours": "ea11b7bc5fdca978aefa20be8933e95ab4fc47c0365c3f5c46d1d9df3eb42906",
       "connectors.section.results": "e978b00de465a271a13bf2f6b9d74d67fdfaa7d973a37378fa32f988c3280599",
@@ -19362,14 +19368,8 @@
       "triggers.waitingTest": "e870abefa48c5c63eca1956f88a1bb281da924b76529f044decb69a7506f8469",
       "triggers.advanced": "9443ff69463ef46b44b157857314868717154d30db2cac7ba70fc75b0225785c",
       "triggers.receiverUnavailable": "30335cb75124a45149789a291b27dd671f5184d5ef7ecba99d6270ef4f4414cc",
-      "triggers.requestTask": "3e7eb9027ca27462fcea79f306e01900e879ed4b6cd4402e660136be6b91903f",
-      "triggers.sampleTask": "61b0da0889273b69f1437d1f4500038f677d3028b3eb7dc40f05fe94828dc365",
-      "triggers.keepsSetup": "692ef0b6559994a44bda97460cabd80f49095df58b043e7cfbf1b54855eb9bb3",
-      "triggers.defaultInstruction": "15941a621317544e8dc41e86675ba92cf894c98bcb627e9f16e333c2ee67db01",
-      "triggers.requestInstruction": "c9ce8bf3bc484a93063874fd607b8b24889cfae58622052c8bebe843e2456252",
       "triggers.acceptedEvents": "319f6fdad67ca2530201fa3918b656640a98d7d6ffbc5729b212232510a17ba8",
       "triggers.allEvents": "003255de3eca7a92f4a50532bb79a405ebd6fc47432e0d1956e45f9ae7696ec7",
-      "triggers.cloudVm": "2f658fccaf37b611cf2e9a5d928d106608e63e65230cf8db1c1bbffa86196960",
       "triggers.pendingTasks": "01b78ed9c2df89ec4e52fa24452a6294b96ffe0067a8a2de38ffc6f5453d3c9b",
       "triggers.pendingTasksHelp": "2f5078caa08f026977171de5be5a0ffbc3cb33c485bd9f4c68f27da63cccc616",
       "triggers.rotateUrl": "4c452cad3e62264351c70b1bf7561066f1d6d73e8a9763eaf5ecc72823fcef4f",
@@ -21484,6 +21484,9 @@
       "connectors.featuredBefore": "b4168ab2c4624572cdbeaa8df5bfa1913737f9b55d8f84f0bea388beccb58af9",
       "connectors.updateKey": "36535436e3a6d7652c49fa30b51e1dca9ee979674f7fa96128f9317e69314c0b",
       "connectors.featuredAfter": "8b160145b2cb0d2d86c0f6c702cd9799c8afe46eaa11e285370c9c46f8e29845",
+      "connectors.catalogFailed": "3a51860f45ec7a8fab229c2a16c81b7de456da06e6170cef22959afdbb4a0cfb",
+      "engines.catalog.notRefreshed": "ad097c469e2856909d179d4ed9d608fc328afbbbb214015afac965d28507ad8e",
+      "engines.catalog.notRefreshedBody": "54db78facfab638cf5b8924e06d48e2690b11cd7aa0af950573a7ffab22e0fb9",
       "connectors.loadingCatalog": "f5b90251be2ba2dd073e24c937ead75483f053ac80c25ab3d034618b5fb7f449",
       "connectors.section.yours": "ea11b7bc5fdca978aefa20be8933e95ab4fc47c0365c3f5c46d1d9df3eb42906",
       "connectors.section.results": "e978b00de465a271a13bf2f6b9d74d67fdfaa7d973a37378fa32f988c3280599",
@@ -21957,9 +21960,7 @@
       "schedule.nth.3": "b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927",
       "schedule.nth.4": "dc81b1d371a4072be7fcfc3e1939f5bddae8bdc168846a50a78face975b9af63",
       "schedule.nth.5": "1774b8eebdec58c5f11998669e983f81e3d2c1d1a63649113096ddef143a7c2b",
-      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3",
-      "triggers.keepsSetup": "692ef0b6559994a44bda97460cabd80f49095df58b043e7cfbf1b54855eb9bb3",
-      "triggers.requestInstruction": "c9ce8bf3bc484a93063874fd607b8b24889cfae58622052c8bebe843e2456252"
+      "schedule.nth.last": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3"
     }
   }
 }

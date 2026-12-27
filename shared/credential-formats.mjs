@@ -33,7 +33,7 @@ export const KEY_PREFIXES = [
   /\bnpm_[A-Za-z0-9]{20,}/g, // npm
   /\bpypi-AgE[A-Za-z0-9_-]{50,}/g, // pypi
   /\b[rs]k_(?:test|live)_(?=[A-Za-z]{0,40}\d)[A-Za-z0-9]{20,}(?![A-Za-z0-9_])/g, // stripe secret and restricted keys
-  /\bwhsec_(?=[a-z0-9+/]{0,40}[A-Z])[A-Za-z0-9+/]{32,}={0,2}/g, // stripe webhook secret
+  /\bwhsec_(?=[a-z0-9+/_-]{0,40}[A-Z])[A-Za-z0-9+/_-]{32,}={0,2}/g, // webhook signing secret: Stripe's, and Hattera's own (base64url)
   /\bgl(?:pat|dt|rt|soat)-(?:t\d_)?(?=[a-z0-9_-]{0,19}[A-Z])[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])/g, // gitlab
   /\bgl(?:pat|rt)-(?:t\d_)?[A-Za-z0-9_-]{27,300}\.[0-9a-z]{2}\.[0-9a-z]{7,9}\b/g, // gitlab, routable
   /\bgl(?:cbt-[0-9a-f]{1,5}_[A-Za-z0-9_-]{20}|ptt-[0-9a-f]{40})(?![A-Za-z0-9_-])/g, // gitlab job and trigger
