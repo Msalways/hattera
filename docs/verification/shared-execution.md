@@ -23,8 +23,7 @@ provider accounts on different computers cannot collide.
    task and native approvals**. Granting a bot does not bypass its tool permissions.
 5. Both sides see request state, bounded response text and provider-reported token
    usage. **Open shared conversation** opens that execution's group conversation.
-   The owner can revoke access; the requester can cancel or retry an unconfirmed
-   delivery with its original request ID.
+   The owner can revoke access; the requester can cancel at any time.
 
 Sharing is bidirectional only when each owner grants access. Bob can grant Alice
 access without Alice granting Bob access. Multiple other people may be selected
@@ -54,8 +53,54 @@ be recalled. Native cancellation is best effort: uncertain cancellation or
 restarting during execution requires owner review and is never replayed.
 
 Durable request IDs prevent concurrent retries of an acknowledged or unacknowledged
-submission from launching a second task. A sender interrupted during submission
-retains that same retryable ID after restart. Owner records and grants stay in the nonportable
+submission from launching a second task. A request is therefore sent again, with the
+same ID, until the owner's computer answers: after a lost request, a lost answer, a
+busy connection or a restart of either side. The wait between tries grows to a minute.
+After a day without an answer Hattera stops sending it, so work nobody waits for any
+more does not start. It keeps asking whether the owner has it, and leaves **Retry**
+and **Cancel** to the requester.
+
+The owner's computer answers a request it does not take with the reason. Without a
+grant the request ends as denied. When the account needs setup or the queue is full it
+stays with the requester as sending, with that reason, and is sent again. An account
+that is only being checked is no reason to refuse. If it then needs setup, the request
+waits on the owner's computer with that reason, for a day at most. A change to the
+bot's own configuration meanwhile, such as a new key, ends it, and says so. A pause in
+sharing ends what waits or runs too, as the owner no longer shares it. A
+cancellation is written down first and repeated until the owner's computer answers, and
+the requester sees that it was not heard until then. If the request had not arrived, a
+late copy of it is refused, also after a restart.
+
+A waiting request starts only if the requester's computer was heard about it since the
+owner's computer was last cut off. Cut off means: it restarted, slept, had its private
+network off or did not reach Tailscale for more than 30 seconds. The request then waits and both
+sides see why; the next message about it lets it start. Messages in the first 30 seconds
+after sleep or a lost connection do not count, they may be older. It waits a day at most,
+and the day an owner has to sign in starts anew once the requester was heard. If nothing
+was interrupted, a request runs although the requester's computer is off.
+
+A cancellation that comes in while the owner's computer cannot take it, because it is in
+maintenance, paused for a moment, busy or could not check its network, is kept and
+carried out as soon as it can be. The requester still sees it as not heard until the
+owner's computer has answered. Maintenance itself neither starts nor ends requests.
+Shorter interruptions, the up to two minutes Tailscale needs to notice a silent loss, and a
+requester who is offline themselves cannot be told apart from silence: work can then
+start before a cancellation arrives, and is stopped when it does.
+
+Each side keeps 2,000 records. When a new request needs a place, up to 100 finished ones
+leave: those that ended at least a day ago, first those the requester has read, then
+those the list no longer shows, then the oldest. Open requests and answers that are not
+in the shared conversation yet never leave; if nothing else is left, new requests are
+refused with that reason. The answer in the shared conversation and the owner's task
+stay. Of an owned request that left, `execution-finished.json` keeps the ID and the
+outcome for good, so a late copy is answered with that outcome and never runs. If that
+file cannot be read, no request is taken or started and the panel says how to go on; only
+the owner's old tasks of such requests are then not recognized as shared any more. An older version does not
+know the file: after going back to one, a request whose record left and that never got
+an answer can run once more if its requester presses **Retry**. A requester on an older
+version keeps such a request open.
+An owner on an older version gives no reason, so there a refusal still shows as
+unconfirmed delivery. Owner records and grants stay in the nonportable
 `collaboration/` directory. Missing/corrupt execution state fails closed. Peer RPC
 cannot call arbitrary app routes, supply native filesystem handles, select another
 local account, or approve tools. Each browser administrator controls its own

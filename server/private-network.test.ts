@@ -48,6 +48,14 @@ describe("private network", () => {
     expect(parseNetworkStatus({ state: "NeedsMachineAuth" }, true).state).toBe("approval-required");
   });
 
+  it("says whether this computer reaches Tailscale only when its helper does", () => {
+    const running = { state: "Running", serving: true, origin: "http://100.100.20.10" };
+    expect(parseNetworkStatus({ ...running, online: false }, true)).toMatchObject({ state: "connected", online: false });
+    expect(parseNetworkStatus({ ...running, online: true }, true).online).toBe(true);
+    // An older helper.
+    expect(parseNetworkStatus(running, true)).not.toHaveProperty("online");
+  });
+
   it("stays disabled without starting a process and reports a missing package component", async () => {
     const network = new PrivateNetwork({ dataDir: directory(), port: 8799, helper: () => null });
     expect(await network.status()).toMatchObject({ enabled: false, available: false, state: "disconnected" });
@@ -112,8 +120,9 @@ describe("private network", () => {
     network.close();
   });
 
-  it("matches the helper's own busy reply text", () => {
-    const helper = readFileSync(join(import.meta.dirname, "..", "network", "main.go"), "utf8");
+  // The end-to-end tests run the second one in place of the first.
+  it.each(["network/main.go", "server/testing/fake-peer-network.go"])("matches the busy reply text of %s", source => {
+    const helper = readFileSync(join(import.meta.dirname, "..", source), "utf8");
     expect(helper).toContain(JSON.stringify(HELPER_PEER_BUSY));
   });
 });

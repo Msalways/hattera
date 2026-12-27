@@ -22,7 +22,7 @@ it("keeps independent fixture chats and health requests usable during queued his
     }
     // Only the new fixture's database. Seed an unowned historical thread:
     // searched by SQL, never returned to a viewer or used as a provider prompt.
-    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { timeout: 10_000 });
     try {
       const insert = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES('synthetic-history',?,1,'user','text',?,?)");
       const text = "synthetic archive ".repeat(60);

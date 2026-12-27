@@ -13,6 +13,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/types/key"
 )
 
 func TestPeerTransportIsRestrictedToTailnetApplicationEndpoint(t *testing.T) {
@@ -279,4 +282,20 @@ func TestPeerGateReleasesTheSlotAfterATimedOutExchange(t *testing.T) {
 	gate.timeout = 8 * time.Second
 	assertBothSlotsFree(t, gate, out, calls, 2)
 	gate.wait()
+}
+
+func TestSelfOnlineFollowsThisComputerAndNotItsPeers(t *testing.T) {
+	peers := map[key.NodePublic]*ipnstate.PeerStatus{key.NewNode().Public(): {Online: true}}
+	for name, test := range map[string]struct {
+		self *ipnstate.PeerStatus
+		want bool
+	}{
+		"online":  {&ipnstate.PeerStatus{Online: true}, true},
+		"offline": {&ipnstate.PeerStatus{Online: false}, false},
+		"unknown": {nil, false},
+	} {
+		if got := selfOnline(&ipnstate.Status{BackendState: "Running", Self: test.self, Peer: peers}); got != test.want {
+			t.Errorf("%s: got %v, want %v", name, got, test.want)
+		}
+	}
 }

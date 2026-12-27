@@ -30,6 +30,12 @@ export type ExecutionJob = z.infer<typeof executionJob>;
 export const executionReply = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("catalog"), targets: z.array(executionTarget).max(128) }).strict(),
   z.object({ kind: z.literal("job"), job: executionJob }).strict(),
+  // The owner's own no, told apart from an exchange that failed on the way.
+  // `final`: this request ID is never accepted. Otherwise it may be sent again.
+  z.object({ kind: z.literal("refused"), reason: z.string().max(200), final: z.boolean() }).strict(),
+  // The request ended here and its record is no longer kept. `published`: its
+  // answer is in the shared conversation.
+  z.object({ kind: z.literal("ended"), state: z.enum(["succeeded", "failed", "cancelled", "denied", "uncertain"]), published: z.boolean() }).strict(),
 ]);
 export type ExecutionReply = z.infer<typeof executionReply>;
 export interface ExecutionPeer {

@@ -222,10 +222,10 @@ it.each(ENGINES)("$id is given Hattera's address for an app that is a program to
   await control("send", "--bot", bot, "--text", "Read my notes.");
   const spec = await givenTo(id);
   expect(spec.url).toBe(`${fixture.info.url}${PATH}`);
-  // Nothing runs before it is asked something.
-  expect(appStarts()).toEqual([]);
-  expect(await (await open(spec))()).toContain("count 1");
+  // It was started before the engine, which uses the same one.
   expect(appStarts()).toMatchObject([{ key: KEY }]);
+  expect(await (await open(spec))()).toContain("count 1");
+  expect(appStarts()).toHaveLength(1);
   const starts = readFileSync(leaksOf(id), "utf8").trim().split("\n");
   expect(starts.filter((names) => names !== "[]")).toEqual([]);
   await stop(bot);
@@ -244,8 +244,7 @@ const threadOf = async (bot: string): Promise<string> => (await api("GET", "/api
 it.each(ENGINES)("$id goes on without an app that does not start: the bot reads which, and the person once", async ({ id, model }) => {
   const bot = await botOn(id, model);
   await connectProgram(bot);
-  await api("PATCH", "/api/mcp/servers/mail", { command: join(dir, "is-not-there"), args: [] });
-  await api("PATCH", "/api/mcp/servers/mail", { enabled: true });
+  await api("PUT", "/api/mcp/servers/mail", { command: join(dir, "is-not-there"), args: [], env: {} });
   const records = [dumpOf(id), recordOf(id), `${dumpOf(id)}.text`];
   for (let turn = 0; turn < 2; turn += 1) {
     for (const file of records) rmSync(file, { force: true });
