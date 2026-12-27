@@ -300,6 +300,8 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
     return;
   }
   if (!id) {
+    // No notification, and nobody would hear what came of it (mcp-gate.ts).
+    if (message.method === "tools/call") { error(exact.id, -32602, "Invalid tool call"); return; }
     // initialize() has already sent this once with its negotiated version.
     if (message.method === "notifications/initialized" && initialized) return;
     try { await (await session()).notify(message.method, exact.params, AbortSignal.timeout(30_000)); }

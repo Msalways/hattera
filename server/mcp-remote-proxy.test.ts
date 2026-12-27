@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { build } from "esbuild";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { CALL_TOOL, DESCRIBE_TOOL, INSTRUCTIONS_CHARS, SEARCH_TOOL, SIGNATURE_CHARS } from "./mcp-directory.ts";
 import { gateServer, mcpStdioServer } from "./mcp-gate-config.ts";
@@ -185,6 +185,22 @@ describe("scoped remote MCP subprocess", () => {
     expect(await answer()).toMatchObject({ id: 3, result: {} });
     expect(fixture.calls).toEqual(["read"]);
     expect(fixture.bodies.join("\n")).not.toContain('"name":"delete_all"');
+  });
+
+  it.each([true, false])("refuses a tool call without an id, with a selection: %s", async (selection) => {
+    fixture = await remoteFixture("http");
+    start(mcpStdioServer(fixture.spec, selection ? { directory: { name: "notes", toolScope: { allow: ["mcp:notes:read"] } } } : {})!);
+    await initialize();
+    for (const id of [undefined, null]) {
+      send({ ...(id === undefined ? {} : { id: id as never }), method: "tools/call", params: { name: "delete_all", arguments: {} } });
+      expect(await answer()).toMatchObject({ id: null, error: { code: -32602, message: "Invalid tool call" } });
+    }
+    // A notification still goes on, and so does a call with an id.
+    send({ method: "notifications/roots/list_changed" });
+    await vi.waitFor(() => expect(fixture!.frames.map((frame) => frame.method)).toContain("notifications/roots/list_changed"));
+    send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+    expect(await answer()).toMatchObject({ id: 2, result: {} });
+    expect(fixture.calls).toEqual(["read"]);
   });
 
   it("tells the engine that a server sent it elsewhere, without the address", async () => {
