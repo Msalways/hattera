@@ -172,6 +172,9 @@ let stderr = "";
 let connectorAccounts: Array<{ id: string; alias?: string; status: string; toolkit: { slug: string } }> = [];
 let connectorAccountsGate: DeferredGate | null = null;
 let connectorAccountsDown = false;
+/** What the stubbed managed service says is connected: "down" fails the read,
+ * null leaves the route unserved, as every other test has it. */
+let managedConnectorApps: "down" | string[] | null = null;
 // What the stubbed marketplace catalog serves for project keys; empty means
 // the walk found nothing and composio falls back to its curated list.
 let connectorCatalogToolkits: Array<{ slug: string; name: string }> = [];
@@ -920,6 +923,12 @@ beforeAll(async () => {
         mcp: { type: "http", url: "https://app.composio.dev/tool_router/v3/trs_config_test/mcp" },
         config: { user_id: body.user_id },
       }));
+    }
+    if (req.url === "/broker/v1/connectors/connected" && managedConnectorApps) {
+      res.writeHead(managedConnectorApps === "down" ? 503 : 200, { "content-type": "application/json" });
+      return res.end(JSON.stringify(managedConnectorApps === "down"
+        ? { error: "down for maintenance" }
+        : { services: Object.fromEntries(managedConnectorApps.map((slug) => [slug, { connected: true, status: "ACTIVE" }])) }));
     }
     if (req.url?.startsWith("/broker/v1/mcp")) {
       let raw = "";
@@ -11291,6 +11300,64 @@ describe("harness HTTP API", () => {
       await api("DELETE", `/api/bots/${bot.id}`);
     }
   });
+
+  it("refuses app calls while the connected apps cannot be read, says why, and runs them once they can", async () => {
+    // A good read of another backend first: the managed service then counts as
+    // never read, whatever earlier tests asked it.
+    expect((await api("PUT", "/api/config", { composio: { apiKey: "ak_good" } })).status).toBe(200);
+    expect((await api("GET", "/api/connectors/connected")).status).toBe(200);
+    managedConnectorApps = "down";
+    expect((await api("PUT", "/api/config", { composio: { apiKey: "" } })).status).toBe(200);
+    const scoped = (await api("POST", "/api/bots")).body.bot;
+    const granted = (await api("POST", "/api/bots")).body.bot;
+    connectorRelayCalls.length = 0;
+    const relayedTools = () => connectorRelayCalls.filter((entry) => entry.body?.method === "tools/call").map((entry) => entry.body.params.name);
+    const tool = "BLAND_AI_LIST_CALLS";
+    try {
+      expect((await api("PATCH", `/api/bots/${scoped.id}`, { composio: true, connectorScopes: { apps: { bland_ai: "read" } } })).status).toBe(200);
+      expect((await api("PATCH", `/api/bots/${granted.id}`, { composio: true, connectorTools: { bland_ai: { tools: "*" } } })).status).toBe(200);
+      const caller = async (bot: { id: string; threadId: string }) => {
+        const token = await mintTestCapability(BASE, bot.id, bot.threadId, { kind: "connectors" });
+        return async () => {
+          const response = await fetch(`${BASE}/api/internal/connectors/mcp`, {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 41, method: "tools/call", params: { name: tool, arguments: {} } }),
+          });
+          expect(response.status).toBe(200);
+          const { result } = await response.json() as { result: { content: Array<{ text: string }>; isError?: boolean } };
+          return { text: result.content[0].text, isError: result.isError === true };
+        };
+      };
+      const callScoped = await caller(scoped);
+      const callGranted = await caller(granted);
+
+      for (const call of [callScoped, callGranted]) {
+        const refused = await call();
+        expect(refused.isError).toBe(true);
+        expect(refused.text).toContain("could not read the connected apps just now");
+        expect(refused.text).not.toMatch(/not granted|not been given access/);
+      }
+      expect(relayedTools()).toEqual([]);
+
+      // The service is back: the server asks again by itself after a short pause.
+      managedConnectorApps = ["bland", "bland_ai"];
+      await expect.poll(async () => (await callGranted()).text, { timeout: 15_000, interval: 250 }).toBe("relay-ok");
+      expect(await callScoped()).toEqual({ text: "relay-ok", isError: false });
+      expect(relayedTools()).toEqual([tool, tool]);
+
+      const denied = (bot: { id: string }) => (row: any) =>
+        row.botId === bot.id && row.tool === tool && row.source === "connector-scope" && row.decision === "auto-denied";
+      expect((await waitForConnectorRows(denied(granted))).find(denied(granted)))
+        .toMatchObject({ summary: "the connected apps could not be read", rule: "connectorTools.bland_ai" });
+      expect((await waitForConnectorRows(denied(scoped))).find(denied(scoped)))
+        .toMatchObject({ rule: "scope:bland_ai:unread" });
+    } finally {
+      managedConnectorApps = null;
+      await api("DELETE", `/api/bots/${scoped.id}`);
+      await api("DELETE", `/api/bots/${granted.id}`);
+    }
+  }, 40_000);
 
   it("retries abandoned connector OAuth through Settings and in-chat cards without replacing an active account", async () => {
     expect((await api("PUT", "/api/config", { composio: { apiKey: "ak_good" } })).status).toBe(200);
