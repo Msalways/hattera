@@ -168,7 +168,7 @@ it("goes on without an app that does not start: the model reads which, and the p
     await vi.waitFor(() => expect(f.recorder.events.filter((event) => event.type === "turn.completed")).toHaveLength(turn + 1), 20_000);
     expect(f.recorder.events.findLast((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
     const { messages, tools } = f.requests.at(-1) as unknown as { messages: { role: string; content: string }[]; tools: { function: { name: string } }[] };
-    expect(messages[0]).toMatchObject({ role: "system", content: expect.stringContaining('Missing in this turn: "wiki"') });
+    expect(messages[0]).toMatchObject({ role: "system", content: expect.stringContaining('Missing apps: "wiki"') });
     if (system) expect(messages[0]!.content).toMatch(/^You are Mira\./);
     expect(tools.map((tool) => tool.function.name)).toContain("audit_write");
     expect(notices()).toEqual([expect.objectContaining({ message: expect.stringContaining('"wiki" did not start or could not be reached') })]);

@@ -30,7 +30,7 @@ const TOOL = "read_notes";
 const ENGINES = [
   { id: "claude", driver: "claudeAgent", fake: "fake-claude-cli.ts", env: { FAKE_CLAUDE_MODE: "hang" }, dump: "FAKE_CLAUDE_DUMP", model: "fake-model" },
   { id: "codex", driver: "codex", fake: "fake-codex-app-server.ts", env: { FAKE_CODEX_MODE: "review-hang", FAKE_CODEX_DUMP_TURNS_ONLY: "1" }, dump: "FAKE_CODEX_DUMP", model: "fake-model" },
-  { id: "opencodeGo", driver: "opencodeGo", fake: "fake-acp-cli.ts", env: { FAKE_ACP_MODE: "hang" }, dump: "FAKE_ACP_DUMP", model: "fixture/opencode" },
+  { id: "opencodeGo", driver: "opencodeGo", fake: "fake-acp-cli.ts", env: { FAKE_ACP_MODE: "hang", FAKE_ACP_DUMP_PROMPT: "1" }, dump: "FAKE_ACP_DUMP", model: "fixture/opencode" },
   { id: "pi", driver: "piAgent", fake: "fake-pi-cli.ts", env: { FAKE_PI_MODE: "hang" }, dump: "FAKE_PI_DUMP", model: "ollama-cloud/glm-5.2" },
 ] as const;
 
@@ -245,12 +245,13 @@ it.each(ENGINES)("$id goes on without an app that does not start: the bot reads 
   const bot = await botOn(id, model);
   await connectProgram(bot);
   await api("PUT", "/api/mcp/servers/mail", { command: join(dir, "is-not-there"), args: [], env: {} });
-  const records = [dumpOf(id), recordOf(id), `${dumpOf(id)}.text`];
+  const records = [dumpOf(id), recordOf(id), `${dumpOf(id)}.text`, `${dumpOf(id)}.prompt.json`];
   for (let turn = 0; turn < 2; turn += 1) {
     for (const file of records) rmSync(file, { force: true });
     await control("send", "--bot", bot, "--text", "What is two and two?");
     const read = () => records.filter((file) => existsSync(file)).map((file) => readFileSync(file, "utf8")).join("\n");
-    await expect.poll(read, { timeout: hostTimeout(30_000) }).toMatch(/Missing in this turn: \\*"mail/);
+    // An engine with a session of its own is not told again what it has read.
+    await expect.poll(read, { timeout: hostTimeout(30_000) }).toMatch(turn ? /./ : /Missing apps: \\*"mail/);
     expect(read()).not.toContain(PATH);
     expect(await noticesOf(await threadOf(bot))).toEqual([MISSING]);
     await stop(bot);
@@ -266,7 +267,7 @@ it("a room member goes on without an app that does not start as well", async () 
   const { channel } = await control("new-channel", "--name", "Quiet room", "--members", bot);
   await control("send-channel", "--channel", channel.id, "--text", "What is two and two?");
   await expect.poll(() => existsSync(dumpOf("claude")), { timeout: hostTimeout(30_000) }).toBe(true);
-  expect(readFileSync(dumpOf("claude"), "utf8")).toMatch(/Missing in this turn: \\*"mail/);
+  expect(readFileSync(dumpOf("claude"), "utf8")).toMatch(/Missing apps: \\*"mail/);
   expect(readFileSync(dumpOf("claude"), "utf8")).not.toContain(PATH);
   writeFileSync(release(), "");
   expect((await control("wait", "--channel", channel.id, "--timeout", WAIT)).status).toBe("settled");

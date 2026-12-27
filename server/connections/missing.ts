@@ -10,11 +10,12 @@ export interface MissingApp {
 
 const namesOf = (apps: readonly MissingApp[]) => apps.map(({ name }) => `"${name}"`).join(", ");
 
-/** Part of the turn's instructions. */
+/** Part of the turn's instructions. An engine with a session of its own may
+ * read it once and keep it until it changes, so it does not speak of one turn. */
 export function missingAppsPrompt(missing: readonly MissingApp[]): string {
   if (!missing.length) return "";
-  return ` Missing in this turn: ${namesOf(missing)}. The user added ${missing.length === 1 ? "this app" : "these apps"} for you, but Hattera could not `
-    + `use ${missing.length === 1 ? "it" : "them"} just now, so you have none of ${missing.length === 1 ? "its" : "their"} tools. Do the rest of the work. `
+  return ` Missing apps: ${namesOf(missing)}. The user added ${missing.length === 1 ? "this app" : "these apps"} for you, but Hattera cannot `
+    + `use ${missing.length === 1 ? "it" : "them"} at present, so you have none of ${missing.length === 1 ? "its" : "their"} tools. Do the rest of the work. `
     + "Do not act as if you had used a missing app, and do not make up what it would have said. If the request needs one, say which one is missing; the user has been told what to do about it.";
 }
 

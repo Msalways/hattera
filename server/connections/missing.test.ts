@@ -5,7 +5,7 @@ import { missingAppsNotice, missingAppsPrompt } from "./missing.ts";
 it("tells the bot which apps are missing, and not to act as if it had them", () => {
   expect(missingAppsPrompt([])).toBe("");
   const words = missingAppsPrompt([{ name: "wiki", why: "unreachable" }, { name: "mail", why: "sign-in" }]);
-  expect(words).toMatch(/^ Missing in this turn: "wiki", "mail"\./);
+  expect(words).toMatch(/^ Missing apps: "wiki", "mail"\./);
   expect(words).toContain("Do not act as if you had used a missing app");
 });
 
