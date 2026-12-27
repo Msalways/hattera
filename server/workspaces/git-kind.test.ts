@@ -351,7 +351,7 @@ describe("git workspace kind (P2-19)", () => {
 
   it("refuses a setup rather than run it another way when Hattera was started without one", async () => {
     const { projectId, projects, workspaces, root, manifestDir } = await setUp();
-    const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: "none", hooksFolder: temp("omb-hooks-"), ownGitFolder: temp("omb-own-") });
+    const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: "none", hooksFolder: temp("omb-hooks-"), ownGitFolder: temp("omb-own-"), sandboxedSetup: null, ownerSetup: null });
     expect(await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-none" })).toMatchObject({ state: "setup-failed", stateReason: expect.stringMatching(/without a way to run the setup/) });
   });
 

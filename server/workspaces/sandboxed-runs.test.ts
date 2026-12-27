@@ -53,7 +53,7 @@ async function setUp(setting: ComponentSandbox | null, sandbox?: Pick<Sandbox, "
   await setGates(projects, projectId, "app", [PASS]);
   const env = () => ({ PATH: dirname(process.execPath), NO_COLOR: "1" });
   const gitKind = createGitKind({ projects, workspaces, root: fixture.root, manifestDir: fixture.manifestDir, instanceId: FIXTURE_INSTANCE, hooksFolder: temp("omb-sandbox-hooks-"), ownGitFolder: temp("omb-sandbox-git-"),
-    ...(sandbox ? { sandboxedSetup: createSandboxedSetup({ sandbox, env }) } : {}) });
+    sandboxedSetup: sandbox ? createSandboxedSetup({ sandbox, env }) : null, ownerSetup: null });
   const checks = createChecks({ db: hdb.db, workspaces, projects, blobs: createBlobStore(hdb, join(temp("omb-blobs-"), "blobs")), pathOf: (id) => gitKind.pathOf(id), gitKind, env, launch: directLaunch,
     ...(sandbox ? { sandbox } : {}) });
   const slice = () => gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/one", sliceKey: "one" });
