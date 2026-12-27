@@ -112,6 +112,9 @@ function send(res: ServerResponse, json: string): void {
 
 const TOO_MANY = `${MAX_CLIENTS} clients of this conversation are using this app at once, so this was not performed. Send it again when one of them has ended.`;
 
+/** One conversation's calls already hold MAX_WAITING_BYTES. */
+class TooMuch extends Error {}
+
 const holds = (check: () => void) => () => {
   try { check(); return true; } catch { return false; }
 };
@@ -272,23 +275,30 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalProt
   async function post(ctx: InternalProtocolContext, connection: string, caller: ConnectionCaller, key: string, sessionId: string | undefined, requireAllowed: () => void): Promise<void> {
     const { req, res } = ctx;
     const allowed = holds(requireAllowed);
-    const others = waiting.get(key) ?? 0;
-    let mine = Math.min(Number(req.headers["content-length"]) || 0, MAX_CALL_BYTES);
-    if (others && others + mine > MAX_WAITING_BYTES) {
-      return refuse(res, 503, "null", -32603, "This conversation's calls to this app already hold as much as Hattera takes at once, so this one was not performed. Send it again when one of them has ended.");
-    }
-    waiting.set(key, others + mine);
+    let mine = 0;
+    /** Counts this call as at least this large. */
+    const hold = (bytes: number) => {
+      if (bytes <= mine) return;
+      const others = (waiting.get(key) ?? 0) - mine;
+      if (others && others + bytes > MAX_WAITING_BYTES) throw new TooMuch();
+      waiting.set(key, others + bytes);
+      mine = bytes;
+    };
     try {
       let text: string;
       try {
-        text = await ctx.readText(MAX_CALL_BYTES);
+        hold(Math.min(Number(req.headers["content-length"]) || 0, MAX_CALL_BYTES));
+        // A body may come without its length, so what arrives counts as well.
+        text = await ctx.readText(MAX_CALL_BYTES, hold);
+        hold(Buffer.byteLength(text));
       } catch (error) {
+        if (error instanceof TooMuch) {
+          return refuse(res, 503, "null", -32603, "This conversation's calls to this app already hold as much as Hattera takes at once, so this one was not performed. Send it again when one of them has ended.");
+        }
         if ((error as { status?: unknown } | null)?.status !== 413) throw error;
         return refuse(res, 413, "null", -32600, `This message is larger than ${MAX_CALL_BYTES / 1024 / 1024} MB, so nothing in it was performed.`);
       }
       const bytes = Buffer.byteLength(text);
-      waiting.set(key, waiting.get(key)! + bytes - mine);
-      mine = bytes;
       const message = readConnectionMessage(text);
       // A request is answered by its id; without one only the status can say it.
       if (!message.ok) return refuse(res, message.id === "null" ? 400 : 200, message.id, message.code, message.message);
@@ -317,7 +327,7 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalProt
       }
       res.writeHead(202).end();
     } finally {
-      const left = waiting.get(key)! - mine;
+      const left = (waiting.get(key) ?? 0) - mine;
       if (left > 0) waiting.set(key, left);
       else waiting.delete(key);
     }

@@ -54,8 +54,9 @@ export interface InternalProtocolContext extends InternalRouteContext {
   req: IncomingMessage;
   /** The request body as text (readText in harness/http.ts), refused like
    * `readBody` if the turn settled while it arrived. Never parsed on the way:
-   * parsing 32 MB can hold the server for seconds. */
-  readText(limit: number): Promise<string>;
+   * parsing 32 MB can hold the server for seconds. `arrived` hears how many
+   * bytes there are after each piece, and ends the reading by throwing. */
+  readText(limit: number, arrived?: (bytes: number) => void): Promise<string>;
 }
 
 export type InternalProtocolHandler = (ctx: InternalProtocolContext) => Promise<typeof PASS | void>;

@@ -57,6 +57,8 @@ class FakeSession implements ConnectionSession {
 }
 
 let helpers: FakeHelpers;
+/** Of all bodies in this test so far. */
+let arrivedBytes: number;
 let logged: (ConnectionCallEntry & { outcome?: string; receivedBytes?: number })[];
 /** Bearer → whose turn it is, and whether it still runs. */
 let turns: Record<string, { botId: string; threadId: string; active: boolean }>;
@@ -85,8 +87,13 @@ async function serve(options: Partial<ConnectionRoutesDeps> = {}): Promise<void>
         req, res, path: new URL(req.url ?? "/", "http://localhost").pathname, method: req.method ?? "GET", json,
         sender: { id: turn.botId } as BotRecord, threadId: turn.threadId, requireActive,
         readBody: () => readBody(req),
-        async readText(limit) {
-          const text = await readText(req, limit);
+        async readText(limit, arrived) {
+          let before = 0;
+          const text = await readText(req, limit, (bytes) => {
+            arrivedBytes += bytes - before;
+            before = bytes;
+            arrived?.(bytes);
+          });
           requireActive();
           return text;
         },
@@ -100,6 +107,7 @@ async function serve(options: Partial<ConnectionRoutesDeps> = {}): Promise<void>
 
 beforeEach(() => {
   helpers = new FakeHelpers();
+  arrivedBytes = 0;
   logged = [];
   turns = { one: { botId: "bot-a", threadId: "thread-a", active: true }, two: { botId: "bot-b", threadId: "thread-b", active: true } };
   connections = new Set(["mail", "notes"]);
@@ -487,6 +495,31 @@ it("takes no more of one conversation's large calls at once than it can hold, an
   expect((await post(large)).status).toBe(200);
   await vi.waitFor(() => expect(ends).toHaveLength(4));
   ends[3]();
+});
+
+it("counts a call that does not say its length while it arrives", async () => {
+  await serve();
+  const uploads: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const piece = new Uint8Array(1024 * 1024).fill(32);
+  /** A call of which `size` MB have been sent, and which has not ended. */
+  const arriving = (size: number, bearer = "one") => fetch(`${base}/mail`, {
+    method: "POST", duplex: "half", headers: { authorization: `Bearer ${bearer}` },
+    body: new ReadableStream({ start(upload) { uploads.push(upload); for (let sent = 0; sent < size; sent += 1) upload.enqueue(piece); } }),
+  } as RequestInit);
+  const open = [arriving(30), arriving(30)];
+  const ended = Promise.allSettled(open);
+  await vi.waitFor(() => expect(arrivedBytes).toBe(60 * piece.length), { timeout: 10_000 });
+  // Refused while it arrives: this one never ends either.
+  expect((await arriving(5)).status).toBe(503);
+  // What was refused is not held, and another conversation has its own room.
+  expect((await post(request("tools/list"))).status).toBe(200);
+  expect((await post(request("tools/list"), {}, "two")).status).toBe(200);
+  for (const upload of uploads.slice(0, 2)) upload.close();
+  expect((await ended).map((one) => one.status === "fulfilled" && one.value.status)).toEqual([400, 400]);
+  const again = arriving(31);
+  const last = uploads.at(-1)!;
+  last.close();
+  expect((await again).status).toBe(400);
 });
 
 it("leaves other paths and methods alone", async () => {

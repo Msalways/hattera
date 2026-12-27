@@ -49,7 +49,7 @@ export function answerFailure(res: ServerResponse, error: unknown, clientCode: (
 
 /** The body as text, not parsed: for a route that must not hold the server up
  * over a large one. Rejects with 413 above `limit` bytes. */
-export function readText(req: IncomingMessage, limit: number): Promise<string> {
+export function readText(req: IncomingMessage, limit: number, arrived?: (bytes: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
@@ -69,6 +69,13 @@ export function readText(req: IncomingMessage, limit: number): Promise<string> {
         // receiving the useful 413 response.
         chunks.length = 0;
         return fail(413, "body too large");
+      }
+      try {
+        arrived?.(bytes);
+      } catch (error) {
+        chunks.length = 0;
+        done = true;
+        return reject(error as Error);
       }
       chunks.push(typeof c === "string" ? Buffer.from(c) : c);
     });

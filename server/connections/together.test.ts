@@ -110,7 +110,7 @@ beforeEach(async () => {
       await serve({
         req, res, json, path: new URL(req.url ?? "/", "http://localhost").pathname, method: req.method ?? "GET",
         sender: { id: bot } as BotRecord, threadId: `thread-of-${bot}`, requireActive: () => { if (over.has(bot)) throw Object.assign(new Error("the turn is over"), { status: 401 }); }, readBody: () => readBody(req),
-        readText: (limit) => readText(req, limit),
+        readText: (limit, arrived) => readText(req, limit, arrived),
       });
     } catch (error) { answerFailure(res, error, () => undefined); }
   });
