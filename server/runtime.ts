@@ -524,7 +524,7 @@ import { LocalVmSeatPool, type LocalVmSeatHolder } from "./local-vm-seat-pool.ts
 import { RepeatDetector, callKey } from "./repeat-detector.ts";
 import { redactSecretsInText } from "./redact.ts";
 import * as vps from "./vps-computer.ts";
-import { pickedDuringRun, changeRoutineFromScreen, previewRoutineTimes, routineChangeAsked, ROUTINE_RESTARTED, RoutineManager, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
+import { pickedDuringRun, changeRoutineFromScreen, routineChangeAsked, ROUTINE_RESTARTED, RoutineManager, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
 import { CalendarCallManager, type CalendarCall } from "./calendar-calls.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import { BrowserRuntime, browserRuntimeEnv } from "./browser-runtime.ts";
@@ -787,6 +787,7 @@ import { createNeedsYouRoutes, createServerNeedsYou } from "./needs-you/server.t
 import type { SetupFacts } from "./needs-you/setup-notices.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
+import { createRoutineRoutes } from "./routes/routines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
@@ -9761,6 +9762,7 @@ ROUTES.push(createBrowserSignInRoutes({
   unavailable: () => SIGN_IN_ELSEWHERE,
   workingBots: workingBotNames,
 }));
+ROUTES.push(createRoutineRoutes({ routines: () => routines!, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 /** The last restart after an internal error, until the owner has seen it. */
 const errorRestarts = createErrorRestartReport(DATA_DIR);
@@ -24819,23 +24821,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // them; the shell holds that regardless of routines.
       return json(res, 200, { ...routines!.wakeHold(), ...(shellKeepAwake.held() ? { runs: true } : {}) });
     }
-    // What the form shows under its lines, before anything is saved: read and
-    // worked out here, since a routine runs in this computer's time zone.
-    if (path === "/api/routines/preview" && method === "POST") {
-      return json(res, 200, previewRoutineTimes((await readBody(req))?.schedule, Date.now()));
-    }
-    if (path === "/api/routines/looked" && method === "POST") {
-      routines!.markLooked((routine) => routineVisible(routine, visible));
-      return json(res, 200, { ok: true });
-    }
-    let routineMatch = path.match(/^\/api\/routines\/([\w-]+)\/versions$/);
-    if (routineMatch && method === "GET") {
-      const versions = routines!.pastVersions(routineMatch[1]);
-      if (!versions) return json(res, 404, { error: "no such routine" });
-      // An earlier version may have been for a bot or a room this person cannot see.
-      return json(res, 200, { versions: versions.filter(({ version }) => routineVisible(version.who, visible)) });
-    }
-    routineMatch = path.match(/^\/api\/routines\/([\w-]+)\/run$/);
+    let routineMatch = path.match(/^\/api\/routines\/([\w-]+)\/run$/);
     if (routineMatch && method === "POST") {
       const run = routines!.runNow(routineMatch[1]);
       if (run && CLOUD_HOME && cloudOwnerSession(auth)) ownerStartedRoutineRuns.add(run.id);

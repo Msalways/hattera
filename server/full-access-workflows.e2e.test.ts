@@ -256,7 +256,7 @@ it("applies requested Full Access workflows through MCP without duplicate approv
     expect(persisted.find((bot: any) => bot.id === peer.id).tasks.find((task: any) => task.threadId === peerTurn.threadId)).toMatchObject({ approvalMode: "full", autoApprove: false, alwaysAllow: [] });
     const [savedRoutine] = JSON.parse(readFileSync(join(dataDir, "routines.json"), "utf8")).routines;
     expect(savedRoutine.enabled).toBe(false);
-    expect((savedRoutine.proposed ?? savedRoutine.active).when).toEqual([{ kind: "time", schedule }]);
+    expect((savedRoutine.draft ?? savedRoutine.active).when).toEqual([{ kind: "time", schedule }]);
     evidence.push({ persistedBots: persisted, routines: await api("GET", "/api/routines"), handoffs,
       fullMessages: await messages(chief.activeTaskId), askMessages: await messages(ask.threadId), inverseMessages: await messages(inverse.activeTaskId) });
 

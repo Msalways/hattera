@@ -1,0 +1,64 @@
+// The routes of the routine screens, through the table, without a server.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import type { VisibleSet } from "../bot-visibility.ts";
+import { requiredScope } from "../request-auth.ts";
+import { RoutineManager } from "../routines.ts";
+import { createRoutineRoutes } from "./routines.ts";
+import { dispatchRoutes, type RouteContext } from "./table.ts";
+
+const seeing = (sees: (botId: string) => boolean) => ({ everything: false, bot: sees }) as unknown as VisibleSet;
+const onlySees = (botId: string) => seeing((id) => id === botId);
+const schedule = { type: "daily" as const, time: "08:00", weekdays: [1, 2, 3, 4, 5] };
+let dir: string;
+let manager: RoutineManager;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "routine-routes-"));
+  manager = new RoutineManager({
+    file: join(dir, "routines.json"), emit: () => {}, botState: () => "ready", goalState: () => "ready",
+    createTask: () => ({ threadId: "thread" }), startTurn: async () => {},
+  });
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+async function ask(method: string, path: string, body?: unknown, visible = seeing(() => true)) {
+  let answer: { status: number; body: any } | undefined;
+  const handled = await dispatchRoutes([createRoutineRoutes({ routines: () => manager, visibleFor: () => visible })], {
+    path, method, auth: { kind: "loopback", scopes: ["client"] }, res: {}, req: {},
+    json: (_res: unknown, status: number, value: unknown) => { answer = { status, body: value }; }, readBody: async () => body,
+  } as unknown as RouteContext);
+  return handled || answer ? answer : "passed on";
+}
+
+it("works out the next five times of a schedule, or says what is wrong with it", async () => {
+  expect(await ask("POST", "/api/routines/preview", { schedule })).toMatchObject({ status: 200, body: { next: expect.arrayContaining([expect.any(Number)]) } });
+  const wrong = await ask("POST", "/api/routines/preview", { schedule: { type: "daily", time: "late" } });
+  expect(wrong).toMatchObject({ status: 200, body: { next: [], problem: expect.any(String) } });
+});
+
+it("gives the earlier versions, without those for a bot the person cannot see", async () => {
+  const { id } = manager.create({ name: "Brief", prompt: "First", botId: "hidden", schedule, enabled: true }, { by: "person" });
+  manager.update(id, { prompt: "Second", botId: "atlas" }, { by: "person" });
+  manager.update(id, { prompt: "Third" }, { by: "person" });
+  const texts = async (visible?: VisibleSet) => ((await ask("GET", `/api/routines/${id}/versions`, undefined, visible)) as any).body.versions.map((past: any) => past.version.do[0].text);
+  expect(await texts()).toEqual(["Second", "First"]);
+  expect(await texts(onlySees("atlas"))).toEqual(["Second"]);
+  expect(await ask("GET", "/api/routines/none/versions")).toMatchObject({ status: 404 });
+});
+
+it("marks as looked at what the person can see", async () => {
+  const looked = vi.spyOn(manager, "markLooked");
+  expect(await ask("POST", "/api/routines/looked", {}, onlySees("atlas"))).toEqual({ status: 200, body: { ok: true } });
+  const sees = looked.mock.calls[0]!.at(-1) as (routine: unknown) => boolean;
+  expect([sees({ botId: "atlas" }), sees({ botId: "hidden" })]).toEqual([true, false]);
+});
+
+it("leaves every other path to the next handler, and is open to a person's own session", async () => {
+  for (const [method, path] of [["GET", "/api/routines"], ["PATCH", "/api/routines/r1"], ["POST", "/api/routines/r1/versions"], ["GET", "/api/routines/preview"]]) {
+    expect(await ask(method!, path!)).toBe("passed on");
+  }
+  for (const [method, path] of [["POST", "/api/routines/preview"], ["POST", "/api/routines/looked"], ["GET", "/api/routines/r1/versions"]]) expect(requiredScope(method!, path!)).toBe("client");
+});
