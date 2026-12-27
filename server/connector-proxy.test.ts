@@ -316,6 +316,33 @@ describe("connector MCP bridge", () => {
     expect(await nextJson(lines)).toEqual(refusal);
   });
 
+  it("answers a call only with that call's answer, among what a stream carries", async () => {
+    const answer = { jsonrpc: "2.0", id: 31, result: { content: [{ type: "text", text: "sent" }] } };
+    const asks = { jsonrpc: "2.0", id: 31, method: "elicitation/create", params: {} };
+    const other = { jsonrpc: "2.0", id: 30, result: { content: [{ type: "text", text: "for another call" }] } };
+    const refusal = { code: -32600, message: "Invalid request" };
+    const unanswered = { jsonrpc: "2.0", id: 31, result: { content: [{ type: "text", text: "The connector service did not answer this request, so its outcome is unknown." }], isError: true } };
+    const bodies: Array<[unknown[], unknown]> = [
+      [[answer, asks, other], answer],
+      [[asks], unanswered],
+      [[other], unanswered],
+      [[], unanswered],
+      // The service could not read the id, so its error has none.
+      [[{ jsonrpc: "2.0", id: null, error: refusal }], { jsonrpc: "2.0", id: 31, error: refusal }],
+    ];
+    let next = 0;
+    const upstream = await listen((request, response) => {
+      request.resume();
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(bodies[next++][0].map((message) => "data: " + JSON.stringify(message) + "\n\n").join(""));
+    });
+    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    for (const [sent, expected] of bodies) {
+      child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "GMAIL_SEND_EMAIL", arguments: {} } })}\n`);
+      expect(await nextJson(lines), JSON.stringify(sent)).toEqual(expected);
+    }
+  });
+
   it("filters a JSON tools/list response down to the bot's grants", async () => {
     const upstream = await listen((request, response) => {
       request.resume();

@@ -15,6 +15,7 @@ import {
   serializeConnectorServiceSlugs,
 } from "./connector-advertisement.ts";
 import { serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
+import { readAnswer } from "./mcp-frame.ts";
 
 const DEFAULT_BACKEND_ORIGIN = "https://backend.composio.dev";
 
@@ -1022,34 +1023,6 @@ function connectorToolListing(tool: unknown): ConnectorToolListing | null {
   return trimmed ? { name, description: trimmed } : { name };
 }
 
-/** One JSON-RPC response frame from a JSON or SSE body, mirroring the
- * bridge's parseUpstream: SSE data lines are tried in order and the frame
- * carrying the request id wins. */
-function parseMcpResponse(text: string, id: string | number): Record<string, unknown> | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  const candidate = (value: unknown): value is Record<string, unknown> =>
-    Boolean(value) && typeof value === "object" && !Array.isArray(value);
-  if (trimmed.startsWith("{")) {
-    const parsed: unknown = JSON.parse(trimmed);
-    return candidate(parsed) ? parsed : null;
-  }
-  const frames = trimmed
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trim())
-    .filter((line) => line && line !== "[DONE]")
-    .flatMap((line) => {
-      try {
-        return [JSON.parse(line) as unknown];
-      } catch {
-        return [];
-      }
-    })
-    .filter(candidate);
-  return frames.findLast((frame) => frame.id === id) ?? frames.at(-1) ?? null;
-}
-
 async function collectConnectorTools(cfg: AppConfig): Promise<Record<string, ConnectorToolListing[]>> {
   // Connected services are the real slugs, so they resolve underscored
   // services (bland_ai) the plain split would file under "bland"; an
@@ -1088,7 +1061,7 @@ async function collectConnectorTools(cfg: AppConfig): Promise<Record<string, Con
     if (list.status !== 200) {
       throw new Error(await responseErrorFromBytes(list.status, list.bytes));
     }
-    const frame = parseMcpResponse(new TextDecoder().decode(list.bytes), "omb-grants-tools");
+    const frame = readAnswer(new TextDecoder().decode(list.bytes), "omb-grants-tools");
     const error = frame && typeof frame.error === "object" && frame.error !== null
       ? (frame.error as { message?: unknown }).message
       : undefined;

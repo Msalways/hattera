@@ -1,6 +1,7 @@
 import { childEnv, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
 import { augmentedPath } from "./env-path.ts";
 import { createLineSplitter } from "./mcp-bridge.ts";
+import { isAnswer } from "./mcp-frame.ts";
 import { MAX_REMOTE_MCP_BYTES, McpHttpError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient } from "./mcp-http.ts";
 import { discoverMcpAuth } from "./mcp-oauth-discovery.ts";
 import { isRemoteMcpServer, type StoredMcpServer, type StoredRemoteMcpServer, type StoredStdioMcpServer } from "./mcp-registry.ts";
@@ -179,6 +180,7 @@ function probeStdioMcpServer(
       }
       if (!frame || typeof frame !== "object") return;
       const value = frame as Record<string, unknown>;
+      if (!isAnswer(value)) return;
       if (value.id === 1 && value.result && !initialized) {
         initialized = true;
         write({ jsonrpc: "2.0", method: "notifications/initialized" });

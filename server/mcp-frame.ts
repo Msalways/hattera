@@ -60,6 +60,38 @@ export function idValue(id: unknown): unknown {
   return exactJson.isRawJSON(id) ? Number(id.rawJSON) : id;
 }
 
+/** Whether a message can be the answer to a call: it has no method. One with
+ * a method is the sender's own request or notification, and its id comes from
+ * the sender's own numbering, so it may well equal the id of a call. */
+export function isAnswer(message: { method?: unknown } | null | undefined): boolean {
+  return (message?.method ?? undefined) === undefined;
+}
+
+/** The answer to call `id` in the body a server sent back for it (JSON, or an
+ * event stream that may hold other messages too), under the call's own id;
+ * null when there is none.
+ *
+ * A server that could not read a call's id answers with an error that has no
+ * id (JSON-RPC 2.0, section 5). The body belongs to this one call, so such an
+ * error is its answer. No other message without the call's id is. */
+export function readAnswer(body: string, id: unknown): JsonObject | null {
+  if (id === undefined) return null;
+  const text = body.trim();
+  const messages = text.startsWith("{")
+    ? [parseExact(text)]
+    : text.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => {
+      try {
+        return parseExact(line.slice(5));
+      } catch {
+        return null;
+      }
+    });
+  const answers = messages.filter((message): message is JsonObject => isObject(message) && isAnswer(message));
+  const answer = answers.findLast((message) => idValue(message.id) === idValue(id))
+    ?? answers.findLast((message) => (message.id ?? null) === null && isObject(message.error));
+  return answer ? { ...answer, id: id as JsonValue } : null;
+}
+
 /** One message as one line of text. Some line readers also split on U+2028
  * and U+2029, which JSON.stringify leaves as they are, so both are escaped. */
 export function mcpLine(message: unknown): string {
