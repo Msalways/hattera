@@ -165,7 +165,7 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     await undo(room, notice.requestId);
     expect((await state()).groups.find((group: any) => group.id === room.id).name).toBe("Room of Clive");
 
-    await makeBot("Chooser of slow", "slow", models.slow);
+    const helper = await makeBot("Hedy", "slow", models.slow);
     const made = await asks(chief, room, "create-bot", { name: "Theo", role: "Checker", instructions: "Check the links.", modelSelection: { instanceId: "slow", model: models.slow } });
     expect(made).toMatchObject({ state: "applied", name: "Theo" });
     // Undo archives it, stops what it is doing and switches its routines off.
@@ -174,10 +174,20 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     const theo = await botNow(made.id);
     await api("POST", `/api/bots/${theo.id}/messages`, { text: "Start now.", threadId: theo.threadId }, 202);
     await expect.poll(async () => (await botNow(made.id)).busy, { timeout: 20_000 }).toBe(true);
+    // It asked a teammate, who goes on: the notice says so.
+    const { token } = await api("POST", "/api/testing/internal-capability", { botId: theo.id, threadId: theo.threadId }, 201);
+    const gone = new AbortController();
+    const asked = fetch(`${base}/api/internal/ask-bot`, { method: "POST", signal: gone.signal, headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ fromBotId: theo.id, fromThreadId: theo.threadId, toBotId: helper.id, message: "Look at the footer." }) }).then((answer) => answer.text(), () => "left");
+    await expect.poll(async () => (await botNow(helper.id)).busy || await Promise.race([asked, Promise.resolve(false)]), { timeout: 20_000 }).toBe(true);
     await undo(room, made.requestId);
     expect((await botNow(made.id)).hidden).toBe(true);
+    expect(await card(room, made.requestId)).toMatchObject({ undone: true, undoneGoOn: ["Hedy"] });
     await expect.poll(async () => (await botNow(made.id)).busy, { timeout: 20_000 }).toBe(false);
     expect(((await api("GET", "/api/routines")).routines as any[]).find((one) => one.id === routine.id).enabled).toBe(false);
+    expect((await botNow(helper.id)).busy).toBe(true);
+    gone.abort();
+    await api("POST", `/api/bots/${helper.id}/interrupt`, {});
 
     const setup = await asks(chief, room, "team-setup-requests", { plan: { reason: "More hands", newTeams: ["Research"], operations: [
       { action: "create", key: "mira", fields: { name: "Mira", title: "Researcher", soul: "Research.", section: "Research", modelSelection: { instanceId: "claude", model: models.claude } } },

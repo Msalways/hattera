@@ -317,6 +317,7 @@ function AppliedChangeLine({
         <span className="min-w-0 break-words">
           {summary.line}
           {card.modelCameBack ? <span> {t("approval.applied.modelCameBack")}</span> : undone && <span> · {t(card.undonePartly ? "approval.applied.undonePartly" : "approval.applied.undone")}</span>}
+          {undone && card.undoneGoOn?.length ? <span> {t("approval.applied.undoneGoOn", { names: card.undoneGoOn.map((bot) => `@${bot}`).join(", ") })}</span> : null}
         </span>
         {!undone && summary.canUndo && threadId && (
           <button

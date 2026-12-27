@@ -539,6 +539,7 @@
   "approval.applied.undoing": "Undoing…",
   "approval.applied.undone": "Undone",
   "approval.applied.undonePartly": "Undone, except for what was changed since. That stays as it is.",
+  "approval.applied.undoneGoOn": "Still working on what the new bot gave them: {names}.",
   "approval.applied.details": "Details",
   "approval.applied.hideDetails": "Hide details",
   "approval.applied.changedSince": "Changed since, so it can't be undone here.",

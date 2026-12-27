@@ -619,6 +619,8 @@ describe("ApprovalCard for a change that applied on its own", () => {
     expect(markup).not.toContain(">Undo<");
     undone.card = { ...undone.card, undonePartly: true };
     expect(render(undone)).toContain("Undone, except for what was changed since.");
+    undone.card = { ...undone.card, undoneGoOn: ["Rex", "Ada"] };
+    expect(render(undone)).toContain("Still working on what the new bot gave them: @Rex, @Ada.");
     const run = render(routineCard({ action: "run_now", routineId: "routine-1", expectedUpdatedAt: 1 }, { name: "Backlog review" }));
     expect(run).toContain("Scout started a routine: Backlog review");
     expect(run).not.toContain(">Undo<");

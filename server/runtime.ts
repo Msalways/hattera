@@ -4030,7 +4030,7 @@ type AskBotOutcome = {
 
 /** The ask_bot calls waiting on a turn, each by the thread it runs in: that
  * turn's result is its asker's (reportsToRequester). */
-const awaitedAsks = new Set<{ threadId: string }>();
+const awaitedAsks = new Set<{ threadId: string; fromBotId?: string; toBotId: string }>();
 
 function askBotAndWait(targetBotId: string, message: string, depth: number, fromBotId?: string, fromThreadId?: string, targetThreadId?: string, origin?: WorkOrigin): Promise<AskBotOutcome> {
   const target = store.bot(targetBotId);
@@ -4039,7 +4039,7 @@ function askBotAndWait(targetBotId: string, message: string, depth: number, from
   return new Promise((resolve) => {
     let text = "";
     let done = false;
-    const awaited = { threadId };
+    const awaited = { threadId, fromBotId, toBotId: targetBotId };
     awaitedAsks.add(awaited);
     const finish = (out: AskBotOutcome) => {
       if (done) return;
@@ -16160,10 +16160,11 @@ function roomChangeForPerson({ botId, threadId, roomId, changes }: RoomRequestCa
 
 /** Undo of a new bot: it is archived, what it is doing stops, what waits
  * for it is dropped, and its routines and webhooks are switched off. They
- * stay off when the bot is restored. A teammate it had already given work goes on with that. */
-function archiveUndoneBot(botId: string): void {
+ * stay off when the bot is restored. A teammate that already works on
+ * something for it goes on with that: their names come back, for the notice. */
+function archiveUndoneBot(botId: string): string[] {
   const bot = store.patchBot(botId, { hidden: true });
-  if (!bot) return;
+  if (!bot) return [];
   const stops = (routines?.listRuns() ?? []).filter((run) => run.botId === botId && ["queued", "running", "waiting"].includes(run.status))
     .map((run) => routines!.cancelRun(run.id) as Promise<unknown>);
   routines?.disableForBot(botId);
@@ -16171,10 +16172,17 @@ function archiveUndoneBot(botId: string): void {
   // Before the stop: a turn that ends starts on what waits.
   cancelSteeredMessagesOf(botId);
   cancelAsidesOf(botId);
+  for (const { threadId } of store.tasks(botId)) discardDelegations(commsBus, threadId);
   stops.push(interruptAllDirectThreads(botId), stopGroupTurnsForBot(bot));
   void Promise.allSettled(stops).then((results) => {
     for (const result of results) if (result.status === "rejected") console.error(`undo of a new bot: could not stop all of its work: ${redactSecretsInText(result.reason instanceof Error ? result.reason.message : String(result.reason))}`);
   });
+  const helping = [
+    ...[...delegationWatch.values()].filter((watch) => watch.sourceBotId === botId),
+    ...[...awaitedAsks].filter((ask) => ask.fromBotId === botId),
+    ...pendingDelegationSnapshot().filter((item) => item.sourceBotId === botId),
+  ].map(({ toBotId }) => toBotId);
+  return [...new Set(helping)].flatMap((id) => store.bot(id)?.name ?? []);
 }
 
 const profileRequests = new ProfileRequestService({

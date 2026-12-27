@@ -103,8 +103,9 @@ interface Options {
   autoApply?(botId: string, threadId: string): boolean;
   /** Per-driver capability resolver for engine-switch warnings on the card. */
   driverCapabilities?(instanceId: string): DriverCapabilities | undefined;
-  /** Archives a bot, which can be taken back. */
-  archiveBot?(botId: string): void;
+  /** Archives a bot and stops its work, which can be taken back. Returns the
+   * names of teammates that go on with what it had given them. */
+  archiveBot?(botId: string): string[];
   /** Whether the target runs more without asking than the asking bot. */
   widerLevel?(botId: string, targetBotId: string, threadId: string): boolean;
   /** Whether the new model charges for each use where the other one does not. */
@@ -425,8 +426,8 @@ export class TeamSetupRequestService {
     // Nothing is left when its one change went back by itself (modelCameBack).
     if (partly && !operations.length && !madeBots.length) return { ...cannot(UNDO_STALE), stale: true };
     if (operations.length) this.options.store.applyTeamSetup({ ...request, requestId: newId(), operations, newTeams: [], result: undefined, undo: undefined });
-    for (const botId of madeBots) this.options.archiveBot?.(botId);
-    this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true, ...(partly ? { undonePartly: true } : {}) } });
+    const goOn = [...new Set(madeBots.flatMap((botId) => this.options.archiveBot?.(botId) ?? []))];
+    this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true, ...(partly ? { undonePartly: true } : {}), ...(goOn.length ? { undoneGoOn: goOn } : {}) } });
     return { claimed: true, state: "undone", ...(partly ? { partly } : {}) };
   }
 

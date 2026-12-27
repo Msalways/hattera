@@ -43,7 +43,7 @@ function harness(caps?: Record<string, { driverKind: string; agentsMcp: boolean 
   const autoApply = vi.fn(() => false);
   const targetBusy = vi.fn((id: string, _sourceThreadId?: string) => Boolean(store.bot(id)?.busy));
   const validateChange = vi.fn();
-  const archiveBot = vi.fn();
+  const archiveBot = vi.fn((_botId: string): string[] => []);
   const startsCharging = vi.fn((_selection: { instanceId: string }) => false);
   const widerLevel = vi.fn(() => false);
   const canPersist = vi.fn((_botId: string, _threadId: string, _opensCard: boolean): { ok: true } | { ok: false; status: number; error: string } => ({ ok: true }));
@@ -615,8 +615,10 @@ describe("a setup that is checked before it is used", () => {
     await proposal.use();
     const theo = h.store.bots.find((bot) => bot.name === "Theo")!;
     theo.busy = true;
+    h.archiveBot.mockReturnValue(["Rex"]);
     expect(undo(h, proposal.requestId)).toMatchObject({ state: "undone" });
     expect(h.archiveBot).toHaveBeenCalledExactlyOnceWith(theo.id);
+    expect(h.messages.at(-1)?.card).toMatchObject({ undone: true, undoneGoOn: ["Rex"] });
   });
 
   it("leaves to the person who leads, which teams there are, what costs, and what cannot be undone", () => {
