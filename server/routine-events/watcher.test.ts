@@ -2,6 +2,7 @@
 // looked at every few minutes, and a code host whose events arrive by
 // themselves. Time is a number here, and nothing leaves this process.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -89,12 +90,13 @@ function harness() {
   const post = postbox(), code = codehost();
   const h = {
     now: start, post, code, told: [] as string[], toldOf: [] as string[][], refused: [] as string[], prompts: [] as string[], confined: [] as (boolean | undefined)[],
-    file: join(dir, "routines.json"), noStore: false, busy: false,
+    db: undefined as unknown as DatabaseSync, file: join(dir, "routines.json"), noStore: false, busy: false,
     manager: undefined as unknown as RoutineManager, store: undefined as unknown as RoutineEventStore, watcher: undefined as unknown as RoutineWatcher,
     /** Another process on the same files. */
     open() {
       const { db } = openHdb({ dataDir: dir, appVersion: "9.9.9" });
       let threads = 0;
+      h.db = db;
       h.store = new RoutineEventStore(db);
       const watcher: RoutineWatcher = new RoutineWatcher({
         store: () => h.noStore ? null : h.store, sources: [post, code], manager: () => h.manager, now: () => h.now,
@@ -837,6 +839,42 @@ describe("on a full disk", () => {
     expect(h.runs()).not.toEqual([]);
     expect(h.outcomes(id)).toHaveLength(2);
     expect(h.one(id).notWatching).toBeUndefined();
+  });
+
+  it.each([["post", mailStart], ["code", requestStart]] as const)("does not go on before it can write again, and then misses nothing: %s", async (app, watched) => {
+    const h = await ready();
+    const id = await h.on({ starts: [watched] });
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    undo.push(() => said.mockRestore());
+    h.db.exec("PRAGMA query_only = ON");
+    const event = { key: "r1", at: start, fields: { title: "Plan", draft: false } };
+    h[app].items.push(event);
+    if (app === "code") h.code.listener!.arrived(h.store.watches()[0]!, [event]);
+    for (let at = 5 * MINUTE; at < 40 * MINUTE; at += MINUTE) {
+      await h.at(start + at);
+      expect(h.one(id).notWatching).toMatchObject({ why: "no-store" });
+    }
+    expect([h.told.length, said.mock.calls.length]).toEqual([1, app === "code" ? 2 : 1]);
+    h.db.exec("PRAGMA query_only = OFF");
+    for (let at = 40 * MINUTE; at < 46 * MINUTE; at += MINUTE) await h.at(start + at);
+    expect(h.one(id).notWatching).toBeUndefined();
+    expect(h.outcomes(id)).toEqual(["started"]);
+    expect(h.store.watches()).toHaveLength(1);
+  });
+
+  it("does not rest every app for what is wrong with one", async () => {
+    const h = await ready();
+    await h.on();
+    const other = await h.on({ starts: [requestStart] });
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const save = h.store.save.bind(h.store);
+    const failing = vi.spyOn(h.store, "save").mockImplementation((watch, ...rest) => {
+      if (watch.start.app === "postbox") throw Object.assign(new Error("constraint failed"), { code: "ERR_SQLITE_ERROR", errcode: 1299 });
+      return save(watch, ...rest);
+    });
+    undo.push(() => { failing.mockRestore(); said.mockRestore(); });
+    await h.at(start + 5 * MINUTE);
+    expect([h.told, h.one(other).notWatching]).toEqual([[], undefined]);
   });
 
   it("makes one run of an event whose start could not be noted", async () => {

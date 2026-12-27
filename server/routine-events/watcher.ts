@@ -234,7 +234,15 @@ export class RoutineWatcher {
     const before = this.cannotKeep, now = this.now();
     // Routines that went on meanwhile say it too.
     if (before && now >= before.since && now < before.retryAt) return this.sayNoStore(wanted);
-    try { await this.lookAtAll(store, wanted, now); }
+    try {
+      if (before) {
+        // A round can go by without a write, and that shows nothing. What
+        // arrived by itself meanwhile is only found by looking everywhere.
+        store.tryWriting();
+        this.slept = true;
+      }
+      await this.lookAtAll(store, wanted, now);
+    }
     catch (error) { if (!this.couldNotKeep(error)) throw error; }
     if (this.cannotKeep !== before) return;
     this.cannotKeep = null;
@@ -540,10 +548,13 @@ function checked(look: Look, most = MOST_PER_LOOK): Look {
   return { events: [...events].sort((a, b) => a.at - b.at).slice(-most), bookmark: look.bookmark, more: true };
 }
 
+/** SQLite's numbers for what is wrong with a statement or its values. */
+const OF_ONE_ROW: ReadonlySet<number> = new Set([1, 18, 19, 20, 21, 25]);
 /** Not a mistake in one routine: the database, or the disk under a file. */
 const ofTheFile = (error: unknown): boolean => {
-  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
-  return code === "ERR_SQLITE_ERROR" || ["ENOSPC", "EDQUOT", "EROFS", "EIO", "EACCES", "EPERM"].includes(code ?? "");
+  const { code, errcode } = error instanceof Error ? error as NodeJS.ErrnoException & { errcode?: number } : {};
+  if (code === "ERR_SQLITE_ERROR") return !OF_ONE_ROW.has((errcode ?? 0) & 0xff);
+  return ["ENOSPC", "EDQUOT", "EROFS", "EIO", "EACCES", "EPERM"].includes(code ?? "");
 };
 
 /** `ends`: whether this failure is one for all, so that the rest can wait. */

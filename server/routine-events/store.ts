@@ -97,6 +97,14 @@ export class RoutineEventStore {
     }
   }
 
+  /** Throws while nothing can be written here. It leaves nothing behind. */
+  tryWriting(): void {
+    this.together(() => {
+      this.db.exec("INSERT INTO routine_watches (routine_id, start_key, since, counts_from, state, start) VALUES ('', '', 0, 0, 'new', '{}')");
+      this.db.exec("DELETE FROM routine_watches WHERE routine_id = ''");
+    });
+  }
+
   watches(): WatchRow[] {
     return (this.db.prepare("SELECT * FROM routine_watches ORDER BY routine_id, start_key").all() as Row[]).map(watchOf);
   }
