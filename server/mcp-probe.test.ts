@@ -1,6 +1,8 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer, type RequestListener } from "node:http";
+import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -191,6 +193,40 @@ describe("remote MCP probe", () => {
       expect(JSON.stringify(result)).not.toContain("wrong-token");
     } finally {
       await fake.close();
+    }
+  });
+
+  it("names the address a server sends the test on to, unless it holds a configured value", async () => {
+    const servers: ReturnType<typeof createServer>[] = [];
+    const serve = async (answer: RequestListener) => {
+      const server = createServer(answer);
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    };
+    const said = async (location: string, key: string) => {
+      const url = await serve((_req, res) => res.writeHead(301, { location }).end());
+      return probeMcpServer({ type: "http", url, headers: { "X-Key": key }, enabled: false }, 2_000);
+    };
+    const words = (named: string) => ({
+      ok: false,
+      error: `The server sent the request on to another address${named}, and Hattera did not send the key there. If you trust that address, change this server's address to the new one.`,
+    });
+    try {
+      expect(await said("https://new.test/mcp?token=hidden", "fixture")).toEqual(words(" (https://new.test)"));
+      expect(await said("https://fixture.new.test/mcp", "Fixture")).toEqual(words(""));
+      expect(await said(`https://${"a.".repeat(120)}test/`, "fixture")).toEqual(words(""));
+      // The new address asks for a key: that is said, not that the key is wrong.
+      const other = await serve((_req, res) => res.writeHead(401).end());
+      const url = await serve((_req, res) => res.writeHead(308, { location: `${other}/mcp` }).end());
+      expect(await probeMcpServer({ type: "http", url, headers: { "X-Key": "fixture" }, enabled: false }, 2_000)).toEqual(words(` (${other})`));
+      // The older transport names another address for its messages: nothing to enter.
+      const stream = await serve((_req, res) => { res.writeHead(200, { "content-type": "text/event-stream" }).write(`event: endpoint\ndata: ${other}/m\n\n`); });
+      const named = await probeMcpServer({ type: "sse", url: stream, headers: {}, enabled: false }, 2_000);
+      expect(named).toEqual({ ok: false, error: expect.stringContaining("Whoever runs the app has to correct the address it names.") });
+      expect(JSON.stringify(named)).not.toMatch(/change|:\/\//);
+    } finally {
+      for (const server of servers) { server.closeAllConnections(); await new Promise((done) => server.close(done)); }
     }
   });
 

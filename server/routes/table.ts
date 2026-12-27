@@ -46,6 +46,21 @@ export interface InternalRouteContext {
   requireActive(): void;
 }
 
+/** For an internal route that speaks a protocol of its own over HTTP
+ * (connections.ts, MCP): it reads headers, takes large bodies exactly as
+ * written and notices a caller that goes away. runtime.ts does not pass these
+ * two yet; once it does they belong in InternalRouteContext. */
+export interface InternalProtocolContext extends InternalRouteContext {
+  req: IncomingMessage;
+  /** The request body as text (readText in harness/http.ts), refused like
+   * `readBody` if the turn settled while it arrived. Never parsed on the way:
+   * parsing 32 MB can hold the server for seconds. `arrived` hears how many
+   * bytes there are after each piece, and ends the reading by throwing. */
+  readText(limit: number, arrived?: (bytes: number) => void): Promise<string>;
+}
+
+export type InternalProtocolHandler = (ctx: InternalProtocolContext) => Promise<typeof PASS | void>;
+
 export type InternalRouteHandler = (ctx: InternalRouteContext) => Promise<typeof PASS | void>;
 
 /** Runs handlers in order until one answers; true means stop routing. A

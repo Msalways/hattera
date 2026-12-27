@@ -4,6 +4,7 @@ import { createLineSplitter } from "./mcp-bridge.ts";
 import { MAX_REMOTE_MCP_BYTES, McpHttpError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient } from "./mcp-http.ts";
 import { discoverMcpAuth } from "./mcp-oauth-discovery.ts";
 import { isRemoteMcpServer, type StoredMcpServer, type StoredRemoteMcpServer, type StoredStdioMcpServer } from "./mcp-registry.ts";
+import { addressProblem } from "./mcp-remote-errors.ts";
 import { killCliTree, spawnCli } from "./procs.ts";
 
 export interface McpProbeTool {
@@ -47,6 +48,17 @@ function redactConfiguredValues(value: string, secrets: Record<string, string>):
     if (secret) redacted = redacted.split(secret).join("[redacted]");
   }
   return redacted;
+}
+
+/** The address a server sent the test on to, for the person to compare and
+ * enter. The server chose it, so it is not shown when it is overlong or holds
+ * anything of what is configured. */
+function movedTo(origin: string, secrets: Record<string, string>): string {
+  const held = Object.values(secrets).flatMap((value) => [value, ...value.split(/\s+/)])
+    .some((value) => value.length >= 4 && origin.toLowerCase().includes(value.toLowerCase()));
+  const named = origin.length <= 200 && !held;
+  return `The server sent the request on to another address${named ? ` (${origin})` : ""}, and Hattera did not send the key there. `
+    + "If you trust that address, change this server's address to the new one.";
 }
 
 /** The bounded, redacted tool list the renderer may see, and how many tools
@@ -101,6 +113,8 @@ async function probeRemoteMcpServer(
   } catch (error) {
     if (signal?.aborted) return { ok: false, error: publicProbeError("cancelled") };
     if (timeout.signal.aborted) return { ok: false, error: publicProbeError("timeout") };
+    const elsewhere = addressProblem(error, (origin) => movedTo(origin, server.headers));
+    if (elsewhere) return { ok: false, error: elsewhere };
     // A 401 that names an OAuth sign-in is not a wrong address or header:
     // the person has to sign in. Anything else keeps the plain status.
     if (error instanceof McpHttpError && error.status === 401) {

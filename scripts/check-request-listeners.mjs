@@ -69,8 +69,8 @@ export const EXCEPTIONS = [
   {
     file: "server/mcp-http.ts",
     rule: "target parse",
-    line: "resolveEndpoint(new URL(event.data, this.target.url).toString());",
-    why: "The endpoint an MCP server names for itself, read in this client's own try and refused on failure; its Request parameter is fetch's, not one received.",
+    line: "return URL.canParse(named, base) ? new URL(named, base) : undefined;",
+    why: "The endpoint an MCP server names for itself, or where it sends a request on to; one that cannot be read is refused. Its Request parameter is fetch's, not one received.",
   },
   {
     file: "enterprise/server/workspace-access.ts",
