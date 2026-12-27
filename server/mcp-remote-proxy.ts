@@ -32,7 +32,6 @@ import {
   MAX_REMOTE_MCP_BYTES,
   McpHttpError,
   McpRpcError,
-  McpSessionGoneError,
   OUTCOME_UNKNOWN,
   REMOTE_MCP_CONFIG_ENV,
   REMOTE_MCP_STARTUP_MS,
@@ -178,7 +177,7 @@ async function ask(method: string, params: unknown, signal: AbortSignal, before?
   const current = await session();
   try { return await current.request(method, params, signal, before); }
   catch (failure) {
-    if (!(failure instanceof McpSessionGoneError)) throw failure;
+    if (!await current.lostSession(failure, signal)) throw failure;
     if (client === current) gone = current;
     const next = await session().catch(() => { throw failure; });
     return next.request(method, params, signal, before);

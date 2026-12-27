@@ -23,7 +23,7 @@ import { killCliTree, spawnCli } from "../procs.ts";
 export type ProgramState = "running" | "gone" | "not known";
 
 /** What a connection's helper asks of an app, however it is reached. */
-export type AppClient = Pick<RemoteMcpClient, "streamEnded" | "initialize" | "request" | "notify" | "listen" | "close">;
+export type AppClient = Pick<RemoteMcpClient, "streamEnded" | "initialize" | "request" | "notify" | "listen" | "lostSession" | "close">;
 
 /** How long a program that was told to stop has to end by itself, and then to
  * obey SIGTERM. With the second killCliTree waits after SIGKILL that is less
@@ -179,6 +179,11 @@ export class ProgramClient implements AppClient {
   async notify(method: string, params: unknown, signal: AbortSignal, before?: BeforeSending): Promise<void> {
     await this.leave(signal, before);
     this.write(frameText({ method }, params));
+  }
+
+  /** Its session is the program itself. */
+  async lostSession(): Promise<boolean> {
+    return false;
   }
 
   /** A program's own messages come with its answers. */

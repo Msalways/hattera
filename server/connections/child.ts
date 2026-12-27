@@ -15,7 +15,7 @@
 import { homedir } from "node:os";
 
 import type { McpServerSpec } from "../contracts.ts";
-import { AnswerRoom, McpHttpError, McpRpcError, McpSessionGoneError, OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch, refusesRequest } from "../mcp-http.ts";
+import { AnswerRoom, McpHttpError, McpRpcError, OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch, refusesRequest } from "../mcp-http.ts";
 import { JsonText, oneLine, textField } from "../mcp-message-text.ts";
 import { CREDENTIALS_REFUSED, addressProblem, remoteErrorCleaner } from "../mcp-remote-errors.ts";
 import { sweepSpill, trimCallResult } from "../mcp-result-trim.ts";
@@ -195,13 +195,14 @@ async function perform(call: ConnectionCall, params: JsonText | undefined, one: 
       return "";
     } catch (error) {
       if (deadline?.aborted) throw new McpHttpError("network", `none in ${ANSWER_MS / 1_000} seconds`);
-      // The app does not know this session, and asks for a new one: it was
+      // The app does not know this session, and needs a new one: it was
       // started again, or let the session lapse. It did not take the request.
       // Without a session 404 may have another reason, after the app did
       // something, so then only what reads is sent a second time.
-      if (!(error instanceof McpHttpError) || error.status !== 404) throw error;
+      const lost = !again && await session.client.lostSession(error, signal);
+      if (!lost && !(error instanceof McpHttpError && error.status === 404)) throw error;
       leave(call.session, session);
-      if (again || !(error instanceof McpSessionGoneError || READS.test(call.method))) throw error;
+      if (again || !(lost || READS.test(call.method))) throw error;
       again = true;
     } finally {
       session.uses -= 1;

@@ -426,6 +426,8 @@ interface Reached {
 /** How long to wait before the stream for a server's own messages is opened
  * again after it ended, at first and at most. */
 const REOPEN_MS = [1_000, 60_000] as const;
+/** How long a server may take to say whether it knows a session. */
+const PING_MS = 5_000;
 
 export class RemoteMcpClient {
   private readonly target: RemoteMcpSpec;
@@ -496,6 +498,21 @@ export class RemoteMcpClient {
   async notify(method: string, params: unknown, signal: AbortSignal, before?: BeforeSending): Promise<void> {
     if (this.closed.signal.aborted) throw new McpHttpError("protocol", "client closed");
     await this.deliver(frameText({ method }, params), signal, before);
+  }
+
+  /** Whether the server refused this request because it does not know its
+   * session, so that a new one is needed. A 404 says so by the protocol. Some
+   * servers answer 400, as they do to anything they find wrong: then a ping in
+   * the same session, with which nothing can be wrong, tells the two apart. */
+  async lostSession(failure: unknown, signal: AbortSignal): Promise<boolean> {
+    if (failure instanceof McpSessionGoneError) return true;
+    if (!(failure instanceof McpHttpError) || failure.status !== 400 || failure.notPerformed !== undefined || !this.sessionId) return false;
+    try {
+      await this.request("ping", undefined, AbortSignal.any([signal, AbortSignal.timeout(PING_MS)]));
+      return false;
+    } catch (error) {
+      return error instanceof McpHttpError && (error.status === 400 || error.status === 404);
+    }
   }
 
   async close(): Promise<void> {

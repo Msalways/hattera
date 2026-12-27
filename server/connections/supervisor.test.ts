@@ -520,9 +520,10 @@ describe("what a failed call says", () => {
     expect(elsewhere.seen).toEqual([]);
   });
 
-  it("opens a new session when the app does not know the old one, and sends the call again, once", async () => {
+  // By the protocol it says 404. Some say 400.
+  it.each([404, 400])("opens a new session when the app does not know the old one, and sends the call again, once (%s)", async (status) => {
     const alive = new Set(["session-1", "session-2", "session-4"]);
-    const wiki = await app((seen, res) => (alive.has(seen.session!) ? reply(res, seen, text(seen.session!)) : res.writeHead(404).end()));
+    const wiki = await app((seen, res) => (alive.has(seen.session!) ? reply(res, seen, text(seen.session!)) : res.writeHead(status).end()));
     const { helpers } = gateway({ wiki: wiki.spec });
     const session = await helpers.session("wiki", ATLAS);
     const calls = () => wiki.seen.filter((frame) => frame.method === "tools/call").map((frame) => frame.session);
@@ -533,10 +534,27 @@ describe("what a failed call says", () => {
     // The next session is refused as well: the call was not taken, and the
     // bot is told so. The one after it answers.
     alive.delete("session-2");
-    expect(await failureOf(call(session))).toMatchObject({ kind: "unavailable", message: "The app refused the request (HTTP 404)." });
+    expect(await failureOf(call(session))).toMatchObject({ kind: "unavailable", message: `The app refused the request (HTTP ${status}).` });
     expect(calls().slice(3)).toEqual(["session-2", "session-3"]);
+    // Once for each call, not again for its second try.
+    expect(wiki.count("ping")).toBe(status === 400 ? 2 : 0);
     expect(await call(session)).toContain("session-4");
   });
+
+  it.each([
+    ["answers", (seen: Seen, res: ServerResponse) => reply(res, seen, {})],
+    ["breaks at", (_: Seen, res: ServerResponse) => res.writeHead(500).end()],
+    ["never answers", () => {}],
+  ])("takes a 400 as the app's answer to the call when it %s a ping in that session", async (_, ping) => {
+    const wiki = await app((seen, res) => (seen.method === "ping" ? ping(seen, res) : seen.method === "tools/list" ? reply(res, seen, { tools: [] }) : res.writeHead(400).end()));
+    const { helpers } = gateway({ wiki: wiki.spec });
+    const session = await helpers.session("wiki", ATLAS);
+    expect(await failureOf(call(session))).toMatchObject({ kind: "unavailable", message: "The app refused the request (HTTP 400)." });
+    expect([wiki.count("tools/call"), wiki.count("ping"), wiki.count("initialize")]).toEqual([1, 1, 1]);
+    await session.request("tools/list", undefined, live());
+    expect(wiki.seen.at(-1)!.session).toBe("session-1");
+  }, 20_000);
+
 
   it("repeats only what reads when an app without sessions answers 404", async () => {
     let refused = 0;

@@ -262,7 +262,7 @@ describe("scoped remote MCP subprocess", () => {
     expect(fixture.calls).toEqual(["read", "read"]);
   });
 
-  it.each([true, false])("sends a call again, once, in a new session when the server does not know the old one, with a directory: %s", async (directory) => {
+  it.each([[true, 404], [false, 404], [true, 400], [false, 400]])("sends a call again, once, in a new session when the server does not know the old one, with a directory: %s, by a %s", async (directory, status) => {
     let opened = 0;
     let known = "";
     let open = true;
@@ -279,7 +279,7 @@ describe("scoped remote MCP subprocess", () => {
           res.setHeader("mcp-session-id", known);
         } else {
           if (frame.method === "tools/call") calls.push(given);
-          if (given !== known) return void res.writeHead(404).end();
+          if (given !== known) return void res.writeHead(status).end();
           if (frame.id === undefined) return void res.writeHead(202).end();
         }
         const result = frame.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "disposable", version: "1" } }
