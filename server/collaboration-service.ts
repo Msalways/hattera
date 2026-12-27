@@ -43,10 +43,6 @@ export class ExecutionRefusal extends Error {
   constructor(reason: string, final: boolean) { super(reason); this.name = "ExecutionRefusal"; this.final = final; }
 }
 
-/** Sharing cannot go on right now, which says nothing about whether it is
- * allowed: work that has not started waits. */
-export class SharingPausedError extends Error { override name = "SharingPausedError"; }
-
 /** Membership authenticates transport. Execution is delegated only to the
  * separate owner-grant handler; membership alone never starts a provider. */
 export class CollaborationService {
@@ -136,8 +132,8 @@ export class CollaborationService {
     return ledger;
   }
   private ready(binding: Binding) {
-    const refusal = this.options.allowed?.(); if (refusal) throw new SharingPausedError(refusal);
-    if (this.closed || this.writeFailed || !binding.enabled || binding.blocked) throw new SharingPausedError("Sharing is paused for this group.");
+    const refusal = this.options.allowed?.(); if (refusal) throw new Error(refusal);
+    if (this.closed || this.writeFailed || !binding.enabled || binding.blocked) throw new Error("Sharing is paused for this group.");
   }
   private async origin() {
     const refusal = this.options.allowed?.(); if (refusal) throw new Error(refusal);

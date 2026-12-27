@@ -197,12 +197,13 @@ async function shared(approval=false){
   const input={groupId:group,ownerKey:bob,targetId,text:'Do this once',id:randomUUID()};
   const saved=(peer:Peer,box:'incoming'|'outgoing')=>JSON.parse(readFileSync(join(peer.directory,'collaboration/execution.json'),'utf8'))[box].find((job:ExecutionJob)=>job.id===input.id) as ExecutionJob|undefined;
   const sender=()=>saved(a,'outgoing'),owner=()=>saved(b,'incoming');
-  /** One background round of the sender, after its wait between tries. */
-  const round=async()=>{
+  /** One background round of the sender, after its wait between tries. It has
+   * ended when this returns, unless its answer is `held`. */
+  const round=async(held=false)=>{
     await a.idle();later(61_000);const before=a.sent.length,deadline=performance.now()+5000;
     // A tick passes over a request whose last exchange has not ended yet.
     while(a.sent.length===before&&performance.now()<deadline){await a.execution.reconcile();await new Promise(resolve=>setTimeout(resolve,10));}
-    expect(a.sent).toHaveLength(before+1);
+    expect(a.sent).toHaveLength(before+1);if(!held)await a.idle();
   };
   const finish=async()=>{await a.idle();await settle(b.execution);await until(()=>expect(owner()?.state).toBe('succeeded'));await round();await until(()=>expect(sender()?.state).toBe('succeeded'));};
   return {...all,targetId,input,sender,owner,round,finish};
@@ -266,7 +267,7 @@ it('says why the owner cannot take a request now, and delivers it once they can'
   const {a,b,input,sender,owner,round,finish}=await shared();
   b.account('needs-setup');
   expect(await a.execution.request(input)).toMatchObject({state:'sending',error:expect.stringContaining('must finish provider setup')});
-  await round();await a.idle();expect(a.sent).toHaveLength(2);expect(owner()).toBeUndefined();
+  await round();expect(a.sent).toHaveLength(2);expect(owner()).toBeUndefined();
   b.account('ready');
   await round();await until(()=>expect(sender()?.state).toBe('queued'));expect(sender()?.error).toBeUndefined();
   await finish();expect(b.calls).toHaveLength(1);
@@ -321,7 +322,7 @@ it('lets no other member close a request that is not theirs',async()=>{
 it('stops sending by itself after a day, says so, and sends again when a person asks',async()=>{
   const {a,b,input,sender,owner,round}=await shared();
   a.loseRequests(1);await a.execution.request(input);
-  later(24*60*60_000);await round();await round();await a.idle();
+  later(24*60*60_000);await round();await round();
   expect(a.sent).toEqual(['submit','read','read']);expect(owner()).toBeUndefined();
   expect(sender()).toMatchObject({state:'delivery-unknown',error:expect.stringContaining('After a day')});
   expect((await a.execution.request(input)).state).toBe('queued');
@@ -470,26 +471,29 @@ it('lets one account answer only for its own bot, and each request end by its ow
   expect(await read(elsewhere)).toMatchObject({state:'running'});expect((await read(elsewhere)).error).toBeUndefined();
 },20000);
 
-it('keeps the reason of who ended a running request first, and stops it once',async()=>{
+it('keeps the reason of who ended a running request first, and does not stop it at every tick',async()=>{
   const {b,group,submit,read}=await owner();b.hang();b.stopsLater();
   const byPerson=await submit(),byChange=await submit();await settle(b.execution);
   await b.execution.cancel(group,byPerson,true);b.changeConfig();await settle(b.execution);
   await b.execution.cancel(group,byChange,true);await settle(b.execution);
-  expect(b.stops.filter(id=>id===byPerson)).toHaveLength(1);
+  // The stop had no effect and the permission is gone: it is repeated, but not at every tick.
+  for(let i=0;i<6;i++)await b.execution.reconcile();expect(b.stops.filter(id=>id===byPerson)).toHaveLength(2);
+  later(2100);await b.execution.reconcile();expect(b.stops.filter(id=>id===byPerson)).toHaveLength(3);
   for(const task of b.tasks.values())task.busy=false;await settle(b.execution);
   expect(await read(byPerson)).toMatchObject({state:'cancelled'});expect((await read(byPerson)).error).toBeUndefined();
   expect(await read(byChange)).toMatchObject({state:'cancelled',error:expect.stringContaining('configuration or permission changed')});
 },20000);
 
-it('keeps a request over a pause in sharing, for a day at most, and stops what runs',async()=>{
-  const {b,group,submit,read}=await owner();b.hang();
-  const running=await submit();await settle(b.execution);b.slots(0);const waiting=await submit();
-  b.service.setEnabled(group,false);await settle(b.execution);b.service.setEnabled(group,true);
-  expect(await read(running)).toMatchObject({state:'cancelled',error:expect.stringContaining('paused')});
-  expect(await read(waiting)).toMatchObject({state:'queued'});
-  b.slots(1);await settle(b.execution);expect(b.calls.map(job=>job.id)).toEqual([running,waiting]);
-  b.slots(0);const old=await submit();b.service.setEnabled(group,false);later(24*60*60_000);await b.execution.reconcile();b.service.setEnabled(group,true);
-  expect(await read(old)).toMatchObject({state:'failed',error:expect.stringContaining('within a day')});
+it('ends what waits or runs when sharing pauses, says so, and starts nothing of it afterwards',async()=>{
+  const {a,b,group,input,sender,submit,read,round}=await owner();b.hang();
+  const running=await submit();await settle(b.execution);b.slots(0);await a.execution.request(input);
+  b.service.setEnabled(group,false);await b.execution.reconcile();
+  // The owner cannot hear this while sharing is paused.
+  await a.execution.cancel(group,input.id,false);expect(sender()?.state).toBe('cancel-requested');
+  b.service.setEnabled(group,true);b.slots(9);await settle(b.execution);
+  for(const id of [running,input.id])expect(await read(id)).toMatchObject({state:'cancelled',error:expect.stringMatching(/was ended.*paused/)});
+  expect(b.calls.map(job=>job.id)).toEqual([running]);
+  await round();await until(()=>expect(sender()?.state).toBe('cancelled'));
 },20000);
 
 it('counts open requests per bot, not per permission, and says when its records are full',async()=>{
@@ -533,7 +537,7 @@ it('only asks how a cancellation went once the owner has heard it',async()=>{
 it('keeps the outcome when an older answer comes in late',async()=>{
   const {a,group,input,sender,round}=await shared(true);
   await a.execution.request(input);
-  const {release,held}=a.holdNextReply();await round();await held;
+  const {release,held}=a.holdNextReply();await round(true);await held;
   await a.execution.cancel(group,input.id,false);expect(sender()?.state).toBe('cancelled');
   release();await a.idle();expect(sender()?.state).toBe('cancelled');
 },20000);

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { executionCommand, executionJob, executionTarget, terminalExecution, type ExecutionCommand, type ExecutionJob, type ExecutionReply, type ExecutionStatus, type ExecutionTarget } from "../shared/collaboration-execution.ts";
 import type { CollaborationMember } from "../shared/collaboration.ts";
 import type { ProviderSnapshot } from "./contracts.ts";
-import { ExecutionRefusal, type CollaborationService, SharingPausedError } from "./collaboration-service.ts";
+import { ExecutionRefusal, type CollaborationService } from "./collaboration-service.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { PrivateNetworkBusyError } from "./private-network.ts";
 import { redactSecretsInText } from "../shared/redact.ts";
@@ -215,7 +215,6 @@ export class CollaborationExecution {
   /** `reason`: why this computer ends it, when no person did. */
   private async cancelOwned(job: Owned, reason?: string) {
     if (terminalExecution(job.state) || this.stopping.has(job.id)) return;
-    this.tries.delete(`own:${job.id}`);
     // Who ended it first gives the reason; a later stop only repeats the stop.
     if (job.state !== "cancel-requested") { if (reason) job.error = reason.slice(0, 300); else delete job.error; }
     if (!job.threadId) { job.state = "cancelled"; job.updatedAt = Date.now(); this.save(); return; }
@@ -395,22 +394,19 @@ export class CollaborationExecution {
     void this.exchange(job).catch(() => { /* The sticky write error disables further dispatch. */ });
   }
   private expired(job: Owned) { return job.state === "queued" && Date.now() - job.updatedAt >= DELIVER_FOR_MS; }
-  private expire(job: Owned, why: string) {
-    job.state = "failed"; job.error = `This request could not start within a day: ${why}.`; job.updatedAt = Date.now();
-    this.tries.delete(`own:${job.id}`);
-  }
   private async advance(job: Owned) {
     if (terminalExecution(job.state)) {
+      this.tries.delete(`own:${job.id}`);
       if (!job.published && job.roomThreadId) { this.options.runtime.publish(job); job.published = true; this.save(); }
       return;
     }
-    // One that is being stopped is only watched: it is ending already.
-    if (job.state !== "cancel-requested") try { this.valid(job); }
+    try { this.valid(job); }
     catch (error) {
-      if (!(error instanceof SharingPausedError)) await this.cancelOwned(job, error instanceof Error ? error.message : undefined);
-      else if (job.threadId) await this.cancelOwned(job, "Sharing was paused on the owner's computer while this ran, so it was stopped. A new request is needed.");
-      else if (this.expired(job)) { this.expire(job, "sharing was paused on the owner's computer"); this.save(); }
-      return;
+      // Also a pause: a cancellation could not arrive meanwhile, so nothing waits through one.
+      const reason = `This request was ended. ${error instanceof Error ? error.message : ""}`.trim(), stopping = `own:${job.id}`;
+      if (job.state !== "cancel-requested") return this.cancelOwned(job, reason);
+      // Its first stop did not end it: stop it again, less and less often.
+      if (this.due(stopping)) { this.putOff(stopping); await this.cancelOwned(job); return; }
     }
     if (job.state === "queued") {
       if (!this.due(`own:${job.id}`) || !this.options.runtime.capacity(job.botId)) return;
@@ -422,7 +418,10 @@ export class CollaborationExecution {
       for (const queued of this.data.incoming) if (queued.botId === job.botId && queued.state === "queued") {
         if (!needsSetup) { this.tries.delete(`own:${queued.id}`); delete queued.error; }
         // Nothing has run, so it waits for the owner, for a day like a request on its way.
-        else if (this.expired(queued)) this.expire(queued, "the owner's provider account was not ready");
+        else if (this.expired(queued)) {
+          queued.state = "failed"; queued.error = "This request could not start within a day: the owner's provider account was not ready.";
+          queued.updatedAt = Date.now();
+        }
         else { this.putOff(`own:${queued.id}`); queued.error = description.reason; }
       }
       if (needsSetup) { this.save(); return; }
