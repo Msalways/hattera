@@ -1,8 +1,11 @@
-// What a caller may read when a server reached by address says no: the words
-// for refused credentials, and a server's own error text with nothing in it
-// that was configured for that server or looks like a secret.
+// What a caller may read when a configured server says no: the words for
+// refused credentials, and a server's own error text with nothing in it that
+// was configured for that server or looks like a secret.
+import { existsSync } from "node:fs";
+import { isAbsolute } from "node:path";
+
 import { redactSecretsInText } from "../shared/redact.ts";
-import type { RemoteMcpSpec } from "./contracts.ts";
+import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "./contracts.ts";
 import { McpEndpointError, McpMovedError } from "./mcp-http.ts";
 
 /** What the engine is told when the server refuses its credentials (HTTP
@@ -40,10 +43,21 @@ export function addressProblem(failure: unknown, named?: (origin: string) => str
 /** Characters of a server's own error message the engine may read. */
 const REMOTE_ERROR_CHARS = 1_000;
 
+/** What an error of a server that is a program must not echo: the values of its
+ * environment, and its arguments, also what stands after a `=`. The name of a
+ * file or folder that is there may stay: a model needs the path it got wrong. */
+function programValues(spec: StdioMcpSpec): string[] {
+  const values = [
+    ...Object.values(spec.env).filter((value) => value.length >= 4),
+    ...spec.args.flatMap((arg) => [arg, arg.slice(arg.indexOf("=") + 1)]).filter((value) => value.length >= 8),
+  ];
+  return [...new Set(values.map((value) => value.trim()))].filter((value) => value.length >= 4 && !(isAbsolute(value) && existsSync(value)));
+}
+
 /** Everything configured for this server that a remote error must not
  * echo: the address (whole, without its query, its path, long path
  * segments, query values) and every header value (whole and word by word). */
-function configuredValues(spec: RemoteMcpSpec): string[] {
+function addressValues(spec: RemoteMcpSpec): string[] {
   const values = new Set<string>([spec.url]);
   try {
     const url = new URL(spec.url);
@@ -57,14 +71,14 @@ function configuredValues(spec: RemoteMcpSpec): string[] {
     if (value.trim().length >= 4) values.add(value.trim());
     for (const word of value.split(/\s+/)) if (word.length >= 8) values.add(word);
   }
-  return [...values].filter((value) => value.length >= 4).sort((a, b) => b.length - a.length);
+  return [...values].filter((value) => value.length >= 4);
 }
 
-/** Cleans the error texts of the server at `spec`, for the engine: what the
+/** Cleans the error texts of the server that is `spec`, for the engine: what the
  * model needs to fix a call (a missing argument, an unknown id) stays, with
  * nothing configured and nothing secret-shaped left in it, and bounded. */
-export function remoteErrorCleaner(spec: RemoteMcpSpec): (detail: string) => string {
-  const configured = configuredValues(spec);
+export function remoteErrorCleaner(spec: McpServerSpec): (detail: string) => string {
+  const configured = ("url" in spec ? addressValues(spec) : programValues(spec)).sort((a, b) => b.length - a.length);
   return (detail) => {
     let text = detail.slice(0, REMOTE_ERROR_CHARS * 8);
     for (const value of configured) text = text.split(value).join("«redacted»");

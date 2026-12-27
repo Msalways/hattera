@@ -1,20 +1,26 @@
-// The helper process of one connection reached by address (HTTP, or the older
-// SSE transport): the only process that holds the app's address and sign-in,
-// and the only one that talks to it. Forked by supervisor.ts, which starts it
-// when it is needed and starts it again after a crash. The settings arrive
-// over the private channel, never by argument or environment, and nothing
-// here writes them anywhere.
+// The helper process of one connection, to an app reached by address (HTTP, or
+// the older SSE transport) or to one that is a program on this computer: the
+// only process that holds the app's settings, its keys among them, and the only
+// one that talks to it. Forked by supervisor.ts, which starts it when it is
+// needed and starts it again after a crash. The settings arrive over the
+// private channel, never by argument or environment, and nothing here writes
+// them anywhere.
 //
-// Each conversation has a session of its own with the app. The handshake is
-// Hattera's own (RemoteMcpClient), never the engine's: an engine's client adds
-// fields a strict server refuses. It is made before the first request of a
-// conversation, whichever that is, so a conversation goes on after this
-// process was stopped for being idle, or crashed.
-import type { RemoteMcpSpec } from "../contracts.ts";
+// Each conversation has a session of its own with the app. Of a program that is
+// a process of its own, in the conversation's folder (program.ts). The handshake
+// is Hattera's own, never the engine's: an engine's client adds fields a strict
+// server refuses. It is made before the first request of a conversation,
+// whichever that is, so a conversation goes on after this process was stopped
+// for being idle, or crashed.
+import { homedir } from "node:os";
+
+import type { McpServerSpec } from "../contracts.ts";
 import { AnswerRoom, McpHttpError, McpRpcError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch } from "../mcp-http.ts";
-import { JsonText } from "../mcp-message-text.ts";
+import { JsonText, oneLine, textField } from "../mcp-message-text.ts";
 import { CREDENTIALS_REFUSED, addressProblem, remoteErrorCleaner } from "../mcp-remote-errors.ts";
+import { sweepSpill, trimCallResult } from "../mcp-result-trim.ts";
 import { jsonFields } from "./json-text.ts";
+import { type AppClient, ProgramClient, ProgramNotStarted } from "./program.ts";
 import type { ConnectionCall, FromConnectionChild, ToConnectionChild } from "./protocol.ts";
 import type { ConnectionFailure } from "./types.ts";
 
@@ -27,7 +33,9 @@ const ANSWER_MS = 30_000;
 const ANSWERS_BYTES = 96 * 1024 * 1024;
 
 interface AppSession {
-  client: RemoteMcpClient;
+  client: AppClient;
+  /** The folder a program was started in. */
+  folder: string | undefined;
   /** The app's answer to the handshake, as JSON text. */
   opened: Promise<string>;
   /** Calls that are using it. */
@@ -44,7 +52,7 @@ interface Running {
 
 /** One object for every session: a refreshed sign-in replaces its headers,
  * and each request reads them as it goes out. */
-let spec: RemoteMcpSpec;
+let spec: McpServerSpec;
 let clean: (text: string) => string;
 const sessions = new Map<string, AppSession>();
 const running = new Map<number, Running>();
@@ -57,28 +65,34 @@ function send(message: FromConnectionChild, written: () => void = () => {}): voi
   process.send!(message, undefined, undefined, written);
 }
 
-function use(next: RemoteMcpSpec): void {
-  if (spec) spec.headers = next.headers;
+function use(next: McpServerSpec): void {
+  if (spec && "url" in spec && "url" in next) spec.headers = next.headers;
   else spec = next;
   const configured = remoteErrorCleaner(spec);
-  const { host } = new URL(spec.url);
-  clean = (text) => configured(text).split(host).join("«redacted»");
+  const host = "url" in spec ? new URL(spec.url).host : undefined;
+  clean = host === undefined ? configured : (text) => configured(text).split(host).join("«redacted»");
 }
 
-function sessionOf(key: string): AppSession {
-  const current = sessions.get(key);
-  if (current && !current.client.streamEnded) return current;
-  if (current) leave(key, current);
-  const client = new RemoteMcpClient(spec, {
-    keptOpen: true,
-    room,
-    ...(viaProxy ? { fetch: viaProxy } : {}),
-    onNotification: (message) => send({ type: "notification", session: key, line: message.line! }),
+function clientFor(key: string, folder: string | undefined): AppClient {
+  const onNotification = (message: { line?: string }) => send({ type: "notification", session: key, line: message.line! });
+  if ("url" in spec) return new RemoteMcpClient(spec, { keptOpen: true, room, ...(viaProxy ? { fetch: viaProxy } : {}), onNotification });
+  return new ProgramClient(spec, {
+    // Where an engine works that was given no folder.
+    cwd: folder ?? homedir(), room, onNotification,
+    onProcess: (pid, running) => send({ type: "program", pid, running }),
   });
+}
+
+function sessionOf(key: string, folder: string | undefined): AppSession {
+  const current = sessions.get(key);
+  if (current && !current.client.streamEnded && current.folder === folder) return current;
+  // A program that works in another folder ends when its calls are done.
+  if (current) leave(key, current);
+  const client = clientFor(key, folder);
   // Under a deadline of its own: several requests may wait for it, and one
   // that is cancelled does not cancel it for the others.
   const opened = client.initialize("Hattera", AbortSignal.timeout(REMOTE_MCP_STARTUP_MS)).then((result) => served(String(result ?? "{}")));
-  const session: AppSession = { client, opened, uses: 0, left: false };
+  const session: AppSession = { client, folder, opened, uses: 0, left: false };
   sessions.set(key, session);
   opened.catch(() => leave(key, session));
   return session;
@@ -139,7 +153,7 @@ function leaving(id: number, call: Running): Promise<void> {
 async function perform(call: ConnectionCall, params: JsonText | undefined, one: Running): Promise<string> {
   const { signal } = one.controller;
   for (let again = false; ;) {
-    const session = sessionOf(call.session);
+    const session = sessionOf(call.session, call.folder);
     let opened: string;
     try { opened = await session.opened; } catch (error) { throw new NotSent(error); }
     // The app's own notices come on a stream beside the calls. One that was
@@ -184,6 +198,7 @@ const UNKNOWN = "The call may or may not have been carried out: check before mak
 function describe(error: unknown, method: string, words: (text: string) => string): { kind: ConnectionFailure; code: number; message: string } {
   const notSent = error instanceof NotSent;
   const failure = notSent ? error.failure : error;
+  if (failure instanceof ProgramNotStarted) return { kind: "unavailable", code: -32603, message: failure.message };
   if (failure instanceof McpRpcError) return { kind: "rpc", code: failure.code ?? -32603, message: words(failure.detail) };
   const status = failure instanceof McpHttpError ? failure.status : undefined;
   const elsewhere = addressProblem(failure);
@@ -199,6 +214,20 @@ function describe(error: unknown, method: string, words: (text: string) => strin
   // An McpHttpError's own message is one of a few fixed texts (mcp-http.ts).
   const why = failure instanceof McpHttpError ? failure.message : "the connection broke";
   return { kind: "outcome-unknown", code: -32603, message: `The app gave no usable answer (${why}). ${UNKNOWN}` };
+}
+
+/** A program's answer to a tool call, as much of it as the engine takes. */
+function cut(call: ConnectionCall, result: string): string {
+  // The text in it is never longer than the answer that holds it.
+  if (!call.trim || call.method !== "tools/call" || result.length <= call.trim.budget) return result;
+  try {
+    const answer = JSON.parse(result) as Record<string, unknown>;
+    sweepSpill(call.trim.spillDir);
+    return trimCallResult(answer, textField(call.params ?? "", "name") ?? "tool", call.trim) ? oneLine(JSON.stringify(answer)) : result;
+  } catch {
+    // Given whole. Costing context is recoverable, losing an answer is not.
+    return result;
+  }
 }
 
 const NOT_JSON = "The params are not JSON this connection can pass on, so nothing was sent.";
@@ -218,7 +247,7 @@ async function answer(call: ConnectionCall): Promise<void> {
       params = JsonText.of(call.params);
       if (!params) return send({ type: "failed", id: call.id, kind: "rpc", code: -32602, message: NOT_JSON });
     }
-    const result = await perform(call, params, one);
+    const result = cut(call, await perform(call, params, one));
     share.set(length + result.length, true);
     await new Promise<void>((written) => send({ type: "result", id: call.id, result }, written));
   } catch (error) {

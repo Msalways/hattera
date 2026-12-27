@@ -51,8 +51,9 @@ export class ConnectionCallError extends Error {
 export interface ConnectionSession {
   /** The JSON text of the answer's `result`. `initialize` is a method like any other. */
   /** `allowed` is asked at the moment the message would leave for the app, and
-   * again before it is sent a second time. False: it does not go. */
-  request(method: string, paramsJson: string | undefined, signal: AbortSignal, allowed?: () => boolean): Promise<string>;
+   * again before it is sent a second time. False: it does not go. `budget`: how
+   * many characters of a program's answer to a tool call the caller takes. */
+  request(method: string, paramsJson: string | undefined, signal: AbortSignal, allowed?: () => boolean, budget?: number): Promise<string>;
   notify(method: string, paramsJson: string | undefined, allowed?: () => boolean): Promise<void>;
   /** Each notification from the app (progress, a changed list) as one JSON-RPC line. Returns the way to stop listening. */
   onNotification(listener: (line: string) => void): () => void;

@@ -126,7 +126,8 @@ export function remoteMcpSpec(value: unknown): RemoteMcpSpec | undefined {
   } catch { return; }
 }
 
-function unwrap(message: JsonRpcMessage): unknown {
+/** What an answer holds. Throws the server's own error. */
+export function unwrap(message: JsonRpcMessage): unknown {
   if (message.error !== undefined) {
     const detail = isRecord(message.error) && typeof message.error.message === "string" ? message.error.message : "request failed";
     const code = isRecord(message.error) && Number.isSafeInteger(message.error.code) ? message.error.code as number : undefined;
@@ -434,11 +435,7 @@ export class RemoteMcpClient {
 
   /** The MCP handshake: initialize, then the initialized notification. */
   async initialize(clientName: string, signal: AbortSignal): Promise<unknown> {
-    const result = await this.request("initialize", {
-      protocolVersion: PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: clientName, version: "1" },
-    }, signal);
+    const result = await this.request("initialize", handshake(clientName), signal);
     const version = this.keptOpen ? textField(String(result), "protocolVersion") : isRecord(result) ? result.protocolVersion : undefined;
     if (typeof version === "string") this.protocolVersion = version;
     await this.notify("notifications/initialized", undefined, signal);
@@ -702,10 +699,7 @@ export class RemoteMcpClient {
   }
 
   /** Server messages that are not this client's responses: notifications
-   * go to the caller; a ping is answered, as every MCP party must; any other
-   * request (elicitation, sampling, roots…) is refused at once, since this
-   * client offers none of them. Left unanswered, a server waiting on one
-   * holds its own reply until the call times out. */
+   * go to the caller, requests are answered (answerTo). */
   private hear(messages: JsonRpcMessage[]): void {
     for (const message of messages) {
       if (typeof message.method !== "string") continue;
@@ -716,18 +710,29 @@ export class RemoteMcpClient {
 
   private async answerRequest(id: unknown, method: string): Promise<void> {
     if (this.closed.signal.aborted) return;
-    const frame = method === "ping"
-      ? { jsonrpc: "2.0", id, result: {} }
-      : { jsonrpc: "2.0", id, error: { code: -32601, message: "Method not supported by this client" } };
     try {
-      await this.deliver(JSON.stringify(frame), AbortSignal.timeout(10_000));
+      await this.deliver(answerTo(id, method), AbortSignal.timeout(10_000));
     } catch {
       // the server's own timeout ends what it was waiting for
     }
   }
 }
 
-function frameText(head: { id?: number; method: string }, params: unknown): string {
+/** The params of Hattera's own initialize, the least a client may say. */
+export const handshake = (clientName: string) => ({ protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: clientName, version: "1" } });
+
+/** The answer to a request of the server's own: a ping is answered, as every
+ * MCP party must; any other (elicitation, sampling, roots…) is refused at once,
+ * since this client offers none of them. Left unanswered, a server waiting on
+ * one holds its own reply until the call times out. */
+export function answerTo(id: unknown, method: string): string {
+  return JSON.stringify(method === "ping"
+    ? { jsonrpc: "2.0", id, result: {} }
+    : { jsonrpc: "2.0", id, error: { code: -32601, message: "Method not supported by this client" } });
+}
+
+/** One message as text. `params` are a value to write, or a JsonText. */
+export function frameText(head: { id?: number; method: string }, params: unknown): string {
   const frame = JSON.stringify({ jsonrpc: "2.0", ...head });
   if (params === undefined) return frame;
   return `${frame.slice(0, -1)},"params":${JsonText.textOf(params) ?? JSON.stringify(params)}}`;

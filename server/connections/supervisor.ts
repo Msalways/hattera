@@ -13,14 +13,17 @@
 //     away ends as "outcome-unknown" and is never sent again. One that had not
 //     waits for the next helper.
 //   - A helper that stops answering is killed, which counts as a crash.
+//   - A conversation is not idle while its turn runs, however long the model
+//     thinks: a program (program.ts) or a session with an app would lose what
+//     it holds in the middle of the work.
 //
 // The settings, sign-in included, come from the function given at
 // construction. It is asked before every call, so a sign-in close to its end
-// is refreshed before the app refuses it, and a changed address or a removed
-// connection ends the helper that still has the old one.
+// is refreshed before the app refuses it, and a changed address or command, or
+// a removed connection, ends the helper that still has the old one.
 import type { ChildProcess } from "node:child_process";
 
-import type { RemoteMcpSpec } from "../contracts.ts";
+import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "../contracts.ts";
 import { BACKOFF_MS, CRASH_WINDOW_MS, IDLE_MS, MAX_CRASHES } from "../knowledge/embedder/client.ts";
 import { remoteMcpSpec } from "../mcp-http.ts";
 import { forkConnectionChild } from "./fork.ts";
@@ -38,11 +41,17 @@ const FAILED_MS = [60_000, 30 * 60_000] as const;
 
 export interface ConnectionHelpersOptions {
   /** The connection's address and headers as they are now, the sign-in among
-   * them; undefined when it was removed or needs a new sign-in. `refused` are
-   * settings the app has just answered 401 to: give fresh ones if there are
-   * any, even where the old ones look valid. */
-  settings(connection: string, refused?: RemoteMcpSpec): Promise<RemoteMcpSpec | undefined>;
-  spawn?: (url: string) => ChildProcess;
+   * them, or its command; undefined when it was removed or needs a new sign-in.
+   * `refused` are settings the app has just answered 401 to: give fresh ones if
+   * there are any, even where the old ones look valid. */
+  settings(connection: string, refused?: RemoteMcpSpec): Promise<McpServerSpec | undefined>;
+  /** Where a program works for this conversation, and where the whole of an
+   * answer goes that is cut. Asked before each of its calls. */
+  place?: (caller: ConnectionCaller) => { folder?: string | undefined; spillDir: string };
+  /** Whether a turn of this conversation is running. */
+  working?: (caller: ConnectionCaller) => boolean;
+  /** Given the app's address, or nothing for a program. */
+  spawn?: (url: string | undefined) => ChildProcess;
   idleMs?: number;
   lookMs?: number;
   backoffMs?: readonly number[];
@@ -88,8 +97,21 @@ function unlessCancelled<T>(promise: Promise<T>, signal: AbortSignal | undefined
   });
 }
 
-const sameAddress = (a: RemoteMcpSpec, b: RemoteMcpSpec) => a.type === b.type && a.url === b.url;
-const sameHeaders = (a: RemoteMcpSpec, b: RemoteMcpSpec) => JSON.stringify(a.headers) === JSON.stringify(b.headers);
+/** Whether it is the same app: all of a program's settings count. */
+const sameAddress = (a: McpServerSpec, b: McpServerSpec) => ("url" in a && "url" in b ? a.type === b.type && a.url === b.url
+  : JSON.stringify(a) === JSON.stringify(b));
+const headersOf = (spec: McpServerSpec) => ("url" in spec ? JSON.stringify(spec.headers) : undefined);
+const sameHeaders = (a: McpServerSpec, b: McpServerSpec) => headersOf(a) === headersOf(b);
+
+const programSpec = ({ command, args, env }: StdioMcpSpec): StdioMcpSpec => ({ command, args, env });
+
+/** The helper's process is gone. It ends its programs itself when it can; one
+ * that was killed could not. Each leads a process group (procs.ts). On Windows
+ * the system ends them with the process that started them. */
+function endPrograms(pids: Iterable<number>): void {
+  if (process.platform === "win32") return;
+  for (const pid of pids) try { process.kill(-pid, "SIGKILL"); } catch { /* it is gone */ }
+}
 
 /** How a call is watched while it is under way. */
 interface Watch {
@@ -109,7 +131,8 @@ interface Waiting {
   reject(error: ConnectionCallError): void;
 }
 
-type Settings = Required<Omit<ConnectionHelpersOptions, "settings">> & {
+type Settings = Required<Omit<ConnectionHelpersOptions, "settings" | "place" | "working">> & {
+  working(session: string): boolean;
   onNotification(session: string, line: string): void;
   /** Helper processes told to stop, until each is gone. */
   ending: Set<Promise<void>>;
@@ -117,7 +140,7 @@ type Settings = Required<Omit<ConnectionHelpersOptions, "settings">> & {
 
 /** One connection's helper process, through its stops and restarts. */
 class Helper {
-  spec: RemoteMcpSpec;
+  spec: McpServerSpec;
   private readonly options: Settings;
   /** Replaced or removed: it starts no process again. */
   private retired = false;
@@ -137,7 +160,7 @@ class Helper {
   /** Sessions the running helper may have open, and when each was last used. */
   private readonly used = new Map<string, number>();
 
-  constructor(spec: RemoteMcpSpec, options: Settings) {
+  constructor(spec: McpServerSpec, options: Settings) {
     this.spec = spec;
     this.options = options;
   }
@@ -148,7 +171,7 @@ class Helper {
     return this.restarting ? "restarting" : "stopped";
   }
 
-  use(spec: RemoteMcpSpec): void {
+  use(spec: McpServerSpec): void {
     if (sameHeaders(spec, this.spec)) return;
     this.spec = spec;
     if (this.ready) this.tell({ type: "settings", spec });
@@ -264,11 +287,17 @@ class Helper {
     }
     let child: ChildProcess;
     // Node throws some failures to start a process, and emits the others.
-    try { child = this.options.spawn(this.spec.url); } catch { return this.crashed(); }
+    try { child = this.options.spawn("url" in this.spec ? this.spec.url : undefined); } catch { return this.crashed(); }
     this.child = child;
     this.silent = 0;
     this.looking = setInterval(() => this.look(), this.options.lookMs);
     this.looking.unref();
+    // Heard to the end, also when this helper was replaced.
+    const programs = new Set<number>();
+    child.on("message", (message: FromConnectionChild) => {
+      if (message.type === "program") programs[message.running ? "add" : "delete"](message.pid);
+    });
+    child.on("exit", () => endPrograms(programs));
     child.on("error", () => { if (this.child === child && child.pid === undefined) this.crashed(); });
     // The helper never ends on its own, so an exit nobody asked for is a crash.
     child.on("exit", () => { if (this.child === child) this.crashed(); });
@@ -314,6 +343,7 @@ class Helper {
       this.child?.kill("SIGKILL");
       return;
     }
+    for (const session of this.used.keys()) if (this.options.working(session)) this.touch(session);
     const idle = this.options.now() - this.options.idleMs;
     if (!this.calls.size && this.lastUse <= idle) {
       void this.end();
@@ -328,7 +358,7 @@ class Helper {
 
 export function createConnectionHelpers(options: ConnectionHelpersOptions): ConnectionSupervisor {
   const helpers = new Map<string, Helper>();
-  const refreshing = new Map<string, Promise<RemoteMcpSpec | undefined>>();
+  const refreshing = new Map<string, Promise<McpServerSpec | undefined>>();
   const listeners = new Map<string, Set<(line: string) => void>>();
   /** What session() gave out, until it is closed. It outlives a helper that
    * stopped or crashed: the next request opens the app's session again. */
@@ -340,6 +370,10 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
     lookMs: options.lookMs ?? LOOK_MS,
     backoffMs: options.backoffMs ?? BACKOFF_MS,
     now: options.now ?? Date.now,
+    working: (session) => {
+      const open = sessions.get(session);
+      return open !== undefined && (options.working?.(open.caller) ?? false);
+    },
     onNotification: (session, line) => { for (const listener of listeners.get(session) ?? []) listener(line); },
     ending: new Set(),
   };
@@ -350,9 +384,10 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
     return helper?.retire() ?? Promise.resolve();
   }
 
-  async function read(connection: string, refused?: RemoteMcpSpec): Promise<RemoteMcpSpec | undefined> {
+  async function read(connection: string, refused?: RemoteMcpSpec): Promise<McpServerSpec | undefined> {
     try {
-      return remoteMcpSpec(await options.settings(connection, refused));
+      const given = await options.settings(connection, refused);
+      return given && "command" in given ? programSpec(given) : remoteMcpSpec(given);
     } catch (error) {
       // Its own words may hold what it failed on.
       throw error instanceof ConnectionCallError ? error : failure("unavailable", "This app's settings could not be read, so nothing was sent to it.");
@@ -390,9 +425,14 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
     return helpers.get(connection) === helper && !sameHeaders(helper.spec, refused);
   }
 
-  async function call(connection: string, body: Omit<ConnectionCall, "id">, watch: Watch): Promise<string> {
+  async function call(connection: string, caller: ConnectionCaller, body: Omit<ConnectionCall, "id">, watch: Watch, budget = 0): Promise<string> {
     const helper = await unlessCancelled(helperFor(connection), watch.signal);
     const { spec } = helper;
+    if (!("url" in spec)) {
+      const place = options.place?.(caller);
+      body = { ...body, ...(place?.folder ? { folder: place.folder } : {}), ...(place && budget ? { trim: { budget, spillDir: place.spillDir } } : {}) };
+      return helper.run(body, watch);
+    }
     try {
       return await helper.run(body, watch);
     } catch (error) {
@@ -419,12 +459,12 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
       const body = (type: ConnectionCall["type"], method: string, params: string | undefined) =>
         ({ type, session: key, method, ...(params === undefined ? {} : { params }) });
       const session: ConnectionSession = {
-        request: (method, params, signal, allowed) => call(connection, body("request", method, params), { signal, allowed }),
+        request: (method, params, signal, allowed, budget) => call(connection, caller, body("request", method, params), { signal, allowed }, budget),
         async notify(method, params, allowed) {
           // The handshake is the helper's own, and so are the ids of its
           // requests: a call is cancelled by its signal.
           if (method === "notifications/initialized" || method === "notifications/cancelled") return;
-          await call(connection, body("notify", method, params), { allowed });
+          await call(connection, caller, body("notify", method, params), { allowed });
         },
         onNotification(listener) {
           const heard = listeners.get(key) ?? new Set();
