@@ -111,7 +111,7 @@ describe("a plain-HTTP connection", () => {
       ? { status: 307, headers: { location: "http://127.0.0.1:1/elsewhere" }, chunks: [] }
       : { chunks: ["a", "b", "c", "d", "e", "f", "g", "h"] });
     const send = plainHttpFetch("loopback", resolver({}));
-    await expect(send(`http://127.0.0.1:${port}/moved`)).rejects.toThrow(/redirect/);
+    await expect(send(`http://127.0.0.1:${port}/moved`)).rejects.toThrow(/redirect.*change the address in the settings/);
     const abort = new AbortController();
     const response = await send(`http://127.0.0.1:${port}/slow`, { signal: abort.signal });
     abort.abort();
@@ -138,5 +138,11 @@ describe("a plain-HTTP connection", () => {
       vi.unstubAllGlobals();
     }
     expect(calls).toEqual([{ headers: { "x-api-key": "k" }, redirect: "error" }]);
+    vi.stubGlobal("fetch", async () => { throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") }); });
+    try {
+      await expect(providerFetch("https://api.example.test/v1", "loopback")("https://api.example.test/v1/models")).rejects.toThrow(/redirect.*change the address in the settings/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

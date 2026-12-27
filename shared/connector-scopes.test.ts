@@ -53,6 +53,29 @@ describe("connectorAccessDecision", () => {
     expect(connectorAccessDecision(undefined, calls("GMAIL_SEND_EMAIL", "STRIPE_CREATE_REFUND"))).toEqual({ ok: true });
   });
 
+  describe("while the connected apps are unread", () => {
+    it("allows no tool by a scope whose name could cover it, and says why", () => {
+      for (const [app, scope] of [["bland", "write"], ["bland_ai", "write"], ["bland_ai", "read"]] as const) {
+        expect(connectorAccessDecision({ apps: { [app]: scope } }, calls("BLAND_AI_MAKE_CALL"), null))
+          .toEqual({ ok: false, slug: "BLAND_AI_MAKE_CALL", toolkit: app, reason: "unread" });
+      }
+      expect(connectorAccessDecision({ apps: { bland: "write" } }, calls("bland_ai_make_call"), null)).toMatchObject({ reason: "unread" });
+    });
+
+    it("refuses what no scope could cover as before", () => {
+      expect(connectorAccessDecision({ apps: { bland: "write" } }, calls("GMAIL_SEND_EMAIL"), null)).toMatchObject({ toolkit: "gmail", reason: "app" });
+      expect(connectorAccessDecision({ apps: { composio: "write" } }, calls("COMPOSIO_PROXY_EXECUTE"), null)).toMatchObject({ reason: "app" });
+    });
+
+    it("leaves a bot without scopes alone", () => {
+      expect(connectorAccessDecision(undefined, calls("GMAIL_SEND_EMAIL"), null)).toEqual({ ok: true });
+    });
+  });
+
+  it("finds the full app name in any spelling of the tool", () => {
+    expect(connectorAccessDecision({ apps: { bland: "write" } }, calls("bland_ai_make_call"), ["bland", "bland_ai"])).toMatchObject({ ok: false, toolkit: "bland_ai", reason: "app" });
+  });
+
   it("refuses an app that is not listed", () => {
     expect(connectorAccessDecision({ apps: { slack: "write" } }, calls("SLACK_SEARCH_MESSAGES", "GMAIL_FETCH_EMAILS"))).toEqual({
       ok: false,

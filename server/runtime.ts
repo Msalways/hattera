@@ -161,7 +161,7 @@ import {
   vpsAliasResourceChangeError,
 } from "./cloud-backend.ts";
 import * as composio from "./composio.ts";
-import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools, judgeConnectorFrame } from "./connector-verdict.ts";
+import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools, judgeConnectorFrame, judgedByApp, scopeUnreadText } from "./connector-verdict.ts";
 import { connectorCardText } from "./connector-card-text.ts";
 import { RefusalRepeats } from "./refusal-repeats.ts";
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
@@ -24775,7 +24775,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // Rows are fire-and-forget: a log failure must never take the call
         // (or its refusal) down with it.
         const call = connectorCallFromFrame(rpc);
-        let serviceSlugs: readonly string[] = [];
+        let serviceSlugs: readonly string[] | null = null;
         // A bot with no grants record has no list to check a named call's
         // arguments against: the scopes and the outbound gate judge it below.
         if (call.kind === "unrecognized" && currentSender.connectorTools !== undefined) {
@@ -24797,15 +24797,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             result: { content: [{ type: "text", text: refusal }], isError: true },
           }));
         }
-        if (call.kind === "tools") {
-          // The resolver needs the real connected-service slugs, so an
-          // underscored service (bland_ai) keeps its own tools instead of
-          // a plain-prefix grant (bland) capturing them; an unreachable
-          // catalog reads as empty and the plain split stands.
+        if (judgedByApp(rpc, currentSender)) {
+          // The grants and the scopes need the real connected-service slugs,
+          // so an underscored service (bland_ai) keeps its own tools instead
+          // of a plain-prefix grant (bland) capturing them. null while the
+          // apps were never read: then neither allows a tool by its prefix.
           serviceSlugs = await composio.connectedServiceSlugs(cfg);
           requireActiveInternalCapability();
           currentSender = store.bot(internalCapability.botId);
           if (!currentSender || currentSender.composio === false || !composio.configured(cfg)) return json(res, 403, { error: "connected apps are no longer enabled for this bot" });
+        }
+        if (call.kind === "tools") {
           const verdict = evaluateConnectorTools(call.names, currentSender.connectorTools, serviceSlugs);
           if (!verdict.allowed) {
             for (const denial of verdict.denials) {
@@ -24814,7 +24816,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 botId: currentSender.id,
                 botName: currentSender.name,
                 tool: denial.tool,
-                summary: denial.service === null
+                summary: denial.unread
+                  ? "the connected apps could not be read"
+                  : denial.service === null
                   ? "tool name does not name a service"
                   : denial.onGrantedService
                     ? "tool is not in this service's grant"
@@ -24824,7 +24828,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 rule: denial.service ? "connectorTools." + denial.service : "connectorTools",
               });
             }
-            const refusal = connectorRefusalText(verdict.denials);
+            const refusal = connectorRefusalText(verdict.denials, composio.appsUnread(cfg));
             res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
             return res.end(JSON.stringify({
               jsonrpc: "2.0",
@@ -24881,7 +24885,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             tool: access.slug, decision: "auto-denied", source: "connector-scope", rule: `scope:${access.toolkit}:${access.reason}`,
           });
           return refuseOutbound(
-            access.reason === "app"
+            access.reason === "unread"
+              ? scopeUnreadText(described.label, composio.appsUnread(cfg))
+              : access.reason === "app"
               ? `Blocked, needs the user's OK: ${currentSender.name} has not been given access to ${appName}. Ask the user to allow it under the bot's Access settings, and do not retry.`
               : `Blocked, needs the user's OK: ${appName} is read-only for ${currentSender.name}, and ${described.label} would write to it. Ask the user to allow writing before trying again.`,
           );
@@ -25098,7 +25104,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             return json(res, 403, { error: `${owner.bot.name} has not been given access to ${outside}; allow it under the bot's Access settings first` });
           }
         }
-        const connectionState: Record<string, { connected?: boolean }> = await composio.connectionStatus(cfg, slugs).catch(() => ({}));
+        const connectionState: Record<string, { connected?: boolean }> = await composio.connectionStatus(cfg, slugs);
         requireActiveInternalCapability();
         const messageIds: string[] = [];
         for (const item of items) {
@@ -31132,7 +31138,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
     // ── connectors (Composio) ──
     if (method === "GET" && path === "/api/connectors/catalog") {
-      const { cards, source, pagination } = await composio.listToolkits(cfg);
+      const { cards, source, pagination, problem } = await composio.listToolkits(cfg);
       return json(res, 200, {
         configured: composio.configured(cfg),
         mode: composio.connectionMode(cfg),
@@ -31142,6 +31148,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         source,
         cards,
         ...(pagination ? { pagination } : {}),
+        ...(problem ? { problem } : {}),
       });
     }
     if (method === "GET" && path === "/api/connectors/connected") {

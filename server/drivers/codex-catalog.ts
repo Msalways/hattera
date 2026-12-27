@@ -9,6 +9,7 @@ import { basename, join } from "node:path";
 
 import type { ModelCatalog } from "../contracts.ts";
 import { qualifiedModelLabel } from "../contracts.ts";
+import { isAnswer } from "../mcp-frame.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import { codexHome } from "./codex-identity.ts";
 import { mergeLocalInject } from "./local-inject.ts";
@@ -122,7 +123,7 @@ export function readCodexAppServerModelCatalog(
         } catch {
           continue;
         }
-        const kind = pending.get(message.id);
+        const kind = isAnswer(message) ? pending.get(message.id) : undefined;
         if (!kind) continue;
         pending.delete(message.id);
         if (message.error) {

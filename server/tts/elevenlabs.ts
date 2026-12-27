@@ -16,6 +16,7 @@
 // its included token (included-services.ts). Only a key being saved is
 // verified, and that is always an own key.
 import { elevenLabsProviderApi } from "../included-services.ts";
+import { keyedFetch, RedirectRefused } from "../keyed-fetch.ts";
 
 const MODEL = "eleven_flash_v2_5";
 // 64kbps mono is indistinguishable for speech and a third of the bytes
@@ -71,19 +72,20 @@ function message(status: number, what: string, body: any): string {
  * picker needs next, so it tests exactly the capability that matters. */
 export async function verifyKey(key: string): Promise<VerifyResult> {
   try {
-    const res = await fetch(`${elevenLabsProviderApi()}/voices`, {
+    const res = await keyedFetch(`${elevenLabsProviderApi()}/voices`, {
       headers: { "xi-api-key": key },
       signal: AbortSignal.timeout(20_000),
     });
     if (res.ok) return { ok: true };
     return { ok: false, message: message(res.status, "checking that key", await safeJson(res)) };
-  } catch {
+  } catch (error) {
+    if (error instanceof RedirectRefused) return { ok: false, message: error.message };
     return { ok: false, message: "Couldn't reach ElevenLabs to check that key — check your connection." };
   }
 }
 
 export async function listVoices(key: string, api: string): Promise<Voice[]> {
-  const res = await fetch(`${api}/voices`, {
+  const res = await keyedFetch(`${api}/voices`, {
     headers: { "xi-api-key": key },
     signal: AbortSignal.timeout(20_000),
   });
@@ -99,7 +101,7 @@ export async function listVoices(key: string, api: string): Promise<Voice[]> {
 }
 
 export async function synthesize(text: string, voiceId: string, key: string, api: string): Promise<Audio> {
-  const res = await fetch(`${api}/text-to-speech/${encodeURIComponent(voiceId)}?output_format=${FORMAT}`, {
+  const res = await keyedFetch(`${api}/text-to-speech/${encodeURIComponent(voiceId)}?output_format=${FORMAT}`, {
     method: "POST",
     headers: { "xi-api-key": key, "content-type": "application/json", accept: "audio/mpeg" },
     body: JSON.stringify({ text, model_id: MODEL }),

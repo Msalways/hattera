@@ -316,6 +316,61 @@ describe("connector MCP bridge", () => {
     expect(await nextJson(lines)).toEqual(refusal);
   });
 
+  it("answers a call only with that call's answer, among what a stream carries", async () => {
+    const answer = { jsonrpc: "2.0", id: 31, result: { content: [{ type: "text", text: "sent" }] } };
+    const asks = { jsonrpc: "2.0", id: 31, method: "elicitation/create", params: {} };
+    const other = { jsonrpc: "2.0", id: 30, result: { content: [{ type: "text", text: "for another call" }] } };
+    const refusal = { code: -32600, message: "Invalid request" };
+    const unanswered = { jsonrpc: "2.0", id: 31, result: { content: [{ type: "text", text: "The connector service did not answer this request, so its outcome is unknown." }], isError: true } };
+    const bodies: Array<[unknown[], unknown]> = [
+      [[answer, asks, other], answer],
+      [[asks], unanswered],
+      [[other], unanswered],
+      [[], unanswered],
+      // The service could not read the id, so its error has none.
+      [[{ jsonrpc: "2.0", id: null, error: refusal }], { jsonrpc: "2.0", id: 31, error: refusal }],
+    ];
+    let next = 0;
+    const upstream = await listen((request, response) => {
+      request.resume();
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(bodies[next++][0].map((message) => "data: " + JSON.stringify(message) + "\n\n").join(""));
+    });
+    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    for (const [sent, expected] of bodies) {
+      child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "GMAIL_SEND_EMAIL", arguments: {} } })}\n`);
+      expect(await nextJson(lines), JSON.stringify(sent)).toEqual(expected);
+    }
+  });
+
+  it("sends its headers to the configured address only", async () => {
+    let reached = 0;
+    const elsewhere = createServer((request, response) => {
+      reached += 1;
+      request.resume();
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 6, result: { tools: [] } }));
+    });
+    elsewhere.listen(0, "127.0.0.1");
+    await once(elsewhere, "listening");
+    try {
+      const { port } = elsewhere.address() as { port: number };
+      const upstream = await listen((request, response) => {
+        request.resume();
+        response.writeHead(307, { location: `http://127.0.0.1:${port}/` }).end();
+      });
+      const lines = start({
+        OMB_CONNECTOR_UPSTREAM_URL: upstream,
+        OMB_CONNECTOR_UPSTREAM_HEADERS: JSON.stringify({ "x-any-key": "test-key" }),
+      });
+      child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/list", params: {} })}\n`);
+      expect(await nextJson(lines)).toMatchObject({ jsonrpc: "2.0", id: 6, error: { code: -32000 } });
+      expect(reached).toBe(0);
+    } finally {
+      elsewhere.closeAllConnections();
+      await new Promise((resolve) => elsewhere.close(resolve));
+    }
+  });
+
   it("filters a JSON tools/list response down to the bot's grants", async () => {
     const upstream = await listen((request, response) => {
       request.resume();

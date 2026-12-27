@@ -10,6 +10,7 @@ import {
   connectedInventoryCopy,
   connectorActionLabel,
   disconnectAccountConfirmation,
+  FeaturedAppsNotice,
 } from "./PluginsPanel";
 import { parseMcpEnvironment } from "./McpServersPanel";
 import { ConnectorCard } from "./ConnectorCard";
@@ -50,6 +51,15 @@ describe("plugins modal translation", () => {
       ok: false,
       error: { key: "mcp.env.invalidName", params: { key: "NOT A KEY" } },
     });
+  });
+
+  it("says why only the featured apps are listed, and blames the key only when nothing else is known", () => {
+    const problem = "The service did not answer in time.";
+    const failed = renderToStaticMarkup(createElement(FeaturedAppsNotice, { problem, onUpdateKey: () => {} }));
+    expect(failed).toContain(problem);
+    expect(failed).not.toContain(t("connectors.updateKey"));
+    expect(renderToStaticMarkup(createElement(FeaturedAppsNotice, { problem: null, onUpdateKey: () => {} }))).toContain(t("connectors.updateKey"));
+    expect(renderToStaticMarkup(createElement(FeaturedAppsNotice, { problem: null }))).toBe("");
   });
 
   it("translates the in-chat connector card", () => {

@@ -6,6 +6,7 @@ import { delimiter, join, resolve } from "node:path";
 
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
 import { writeFileAtomic } from "../atomic.ts";
+import { isAnswer } from "../mcp-frame.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import type { ModelCatalog } from "../contracts.ts";
 import type { ChildProcess } from "node:child_process";
@@ -275,7 +276,7 @@ export class AntigravityAcpClient {
       } catch {
         continue;
       }
-      if (typeof message?.id !== "number") continue;
+      if (!isAnswer(message) || typeof message?.id !== "number") continue;
       const pending = this.pending.get(message.id);
       if (!pending) continue;
       this.pending.delete(message.id);

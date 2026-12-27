@@ -4,6 +4,7 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { userHome } from "../env-path.ts";
+import { isAnswer } from "../mcp-frame.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 
 const MAX_OUTPUT = 16_384;
@@ -100,6 +101,7 @@ export async function codexAccountRequests(
         if (!line.trim()) continue;
         let message: any;
         try { message = JSON.parse(line); } catch { void finish(null); return; }
+        if (!isAnswer(message)) continue;
         if (!initialized && message?.id === 1) {
           if (message.error || !message.result) { void finish(null); return; }
           initialized = true;

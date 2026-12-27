@@ -99,6 +99,7 @@ const catalogState: z.ZodType<CatalogState> = z.object({
   source: z.enum(CATALOG_LIST_SOURCES).optional(),
   state: z.enum(["ok", "empty", "probe_failed"]),
   reason: nullable(z.string()),
+  redirected: z.boolean().optional(),
   observedAt: nullable(z.number()),
   models: z.number(),
 });
