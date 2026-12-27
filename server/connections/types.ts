@@ -11,6 +11,13 @@ import type { McpServerSpec } from "../contracts.ts";
  * one that is there now. */
 export const EDITION_HEADER = "Hattera-Connection-Edition";
 
+/** Hattera's own answer to a call with an edition that is not current, and its
+ * code. The code is the gateway's alone: an app's error that has it gets another
+ * (routes/connections.ts), so whoever is answered by the gateway can tell that
+ * these are Hattera's words. */
+export const CHANGED = "This app was changed, so nothing was performed. It can be used again in the next turn.";
+export const CHANGED_CODE = -32050;
+
 /** What a connection is, as an engine was given it, without what it holds: for
  * one reached through Hattera its address and edition, whoever's bearer goes
  * with them; for any other all of its settings. */

@@ -23,7 +23,7 @@ import type { ServerResponse } from "node:http";
 
 import type { ConnectionCallLog, ConnectionOutcome } from "../connections/call-log.ts";
 import { readConnectionMessage, readNotification, requestKey, toolFailed, type AcceptedMessage } from "../connections/frame.ts";
-import { ConnectionCallError, EDITION_HEADER, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
+import { CHANGED, CHANGED_CODE, ConnectionCallError, EDITION_HEADER, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
 import { PASS, type InternalRouteContext, type InternalRouteHandler } from "./table.ts";
 
 export interface ConnectionRoutesDeps {
@@ -112,7 +112,6 @@ function send(res: ServerResponse, json: string): void {
   res.write(`data: ${line}\n\n`);
 }
 
-const CHANGED = "This app was changed, so nothing was performed. It can be used again in the next turn.";
 const TOO_MANY = `${MAX_CLIENTS} clients of this conversation are using this app at once, so this was not performed. Send it again when one of them has ended.`;
 
 /** One conversation's calls already hold MAX_WAITING_BYTES. */
@@ -261,11 +260,13 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
     } catch (error) {
       const failure = failureOf(error);
       outcome = failure.kind;
-      const words = stopped && failure.kind === "cancelled"
-        ? current() ? "This call was not sent: the turn it belongs to is over, or the bot no longer has this connection." : CHANGED
-        : failure.message;
+      const refused = stopped && failure.kind === "cancelled";
+      const changed = refused && !current();
+      const words = changed ? CHANGED
+        : refused ? "This call was not sent: the turn it belongs to is over, or the bot no longer has this connection." : failure.message;
+      const code = changed ? CHANGED_CODE : failure.code === CHANGED_CODE ? -32603 : failure.code;
       // A cancelled request gets no answer (the protocol's rule).
-      if (!abort.signal.aborted) send(res, errorText(id, failure.code, words));
+      if (!abort.signal.aborted) send(res, errorText(id, code, words));
       if (opening) forget(conversation, client);
     } finally {
       client.calls.delete(entry);
@@ -309,7 +310,7 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
       // A request is answered by its id; without one only the status can say it.
       if (!message.ok) return refuse(res, message.id === "null" ? 400 : 200, message.id, message.code, message.message);
       requireAllowed();
-      if (!current()) return refuse(res, message.id === undefined ? 503 : 200, message.id ?? "null", -32603, CHANGED);
+      if (!current()) return refuse(res, message.id === undefined ? 503 : 200, message.id ?? "null", CHANGED_CODE, CHANGED);
       const client = clientFor(key, message.method === "initialize" && message.id !== undefined ? randomUUID() : sessionId);
       if (!client) return refuse(res, message.id === undefined ? 503 : 200, message.id ?? "null", -32603, TOO_MANY);
       const conversation = conversations.get(key)!;
@@ -360,7 +361,7 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
     const sessionId = typeof header === "string" && header ? header : undefined;
     if (method === "POST") return post(ctx, connection, caller, key, sessionId, requireAllowed, current);
     if (method === "GET") {
-      if (!current()) return refuse(res, 503, "null", -32603, CHANGED);
+      if (!current()) return refuse(res, 503, "null", CHANGED_CODE, CHANGED);
       const client = clientFor(key, sessionId);
       if (!client) return refuse(res, 503, "null", -32603, TOO_MANY);
       const letIn = holds(requireAllowed);
