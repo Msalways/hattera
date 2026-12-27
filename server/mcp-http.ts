@@ -9,6 +9,7 @@ import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
 
 import type { RemoteMcpSpec } from "./contracts.ts";
+import { idValue, parseExact } from "./mcp-frame.ts";
 
 export type McpHttpFailure = "network" | "status" | "protocol";
 
@@ -17,13 +18,16 @@ export class McpHttpError extends Error {
   readonly status: number | undefined;
   /** The server's `WWW-Authenticate` challenge on a 401: where to sign in. */
   readonly wwwAuthenticate: string | undefined;
+  /** No connection was made, so the server never saw the request. */
+  readonly neverSent: boolean;
 
-  constructor(kind: McpHttpFailure, message: string, status?: number, wwwAuthenticate?: string) {
+  constructor(kind: McpHttpFailure, message: string, status?: number, wwwAuthenticate?: string, neverSent = false) {
     super(message);
     this.name = "McpHttpError";
     this.kind = kind;
     this.status = status;
     this.wwwAuthenticate = wwwAuthenticate;
+    this.neverSent = neverSent;
   }
 }
 
@@ -101,9 +105,18 @@ function unwrap(message: JsonRpcMessage): unknown {
   return message.result;
 }
 
-function parseMessage(text: string): JsonRpcMessage | JsonRpcMessage[] | null {
+/** What a failed fetch says when the connection itself was not made: the
+ * name did not resolve, or nobody answered at the address. Any other failure
+ * may have come after the request was on its way. */
+const NOT_CONNECTED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]);
+function notConnected(error: unknown): boolean {
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } };
+  return NOT_CONNECTED.has(String(cause?.code ?? code));
+}
+
+function parseMessage(text: string, exact: boolean): JsonRpcMessage | JsonRpcMessage[] | null {
   try {
-    const parsed: unknown = JSON.parse(text);
+    const parsed: unknown = exact ? parseExact(text) : JSON.parse(text);
     if (Array.isArray(parsed)) return parsed.filter(isRecord) as JsonRpcMessage[];
     return isRecord(parsed) ? (parsed as JsonRpcMessage) : null;
   } catch {
@@ -133,12 +146,15 @@ function parseSseBlock(block: string): SseEvent | null {
 }
 
 /** Read an event stream until the handler says stop, the server ends it,
- * or the signal fires. Bounded, so a chatty server cannot fill memory. */
+ * or the signal fires. Bounded, so a chatty server cannot fill memory: over
+ * the whole stream, or with `perEvent` over each event of a stream that is
+ * kept open for many answers. */
 async function readSse(
   response: Response,
   signal: AbortSignal,
   onEvent: (event: SseEvent) => "stop" | undefined,
   maxBytes = MAX_REMOTE_MCP_BYTES,
+  perEvent = false,
 ): Promise<void> {
   const reader = response.body?.getReader();
   if (!reader) throw new McpHttpError("protocol", "empty event stream");
@@ -155,6 +171,7 @@ async function readSse(
       if (bytes > maxBytes) throw new McpHttpError("protocol", "event stream too large");
       buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
       let separator: number;
+      let carried = false;
       while ((separator = buffer.indexOf("\n\n")) !== -1) {
         const block = buffer.slice(0, separator);
         buffer = buffer.slice(separator + 2);
@@ -163,7 +180,9 @@ async function readSse(
           await reader.cancel().catch(() => {});
           return;
         }
+        carried = true;
       }
+      if (perEvent && carried) bytes = Buffer.byteLength(buffer);
     }
   } finally {
     signal.removeEventListener("abort", onAbort);
@@ -197,6 +216,7 @@ export class RemoteMcpClient {
   private readonly fetchImpl: typeof fetch;
   private readonly maxBytes: number;
   private readonly onNotification: ((message: JsonRpcMessage) => void) | undefined;
+  private readonly keptOpen: boolean;
   private sessionId: string | null = null;
   private protocolVersion: string | null = null;
   private nextId = 1;
@@ -205,12 +225,24 @@ export class RemoteMcpClient {
   private readonly pending = new Map<number, Pending>();
   private sseEndpoint: Promise<string> | null = null;
   private readonly sseAbort = new AbortController();
+  private sseEnded = false;
 
-  constructor(target: RemoteMcpSpec, options: { fetch?: typeof fetch; maxBytes?: number; onNotification?: (message: JsonRpcMessage) => void } = {}) {
+  /** `keptOpen`: for a caller that relays answers for as long as a
+   * conversation lasts. A number JavaScript would write differently stays its
+   * own text (mcp-frame.ts), and `maxBytes` bounds one answer on the older
+   * transport's single stream, not all it ever carries. */
+  constructor(target: RemoteMcpSpec, options: { fetch?: typeof fetch; maxBytes?: number; onNotification?: (message: JsonRpcMessage) => void; keptOpen?: boolean } = {}) {
     this.target = target;
     this.fetchImpl = options.fetch ?? fetch;
     this.maxBytes = options.maxBytes ?? MAX_REMOTE_MCP_BYTES;
     this.onNotification = options.onNotification;
+    this.keptOpen = options.keptOpen ?? false;
+  }
+
+  /** The older transport's stream has ended: nothing sent from now on could
+   * be answered, so a caller that goes on needs a new client. */
+  get streamEnded(): boolean {
+    return this.sseEnded;
   }
 
   /** The MCP handshake: initialize, then the initialized notification. */
@@ -286,7 +318,7 @@ export class RemoteMcpClient {
       response = await this.fetchImpl(url, { method: "POST", headers, body: JSON.stringify(frame), signal });
     } catch (error) {
       if (signal.aborted) throw error;
-      throw new McpHttpError("network", "request failed");
+      throw new McpHttpError("network", "request failed", undefined, undefined, notConnected(error));
     }
     if (!response.ok) {
       drain(response);
@@ -303,9 +335,9 @@ export class RemoteMcpClient {
     const response = await this.post(this.target.url, frame, signal);
     const type = (response.headers.get("content-type") ?? "").toLowerCase();
     if (type.startsWith("application/json")) {
-      const parsed = parseMessage(await readBounded(response, this.maxBytes));
+      const parsed = parseMessage(await readBounded(response, this.maxBytes), this.keptOpen);
       this.deliverNotifications(parsed);
-      const message = (Array.isArray(parsed) ? parsed : parsed ? [parsed] : []).find((entry) => entry.id === id);
+      const message = (Array.isArray(parsed) ? parsed : parsed ? [parsed] : []).find((entry) => idValue(entry.id) === id);
       if (!message) throw new McpHttpError("protocol", "response did not answer the request");
       return unwrap(message);
     }
@@ -313,9 +345,9 @@ export class RemoteMcpClient {
       let found: JsonRpcMessage | undefined;
       await readSse(response, signal, (event) => {
         if (event.event !== "message") return undefined;
-        const parsed = parseMessage(event.data);
+        const parsed = parseMessage(event.data, this.keptOpen);
         this.deliverNotifications(parsed);
-        const message = (Array.isArray(parsed) ? parsed : parsed ? [parsed] : []).find((entry) => entry.id === id);
+        const message = (Array.isArray(parsed) ? parsed : parsed ? [parsed] : []).find((entry) => idValue(entry.id) === id);
         if (!message) return undefined;
         found = message;
         return "stop";
@@ -335,6 +367,7 @@ export class RemoteMcpClient {
     this.sseEndpoint = new Promise<string>((resolveEndpoint, rejectEndpoint) => {
       let settled = false;
       const fail = (error: Error) => {
+        this.sseEnded = true;
         if (!settled) {
           settled = true;
           rejectEndpoint(error);
@@ -366,12 +399,13 @@ export class RemoteMcpClient {
               return undefined;
             }
             if (event.event !== "message") return undefined;
-            const parsed = parseMessage(event.data);
+            const parsed = parseMessage(event.data, this.keptOpen);
             this.deliverNotifications(parsed);
             for (const message of Array.isArray(parsed) ? parsed : parsed ? [parsed] : []) {
-              const entry = typeof message.id === "number" ? this.pending.get(message.id) : undefined;
+              const id = idValue(message.id);
+              const entry = typeof id === "number" ? this.pending.get(id) : undefined;
               if (!entry) continue;
-              this.pending.delete(message.id as number);
+              this.pending.delete(id as number);
               try {
                 entry.resolve(unwrap(message));
               } catch (error) {
@@ -379,7 +413,7 @@ export class RemoteMcpClient {
               }
             }
             return undefined;
-          }, this.maxBytes);
+          }, this.maxBytes, this.keptOpen);
           fail(new McpHttpError("network", "event stream ended"));
         })
         .catch((error: unknown) => {
@@ -429,11 +463,11 @@ export class RemoteMcpClient {
     for (const message of Array.isArray(parsed) ? parsed : parsed ? [parsed] : []) {
       if (typeof message.method !== "string") continue;
       if (message.id === undefined) this.onNotification?.(message);
-      else if (typeof message.id === "string" || typeof message.id === "number") void this.answerRequest(message.id, message.method);
+      else if (["string", "number"].includes(typeof idValue(message.id))) void this.answerRequest(message.id, message.method);
     }
   }
 
-  private async answerRequest(id: string | number, method: string): Promise<void> {
+  private async answerRequest(id: unknown, method: string): Promise<void> {
     if (this.closed) return;
     const frame = method === "ping"
       ? { jsonrpc: "2.0", id, result: {} }

@@ -42,6 +42,36 @@ describe("a server's JSON-RPC error", () => {
   });
 });
 
+describe("a client kept open for a conversation", () => {
+  const read = () => client!.request("tools/call", { name: "read" }, AbortSignal.timeout(5_000));
+
+  it("bounds each answer on the older transport, not the sum of them", async () => {
+    const answer = { content: [{ type: "text", text: "x".repeat(5_000) }] };
+    fake = await startFakeHttpMcp({ transport: "sse", tools: [{ name: "read" }], callResult: () => answer });
+    const target = { type: "sse" as const, url: fake.url, headers: {} };
+    client = new RemoteMcpClient(target, { maxBytes: 12_000, keptOpen: true });
+    await client.initialize("fixture", AbortSignal.timeout(5_000));
+    for (let call = 0; call < 5; call += 1) expect(await read()).toEqual(answer);
+    answer.content[0]!.text = "x".repeat(20_000);
+    await expect(read()).rejects.toMatchObject({ kind: "protocol", message: "event stream too large" });
+    expect(client.streamEnded).toBe(true);
+    await client.close();
+    answer.content[0]!.text = "x".repeat(5_000);
+    client = new RemoteMcpClient(target, { maxBytes: 12_000 });
+    await client.initialize("fixture", AbortSignal.timeout(5_000));
+    await read(); await read();
+    await expect(read()).rejects.toMatchObject({ message: "event stream too large" });
+  });
+
+  it("says when nobody was there to receive a request", async () => {
+    fake = await startFakeHttpMcp({ tools: [{ name: "read" }] });
+    client = new RemoteMcpClient({ type: "http", url: fake.url, headers: {} });
+    await fake.close();
+    fake = undefined;
+    await expect(read()).rejects.toMatchObject({ kind: "network", neverSent: true });
+  });
+});
+
 describe("which plain http requests go through HTTP_PROXY", () => {
   it("skips loopback and NO_PROXY hosts the way curl does", () => {
     const at = (url: string, list = "") => bypassesProxy(new URL(url), list);
