@@ -195,9 +195,18 @@ describe("with the process table and work copies", () => {
     await api("DELETE", `/api/bots/${bot.id}/tasks/${task.threadId}`);
     await gone(second!.pid);
     expect(alive(main!.pid)).toBe(true);
+    // A bot works in its own folder in a room that has none. That folder goes
+    // with the bot; the folders of its conversations are kept.
+    const { group } = await api("POST", "/api/groups", { name: "No folder", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "everyone" } } });
+    await api("POST", `/api/groups/${group.id}/messages`, { text: "Use the desk." });
+    expect(await call(`${group.threadId}.${bot.id}`, "count")).toContain("count 1");
+    await endTurn(`${group.threadId}.${bot.id}`, busyOf(bot));
+    const third = starts().at(-1)!;
+    expect([existsSync(third.folder!), alive(third.pid)]).toEqual([true, true]);
     await api("DELETE", `/api/bots/${bot.id}`);
-    await gone(main!.pid);
-    expect(lines().filter((line) => line.pid === main!.pid).at(-1)).toMatchObject({ there: true });
+    expect(existsSync(third.folder!)).toBe(false);
+    for (const { pid } of [main!, third]) await gone(pid);
+    expect(lines().filter((line) => line.pid === third.pid).at(-1)).toMatchObject({ there: true });
   }, hostTimeout(120_000));
 
   // What a process leaves behind on Windows is told apart by its tree
@@ -226,13 +235,21 @@ describe("with the process table and work copies", () => {
   }, hostTimeout(120_000));
 });
 
-describe("a call that takes longer than two minutes, with every limit thirty times shorter", () => {
+describe("a call that takes longer than two minutes, with every limit shortened", () => {
   const dumps = { codex: () => join(dir, "codex.json"), pi: () => join(dir, "pi.json") };
   beforeAll(async () => {
-    // The server's own limits and its helpers' are short as well.
+    // The server's own limits and its helpers' are short as well, and ten
+    // minutes without a call are four seconds.
     const short = join(dir, "short.mjs");
     writeFileSync(short, [
-      'import { createRequire, syncBuiltinESMExports } from "node:module";',
+      'import { createRequire, registerHooks, syncBuiltinESMExports } from "node:module";',
+      "registerHooks({ load(url, context, nextLoad) {",
+      "  const result = nextLoad(url, context);",
+      '  if (!url.endsWith("/server/connections/supervisor.ts")) return result;',
+      "  const source = String(result.source);",
+      '  if (!source.includes("?? IDLE_MS") || !source.includes("?? LOOK_MS")) throw new Error("the idle time of a helper is set elsewhere now");',
+      '  return { ...result, source: source.replace("?? IDLE_MS", "?? 4_000").replace("?? LOOK_MS", "?? 2_000") };',
+      "} });",
       'const children = createRequire(import.meta.url)("node:child_process");',
       "const { fork } = children;",
       `children.fork = (entry, args, options) => fork(entry, args, { ...options, execArgv: [...options.execArgv, "--import", ${JSON.stringify(SHORT_LIMITS)}] });`,
@@ -291,7 +308,7 @@ describe("a call that takes longer than two minutes, with every limit thirty tim
       await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "engine", version: "1" } }, 0);
       proxy.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
       const answers = [];
-      for (const [index, { method, params }] of asked.entries()) answers.push(await request(method, params, index + 1));
+      for (const [index, { method, params }] of asked.entries()) if (method === "pause") await new Promise((resolve) => setTimeout(resolve, params as number)); else answers.push(await request(method, params, index + 1));
       return answers;
     } finally {
       await waitForExit(proxy, { signal: "SIGTERM" });
@@ -309,6 +326,12 @@ describe("a call that takes longer than two minutes, with every limit thirty tim
     await turnOf("codex", "gpt-5.5");
     const [answer] = await ask("codex", tool("wait"));
     expect(JSON.stringify(answer)).toContain("waited");
+  }, hostTimeout(90_000));
+
+  it("does not end the app's program between two calls either, as long as the turn runs", async () => {
+    await turnOf("codex", "gpt-5.5");
+    const [, second] = await ask("codex", tool("count"), { method: "pause", params: 10_000 }, tool("count"));
+    expect(JSON.stringify(second)).toContain("count 2");
   }, hostTimeout(90_000));
 
   it(`is answered through Pi's, where a program with more than ${LISTED_TOOLS_MAX} tools is searched`, async () => {
