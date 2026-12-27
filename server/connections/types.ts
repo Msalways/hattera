@@ -7,7 +7,7 @@ export interface ConnectionCaller {
   threadId: string;
 }
 
-export type ConnectionFailure = "rpc" | "credentials" | "unavailable" | "outcome-unknown" | "cancelled";
+export type ConnectionFailure = "rpc" | "credentials" | "unavailable" | "outcome-unknown" | "cancelled" | "cancelled-after-sending";
 
 /** Its message is ours or cleaned: no address, header or key in it. */
 export class ConnectionCallError extends Error {
@@ -25,8 +25,10 @@ export class ConnectionCallError extends Error {
 /** One conversation's session with one connection. */
 export interface ConnectionSession {
   /** The JSON text of the answer's `result`. `initialize` is a method like any other. */
-  request(method: string, paramsJson: string | undefined, signal: AbortSignal): Promise<string>;
-  notify(method: string, paramsJson: string | undefined): Promise<void>;
+  /** `allowed` is asked at the moment the message would leave for the app, and
+   * again before it is sent a second time. False: it does not go. */
+  request(method: string, paramsJson: string | undefined, signal: AbortSignal, allowed?: () => boolean): Promise<string>;
+  notify(method: string, paramsJson: string | undefined, allowed?: () => boolean): Promise<void>;
   /** Each notification from the app (progress, a changed list) as one JSON-RPC line. Returns the way to stop listening. */
   onNotification(listener: (line: string) => void): () => void;
   close(): Promise<void>;
