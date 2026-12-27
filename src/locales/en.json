@@ -4521,7 +4521,7 @@
   "routines.watch.changed": "{app} answers in another way than before, so Hattera cannot read it.",
   "routines.watch.gone": "The connection to {app}, or what was watched there, is gone.",
   "routines.watch.unavailable": "Nothing here can watch {app}. Connect it, or choose another start.",
-  "routines.watch.noStore": "Hattera cannot open the file in which it keeps what it sees in {app}. Restart Hattera, and check that the disk has room.",
+  "routines.watch.noStore": "Hattera cannot use the file in which it keeps what it sees in {app}. Check that the disk has room. If it goes on, restart Hattera.",
   "routines.onBy.before": "It was on from before.",
   "routines.onBy.person": "Turned on by a person on {date}.",
   "routines.onBy.bot": "Turned on by a bot in a conversation on {date}.",
