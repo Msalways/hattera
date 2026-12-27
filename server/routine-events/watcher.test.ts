@@ -860,6 +860,35 @@ describe("on a full disk", () => {
     expect(h.store.watches()).toHaveLength(1);
   });
 
+  it("does not go on while nothing can be written, also when the only app asks for a pause", async () => {
+    const h = await ready(), id = await h.on();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    undo.push(() => said.mockRestore());
+    h.post.trouble = new WatchProblem("busy", 3 * HOUR);
+    await h.at(start + 5 * MINUTE);
+    h.db.exec("PRAGMA query_only = ON");
+    h.post.listener!.arrived(h.store.watches()[0]!, [mail("m1", h.now)]);
+    for (let at = 6 * MINUTE; at < 30 * MINUTE; at += MINUTE) {
+      await h.at(start + at);
+      expect(h.one(id).notWatching).toMatchObject({ why: "no-store" });
+    }
+  });
+
+  it("looks everywhere again when it could not keep what it found after a sleep", async () => {
+    const h = await ready(), id = await h.on({ starts: [requestStart] });
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    undo.push(() => said.mockRestore());
+    // It happened while the computer slept, so nothing arrived.
+    h.code.items.push({ key: "r1", at: start + MINUTE, fields: { title: "Plan", draft: false } });
+    h.db.exec("PRAGMA query_only = ON");
+    await h.at(start + 2 * HOUR);
+    expect(h.one(id).notWatching).toMatchObject({ why: "no-store" });
+    h.db.exec("PRAGMA query_only = OFF");
+    for (let at = MINUTE; at < 7 * MINUTE; at += MINUTE) await h.at(start + 2 * HOUR + at);
+    expect(h.one(id).notWatching).toBeUndefined();
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
   it("does not rest every app for what is wrong with one", async () => {
     const h = await ready();
     await h.on();
