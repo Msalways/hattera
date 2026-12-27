@@ -32,7 +32,7 @@ export const EVENT_MAX_AGE_MS = 12 * 60 * 60_000;
  * `changed`: its answer is not what it was, so nothing can be read from it.
  * `gone`: the connection or what was watched is not there any more.
  * `unavailable`: nothing here can watch this app.
- * `no-store`: Hattera cannot open the file in which it keeps what it saw. */
+ * `no-store`: Hattera cannot use the file in which it keeps what it saw. */
 export const WATCH_TROUBLES = ["signed-out", "refused", "busy", "unreachable", "changed", "gone", "unavailable", "no-store"] as const;
 export type WatchTrouble = typeof WATCH_TROUBLES[number];
 

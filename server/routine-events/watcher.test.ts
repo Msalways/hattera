@@ -771,6 +771,87 @@ describe("without the file events are kept in", () => {
   });
 });
 
+describe("on a full disk", () => {
+  const full = () => Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR" });
+
+  it("looks again every five minutes, says it once, and starts nothing that it could not save", async () => {
+    const h = await ready();
+    const id = await h.on();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = vi.spyOn(h.store, "save").mockImplementation(() => { throw full(); });
+    undo.push(() => { failing.mockRestore(); said.mockRestore(); });
+    h.post.items.push(mail("bill", start + MINUTE));
+    const { looks } = h.post;
+    for (let at = 5 * MINUTE; at < 15 * MINUTE; at += MINUTE / 6) await h.at(start + at);
+    expect(h.post.looks - looks).toBe(2);
+    expect(said).toHaveBeenCalledTimes(1);
+    expect(h.told).toEqual(["Postbox: no-store"]);
+    expect(h.one(id).notWatching).toMatchObject({ why: "no-store", since: start + 5 * MINUTE });
+    expect(h.runs()).toEqual([]);
+    expect(() => h.manager.create({ name: "New", prompt: "x", botId: "bot-a", starts: [mailStart], enabled: true }, person)).toThrow(/cannot keep what it sees/);
+
+    failing.mockRestore();
+    await h.at(start + 15 * MINUTE);
+    expect(h.one(id).notWatching).toBeUndefined();
+    expect(h.outcomes(id)).toEqual(["started"]);
+    // The next time it is news again.
+    vi.spyOn(h.store, "save").mockImplementation(() => { throw full(); });
+    await h.at(start + 20 * MINUTE);
+    expect(h.told).toHaveLength(2);
+  });
+
+  it("says so too when it cannot even read, and the routines can still be listed", async () => {
+    const h = await ready();
+    const id = await h.on();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = vi.spyOn(h.store, "watches").mockImplementation(() => { throw full(); });
+    undo.push(() => { failing.mockRestore(); said.mockRestore(); });
+    expect(h.one(id).notWatching).toMatchObject({ why: "no-store" });
+    await h.at(start + 5 * MINUTE);
+    expect(h.told).toEqual(["Postbox: no-store"]);
+    failing.mockRestore();
+    await h.at(start + 10 * MINUTE);
+    expect(h.one(id).notWatching).toBeUndefined();
+  });
+
+  it("catches up afterwards on what arrived by itself meanwhile", async () => {
+    const h = await ready();
+    const id = await h.on({ starts: [requestStart] });
+    const [watch] = h.store.watches();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = [vi.spyOn(h.store, "save"), vi.spyOn(h.store, "lookSoon")];
+    for (const one of failing) one.mockImplementation(() => { throw full(); });
+    undo.push(() => { for (const one of [...failing, said]) one.mockRestore(); });
+    for (const key of ["r1", "r2"]) {
+      const event = { key, at: start, fields: { title: key, draft: false } };
+      h.code.items.push(event);
+      h.code.listener!.arrived(watch!, [event]);
+      await h.at(start + MINUTE);
+    }
+    expect(h.told).toEqual(["Code Host: no-store"]);
+    for (const one of failing) one.mockRestore();
+    // The time is no sleep: only that it can be tried again.
+    for (let at = MINUTE; at <= 7 * MINUTE; at += MINUTE / 2) await h.at(start + at);
+    expect(h.runs()).not.toEqual([]);
+    expect(h.outcomes(id)).toHaveLength(2);
+    expect(h.one(id).notWatching).toBeUndefined();
+  });
+
+  it("makes one run of an event whose start could not be noted", async () => {
+    const h = await ready();
+    const id = await h.on();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = vi.spyOn(h.store, "settle").mockImplementation(() => { throw full(); });
+    undo.push(() => { failing.mockRestore(); said.mockRestore(); });
+    h.post.items.push(mail("bill", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    failing.mockRestore();
+    await h.at(start + 10 * MINUTE);
+    expect(h.runs()).toHaveLength(1);
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+});
+
 describe("turning on", () => {
   const turn = (h: Awaited<ReturnType<typeof ready>>, extra: Partial<RoutineInput>) => () => h.manager.create({ name: "Mail", prompt: "Read it.", botId: "bot-a", enabled: true, ...extra }, person);
 

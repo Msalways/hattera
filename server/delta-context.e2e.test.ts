@@ -759,7 +759,8 @@ it.each(["SIGTERM", "SIGKILL"] as const)("runs each teammate turn a restart cut 
     expect(review).toContain("A restart cut these teammates' turns: Engineering lead (resumed once in place and told to check what it had already done); Ops (resumed once in place and told to check what it had already done).");
     expect(review).toContain("LEAD_RESUMED_RESULT");
     expect(review).toContain("OPS_RESUMED_RESULT");
-    expect(f.nodes().every((node: any) => node.status === "completed")).toBe(true);
+    // The final reply is saved before the Chief's graph settlement is persisted.
+    await expect.poll(() => f.nodes().map((node: any) => node.status).filter((status: string) => status !== "completed"), { timeout: 15_000 }).toEqual([]);
     // Its chat says what happened, and nothing failed.
     const chiefRows = (await f.messages()).map((m: any) => m.tool?.name).filter(Boolean);
     expect(chiefRows).toEqual(expect.arrayContaining(["Engineering lead was cut off by a restart; resuming", "Ops was cut off by a restart; resuming",

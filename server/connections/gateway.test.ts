@@ -1,0 +1,336 @@
+// What the server gives an engine in place of an app's address, and what the
+// gateway knows of a connection when a call comes in. With real helpers, a
+// real sign-in and small apps on loopback; the server around it is a stand-in.
+import type { ChildProcess } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type { McpServerSpec, RemoteMcpSpec } from "../contracts.ts";
+import { answerFailure, json, readBody, readText } from "../harness/http.ts";
+import { RemoteMcpClient } from "../mcp-http.ts";
+import { McpOAuthManager } from "../mcp-oauth.ts";
+import type { BotRecord } from "../store.ts";
+import { removeTempDir } from "../testing/cleanup.ts";
+import { startFakeHttpMcp, type FakeHttpMcp, type FakeHttpMcpOptions } from "../testing/fake-http-mcp-server.ts";
+import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "../testing/fake-oauth-server.ts";
+import { betweenTurns, createConnectionGateway, type ConnectionGateway } from "./gateway.ts";
+import { forkConnectionChild } from "./supervisor.ts";
+import { connectionIdentity, EDITION_HEADER } from "./types.ts";
+
+const KEY = "fixture-key-0123456789";
+const BEARER = "bearer-of-the-conversation";
+/** Another bot's, which has every connection there is. */
+const BO = "bearer-of-bo";
+const NOTES: McpServerSpec = { command: "node", args: ["notes.mjs"], env: { TOKEN: "for-the-command" } };
+
+let dir: string;
+let origin: string;
+let server: Server;
+let gateway: ConnectionGateway;
+let signIn: McpOAuthManager;
+/** Every connection there is, and those the bot has. */
+let configured: Record<string, McpServerSpec>;
+let own: Set<string>;
+let children: ChildProcess[];
+let closing: (() => Promise<unknown>)[];
+/** The connections said to have changed, in order. */
+let told: string[];
+const clients: RemoteMcpClient[] = [];
+
+const soon = () => AbortSignal.timeout(10_000);
+const serversOf = () => Object.fromEntries(Object.entries(configured).filter(([name]) => own.has(name)));
+const mount = () => gateway.mount(serversOf(), () => BEARER);
+const urlOf = (servers: Record<string, McpServerSpec>, name: string) => servers[name] as RemoteMcpSpec;
+
+async function app(options: FakeHttpMcpOptions = {}): Promise<FakeHttpMcp> {
+  const fake = await startFakeHttpMcp({ tools: [{ name: "read_notes" }], ...options });
+  closing.push(() => fake.close());
+  return fake;
+}
+/** The engine's side, with nothing but what it was given. */
+async function engine(name = "mail", bearer = BEARER): Promise<RemoteMcpClient> {
+  const client = new RemoteMcpClient(urlOf(await gateway.mount(bearer === BO ? configured : serversOf(), () => bearer), name));
+  clients.push(client);
+  await client.initialize("engine", soon());
+  return client;
+}
+const call = (client: RemoteMcpClient) => client.request("tools/call", { name: "read_notes", arguments: {} }, soon());
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "omb-gateway-"));
+  configured = {};
+  own = new Set(["mail", "notes", "docs"]);
+  children = [];
+  closing = [];
+  told = [];
+  server = createServer(async (req, res) => {
+    const bot = { [`Bearer ${BEARER}`]: "ada", [`Bearer ${BO}`]: "bo" }[req.headers.authorization ?? ""];
+    if (!bot) return json(res, 401, { error: "unauthorized" });
+    try {
+      await gateway.route({
+        req, res, json, path: new URL(req.url ?? "/", "http://localhost").pathname, method: req.method ?? "GET",
+        sender: { id: bot } as BotRecord, threadId: "thread", requireActive: () => undefined,
+        readBody: () => readBody(req), readText: (limit, arrived) => readText(req, limit, arrived),
+      });
+    } catch (error) { answerFailure(res, error, () => undefined); }
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  signIn = new McpOAuthManager({ file: join(dir, "mcp-oauth.json"), onChange: (name) => gateway.signInChanged(name) });
+  gateway = createConnectionGateway({
+    origin, signIn, serversOf: (botId) => (botId === "ada" ? serversOf() : configured), server: (name) => configured[name], onChange: (name) => told.push(name),
+    log: { db: () => null, keepDays: () => 180 },
+    helpers: { spawn: (url) => { const child = forkConnectionChild(url); children.push(child); return child; } },
+  });
+});
+afterEach(async () => {
+  for (const client of clients.splice(0)) await client.close();
+  await gateway.stop();
+  signIn.dispose();
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+  for (const close of closing) await close();
+  await removeTempDir(dir);
+  expect(children.filter((child) => child.exitCode === null && child.signalCode === null)).toEqual([]);
+});
+
+describe("what an engine is given", () => {
+  it("is Hattera's address and the conversation's bearer, and nothing of the app's", async () => {
+    configured = { mail: { type: "sse", url: "https://mail.example.test/tenant-7/mcp", headers: { "X-Key": KEY } }, notes: NOTES };
+    let asked = 0;
+    const given = await gateway.mount(serversOf(), () => { asked += 1; return BEARER; });
+    expect(Object.keys(given)).toEqual(["mail", "notes"]);
+    expect(given.mail).toMatchObject({ type: "http", url: `${origin}/api/internal/connections/mail`, headers: { Authorization: `Bearer ${BEARER}` } });
+    expect(JSON.stringify(given.mail)).not.toMatch(/example\.test|tenant-7|fixture-key/);
+    // A program on this computer is started by the engine, as before.
+    expect(given.notes).toEqual(NOTES);
+    expect(asked).toBe(1);
+  });
+
+  it("is known by what it is now, whoever's bearer goes with it, and only while the bot has it", async () => {
+    configured = { mail: { type: "http", url: "https://a.example.test/mcp", headers: {} }, notes: NOTES };
+    const now = (name: string) => gateway.identity(name, "ada");
+    const first = await gateway.mount(serversOf(), () => "one");
+    expect(connectionIdentity((await gateway.mount(serversOf(), () => "after-a-stop")).mail!)).toBe(now("mail"));
+    expect([connectionIdentity(first.mail!), connectionIdentity(first.notes!)]).toEqual([now("mail"), now("notes")]);
+    gateway.signInChanged("mail");
+    expect(now("mail")).not.toBe(connectionIdentity(first.mail!));
+    own.delete("mail");
+    expect([now("mail"), now("nothing")]).toEqual([undefined, undefined]);
+  });
+
+  it("asks for no bearer when no connection is reached by address", async () => {
+    configured = { notes: NOTES };
+    expect(await gateway.mount(serversOf(), () => { throw new Error("asked"); })).toEqual({ notes: NOTES });
+  });
+
+  it("stays the same from turn to turn, and differs once the app behind the name is another", async () => {
+    configured = { mail: { type: "http", url: "https://a.example.test/mcp", headers: {} }, docs: { type: "http", url: "https://d.example.test/mcp", headers: {} } };
+    const first = await mount();
+    expect(await mount()).toEqual(first);
+    const edited = async (change: () => void) => {
+      const before = await mount();
+      change();
+      const after = await mount();
+      expect(after.docs).toEqual(first.docs);
+      expect(urlOf(after, "mail").url).toBe(urlOf(before, "mail").url);
+      return urlOf(after, "mail").headers[EDITION_HEADER] !== urlOf(before, "mail").headers[EDITION_HEADER];
+    };
+    expect(await edited(() => { configured.mail = { type: "http", url: "https://b.example.test/mcp", headers: {} }; })).toBe(true);
+    expect(await edited(() => { gateway.recheck(); })).toBe(false);
+    // Switched off and on again, or not allowed for a while.
+    expect(await edited(() => { const { mail } = configured; delete configured.mail; gateway.recheck(); configured.mail = mail!; })).toBe(true);
+    expect(await edited(() => { gateway.signInChanged("mail"); })).toBe(true);
+  });
+});
+
+describe("a call", () => {
+  it("reaches the app with the app's own headers, and stops with the connection", async () => {
+    const mail = await app({ requireHeader: { name: "x-key", value: KEY } });
+    configured = { mail: { type: "http", url: mail.url, headers: { "X-Key": KEY } }, notes: NOTES };
+    const client = await engine();
+    expect(JSON.stringify(await call(client))).toContain("recorded");
+    expect(mail.calls).toHaveLength(1);
+    expect(JSON.stringify(mail.seenHeaders)).not.toContain(BEARER);
+
+    own.delete("mail");
+    await expect(call(client)).rejects.toThrow(/403/);
+    own.add("mail");
+    expect(JSON.stringify(await call(client))).toContain("recorded");
+    delete configured.mail;
+    gateway.recheck();
+    await expect(call(client)).rejects.toThrow(/403/);
+    expect(mail.calls).toHaveLength(2);
+    // A command is not reached here, whatever its name.
+    const command = new RemoteMcpClient({ type: "http", url: `${origin}/api/internal/connections/notes`, headers: { Authorization: `Bearer ${BEARER}` } });
+    clients.push(command);
+    await expect(command.initialize("engine", soon())).rejects.toThrow(/403/);
+  });
+
+  it("goes to the app that is configured now, also when nobody told of the change", async () => {
+    const [mail, other] = [await app(), await app()];
+    configured = { mail: { type: "http", url: mail.url, headers: {} } };
+    await call(await engine());
+    configured = { mail: { type: "http", url: other.url, headers: {} } };
+    await call(await engine());
+    expect([mail.calls.length, other.calls.length]).toEqual([1, 1]);
+  });
+
+  it("under way when its connection is removed ends, and says that it may have been carried out", async () => {
+    const mail = await app({ callDelayMs: 1_500 });
+    configured = { mail: { type: "http", url: mail.url, headers: {} } };
+    const client = await engine();
+    const ends = expect(call(client)).rejects.toThrow(/may or may not have been carried out/);
+    await expect.poll(() => mail.delayedCalls).toBe(1);
+    delete configured.mail;
+    gateway.recheck();
+    await ends;
+  });
+});
+
+describe("an app that is changed during a turn", () => {
+  const to = (fake: FakeHttpMcp): Record<string, McpServerSpec> => ({ mail: { type: "http", url: fake.url, headers: {} } });
+
+  it.each([["told", () => gateway.recheck()], ["not told", () => undefined]])("is not called by what was given for the one before (%s)", async (_how, tell) => {
+    const [before, after] = [await app(), await app()];
+    configured = to(before);
+    const client = await engine();
+    await call(client);
+    configured = to(after);
+    tell();
+    await expect(call(client)).rejects.toThrow(/This app was changed, so nothing was performed\. It can be used again in the next turn\./);
+    await expect(client.request("tools/list", undefined, soon())).rejects.toThrow(/This app was changed/);
+    expect([before.calls.length, after.calls.length]).toEqual([1, 0]);
+    expect(after.seenHeaders).toEqual([]);
+    // The next turn is given the one that is there now.
+    await call(await engine());
+    expect(after.calls).toHaveLength(1);
+  });
+
+  it("is not called without its edition either", async () => {
+    const mail = await app();
+    configured = to(mail);
+    const { url, headers: { [EDITION_HEADER]: _left, ...headers } } = urlOf(await mount(), "mail");
+    const client = new RemoteMcpClient({ type: "http", url, headers });
+    clients.push(client);
+    await expect(client.initialize("engine", soon())).rejects.toThrow(/This app was changed/);
+    expect(mail.seenHeaders).toEqual([]);
+  });
+
+  it("while an engine is being given it, is given as it was before, and not called so", async () => {
+    const mail = await app();
+    configured = to(mail);
+    const giving = mount();
+    gateway.signInChanged("mail");
+    const client = new RemoteMcpClient(urlOf(await giving, "mail"));
+    clients.push(client);
+    await expect(client.initialize("engine", soon())).rejects.toThrow(/This app was changed/);
+  });
+
+  it("is said to have changed each time, whether it is reached by address or started here", async () => {
+    configured = { ...to(await app()), notes: NOTES, docs: { type: "http", url: "https://d.example.test/mcp", headers: {} } };
+    await mount();
+    expect(told).toEqual([]);
+    for (const change of [
+      () => { configured.mail = { type: "http", url: "https://b.example.test/mcp", headers: {} }; },
+      () => { configured.mail = { type: "http", url: "https://c.example.test/mcp", headers: {} }; },
+      () => { delete configured.mail; },
+      () => undefined,
+      () => { configured.notes = { ...NOTES, args: ["other.mjs"] } as McpServerSpec; },
+    ]) { change(); gateway.recheck(); }
+    expect(told).toEqual(["mail", "mail", "mail", "notes"]);
+  });
+});
+
+describe("an app that is taken from a bot", () => {
+  it("ends the call that bot has under way, and no other bot's", async () => {
+    const mail = await app({ callDelayMs: 1_500 });
+    configured = { mail: { type: "http", url: mail.url, headers: {} } };
+    const [hers, his] = [await engine(), await engine("mail", BO)];
+    const ends = expect(call(hers)).rejects.toThrow(/may or may not have been carried out/);
+    const goesOn = call(his);
+    await expect.poll(() => mail.delayedCalls).toBe(2);
+    // Another change of the bot, which has the app still, ends nothing.
+    gateway.recheckBot("ada");
+    own.delete("mail");
+    gateway.recheckBot("ada");
+    await ends;
+    expect(JSON.stringify(await goesOn)).toContain("recorded");
+    expect(told).toEqual([]);
+  });
+});
+
+describe("a sign-in", () => {
+  let oauth: FakeOAuth;
+  let docs: FakeHttpMcp;
+  /** A token the app no longer takes, though it looks valid. */
+  let refused: string | undefined;
+
+  async function signedIn(options: FakeOAuthOptions = {}): Promise<void> {
+    oauth = await startFakeOAuth(options);
+    closing.push(() => oauth.close());
+    docs = await app({ acceptBearer: (header) => header !== refused && oauth.isValid(header), wwwAuthenticate: oauth.challenge });
+    configured = { docs: { type: "http", url: docs.url, headers: { Authorization: "Bearer typed-by-hand" } } };
+    const started = await signIn.start("docs", docs.url);
+    await fetch(started.authorizationUrl!, { redirect: "follow" });
+    await expect.poll(() => signIn.status("docs", started.flowId)?.phase).toBe("succeeded");
+  }
+  const refuseTheToken = async () => { refused = `Bearer ${await signIn.accessToken("docs", docs.url)}`; };
+  beforeEach(() => { refused = undefined; });
+
+  it("stays here, and is renewed when the app refuses it, for a call that is made once", async () => {
+    await signedIn();
+    const client = await engine("docs");
+    await call(client);
+    await refuseTheToken();
+    const [a, b] = await Promise.all([call(client), call(client)]);
+    expect(JSON.stringify([a, b])).toContain("recorded");
+    expect(docs.calls).toHaveLength(3);
+    expect(oauth.counts.refresh).toBe(1);
+    expect(JSON.stringify(await mount())).not.toMatch(/at_|typed-by-hand/);
+  });
+
+  it("that is over for good leaves the app out until somebody signs in", async () => {
+    await signedIn({ rejectRefresh: true });
+    const client = await engine("docs");
+    await refuseTheToken();
+    await expect(call(client)).rejects.toThrow(/sign/i);
+    expect(signIn.authState("docs", docs.url)).toBe("needs-sign-in");
+    expect(await mount()).toEqual({});
+  });
+
+  it("that cannot be renewed just now is said so, and is not given up", async () => {
+    await signedIn({ refreshStatus: 503 });
+    const client = await engine("docs");
+    await refuseTheToken();
+    await expect(call(client)).rejects.toThrow(/could not be renewed just now/);
+    expect(signIn.authState("docs", docs.url)).toBe("signed-in");
+    refused = undefined;
+    expect(JSON.stringify(await call(client))).toContain("recorded");
+  });
+
+  it("stops being used at once when somebody signs out", async () => {
+    await signedIn();
+    const client = await engine("docs");
+    await call(client);
+    await signIn.signOut("docs", docs.url);
+    await expect(call(client)).rejects.toThrow();
+    expect(docs.calls).toHaveLength(1);
+  });
+});
+
+describe("a bearer whose turn is over", () => {
+  const path = "/api/internal/connections/mail";
+  it("is told to come back, on this path only", () => {
+    expect(betweenTurns(path, `Bearer ${BEARER}`, ["other", BEARER])).toBe(true);
+    expect(betweenTurns("/api/internal/ask-bot", `Bearer ${BEARER}`, [BEARER])).toBe(false);
+  });
+  it("is unknown once no conversation holds it", () => {
+    for (const header of [undefined, "", "Bearer ", BEARER, `Bearer ${BEARER}x`, [`Bearer ${BEARER}`]]) expect(betweenTurns(path, header, [BEARER])).toBe(false);
+    expect(betweenTurns(path, `Bearer ${BEARER}`, [])).toBe(false);
+  });
+});

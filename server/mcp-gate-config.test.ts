@@ -72,7 +72,7 @@ describe("tool directory configuration", () => {
   });
 
   // Node 24's fetch hangs on a plain http:// request through an env proxy;
-  // https:// goes through CONNECT and works (mcpStdioServer's networkEnv).
+  // https:// goes through CONNECT and works (proxy-env.ts).
   it("switches the proxy on for an https server only; an http server is reached directly", () => {
     const http = { ...remote, url: "http://mcp.example.test/mcp" };
     for (const sourceEnv of [{ HTTP_PROXY: "http://proxy.example.test:3128" }, { HTTPS_PROXY: "http://proxy.example.test:3128", no_proxy: "corp.internal" }]) {

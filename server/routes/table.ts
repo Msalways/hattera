@@ -32,6 +32,9 @@ export const ROUTES: RouteHandler[] = [];
  * block, after it has checked the caller's turn capability, so a handler gets
  * the sending bot and its conversation already verified. */
 export interface InternalRouteContext {
+  /** Its headers, and whether the caller is still there. The body is read
+   * through `readBody` or `readText`, which check the turn again. */
+  req: IncomingMessage;
   res: ServerResponse;
   path: string;
   method: string;
@@ -42,24 +45,17 @@ export interface InternalRouteContext {
   threadId: string;
   /** The request body, refused if the turn settled while it arrived. */
   readBody(): Promise<any>;
-  /** Throws (401) when the turn has settled since the call was authorized. */
-  requireActive(): void;
-}
-
-/** For an internal route that speaks a protocol of its own over HTTP
- * (connections.ts, MCP): it reads headers, takes large bodies exactly as
- * written and notices a caller that goes away. runtime.ts does not pass these
- * two yet; once it does they belong in InternalRouteContext. */
-export interface InternalProtocolContext extends InternalRouteContext {
-  req: IncomingMessage;
   /** The request body as text (readText in harness/http.ts), refused like
-   * `readBody` if the turn settled while it arrived. Never parsed on the way:
+   * `readBody` if the turn settled while it arrived. For a route that speaks a
+   * protocol of its own (connections.ts): never parsed on the way, since
    * parsing 32 MB can hold the server for seconds. `arrived` hears how many
    * bytes there are after each piece, and ends the reading by throwing. */
   readText(limit: number, arrived?: (bytes: number) => void): Promise<string>;
+  /** Throws when the turn has settled since the call was authorized: 401, or
+   * 503 to an engine whose next turn uses the same bearer (betweenTurns in
+   * connections/gateway.ts). */
+  requireActive(): void;
 }
-
-export type InternalProtocolHandler = (ctx: InternalProtocolContext) => Promise<typeof PASS | void>;
 
 export type InternalRouteHandler = (ctx: InternalRouteContext) => Promise<typeof PASS | void>;
 
