@@ -637,7 +637,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     });
     // a grant names its server, how it was launched, and the tool itself
     const askedOf = (ask: { tool: string; summary: string; input?: Record<string, unknown> }, grant: string) =>
-      ({ tool: ask.tool, names: [String((JSON.parse(grant) as unknown[])[2])], input: ask.input ?? {}, folder: permissionLaunchCwd(turn.cwd ?? homedir()), keys: [grant], summary: ask.summary });
+      ({ tool: ask.tool, server: String((JSON.parse(grant) as unknown[])[0]), names: [String((JSON.parse(grant) as unknown[])[2])], input: ask.input ?? {}, folder: permissionLaunchCwd(turn.cwd ?? homedir()), keys: [grant], summary: ask.summary });
     const toolChoice = (tool: string, lasts: "turn" | "conversation"): LastingAllow => ({ id: "tool", scope: { kind: "tool", tool }, lasts });
     /** The grant a call's card may offer to keep; none for a guest or a send. */
     const offeredGrant = (shown: { title: string; grant?: string }, input: Record<string, unknown>) => shown.grant !== undefined &&

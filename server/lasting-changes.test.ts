@@ -131,8 +131,10 @@ describe("the server asks the table", () => {
     const first = block.indexOf("requireMayChange();");
     expect(first).toBeGreaterThan(0);
     expect(first).toBeLessThan(block.indexOf("dispatchInternalRoutes(INTERNAL_ROUTES"));
-    const body = block.slice(block.indexOf("const readInternalBody"), block.indexOf("const requireActiveInternalCapability"));
+    const [text, body] = [block.slice(block.indexOf("const readInternalText"), block.indexOf("const readInternalBody")),
+      block.slice(block.indexOf("const readInternalBody"), block.indexOf("const requireActiveInternalCapability"))];
     expect(body.indexOf("requireMayChange();")).toBeGreaterThan(body.indexOf("await readBody("));
+    expect(text.indexOf("requireMayChange();")).toBeGreaterThan(text.indexOf("await readText("));
   });
 
   it("for a routine by its action, inside the one service that writes it", () => {

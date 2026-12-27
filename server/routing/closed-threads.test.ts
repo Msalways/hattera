@@ -20,6 +20,8 @@ const runtime = read("runtime.ts");
  * submit_result, called from runtime.ts's internal block. */
 const delegateInternal = read("routing/delegate-internal.ts");
 const chiefThreadControl = read("routes/chief-thread-control.ts");
+/** request-auth.ts says which capability a path under /api/internal/ needs. */
+const requestAuth = read("request-auth.ts");
 
 /** The source of a function declared as `function name(` or `async function
  * name(`, up to the next top-level declaration. */
@@ -78,9 +80,11 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
   "/api/internal/attach-file": { guarded: false, why: "the calling turn's own conversation" },
   "/api/internal/voice-note": { guarded: false, why: "the calling turn's own conversation" },
   "/api/internal/request-credential": { guarded: false, why: "the calling turn's own conversation" },
+  "/api/internal/connections/": { guarded: false, why: "the calling bot's own apps, reached for the turn that calls; no thread message or turn" },
   "/api/internal/connectors/": { guarded: false, why: "the calling turn's connectors" },
   "/api/internal/connectors/mcp": { guarded: false, why: "the calling turn's connectors" },
   "/api/internal/connectors/request": { guarded: false, why: "a request card in the calling turn's own conversation" },
+  "/api/internal/data/mcp": { guarded: false, why: "the calling bot's own data; a shown card goes to the calling turn's own conversation" },
   "/api/internal/browser/mcp": { guarded: false, why: "the calling turn's browser" },
   "/api/internal/computer-control": { guarded: false, why: "the calling turn's computer" },
   "/api/internal/computer/mcp": { guarded: false, why: "the calling turn's computer" },
@@ -112,7 +116,7 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
 
 describe("a closed room thread is read-only for bots (plan open point 8)", () => {
   it("every internal route is placed: a new one must say how it stands to a closed thread", () => {
-    const found = new Set([runtime, delegateInternal, chiefThreadControl].flatMap((source) => [...source.matchAll(/"(\/api\/internal\/[\w/-]+)"/g)].map((match) => match[1]!))
+    const found = new Set([runtime, delegateInternal, chiefThreadControl, requestAuth].flatMap((source) => [...source.matchAll(/"(\/api\/internal\/[\w/-]+)"/g)].map((match) => match[1]!))
       .filter((route) => route !== "/api/internal/"));
     expect([...found].filter((route) => !(route in INTERNAL_ROUTES)), "unplaced internal routes").toEqual([]);
     expect(Object.keys(INTERNAL_ROUTES).filter((route) => !found.has(route)), "routes listed here that the server no longer has").toEqual([]);

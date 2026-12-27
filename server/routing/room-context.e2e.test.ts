@@ -187,9 +187,12 @@ posixOnly("speaker context for task threads (1b-06)", () => {
     await seeded();
     const before = prompts(taskThread).length;
     const messagesBefore = (await h.messages(taskThread)).length;
-    const db = new DatabaseSync(join(data(), "hattera.db"));
+    // The server is running and may be writing: wait for it, as it does itself.
+    const db = new DatabaseSync(join(data(), "hattera.db"), { timeout: 10_000 });
     try {
       db.exec("ALTER TABLE room_threads RENAME TO room_threads_hidden");
+    } catch (error) { db.close(); throw error; }
+    try {
       // The send is checked first (closed threads are read-only, which needs
       // the record): the owner gets the failure at once and nothing is
       // stored or queued. The turn-level failure line for a record lost

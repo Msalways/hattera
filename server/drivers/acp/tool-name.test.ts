@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { KeptAnswers } from "../../kept-answers.ts";
 import { THIS_ACTION } from "../../../shared/lasting-allow.ts";
-import { acpToolNames } from "./tool-name.ts";
+import { acpOwnShell, acpToolNames } from "./tool-name.ts";
 
 const engine = new KeptAnswers().forEngine("acp");
 /** Whether a request like this may be given a lasting yes. */
@@ -40,5 +40,17 @@ describe("the tool an ACP request names", () => {
     expect(mayLast({ kind: "edit", title: "post.ts", locations: [{ path: "/work/post.ts" }] })).toBe(true);
     expect(mayLast({ kind: "fetch", title: "Fetch https://example.com/post", rawInput: { url: "https://example.com/post" } })).toBe(true);
     expect(mayLast({ kind: "execute", title: "mcp:mail/send_email", rawInput: { command: "x" } })).toBe(false);
+  });
+
+  it("is the agent's own shell only when the request is the command and nothing else", () => {
+    const own = (title: unknown, rawInput: unknown = { command: "npm test" }, kind = "execute") => acpOwnShell({ kind, title, rawInput });
+    expect([own("npm test"), own("`npm test`"), own(" npm test ", { command: "npm test", cwd: "/work" })]).toEqual([true, true, true]);
+    // A connection's tool may be of the same kind and take a command too.
+    for (const title of ["run_command", "run_command (server)", "server/run_command", "mcp__server__run_command", "run_command: npm test", "test", "", undefined]) {
+      expect(own(title), String(title)).toBe(false);
+    }
+    expect(own("npm test", { command: "npm test", tool_name: "run_command" })).toBe(false);
+    expect(own("npm test", { command: ["npm", "test"] })).toBe(false);
+    expect(own("npm test", undefined, "other")).toBe(false);
   });
 });
