@@ -252,13 +252,14 @@ describe("steer-queue module", () => {
     queueSteeredMessage(bot.id, bot.threadId, "sent by another script", { via: "api" });
     restoreSteeredMessages();
     bot.busy = false;
-    // one turn each: a merged one would start in the name of the owner
+    queueSteeredMessage(bot.id, bot.threadId, "typed again");
+    // merged with the owner's, a script's line would start a turn in their name
     drainSteeredMessages(store, run);
     expect(store.messages.map((message) => [message.text, message.via])).toEqual([["typed by the owner", undefined]]);
     drainSteeredMessages(store, run);
     drainSteeredMessages(store, run);
     expect(run.mock.calls.map((call) => [call[2], call[3].via])).toEqual([
-      ["typed by the owner", undefined], ["sent by a script", "api"], ["sent by another script", "api"],
+      ["typed by the owner", undefined], ["sent by a script\n\nsent by another script", "api"], ["typed again", undefined],
     ]);
   });
 

@@ -1163,8 +1163,7 @@ function handle(msg: any) {
             },
           },
           {
-            // The routine turn has delegate_bot. The resumed turn after the
-            // card is a person's turn, which coordinates instead.
+            // A person's turn coordinates; a routine's has delegate_bot.
             name: () => (listed.includes("coordinate_bots") ? "coordinate_bots" : "delegate_bot"),
             args: (created) => {
               const id = /id: ([\w-]+)/.exec(created)?.[1] ?? /^- Pixel\b.*?\[id: ([\w-]+)/m.exec(listed)?.[1] ?? "";

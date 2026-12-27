@@ -30,7 +30,8 @@ async function fixture(test: (f: any) => Promise<void>, options: { env?: NodeJS.
     { scripted: true }, options.codex ? ["codex"] : []);
   const cli = (...args: string[]) => runControlOmb(args, { env: { OPENMAUSBOT_URL: session.info.url } }) as Promise<any>;
   const api = (path: string, body?: unknown, method = "POST") =>
-    request(path, body === undefined ? {} : { method, body: JSON.stringify(body) }, session.info.url) as Promise<any>;
+    // Typed in the app, which names its origin: a script's line is not the person's request.
+    request(path, body === undefined ? {} : { method, body: JSON.stringify(body), headers: { origin: session.info.url } }, session.info.url) as Promise<any>;
   let restarted: ChildProcess | undefined;
   try {
     const dataDir = session.info.dataDir;

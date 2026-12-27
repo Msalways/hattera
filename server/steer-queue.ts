@@ -292,15 +292,15 @@ export function drainSteeredMessages(
  * anyone's person texts, nor with its own work from another request, and
  * unattributed local sends (the loopback owner) are one identity — the
  * transcript already names them all the same. A line through the local API
- * has no person behind it, so it never merges with anything: it would start
- * a turn in the name of whoever it merged with.
+ * has no person behind it, so it merges only with others like it: with a
+ * person's it would start a turn in their name.
  * Team incidents reports are Hattera's, whichever bot broke (none
  * carries a request's origin): the ones that waited behind a busy Chief are
  * answered as one turn. */
 function coalesceIdentity(item: QueueEntry["items"][number]): string {
   if (item.peerAsk?.incident) return "incident";
   if (item.peerAsk) return `peer:${item.peerAsk.botId}:${item.unattended === true ? "unattended" : "attended"}:${JSON.stringify(item.origin ?? null)}`;
-  if (item.via === "api") return `api:${item.messageId}`;
+  if (item.via === "api") return "api";
   if (item.unattended === true) return "unattended";
   if (item.sender) return `person:${item.sender.id ?? item.sender.name}`;
   return "person:local";
