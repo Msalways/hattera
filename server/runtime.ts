@@ -257,7 +257,7 @@ import { appendUsage, parseUsageRange, flushUsageLedger, readUsage, type PromptB
 import { AccountUsageCollector } from "./account-usage.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { createPrivateNetworkRoutes } from "./routes/private-network.ts";
-import { CollaborationService } from "./collaboration-service.ts";
+import { CollaborationService, SharingPausedError } from "./collaboration-service.ts";
 import { CollaborationGroups } from "./collaboration-groups.ts";
 import { createCollaborationRoutes } from "./routes/collaboration.ts";
 import { clearObservedMetrics } from "./account-metrics.ts";
@@ -20520,7 +20520,8 @@ const collaboration = new CollaborationService({ dataDir: DATA_DIR, network: pri
 collaborationGroups = new CollaborationGroups(store, collaboration);
 function sharedBotFingerprint(botId: string): string {
   const bot = store.bot(botId);
-  if (!bot || bot.approvalGrant) throw new Error("The shared bot is unavailable or its permissions are being changed.");
+  if (!bot) throw new Error("The shared bot was removed.");
+  if (bot.approvalGrant) throw new SharingPausedError("The shared bot's permissions are being changed.");
   const fields = ["modelSelection", "name", "title", "description", "soul", "cwd", "section", "approvalMode", "autoApprove", "alwaysAllow", "toolScope",
     "computer", "cloudBackend", "browser", "browserProfile", "memoryEnabled", "memoryUpkeep", "peers", "approvePeerComms", "chiefOfStaff", "managedSections",
     "composio", "connectorTools", "connectorScopes", "mcpServers", "skills", "outbound"];

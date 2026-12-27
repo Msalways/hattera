@@ -5,7 +5,7 @@ import { z } from "zod";
 import { executionCommand, executionJob, executionTarget, terminalExecution, type ExecutionCommand, type ExecutionJob, type ExecutionReply, type ExecutionStatus, type ExecutionTarget } from "../shared/collaboration-execution.ts";
 import type { CollaborationMember } from "../shared/collaboration.ts";
 import type { ProviderSnapshot } from "./contracts.ts";
-import { ExecutionRefusal, type CollaborationService } from "./collaboration-service.ts";
+import { ExecutionRefusal, type CollaborationService, SharingPausedError } from "./collaboration-service.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { PrivateNetworkBusyError } from "./private-network.ts";
 import { redactSecretsInText } from "../shared/redact.ts";
@@ -62,8 +62,8 @@ export class CollaborationExecution {
   private peers = new Map<string, ExecutionStatus["peers"][number]>();
   private checked = new Map<string, number>();
   private working = new Set<string>();
-  /** Tries that led nowhere, by sent request or by shared bot whose account is
-   * not ready (`bot:`), and when the next is due. */
+  /** Tries that led nowhere, by sent request or by owned job that waits for
+   * its account (`own:`), and when the next is due. */
   private tries = new Map<string, { failures: number; at: number }>();
   /** Sent requests whose cancellation the owner has answered. */
   private cancelHeard = new Set<string>();
@@ -120,7 +120,7 @@ export class CollaborationExecution {
   }
   private valid(job: Owned) {
     const grant = this.grantFor(job.groupId, job.targetId, job.requesterKey);
-    if (grant.botId !== job.botId || this.options.runtime.fingerprint(job.botId) !== job.fingerprint) throw new Error("The shared bot's configuration or permission changed. Send the request again.");
+    if (grant.botId !== job.botId || this.options.runtime.fingerprint(job.botId) !== job.fingerprint) throw new Error("The shared bot's configuration or permission changed. A new request is needed.");
     return grant;
   }
   assertThread(threadId: string) {
@@ -184,7 +184,8 @@ export class CollaborationExecution {
         return { kind: "job", job: this.publicJob(admitted) };
       }
       if (!description.ready && !description.unconfirmed) throw new ExecutionRefusal(description.reason ?? "This provider account needs setup on the owner's computer.", false);
-      if (this.data.incoming.length >= 2000 || this.data.incoming.filter(value => value.botId === grant.botId && !terminalExecution(value.state)).length >= 32) throw new ExecutionRefusal("The owner's request queue for this bot is full.", false);
+      if (this.data.incoming.length >= 2000) throw new ExecutionRefusal("The owner's computer keeps 2000 shared requests at most and takes no new ones.", false);
+      if (this.data.incoming.filter(value => value.botId === grant.botId && !terminalExecution(value.state)).length >= 32) throw new ExecutionRefusal("The owner's request queue for this bot is full.", false);
       const owner = this.options.service.localMember(groupId), now = Date.now();
       job = { id: command.id, groupId, targetId: grant.id, requester: member.name, requesterKey: member.publicKey,
         owner: owner.name, ownerKey: owner.publicKey, target: executionTarget.parse({ ...description, id: grant.id, label: grant.label, approval: grant.approval }), text: command.text, createdAt: now, updatedAt: now,
@@ -214,7 +215,9 @@ export class CollaborationExecution {
   /** `reason`: why this computer ends it, when no person did. */
   private async cancelOwned(job: Owned, reason?: string) {
     if (terminalExecution(job.state) || this.stopping.has(job.id)) return;
-    if (reason) job.error = reason.slice(0, 300); else delete job.error;
+    this.tries.delete(`own:${job.id}`);
+    // Who ended it first gives the reason; a later stop only repeats the stop.
+    if (job.state !== "cancel-requested") { if (reason) job.error = reason.slice(0, 300); else delete job.error; }
     if (!job.threadId) { job.state = "cancelled"; job.updatedAt = Date.now(); this.save(); return; }
     job.state = "cancel-requested"; job.updatedAt = Date.now(); this.save();
     this.stopping.add(job.id);
@@ -391,31 +394,39 @@ export class CollaborationExecution {
     }
     void this.exchange(job).catch(() => { /* The sticky write error disables further dispatch. */ });
   }
+  private expired(job: Owned) { return job.state === "queued" && Date.now() - job.updatedAt >= DELIVER_FOR_MS; }
+  private expire(job: Owned, why: string) {
+    job.state = "failed"; job.error = `This request could not start within a day: ${why}.`; job.updatedAt = Date.now();
+    this.tries.delete(`own:${job.id}`);
+  }
   private async advance(job: Owned) {
     if (terminalExecution(job.state)) {
       if (!job.published && job.roomThreadId) { this.options.runtime.publish(job); job.published = true; this.save(); }
       return;
     }
-    try { this.valid(job); }
-    catch (error) { await this.cancelOwned(job, error instanceof Error ? error.message : undefined); return; }
+    // One that is being stopped is only watched: it is ending already.
+    if (job.state !== "cancel-requested") try { this.valid(job); }
+    catch (error) {
+      if (!(error instanceof SharingPausedError)) await this.cancelOwned(job, error instanceof Error ? error.message : undefined);
+      else if (job.threadId) await this.cancelOwned(job, "Sharing was paused on the owner's computer while this ran, so it was stopped. A new request is needed.");
+      else if (this.expired(job)) { this.expire(job, "sharing was paused on the owner's computer"); this.save(); }
+      return;
+    }
     if (job.state === "queued") {
-      const waiting = `bot:${job.botId}`;
-      if (!this.due(waiting) || !this.options.runtime.capacity(job.botId)) return;
+      if (!this.due(`own:${job.id}`) || !this.options.runtime.capacity(job.botId)) return;
       const description = await this.options.runtime.describe(job.botId);
       if (this.closed || job.state !== "queued" || !this.options.runtime.capacity(job.botId)) return;
       this.valid(job);
-      if (!description.ready && !description.unconfirmed) {
-        // Nothing has run, so what is queued for this bot waits for the owner,
-        // for a day like a request on its way. One check answers for all of it.
-        this.putOff(waiting);
-        for (const queued of this.data.incoming) if (queued.botId === job.botId && queued.state === "queued") {
-          if (Date.now() - queued.updatedAt >= DELIVER_FOR_MS) { queued.state = "failed"; queued.error = "The owner's provider account was not ready within a day."; }
-          else queued.error = description.reason;
-        }
-        this.save(); return;
+      // One check of the account answers for everything queued for this bot.
+      const needsSetup = !description.ready && !description.unconfirmed;
+      for (const queued of this.data.incoming) if (queued.botId === job.botId && queued.state === "queued") {
+        if (!needsSetup) { this.tries.delete(`own:${queued.id}`); delete queued.error; }
+        // Nothing has run, so it waits for the owner, for a day like a request on its way.
+        else if (this.expired(queued)) this.expire(queued, "the owner's provider account was not ready");
+        else { this.putOff(`own:${queued.id}`); queued.error = description.reason; }
       }
+      if (needsSetup) { this.save(); return; }
       const prepared = this.options.runtime.prepare(this.publicJob(job), job.botId);
-      this.tries.delete(waiting); delete job.error;
       Object.assign(job, prepared, { state: "starting", updatedAt: Date.now() }); this.save();
       void this.options.runtime.start(job).then(() => {
         if (job.state === "starting") job.state = "running";

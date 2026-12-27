@@ -65,7 +65,8 @@ grant the request ends as denied. When the account needs setup or the queue is f
 stays with the requester as sending, with that reason, and is sent again. An account
 that is only being checked is no reason to refuse. If it then needs setup, the request
 waits on the owner's computer with that reason, for a day at most. A change to the
-bot's own configuration meanwhile, such as a new key, ends it, and says so. A
+bot's own configuration meanwhile, such as a new key, ends it, and says so. A pause in
+sharing keeps a request that has not started, for a day at most, and stops one that runs. A
 cancellation is written down first and repeated until the owner's computer answers. If
 the request had not arrived, a late copy of it is refused, also after a restart.
 An owner on an older version gives no reason, so there a refusal still shows as
