@@ -1,4 +1,4 @@
-// hattera.db: the versioned store for the v2 routing spine (P1-01).
+// hattera.db: the versioned database behind the store (store.ts, P1-01).
 //
 // One writer connection per process. WAL with synchronous NORMAL; migrations
 // commit with FULL. Before any pending migration on an existing database a
@@ -93,8 +93,11 @@ export function openHdb(options: OpenHdbOptions): Hdb {
       close() {
         if (closed) return;
         closed = true;
-        db.prepare("UPDATE boots SET clean_exit = 1 WHERE id = ?").run(bootId);
-        db.close();
+        try {
+          db.prepare("UPDATE boots SET clean_exit = 1 WHERE id = ?").run(bootId);
+        } finally {
+          db.close();
+        }
       },
     };
   } catch (error) {

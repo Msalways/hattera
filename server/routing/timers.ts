@@ -13,9 +13,14 @@
 // - Overdue timers fire in due order when the scheduler starts, which the
 //   spine does only after the boot pass's orphan sweep.
 // - Handlers are registered by kind. A due timer whose kind has no handler
-//   is reported once and left pending, never dropped.
+//   is reported once and left pending, never dropped. A kind at rest, whose
+//   owner does not run (the routing spine is off), is left pending and not
+//   reported.
 // - A handler that throws gets its timer back as pending, later, a few
 //   times; then it stays fired and the failure is reported.
+// - A database that cannot be read or written (a full disk) is said once and
+//   tried again every few minutes. An alarm never throws: that would restart
+//   the server.
 //
 // Due times are wall-clock times, which is right for vendor resets.
 import type { DatabaseSync } from "node:sqlite";
@@ -30,6 +35,8 @@ import { inTransaction } from "./transaction.ts";
 // end (review-chain.ts SAMPLE_OWNER_WAIT_MS, 0086).
 export const TIMER_KINDS = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "outbox_retry", "backup", "workspace_janitor", "evidence_prune", "review_recheck", "review_wait_deadline"] as const;
 export type TimerKind = (typeof TIMER_KINDS)[number];
+/** The routing spine's kinds: all but the store's own two (hdb/store.ts). */
+export const SPINE_TIMER_KINDS: readonly TimerKind[] = TIMER_KINDS.filter((kind) => kind !== "backup" && kind !== "outbox_retry");
 export type TimerState = "pending" | "fired" | "cancelled";
 
 export interface Timer {
@@ -65,6 +72,8 @@ const REAL_ALARM: Alarm = {
 export const MAX_ALARM_MS = 3_600_000;
 /** How often a handler that throws is tried in all. */
 export const MAX_ATTEMPTS = 5;
+/** When a database that could not be read or written is tried again. */
+export const DATABASE_RETRY_MS = 5 * 60_000;
 const retryDelay = (attempts: number) => Math.min(30_000 * 2 ** Math.max(0, attempts - 1), MAX_ALARM_MS);
 
 export interface TimerService {
@@ -79,6 +88,11 @@ export interface TimerService {
   history(kind: TimerKind, ref: string): Timer[];
   /** The handler for a kind; one per kind. */
   handle(kind: TimerKind, handler: TimerHandler): void;
+  /** The owner of these kinds does not run: their handlers go, and their
+   * timers wait as they are, unreported. */
+  rest(kinds: readonly TimerKind[]): void;
+  /** The owner of these kinds runs: a due one without a handler is reported. */
+  wake(kinds: readonly TimerKind[]): void;
   /** Fires every overdue timer in due order, then keeps the alarm set. */
   start(): Promise<void>;
   /** Fires every due timer that has a handler, in due order; returns them.
@@ -124,12 +138,14 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
   const alarm = options.alarm ?? REAL_ALARM;
   const report = options.report ?? ((message: string) => console.error(`[timers] ${message}`));
   const handlers = new Map<TimerKind, TimerHandler>();
+  const resting = new Set<TimerKind>();
   const reportedUnhandled = new Set<string>();
   let started = false;
   let stopped = false;
   let armed: unknown = null;
   let firing: Promise<Timer[]> | null = null;
   let again = false;
+  let databaseFailing = false;
 
   const get = (id: string): Timer | null => {
     const row = db.prepare("SELECT * FROM timers WHERE id = ?").get(id) as Row | undefined;
@@ -153,15 +169,27 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
     const next = db.prepare(`SELECT min(due_at) AS due FROM timers WHERE state = 'pending' AND kind IN (${kindList(kinds)})`).get(...kinds) as { due: number | null };
     if (next.due === null) return;
     const wait = Math.min(Math.max(0, Number(next.due) - now()), MAX_ALARM_MS);
-    armed = alarm.set(() => {
-      armed = null;
-      void fireDue();
-    }, wait);
+    armed = alarm.set(() => void ring(), wait);
+  }
+
+  async function ring(): Promise<void> {
+    armed = null;
+    try {
+      await fireDue();
+      databaseFailing = false;
+    } catch (error) {
+      // Stopped meanwhile: the database is closed.
+      if (stopped) return;
+      if (!databaseFailing) report(`hattera.db cannot be read or written; its timers are tried again every ${DATABASE_RETRY_MS / 60_000} minutes: ${error instanceof Error ? error.message : String(error)}`);
+      databaseFailing = true;
+      if (armed !== null) alarm.clear(armed);
+      armed = alarm.set(() => void ring(), DATABASE_RETRY_MS);
+    }
   }
 
   /** Due pending timers no handler takes: said once each, left pending. */
   function reportUnhandled(at: number): void {
-    const kinds = handledKinds();
+    const kinds = [...handledKinds(), ...resting];
     const rows = db.prepare(`SELECT * FROM timers WHERE state = 'pending' AND due_at <= ?${kinds.length ? ` AND kind NOT IN (${kindList(kinds)})` : ""} ORDER BY due_at, id`)
       .all(at, ...kinds) as unknown as Row[];
     for (const row of rows) {
@@ -224,7 +252,9 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
     }
     firing = fireLoop().finally(() => {
       firing = null;
+    }).then((fired) => {
       arm();
+      return fired;
     });
     return firing;
   }
@@ -280,10 +310,20 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
       handlers.set(kind, handler);
       arm();
     },
+    rest(kinds) {
+      for (const kind of kinds) {
+        handlers.delete(kind);
+        resting.add(kind);
+      }
+      arm();
+    },
+    wake(kinds) {
+      for (const kind of kinds) resting.delete(kind);
+    },
     async start() {
       if (started || stopped) return;
       started = true;
-      await fireDue();
+      await ring();
     },
     fireDue,
     stop() {
