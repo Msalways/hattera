@@ -9,9 +9,9 @@ it. The existing confirmation card shows the rule, its timezone and the next
 three dates. Nothing is scheduled until you confirm. The scheduler wakes the
 bot at the matching time; no model runs in the background to check the date.
 
-In **Automations → Schedule**, choose **Monthly**, **Yearly**, or **Custom cron
-(advanced)** in the existing routine editor. Monthly offers days 1–31 and
-**Last day**. The timezone defaults to your browser's zone for a new preset and
+In **Routines → New routine**, open the **When** line and choose **Every month**,
+**Every year** or **Cron expression**. Every month offers days 1–31 and
+**Last day**. The form shows the next five runs before you turn it on. The timezone defaults to your browser's zone for a new preset and
 can be changed. Saved cron routines retain their own zone even on another
 computer. Editing just a title or instructions preserves the exact schedule.
 
@@ -75,7 +75,7 @@ use an appropriate event/webhook workflow instead of a fake weekly schedule.
   of schedule and the level; imports stay off until you turn them on. Older phone apps safely treat cron as a newer schedule;
   use chat or the desktop/web editor for it, rather than converting it to daily.
 
-Cron series are edited through the routine editor rather than calendar dragging,
+Cron series are edited through the routine form rather than calendar dragging,
 which could otherwise ambiguously change an entire expression. Dense calendar
 projections are bounded per day; Run logs remain the source of actual outcomes.
 

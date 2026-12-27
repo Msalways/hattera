@@ -1,0 +1,80 @@
+// A routine while its form is open: what the lines hold, and the one way from
+// there to what is saved. The shared reader decides what is a routine; here
+// its answer only gets the person's language.
+import { ROUTINE_FIELDS, ROUTINE_TEXT_MAX, readRoutineVersion, type RoutineLine, type RoutineProblem, type RoutineVersion } from "../../../shared/routine-version";
+import type { Level } from "../../../shared/routing";
+import { t } from "@/lib/i18n";
+import type { Routine, RoutineContextAttachment, RoutineInput, RoutineRunOn } from "@/lib/routines";
+import { readWhen, whenDraftFor, type WhenDraft } from "./when-draft";
+
+export interface RoutineDraft {
+  name: string;
+  text: string;
+  when: WhenDraft;
+  /** Null: one bot does it. Else the room, "" while none is chosen. */
+  groupId: string | null;
+  /** The bot, or who leads in the room. */
+  botId: string;
+  level: Level | null;
+  /** Null: the bot's main conversation. */
+  resultsThreadId: string | null;
+  continuity: boolean;
+  overlap: "skip" | "queue";
+  timeoutMinutes: number | null;
+  runOn: RoutineRunOn;
+  attachments: RoutineContextAttachment[];
+}
+
+export function draftOf(routine: Routine, at: number): RoutineDraft {
+  return {
+    name: routine.name, text: routine.prompt, when: whenDraftFor(routine.schedule, at),
+    groupId: routine.target === "room-goal" ? routine.groupId ?? "" : null, botId: routine.botId, level: routine.level ?? null,
+    resultsThreadId: routine.resultsThreadId ?? null, continuity: routine.continuity === true, overlap: routine.overlap ?? "skip",
+    timeoutMinutes: routine.timeoutMinutes ?? null, runOn: routine.runOn, attachments: routine.attachments ?? [],
+  };
+}
+
+export function newDraft({ at, botId, runOn = "maus" }: { at: number; botId: string; runOn?: RoutineRunOn }): RoutineDraft {
+  return {
+    name: "", text: "", when: whenDraftFor(undefined, at), groupId: null, botId, level: null,
+    resultsThreadId: null, continuity: false, overlap: "skip", timeoutMinutes: null, runOn, attachments: [],
+  };
+}
+
+export interface LineProblem { line: RoutineLine; words: string }
+
+export function problemWords({ field, code, message }: RoutineProblem): string {
+  if (code === "too-long") return t("routines.problem.tooLong", { count: ROUTINE_TEXT_MAX });
+  if (code === "missing") {
+    if (field === "name") return t("routines.problem.name");
+    if (field === "do") return t("routines.problem.do");
+    if (field === "who.botId") return t("routines.problem.who");
+    if (field === "who.groupId") return t("routines.problem.room");
+  }
+  return t("routines.problem.other", { problem: message });
+}
+const lineOf = ({ field }: RoutineProblem): RoutineLine => (field === "other" ? null : ROUTINE_FIELDS[field].line) ?? "more";
+
+export type DraftRead = { input: RoutineInput; version: RoutineVersion } | { problems: LineProblem[] };
+
+/** What the form would save, or what is still wrong, by line. A room keeps
+ * its results and files itself, so what only a bot has is left behind. */
+export function readDraft(draft: RoutineDraft, now: number, saved?: { routine: Routine; draft: RoutineDraft }): DraftRead {
+  const when = readWhen(draft.when, now, saved && { schedule: saved.routine.schedule, draft: saved.draft.when });
+  const room = draft.groupId !== null;
+  const input = {
+    name: draft.name, prompt: draft.text, target: room ? "room-goal" as const : "bot" as const,
+    botId: draft.botId, groupId: room ? draft.groupId : null, level: draft.level,
+    runOn: room ? "maus" as const : draft.runOn, timeoutMinutes: draft.timeoutMinutes, overlap: draft.overlap,
+    // A routine that runs once has no run before it.
+    continuity: !room && draft.when.repeat !== "once" && draft.continuity,
+    attachments: room ? [] : draft.attachments, resultsThreadId: room ? null : draft.resultsThreadId,
+  };
+  const read = readRoutineVersion({ ...input, schedule: "schedule" in when ? when.schedule : undefined }, { now });
+  if (read.ok && "schedule" in when) return { input: { ...input, schedule: when.schedule }, version: read.version };
+  const problems = read.ok ? [] : read.problems.filter(({ field }) => field !== "when" || "schedule" in when).map((problem) => ({ line: lineOf(problem), words: problemWords(problem) }));
+  return { problems: "problem" in when ? [...problems, { line: "when", words: [t(when.problem), when.detail].filter(Boolean).join(" ") }] : problems };
+}
+
+/** The limit a new routine gets that runs every few minutes, so that a run that hangs does not hold up all the next ones. */
+export const INTERVAL_LIMIT_MINUTES = 30;

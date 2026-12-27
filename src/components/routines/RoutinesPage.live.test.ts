@@ -7,16 +7,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppState, Bot } from "@/state/store";
 import type { Routine } from "../../../shared/routines";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({ state: undefined as AppState | undefined, dispatch: vi.fn() }));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({ state: fixture.state ?? original.initialState, dispatch: fixture.dispatch }) };
 });
-vi.mock("@/state/app-store", async (importOriginal) => {
-  const stubbed = await import("@/state/store");
-  return { ...await importOriginal<typeof import("@/state/app-store")>(), ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbed.useStore()) };
-});
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("../DesktopCapabilities", async (importOriginal) => ({
   ...await importOriginal<typeof import("../DesktopCapabilities")>(),
   useDesktopCapabilities: () => ({ capabilities: { host: {}, dictation: { available: false } }, ready: true }),

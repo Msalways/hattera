@@ -3,13 +3,16 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import { scheduleLabel } from "@/lib/schedule-label";
-import { latestRoutineRun, routineDateTime, routineNextLabel, routineRunLabel, routineRunTone, routineScheduleState } from "@/lib/routine-display";
-import type { Bot } from "@/state/store";
+import { latestRoutineRun, routineDateTime, routineRunLabel, routineRunTone } from "@/lib/routine-display";
+import { routineState, routineTrouble, STATE_NAMES, whoWords } from "@/lib/routine-words";
+import type { Bot, Group } from "@/state/store";
+import { RoutineNotices } from "./RoutineNotices";
 
-export function RoutineList({ routines, runs, bots, loading, error, onOpen, onLogs }: {
+export function RoutineList({ routines, runs, bots, groups = [], loading, error, onOpen, onLogs }: {
   routines: Routine[];
   runs: RoutineRun[];
   bots?: Bot[];
+  groups?: Group[];
   loading?: boolean;
   error?: boolean;
   onOpen: (routine: Routine) => void;
@@ -20,18 +23,22 @@ export function RoutineList({ routines, runs, bots, loading, error, onOpen, onLo
     {error && <div role="alert" className="rounded-lg bg-danger/10 p-3 text-[12px] text-danger">{t("routines.loadError")}</div>}
     {loading && <p role="status" className="flex items-center gap-2 p-3 text-[12px] text-ink-secondary"><Loader2 size={14} className="animate-spin" />{t("routines.loading")}</p>}
     {!loading && !error && sorted.length === 0 && <div className="rounded-xl border border-dashed border-hairline/50 p-5 text-center text-[13px] text-ink-secondary"><Repeat2 size={20} className="mx-auto mb-2 opacity-60" />{t("routines.empty")}</div>}
+    <RoutineNotices routines={sorted} onOpen={onOpen} />
     {sorted.map((routine) => {
       const latest = latestRoutineRun(routine.id, runs);
-      const bot = bots?.find((candidate) => candidate.id === routine.botId);
+      const state = routineState(routine);
+      const trouble = routineTrouble(routine);
       return <article key={routine.id} className="rounded-xl border border-hairline/40 bg-card p-3.5" aria-label={routine.name}>
         <div className="flex items-start gap-2">
           <button type="button" onClick={() => onOpen(routine)} className="min-w-0 flex-1 text-left hover:text-accent">
             <span className="block truncate text-[13px] font-semibold text-ink">{routine.name}</span>
-            <span className="mt-1 block text-[11.5px] leading-relaxed text-ink-secondary">{bot && `${bot.name} · `}{scheduleLabel(routine.schedule)}</span>
+            <span className="mt-1 block text-[11.5px] leading-relaxed text-ink-secondary">{bots && `${whoWords({ ...routine, groupId: routine.target === "room-goal" ? routine.groupId : null }, { bots, groups })} · `}{scheduleLabel(routine.schedule)}</span>
           </button>
-          <span className={cn("shrink-0 rounded-full bg-inset px-2 py-0.5 text-[10px]", routine.enabled && routine.nextRunAt != null ? "text-accent" : "text-ink-secondary")}>{routineScheduleState(routine)}</span>
+          <span className={cn("shrink-0 rounded-full bg-inset px-2 py-0.5 text-[10px]", state === "on" ? "text-success" : trouble ? "text-warning" : "text-ink-secondary")}>{t(STATE_NAMES[state])}</span>
         </div>
-        {routineNextLabel(routine) !== routineScheduleState(routine) && <div className="mt-2 text-[11.5px] text-ink-secondary">{routineNextLabel(routine)}</div>}
+        {trouble && <p className="mt-2 text-[12px] leading-relaxed text-ink">{trouble}</p>}
+        {routine.proposed && <p className="mt-2 text-[12px] text-ink">{t("routines.waitingChange")}</p>}
+        {state === "on" && routine.nextRunAt != null && <div className="mt-2 text-[11.5px] text-ink-secondary">{t("routines.nextRun", { time: routineDateTime(routine.nextRunAt) })}</div>}
         <div className="mt-1 flex items-start justify-between gap-2">
           <div className="min-w-0 text-[11.5px]">
             {latest ? <><span className={routineRunTone(latest)}>{t("routines.latestRun", { status: routineRunLabel(latest) })}</span><span className="block text-[10.5px] text-ink-secondary">{routineDateTime(latest.finishedAt ?? latest.startedAt ?? latest.scheduledFor)}</span></> : <span className="text-ink-secondary">{t("routines.neverRun")}</span>}
