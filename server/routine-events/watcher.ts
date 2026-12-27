@@ -12,7 +12,7 @@ import type { Routine } from "../../shared/routines.ts";
 import { MOST_PAST, type StartPast } from "../../shared/routine-tryout.ts";
 import type { RoutineManager, WantedWatch } from "../routines.ts";
 import { WatchProblem, sourceOf, type EventSource, type FoundEvent, type Look, type Watch } from "./source.ts";
-import { inTime, troubleOf } from "./trouble.ts";
+import { appWords, inTime, troubleOf } from "./trouble.ts";
 import { clipped, isLate, type RoutineEventStore, type WaitingEvent, type WatchRow } from "./store.ts";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
@@ -117,7 +117,14 @@ export class RoutineWatcher {
    * nothing from the others. */
   async readOffers(): Promise<OfferedStart[]> {
     const lists = await Promise.all(this.options.sources.map(async (source) => {
-      try { return await inTime((signal) => source.starts(signal)); }
+      try {
+        return (await inTime((signal) => source.starts(signal))).map((offer) => ({
+          ...offer, appName: appWords(offer.appName, offer.app), words: appWords(offer.words, offer.start),
+          ...(offer.account === undefined ? {} : { account: appWords(offer.account, offer.connection) }),
+          settings: offer.settings.map((one) => ({ ...one, words: appWords(one.words, one.key) })),
+          fields: offer.fields.map((one) => ({ ...one, words: appWords(one.words, one.key) })),
+        }));
+      }
       catch { return this.offered.filter((start) => sourceOf([source], start)); }
     }));
     return this.offered = lists.flat();
@@ -457,7 +464,7 @@ export class RoutineWatcher {
         });
         continue;
       }
-      const run = manager.startFromEvent(routineId, event.id);
+      const run = manager.startFromEvent(routineId, event.id, watch.start);
       if (!run) return;
       store.settle(event.id, "started", this.now(), run);
       anHour++;

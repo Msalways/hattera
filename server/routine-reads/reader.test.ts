@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { readOutsideMessage } from "../../shared/outside-data.ts";
-import { cutWords, READ_CHARS, type ExtraRead, type OfferedRead } from "../../shared/routine-reads.ts";
+import { outsideJson, readOutsideMessage } from "../../shared/outside-data.ts";
+import { cutWords, READ_CHARS, type ExtraRead, type OfferedRead, type ReadCut } from "../../shared/routine-reads.ts";
 import type { AppStart, OfferedStart } from "../../shared/routine-starts.ts";
 import { readRoutineVersion, type RoutineVersion } from "../../shared/routine-version.ts";
 import type { RoutineInput } from "../../shared/routines.ts";
@@ -46,12 +46,14 @@ const event = { start: opened, fields: { number: 7, title: "Tidy up" } };
 
 async function reader() {
   const code = new InventedReads("code", files), calendar = new InventedReads("cal", meetings), waits: number[] = [];
+  const known = { starts: true, back: true, asked: 0 };
   const made = new RoutineReader({
     sources: [code, calendar], wait: async (ms) => { waits.push(ms); },
-    offerOf: (start) => start.app === offeredStart.app && start.start === offeredStart.start ? offeredStart : undefined,
+    offerOf: (start) => known.starts && start.app === offeredStart.app && start.start === offeredStart.start ? offeredStart : undefined,
+    askStarts: async () => { known.asked++; known.starts = known.back; },
   });
   await made.readOffers();
-  return { code, calendar, waits, reader: made };
+  return { code, calendar, waits, known, reader: made };
 }
 const daily = { type: "daily" as const, time: "09:00", weekdays: [1, 2, 3] };
 const version = (flat: Record<string, unknown>): RoutineVersion => {
@@ -120,6 +122,46 @@ describe("what Hattera reads for a run", () => {
     expect(h.code.calls).toEqual([]);
   });
 
+  it("asks once more which starts there are before it says that a field names nothing", async () => {
+    const h = await reader();
+    h.known.starts = false;
+    expect(await h.reader.get([getFiles], event)).toHaveLength(1);
+    expect(h.known.asked).toBe(1);
+    h.known.starts = h.known.back = false;
+    await expect(h.reader.get([getFiles], event)).rejects.toThrow("codehost cannot be reached");
+  });
+
+  it("keeps the whole block within its size, however small the things in it are", async () => {
+    const h = await reader();
+    for (const items of [Array.from({ length: 60_000 }, (_, at) => at), Array.from({ length: 5_000 }, (_, at) => ({ file: `src/a-${at}.ts`, lines: [at, { at }] }))]) {
+      h.code.answer = () => ({ items });
+      const [got] = await h.reader.get([getFiles], event);
+      const told = outsideJson(got!.items, 2).length;
+      expect(told).toBeLessThanOrEqual(READ_CHARS);
+      expect(told).toBeGreaterThan(READ_CHARS - 200);
+      expect(got!.cut).toMatchObject({ read: got!.items.length, of: items.length });
+    }
+  });
+
+  it("gives nothing rather than something the run could not read", async () => {
+    const h = await reader();
+    const around: Record<string, unknown> = {};
+    around.self = around;
+    for (const odd of [{ size: 1n }, around, undefined]) {
+      h.code.answer = () => ({ items: [{ name: "good" }, odd] });
+      await expect(h.reader.get([getFiles], event)).rejects.toThrow("answers in another way than before");
+    }
+  });
+
+  it("shows what an app calls itself as one short line", async () => {
+    const h = await reader();
+    h.calendar.offers = [{ ...h.calendar.offers[0]!, words: `the\nmeetings\u202e of ${"x".repeat(500)}`, items: "\u0007" }];
+    const { words, items } = (await h.reader.readOffers()).find(({ app }) => app === "calendar")!;
+    expect(words).toMatch(/^the meetings of x+$/);
+    expect(words).toHaveLength(120);
+    expect(items).toBe("items");
+  });
+
   it("asks again when an app is busy, and gives up at once when it says no", async () => {
     const h = await reader();
     let tries = 0;
@@ -141,19 +183,19 @@ describe("a run with it", () => {
     const dir = mkdtempSync(join(tmpdir(), "routine-reads-"));
     undo.push(() => rmSync(dir, { recursive: true, force: true }));
     let threads = 0;
-    const started: { bot: string; thread: string; prompt: string; confined?: boolean }[] = [], busyBots = new Set<string>();
+    const started: { bot: string; thread: string; prompt: string; confined?: boolean; cuts?: readonly ReadCut[] }[] = [], busyBots = new Set<string>();
     const clock = { now: Date.UTC(2026, 11, 1, 8) };
     const routines: RoutineManager = new RoutineManager({
       file: join(dir, "routines.json"), now: () => clock.now, emit: () => {}, botState: (id) => busyBots.has(id) ? "busy" : "ready",
       createTask: () => ({ threadId: `thread-${++threads}` }),
-      startTurn: async (bot, thread, prompt, _on, _source, _error, confined) => { started.push({ bot, thread, prompt, confined }); },
+      startTurn: async (bot, thread, prompt, _on, _source, _error, confined, cuts) => { started.push({ bot, thread, prompt, confined, cuts }); },
       appProblem: (one) => h.reader.problem(one),
-      getReads: (run) => h.reader.get(run.reads ?? [], null),
-      confinedPrompt: (_run, prompt, got) => outsideRunPrompt(prompt, [], got),
+      getReads: (run) => h.reader.get(run.reads ?? [], run.start ? { start: run.start, fields: event.fields } : null),
+      confinedPrompt: (run, prompt, got) => outsideRunPrompt(prompt, run.start ? [{ what: "codehost: opened", at: 1, fields: event.fields }] : [], got),
     });
     const add = (extra: Partial<RoutineInput> = {}) => routines.create({ name: "Day", prompt: "Plan my day.", botId: "bot-a", schedule: daily, reads: [getMeetings], enabled: true, ...extra }, { by: "person" });
     const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-    return { ...h, routines, started, add, settle, clock, run: (id: string) => routines.listRuns().find((run) => run.id === id)! };
+    return { ...h, routines, started, add, settle, clock, busyBots, run: (id: string) => routines.listRuns().find((run) => run.id === id)! };
   }
 
   it("confines one that starts only by its time, and gives it the data marked as such", async () => {
@@ -173,7 +215,7 @@ describe("a run with it", () => {
     expect(h.run(run.id).cuts).toEqual([{ what: "the meetings of today", items: "meetings", read: 1, of: 3 }]);
   });
 
-  it("holds up no other routine while an app takes its time, but the same bot waits", async () => {
+  it("holds up nothing while an app takes its time, not even the same bot", async () => {
     const h = await manager();
     let give!: (answer: ReadAnswer) => void;
     h.calendar.answer = () => new Promise((resolve) => { give = resolve; });
@@ -182,11 +224,75 @@ describe("a run with it", () => {
     h.routines.runNow(h.add({ name: "Other", prompt: "Other.", botId: "bot-b", reads: null }).id);
     const same = h.routines.runNow(h.add({ name: "Same bot", prompt: "Same.", reads: null }).id)!;
     await h.settle();
-    expect(h.started.map(({ bot }) => bot)).toEqual(["bot-b"]);
-    expect(h.run(same.id).status).toBe("queued");
+    expect(h.started.map(({ bot }) => bot)).toEqual(["bot-b", "bot-a"]);
+    expect(h.run(same.id).status).toBe("running");
     give({ items: [] });
     await h.settle();
-    expect(h.started.map(({ bot }) => bot)).toEqual(["bot-b", "bot-a", "bot-a"]);
+    expect(h.started.map(({ prompt }) => prompt.includes("Plan my day."))).toEqual([false, false, true]);
+  });
+
+  it("waits for a bot that got busy while an app answered, and reads anew when that took long", async () => {
+    const h = await manager();
+    let give!: (answer: ReadAnswer) => void;
+    h.calendar.answer = () => new Promise((resolve) => { give = resolve; });
+    const run = h.routines.runNow(h.add().id)!;
+    await h.settle();
+    expect(h.run(run.id)).toMatchObject({ status: "queued" });
+    expect(h.run(run.id).threadId).toBeUndefined();
+    h.busyBots.add("bot-a");
+    give({ items: ["first"] });
+    await h.settle();
+    expect(h.run(run.id).status).toBe("queued");
+    h.clock.now += 60 * 60_000;
+    h.busyBots.clear();
+    await h.routines.tick();
+    await h.settle();
+    expect(h.started).toEqual([]);
+    give({ items: ["second"] });
+    await h.settle();
+    expect(h.started).toHaveLength(1);
+    expect(h.started[0]!.prompt).toContain('"second"');
+    expect(h.calendar.calls).toHaveLength(2);
+  });
+
+  it("gets for a run what belongs to the event that started it, though the start was changed since", async () => {
+    const h = await manager();
+    h.code.answer = () => ({ items: ["a.ts"], of: 2 });
+    const routine = h.add({ schedule: undefined, starts: [opened], reads: [getFiles] });
+    const { runId } = h.routines.startFromEvent(routine.id, "event-1", opened)!;
+    h.routines.update(routine.id, { starts: [{ ...opened, settings: { project: "other" } }] }, { by: "person" });
+    await h.settle();
+    expect(h.code.calls).toMatchObject([{ args: { project: "web", request: 7 } }]);
+    expect(h.run(runId)).toMatchObject({ status: "running", start: opened });
+    expect(h.started[0]!.cuts).toEqual([{ what: "the changed files", items: "files", read: 1, of: 2 }]);
+  });
+
+  it("takes the events of a routine in their order, whichever is answered first", async () => {
+    const h = await manager();
+    const give: ((answer: ReadAnswer) => void)[] = [];
+    h.code.answer = () => new Promise((resolve) => { give.push(resolve); });
+    const { id } = h.add({ schedule: undefined, starts: [opened], reads: [getFiles] });
+    const first = h.routines.startFromEvent(id, "event-1", opened)!, second = h.routines.startFromEvent(id, "event-2", opened)!;
+    await h.settle();
+    expect(give).toHaveLength(1);
+    give[0]!({ items: [] });
+    await h.settle();
+    expect([h.run(first.runId).status, h.run(second.runId).status]).toEqual(["running", "queued"]);
+    expect(give).toHaveLength(1);
+  });
+
+  it.each(["off", "deleted"])("starts nothing when the routine went %s meanwhile", async (how) => {
+    const h = await manager();
+    let give!: (answer: ReadAnswer) => void;
+    h.calendar.answer = () => new Promise((resolve) => { give = resolve; });
+    const { id } = h.add(), run = h.routines.runNow(id)!;
+    await h.settle();
+    if (how === "off") h.routines.update(id, { enabled: false }, { by: "person" });
+    else h.routines.remove(id);
+    give({ items: [] });
+    await h.settle();
+    expect(h.started).toEqual([]);
+    expect(h.run(run.id).status).toBe("cancelled");
   });
 
   it("starts nothing any more when the run was stopped meanwhile", async () => {

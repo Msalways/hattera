@@ -837,7 +837,7 @@ export function consequenceLine(schedule: RoutineRequestSchedule, continuity = f
 }
 
 /** What a card tells about a routine. One that starts from an app may have no time. */
-type ToldDefinition = Omit<RoutineRequestDefinition, "schedule"> & { schedule?: RoutineRequestSchedule; apps?: string[] };
+type ToldDefinition = Omit<RoutineRequestDefinition, "schedule"> & { schedule?: RoutineRequestSchedule; apps?: string[]; gets?: string[] };
 
 function effectiveDefinition(operation: RoutineRequestOperation, manager: RoutineManager): ToldDefinition | null {
   if (operation.action === "create") return operation.routine;
@@ -848,6 +848,7 @@ function effectiveDefinition(operation: RoutineRequestOperation, manager: Routin
     instructions: existing.prompt,
     ...(existing.schedule ? { schedule: structuredClone(existing.schedule) } : {}),
     ...(existing.starts?.length ? { apps: existing.starts.map(({ app }) => app) } : {}),
+    ...(existing.reads?.length ? { gets: [...new Set(existing.reads.map(({ app }) => app))] } : {}),
     runOn: existing.runOn,
     durationMinutes: existing.durationMinutes,
     ...(existing.timeoutMinutes === undefined ? {} : { timeoutMinutes: existing.timeoutMinutes }),
@@ -931,6 +932,7 @@ function cardCopy(
     detail: [
       `Action: ${actionCopy.detail}`,
       `Name: ${name}`,
+      ...(definition.gets ? [`Hattera also gets for it: something from ${definition.gets.join(", ")}`] : []),
       ...(forBot ? [`For: @${redactSecretsInText(forBot.name)} — each run uses that bot's engine and permissions`] : []),
       `Schedule: ${when}`,
       `Next run: ${nextDescription}`,

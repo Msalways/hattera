@@ -23,6 +23,7 @@ import {
   type RoutinePastVersion, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger, type RoutineSchedule, type RoutineScheduleInput, type RoutineTarget,
 } from "../shared/routines.ts";
 import type { RoutinePatch, RoutineTimesPreview } from "../shared/api/routines.ts";
+import type { ReadCut } from "../shared/routine-reads.ts";
 import { WATCH_TROUBLES, type AppStart, type WatchTrouble } from "../shared/routine-starts.ts";
 import { isLevel, type Level } from "../shared/routing.ts";
 import { startedFromOutside } from "./outside-text.ts";
@@ -266,6 +267,8 @@ export interface RoutineManagerOptions {
     onDispatchError: (message: string) => void,
     /** Text from outside reaches this run: its turn is confined. */
     confined?: boolean,
+    /** What of its reads is not there, to be said in its conversation. */
+    cuts?: readonly ReadCut[],
   ) => Promise<void>;
   startGoal?: (
     groupId: string,
@@ -303,6 +306,8 @@ export const ROUTINE_RESTARTED = "Hattera restarted while this routine was runni
 const NOT_FROM_CHAT_ONLY = "Only someone with all rights here can turn on a routine that starts from an app";
 const RESULTS_FIELDS = new Set<RoutineField>(["who.botId", "who.groupId", "after.resultsThreadId"]);
 /** How often a routine on hold is looked at again. */
+/** What was read for a run is read anew when the run waited longer than this. */
+const READS_KEEP_MS = 10 * 60_000;
 const HOLD_RECHECK_MS = 60_000;
 const MAX_RUNS = 2_000;
 const ROUTINE_REQUEST_ACTIONS = new Set<RoutineRequestOperation["action"]>([
@@ -378,6 +383,7 @@ function cloneRun(stored: StoredRun): RoutineRun {
     attachments: cloneAttachments(run.attachments),
     denials: run.denials ? [...run.denials] : undefined,
     ...(run.events ? { events: [...run.events] } : {}),
+    ...(run.start ? { start: structuredClone(run.start) } : {}),
     ...(run.reads ? { reads: structuredClone(run.reads) } : {}),
     ...(run.cuts ? { cuts: structuredClone(run.cuts) } : {}),
   };
@@ -535,6 +541,8 @@ export class RoutineManager {
   private ticking = false;
   /** Runs for which Hattera is reading from an app now, by id. */
   private readonly reading = new Set<string>();
+  /** What it read for a run that still waits. Never saved: a restart reads anew. */
+  private readonly got = new Map<string, { at: number; reads: GotRead[] }>();
   /** The file existed but could not be read (corrupt JSON or a schema
    * failure). Saves are refused while set so a fresh empty state can never
    * overwrite whatever is on disk. Missing means a first run. */
@@ -1333,7 +1341,7 @@ export class RoutineManager {
   /** One event starts one run, however often this is asked and whatever
    * stopped in between: the run is saved with the event's name. Null when the
    * routine cannot start now, so that the event keeps waiting. */
-  startFromEvent(id: string, eventId: string): { runId: string } | null {
+  startFromEvent(id: string, eventId: string, start: AppStart): { runId: string } | null {
     if (this.unreadable) return null;
     const made = this.runForEvent(eventId);
     if (made) return { runId: made };
@@ -1353,7 +1361,7 @@ export class RoutineManager {
     let run!: RoutineRun;
     const allocations: ResultsThreadAllocation[] = [];
     const previousDestination = resultsThreadOf(routine);
-    this.commitMutation(() => { run = this.newRun(routine, now, false, allocations, routine.sourceThreadId, eventId); },
+    this.commitMutation(() => { run = this.newRun(routine, now, false, allocations, routine.sourceThreadId, { id: eventId, start }); },
       () => this.discardResultsThreads(allocations));
     if (resultsThreadOf(routine) !== previousDestination) this.emitRoutine(routine);
     this.emitRun(run);
@@ -1702,6 +1710,7 @@ export class RoutineManager {
       // another request rolls back a failed routine-definition write.
       for (const id of this.runs.map((run) => run.id)) {
         const run = this.runs.find((candidate) => candidate.id === id);
+        if (run?.status !== "queued") this.got.delete(id);
         if (!run || run.status !== "queued") continue;
         // A queued interval represents the latest useful check, not a backlog
         // item. If the bot stayed busy across later occurrences, align this
@@ -1743,7 +1752,9 @@ export class RoutineManager {
         // a teammate. Queue means after THIS run, not merely a free bot slot.
         const sameRoutineWorking = (triggerSource === "schedule" || triggerSource === "app") && this.runs.some(other =>
           other.id !== run.id && other.routineId === run.routineId && ["running", "waiting"].includes(other.status));
-        const state = sameRoutineWorking || this.runs.some((other) => other.botId === run.botId && this.reading.has(other.id)) ? "busy" : this.targetState(run);
+        // In its turn: a later run of a routine does not pass one that waits for an app.
+        if (this.runs.some((other) => other.id !== run.id && other.routineId === run.routineId && this.reading.has(other.id))) continue;
+        const state = sameRoutineWorking ? "busy" : this.targetState(run);
         if (state === "busy") {
           // A queued run behind a busy target is deferred, not silent. Stamp
           // the wait once so receipts and cards can say how long it has been
@@ -1785,6 +1796,9 @@ export class RoutineManager {
             continue;
           }
         }
+        if (run.reads?.length && !this.hasReads(run)) continue;
+        const got = this.got.get(run.id)?.reads ?? [];
+        this.got.delete(run.id);
         // A run stays in a task of its own, unless the workspace has asked
         // for scheduled runs to join the conversation they report to. A
         // webhook's never becomes the chat the person is in: what stands in
@@ -1809,6 +1823,8 @@ export class RoutineManager {
         run.threadId = task.threadId;
         run.startedAt = startedAt;
         run.status = "running";
+        const cuts = got.flatMap(({ cut }) => cut ?? []);
+        if (cuts.length) run.cuts = cuts;
         this.save();
         this.emitRun(run);
         try {
@@ -1833,9 +1849,7 @@ export class RoutineManager {
               (message) => this.failThread(task.threadId, message),
             );
           } else {
-            // An app may take its time, and no other routine waits for that.
-            if (run.reads?.length) this.readAndStart(run.id, task.threadId, prompt, triggerSource);
-            else await this.startBotTurn(run, task.threadId, prompt, triggerSource, []);
+            await this.startBotTurn(run, task.threadId, prompt, triggerSource, got);
           }
         } catch (error) {
           this.failThread(task.threadId, error instanceof Error ? error.message : String(error));
@@ -1846,32 +1860,30 @@ export class RoutineManager {
     }
   }
 
-  private readAndStart(runId: string, threadId: string, prompt: string, triggerSource: RoutineRunTrigger): void {
-    this.reading.add(runId);
+  /** Whether what Hattera reads for this run is here. Until then it waits in
+   * the queue like any other: it holds up no other run, can be stopped, and
+   * starts after the same checks, on a bot that is free by then. */
+  private hasReads(run: StoredRun): boolean {
+    const got = this.got.get(run.id);
+    if (got && this.now() - got.at <= READS_KEEP_MS) return true;
+    if (this.reading.has(run.id)) return false;
+    this.got.delete(run.id);
+    this.reading.add(run.id);
     void (async () => {
-      const working = () => this.runs.find((run) => run.id === runId && run.threadId === threadId && run.status === "running");
+      const waits = () => this.runs.find(({ id, status }) => id === run.id && status === "queued");
       try {
-        const run = working();
-        if (!run) return;
         if (!this.options.getReads) throw new Error("Nothing here can get what this routine needs from an app");
-        const got = await this.options.getReads(cloneRun(run));
-        // It may have been stopped, or have run out of time, meanwhile.
-        const still = working();
-        if (!still) return;
-        const cuts = got.flatMap(({ cut }) => cut ?? []);
-        if (cuts.length) {
-          still.cuts = cuts;
-          this.save();
-          this.emitRun(still);
-        }
-        await this.startBotTurn(still, threadId, prompt, triggerSource, got);
+        const reads = await this.options.getReads(cloneRun(run));
+        if (waits()) this.got.set(run.id, { at: this.now(), reads });
       } catch (error) {
-        this.failThread(threadId, error instanceof Error ? error.message : String(error));
+        const still = waits();
+        if (still) this.failRun(still, error instanceof Error ? error.message : String(error));
       } finally {
-        this.reading.delete(runId);
+        this.reading.delete(run.id);
         queueMicrotask(() => void this.tick());
       }
     })();
+    return false;
   }
 
   private async startBotTurn(run: StoredRun, threadId: string, prompt: string, triggerSource: RoutineRunTrigger, got: readonly GotRead[]): Promise<void> {
@@ -1882,7 +1894,7 @@ export class RoutineManager {
       this.failThread(threadId, "What started this run is not kept any more");
       return;
     }
-    await this.options.startTurn(run.botId, threadId, told, run.runOn ?? "maus", triggerSource, (message) => this.failThread(threadId, message), confined);
+    await this.options.startTurn(run.botId, threadId, told, run.runOn ?? "maus", triggerSource, (message) => this.failThread(threadId, message), confined, run.cuts);
   }
 
   handleRuntimeEvent(event: RuntimeEvent): RoutineRun | null {
@@ -2048,7 +2060,7 @@ export class RoutineManager {
     manual: boolean,
     allocations: ResultsThreadAllocation[],
     sourceThreadId = routine.sourceThreadId,
-    eventId?: string,
+    event?: { id: string; start: AppStart },
   ): RoutineRun {
     const version = shownVersion(routine);
     const { botId, groupId, level } = version.who;
@@ -2079,8 +2091,8 @@ export class RoutineManager {
       scheduledFor,
       status: "queued",
       manual,
-      triggerSource: eventId ? "app" : manual ? "manual" : "schedule",
-      ...(eventId ? { events: [eventId] } : {}),
+      triggerSource: event ? "app" : manual ? "manual" : "schedule",
+      ...(event ? { events: [event.id], start: structuredClone(event.start) } : {}),
       ...(readsOf(version).length ? { reads: structuredClone(readsOf(version)) } : {}),
       ...(isConfined(version) ? { confined: true as const } : {}),
       sourceThreadId,
