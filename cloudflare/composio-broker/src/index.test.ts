@@ -633,6 +633,41 @@ describe("MCP relay Session reuse", () => {
     vi.mocked(console.error).mockRestore();
   });
 
+  it.each<[string, () => Response, RegExp]>([
+    ["a redirect", () => new Response("moved", { status: 307, headers: { location: "https://elsewhere.example/" } }), /redirected this request/],
+    ["an outage", () => Response.json({ error: "down for maintenance" }, { status: 503 }), /accounts could not be read\. down for maintenance/],
+    ["an answer that is no list", () => Response.json({ items: {} }), /accounts could not be read\. The service sent an answer/],
+    ["a lost connection", () => { throw new TypeError("network connection lost"); }, /accounts could not be read\. The service could not be reached/],
+  ])("never reads a failed account list as no accounts: %s", async (name, accounts, reason) => {
+    const relay = relayHarness(`trs_accounts_${name.replaceAll(" ", "_")}`);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) =>
+      String(input).includes("/connected_accounts") ? accounts() : answer(input, init));
+    for (const [path, init] of [
+      ["/v1/connectors/connected", {}],
+      ["/v1/connectors?services=gmail", {}],
+      ["/v1/connectors/gmail/authorize", { method: "POST" }],
+    ] as const) {
+      const { response } = await relay.send(path, init);
+      expect(response.status, path).toBe(502);
+      await expect(response.json()).resolves.toEqual({ error: expect.stringMatching(reason) });
+    }
+    // No link goes out: it could replace an account nobody could see.
+    expect(relay.calls.some((call) => call.endsWith("/link"))).toBe(false);
+    vi.mocked(console.error).mockRestore();
+  });
+
+  it.each([401, 403])("still answers and authorizes when the key may not list accounts (%i)", async (status) => {
+    const relay = relayHarness(`trs_unlisted_${status}`);
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) =>
+      String(input).includes("/connected_accounts") ? Response.json({ error: "not granted" }, { status }) : answer(input, init));
+    const listed = await relay.send("/v1/connectors/connected");
+    await expect(listed.response.json()).resolves.toMatchObject({ services: { gmail: { connected: true } } });
+    expect((await relay.send("/v1/connectors/gmail/authorize", { method: "POST" })).response.status).toBe(200);
+  });
+
   it("writes last_seen_at at most once per ten minutes", async () => {
     const recent = relayHarness("trs_seen_recently", Date.now() - 60_000);
     await recent.mcp();

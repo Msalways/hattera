@@ -171,6 +171,7 @@ let fakeDockerLog: string;
 let stderr = "";
 let connectorAccounts: Array<{ id: string; alias?: string; status: string; toolkit: { slug: string } }> = [];
 let connectorAccountsGate: DeferredGate | null = null;
+let connectorAccountsDown = false;
 // What the stubbed marketplace catalog serves for project keys; empty means
 // the walk found nothing and composio falls back to its curated list.
 let connectorCatalogToolkits: Array<{ slug: string; name: string }> = [];
@@ -886,6 +887,10 @@ beforeAll(async () => {
         connectorAccountsGate = null;
         gate.enter();
         await gate.wait;
+      }
+      if (req.url.startsWith("/api/v3.1/connected_accounts") && connectorAccountsDown) {
+        res.writeHead(503, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: "down for maintenance" }));
       }
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({
@@ -11262,6 +11267,27 @@ describe("harness HTTP API", () => {
       expect((await api("GET", `${card(other, "status")}?threadId=${bot.threadId}`)).body.connected).toBe(false);
     } finally {
       connectorAccounts = [];
+      await api("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
+  it("shows no connection card while the accounts cannot be read, and says why", async () => {
+    expect((await api("PUT", "/api/config", { composio: { apiKey: "ak_good" } })).status).toBe(200);
+    const bot = (await api("POST", "/api/bots")).body.bot;
+    try {
+      const token = await mintTestCapability(BASE, bot.id, bot.threadId, { kind: "connectors" });
+      connectorAccountsDown = true;
+      const response = await fetch(`${BASE}/api/internal/connectors/request`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ botId: bot.id, threadId: bot.threadId, resumeKey: "accounts-down-fixture", items: [{ slug: "gmail" }] }),
+      });
+      expect(response.status).toBe(502);
+      expect((await response.json() as { error: string }).error).toMatch(/accounts could not be read\. down for maintenance/);
+      const stored = (await api("GET", `/api/threads/${bot.threadId}/messages`)).body.messages as any[];
+      expect(stored.some((message) => message.kind === "connector")).toBe(false);
+    } finally {
+      connectorAccountsDown = false;
       await api("DELETE", `/api/bots/${bot.id}`);
     }
   });

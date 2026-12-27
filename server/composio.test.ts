@@ -56,7 +56,8 @@ const calls: Array<{
   transportSessionId: string;
 }> = [];
 let malformedConnectedAccounts = false;
-let connectedAccountsUnavailable = false;
+/** What the account list answers instead of a list. */
+let connectedAccountsStatus: number | null = null;
 let emptyConnectedAccounts = false;
 let connectedAccountsOverride: Array<{ id: string; alias?: string; status?: string; toolkit: { slug: string } }> | null = null;
 // The grant editor's tools/list fixture: null keeps the legacy one-frame
@@ -155,7 +156,7 @@ beforeAll(async () => {
     const apiKey = String(req.headers["x-api-key"] ?? "");
     if (!["ak_test", "ak_catalog_a", "ak_catalog_b", "ak_catalog_pages", "ak_catalog_partial", "ak_catalog_stuck",
         "ak_catalog_page_stuck", "ak_catalog_exhausted", "ak_catalog_stalled_total", "ak_catalog_end_short",
-        "ak_catalog_http_no_total"].includes(apiKey)) {
+        "ak_catalog_http_no_total", "ak_catalog_moved", "ak_catalog_down", "ak_catalog_unreadable"].includes(apiKey)) {
       res.writeHead(401, { "content-type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "invalid project key" } }));
     }
@@ -283,8 +284,14 @@ beforeAll(async () => {
         total_items: 5,
       }));
     }
+    const catalogFailure = { ak_catalog_moved: 307, ak_catalog_down: 503 }[apiKey];
+    if (req.method === "GET" && url.pathname === "/api/v3/toolkits" && catalogFailure) {
+      res.writeHead(catalogFailure, { "content-type": "application/json", ...(catalogFailure === 307 ? { location: `${origin}/elsewhere` } : {}) });
+      return res.end(JSON.stringify({ error: "down for maintenance" }));
+    }
     if (req.method === "GET" && url.pathname === "/api/v3/toolkits") {
       res.writeHead(200, { "content-type": "application/json" });
+      if (apiKey === "ak_catalog_unreadable") return res.end("<html>");
       if (apiKey === "ak_catalog_a") {
         return res.end(JSON.stringify({ items: [{ slug: "notion", name: "Catalog A", meta: { categories: [{ id: "productivity", name: "Productivity" }, { id: "documents", name: " Documents " }, { id: "productivity", name: "Productivity" }] } }] }));
       }
@@ -343,9 +350,9 @@ beforeAll(async () => {
       return res.end(JSON.stringify(page));
     }
     if (req.method === "GET" && url.pathname === "/api/v3.1/connected_accounts") {
-      if (connectedAccountsUnavailable) {
-        res.writeHead(403, { "content-type": "application/json" });
-        return res.end(JSON.stringify({ error: "connected-account read not granted" }));
+      if (connectedAccountsStatus !== null) {
+        res.writeHead(connectedAccountsStatus, { "content-type": "application/json", ...(connectedAccountsStatus === 307 ? { location: `${origin}/elsewhere` } : {}) });
+        return res.end(JSON.stringify({ error: connectedAccountsStatus === 503 ? "down for maintenance" : "connected-account read not granted" }));
       }
       res.writeHead(200, { "content-type": "application/json" });
       if (malformedConnectedAccounts) return res.end(JSON.stringify({ items: {} }));
@@ -559,6 +566,20 @@ describe.sequential("Composio Sessions", () => {
 
     expect(cards.map((card) => card.slug)).toEqual(["gmail", "deepgram"]);
     expect(calls.slice(before).filter((call) => call.path === "/api/v3/toolkits")).toHaveLength(2);
+  });
+
+  it.each([
+    ["ak_catalog_moved", /redirect.*change the address in the settings/],
+    ["ak_catalog_down", /^down for maintenance$/],
+    ["ak_catalog_unreadable", /could not be read/],
+  ])("says why only the featured apps are listed: %s", async (apiKey, problem) => {
+    await expect(listToolkits({ composio: { apiKey } })).resolves.toMatchObject({ source: "curated", problem: expect.stringMatching(problem) });
+  });
+
+  it("names no problem but the key when the catalog refuses it", async () => {
+    const listed = await listToolkits({ composio: { apiKey: "ak_catalog_refused" } });
+    expect(listed.source).toBe("curated");
+    expect(listed.problem).toBeUndefined();
   });
 
   it("drops a managed MCP session when routing switches to a user project", async () => {
@@ -1142,11 +1163,11 @@ describe.sequential("Composio Sessions", () => {
     expect(toolkitCalls[1]?.query).toContain("cursor=toolkits-page-2");
   });
 
-  it("falls back to complete Session toolkit state without connected-account read permission", async () => {
+  it.each([401, 403])("falls back to complete Session toolkit state without connected-account read permission (%i)", async (status) => {
     const cfg: AppConfig = {
       composio: { apiKey: "ak_test", userId: "openmausbot_existing", sessionId: "trs_test" },
     };
-    connectedAccountsUnavailable = true;
+    connectedAccountsStatus = status;
     try {
       await expect(connectedServices(cfg)).resolves.toMatchObject({
         github: {
@@ -1163,24 +1184,56 @@ describe.sequential("Composio Sessions", () => {
         },
       });
     } finally {
-      connectedAccountsUnavailable = false;
+      connectedAccountsStatus = null;
     }
   });
 
-  it("falls back to session toolkit state when connected-account items is malformed", async () => {
+  it.each<[string, () => void, RegExp]>([
+    ["a redirect", () => { connectedAccountsStatus = 307; }, /accounts could not be read\. The service sent this request on.*redirect/],
+    ["an outage", () => { connectedAccountsStatus = 503; }, /accounts could not be read\. down for maintenance/],
+    ["an answer that is no list", () => { malformedConnectedAccounts = true; }, /accounts could not be read\. The service sent an answer that could not be read/],
+  ])("never reads a failed account list as no accounts: %s", async (_name, fail, reason) => {
     const cfg: AppConfig = {
       composio: { apiKey: "ak_test", userId: "openmausbot_existing", sessionId: "trs_test" },
     };
-    malformedConnectedAccounts = true;
+    fail();
+    const before = calls.length;
     try {
-      await expect(connectionStatus(cfg, ["github", "slack"])).resolves.toEqual({
-        // the malformed list degrades to [], but the Session still names its
-        // selected account — synthesized so a poll never wipes the row
-        github: { connected: true, pending: false, status: "ACTIVE", accounts: [{ id: "ca_github", status: "ACTIVE" }] },
-        slack: { connected: false, pending: false, status: "not_connected", accounts: [] },
-      });
+      await expect(connectedServices(cfg)).rejects.toThrow(reason);
+      await expect(connectionStatus(cfg, ["github", "slack"])).rejects.toThrow(reason);
+      // No link goes out: it could replace an account nobody could see.
+      await expect(authorizeService(cfg, "github")).rejects.toThrow(reason);
+      expect(calls.slice(before).filter((call) => call.path.endsWith("/link") || call.path === "/elsewhere")).toEqual([]);
     } finally {
+      connectedAccountsStatus = null;
       malformedConnectedAccounts = false;
+    }
+  });
+
+  it("still authorizes with a key that may not list accounts", async () => {
+    connectedAccountsStatus = 403;
+    try {
+      await expect(authorizeService({ composio: { apiKey: "ak_test", userId: "openmausbot_existing", sessionId: "trs_test" } }, "slack"))
+        .resolves.toEqual({ url: "https://connect.composio.dev/link/slack" });
+    } finally {
+      connectedAccountsStatus = null;
+    }
+  });
+
+  it("keeps the service slugs it last read while the inventory fails", async () => {
+    const cfg: AppConfig = {
+      composio: { apiKey: "ak_test", userId: "openmausbot_slugs", sessionId: "trs_test" },
+    };
+    const slugs = await connectedServiceSlugs(cfg);
+    expect(slugs).toContain("github");
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + 120_000);
+    connectedAccountsStatus = 503;
+    try {
+      await expect(connectedServiceSlugs(cfg)).resolves.toEqual(slugs);
+    } finally {
+      connectedAccountsStatus = null;
+      clock.mockRestore();
     }
   });
 

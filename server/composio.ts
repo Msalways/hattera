@@ -15,7 +15,7 @@ import {
   serializeConnectorServiceSlugs,
 } from "./connector-advertisement.ts";
 import { serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
-import { keyedFetch } from "./keyed-fetch.ts";
+import { keyedFetch, RedirectRefused } from "./keyed-fetch.ts";
 import { readAnswer } from "./mcp-frame.ts";
 
 const DEFAULT_BACKEND_ORIGIN = "https://backend.composio.dev";
@@ -703,6 +703,22 @@ export async function relayMcp(
   };
 }
 
+/** The service refused the account list to this key (401 or 403): a project
+ * key can be scoped to Sessions without it. */
+class AccountListDenied extends Error {}
+
+const UNREADABLE_ANSWER = "The service sent an answer that could not be read.";
+
+/** Why a request failed, in words for the person. */
+function failureText(error: unknown): string {
+  if (error instanceof RedirectRefused) return error.message;
+  if (error instanceof z.ZodError || error instanceof SyntaxError) return UNREADABLE_ANSWER;
+  if (error instanceof Error && error.name === "TimeoutError") return "The service did not answer in time.";
+  // What `fetch` itself throws says only "fetch failed".
+  if (error instanceof TypeError) return "The service could not be reached.";
+  return error instanceof Error ? error.message : String(error);
+}
+
 async function listConnectedAccounts(
   apiKey: string,
   userId: string,
@@ -727,7 +743,10 @@ async function listConnectedAccounts(
       headers: projectHeaders(apiKey),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) throw new Error(await responseError(response, `Composio accounts: HTTP ${response.status}`));
+    if (!response.ok) {
+      const message = await responseError(response, `Composio accounts: HTTP ${response.status}`);
+      throw response.status === 401 || response.status === 403 ? new AccountListDenied(message) : new Error(message);
+    }
     const body = connectedAccountsPageSchema.parse(await response.json());
     accounts.push(...body.items);
     const next = body.next_cursor || undefined;
@@ -736,6 +755,19 @@ async function listConnectedAccounts(
     cursor = next;
   }
   throw new Error("Composio account inventory exceeded the pagination safety limit");
+}
+
+/** The accounts a caller works with. A key that may not list them has none to
+ * show, and the Session's own state stands in. Any other failure stays one:
+ * read as "no accounts", a connected app would count as not connected, and a
+ * new link could replace an account that is there. */
+async function knownAccounts(apiKey: string, userId: string, slugs: string[]): Promise<ConnectedAccountResponse[]> {
+  try {
+    return await listConnectedAccounts(apiKey, userId, slugs);
+  } catch (error) {
+    if (error instanceof AccountListDenied) return [];
+    throw Object.assign(new Error(`The connected accounts could not be read. ${failureText(error)}`, { cause: error }), { status: 502 });
+  }
 }
 
 async function listSessionToolkits(
@@ -864,7 +896,7 @@ export async function connectedServices(cfg: AppConfig): Promise<Record<string, 
     // Scoped project keys can grant Session reads without granting the raw
     // connected-account list. The Session still proves which selected/no-auth
     // toolkits belong to this installation, so retain that safe fallback.
-    listConnectedAccounts(apiKey, userId, []).catch(() => []),
+    knownAccounts(apiKey, userId, []),
   ]);
   return allServiceStates(summarizeAccounts(accounts, []), toolkits);
 }
@@ -977,9 +1009,9 @@ let connectorToolsRequest: { identity: string; services: Promise<Record<string, 
  * because the real backend slugs are what separates an underscored
  * service (bland_ai) from a plain-prefix grant (bland). Cached like the
  * tool inventory — 60s, keyed by backend identity, one shared in-flight
- * walk — and an unreachable inventory reads as an empty list without
- * caching the failure, so callers fall back to the plain split and the
- * next call retries. */
+ * walk. An unreachable inventory keeps the slugs this backend named last,
+ * without caching the failure, so the next call retries; with none yet it
+ * reads as an empty list and callers fall back to the plain split. */
 export async function connectedServiceSlugs(cfg: AppConfig): Promise<readonly string[]> {
   const identity = connectorToolsIdentity(cfg);
   if (connectorServiceSlugsCache?.identity === identity
@@ -993,7 +1025,7 @@ export async function connectedServiceSlugs(cfg: AppConfig): Promise<readonly st
       connectorServiceSlugsCache = { at: Date.now(), identity, slugs };
       return slugs;
     },
-    () => [] as readonly string[],
+    () => (connectorServiceSlugsCache?.identity === identity ? connectorServiceSlugsCache.slugs : []),
   );
   connectorServiceSlugsRequest = { identity, slugs: walk };
   try {
@@ -1130,7 +1162,7 @@ export async function connectionStatus(cfg: AppConfig, slugs: string[]) {
     // keys may omit connected-account read permission, so this is additive:
     // the normal session result remains the fallback.
     userId
-      ? listConnectedAccounts(apiKey, userId, canonicalSlugs).catch(() => [])
+      ? knownAccounts(apiKey, userId, canonicalSlugs)
       : Promise.resolve([]),
   ]);
   if (!res.ok) throw new Error(await responseError(res, `Composio toolkits: HTTP ${res.status}`));
@@ -1246,7 +1278,7 @@ export async function authorizeService(cfg: AppConfig, slug: string, requestedAl
   // A scoped key may be denied account listing — authorization must still
   // work (it always did pre-multi-account), so the alias guardrails degrade
   // to first-account behavior, the same fallback every inventory path takes.
-  const accounts = await listConnectedAccounts(apiKey, userId, [toolkit]).catch(() => []);
+  const accounts = await knownAccounts(apiKey, userId, [toolkit]);
   const serviceAccounts = accounts.filter((account) =>
     account.toolkit?.slug !== undefined && canonicalToolkitSlug(account.toolkit.slug) === toolkit
   );
@@ -1393,9 +1425,10 @@ export interface CatalogPagination {
 
 /**
  * Marketplace catalog. Tries the v3 toolkits API (official names,
- * descriptions, logos — cached 10 min); falls back to the curated list.
+ * descriptions, logos, cached 10 min); falls back to the curated list, with
+ * the `problem` when something other than the key is why.
  */
-export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard[]; source: "api" | "curated"; pagination?: CatalogPagination }> {
+export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard[]; source: "api" | "curated"; pagination?: CatalogPagination; problem?: string }> {
   const backendKey = projectApiKey(cfg);
   const broker = backendKey ? null : brokerAccess();
   const identity = backendKey
@@ -1406,6 +1439,7 @@ export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard
   if (identity && toolkitCache?.identity === identity && Date.now() - toolkitCache.at < 10 * 60_000) {
     return { cards: toolkitCache.cards, source: "api", pagination: toolkitCache.pagination };
   }
+  let problem: string | undefined;
   if (backendKey || broker) {
     try {
       // The marketplace runs to well over a thousand toolkits and the endpoint
@@ -1435,12 +1469,14 @@ export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard
             });
         if (!res.ok) {
           stop = "http-error";
+          if (res.status !== 401 && res.status !== 403) problem = await responseError(res, `The service answered HTTP ${res.status}.`);
           break;
         }
         const json: any = await res.json();
         const pageItems = json.items ?? json.data ?? [];
         if (!Array.isArray(pageItems)) {
           stop = "bad-page";
+          problem = UNREADABLE_ANSWER;
           break;
         }
         items.push(...pageItems);
@@ -1518,11 +1554,11 @@ export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard
         toolkitCache = { at: Date.now(), cards: uniqueCards, identity: identity!, pagination };
         return { cards: uniqueCards, source: "api", pagination };
       }
-    } catch {
-      /* fall through to curated */
+    } catch (error) {
+      problem = failureText(error);
     }
   }
-  return { cards: CURATED, source: "curated" };
+  return { cards: CURATED, source: "curated", ...(problem ? { problem } : {}) };
 }
 
 export async function toolkitCard(cfg: AppConfig, slug: string): Promise<ToolkitCard> {

@@ -24915,7 +24915,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             return json(res, 403, { error: `${owner.bot.name} has not been given access to ${outside}; allow it under the bot's Access settings first` });
           }
         }
-        const connectionState: Record<string, { connected?: boolean }> = await composio.connectionStatus(cfg, slugs).catch(() => ({}));
+        const connectionState: Record<string, { connected?: boolean }> = await composio.connectionStatus(cfg, slugs);
         requireActiveInternalCapability();
         const messageIds: string[] = [];
         for (const item of items) {
@@ -30949,7 +30949,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
     // ── connectors (Composio) ──
     if (method === "GET" && path === "/api/connectors/catalog") {
-      const { cards, source, pagination } = await composio.listToolkits(cfg);
+      const { cards, source, pagination, problem } = await composio.listToolkits(cfg);
       return json(res, 200, {
         configured: composio.configured(cfg),
         mode: composio.connectionMode(cfg),
@@ -30959,6 +30959,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         source,
         cards,
         ...(pagination ? { pagination } : {}),
+        ...(problem ? { problem } : {}),
       });
     }
     if (method === "GET" && path === "/api/connectors/connected") {
