@@ -824,6 +824,8 @@ it.each(refusals)('carries out a cancellation that came in while the owner\'s co
   expect([state(running.id),owner()?.state,state(evening.id)]).toEqual(['cancelled','cancelled','running']);
   expect(b.calls.filter(job=>job.targetId!==others).map(job=>job.id)).toEqual([running.id,evening.id]);expect(b.stops).toEqual([running.id]);
   await expect(b.execution.receive(group,b.service.member(group,alice),{op:'submit',id:unseen,targetId:input.targetId,text:'Late'})).rejects.toThrow(/cancelled before it arrived/);
+  // The others have been answered, so there is a place for this message.
+  await until(()=>expect((b.service as unknown as {inbound:number}).inbound).toBe(0));
   a.online();await a.execution.cancel(group,input.id,false);expect(sender()?.state).toBe('cancelled');expect(sender()?.error).toBeUndefined();
 },20000);
 
@@ -871,4 +873,23 @@ it('goes on with other work while a kept cancellation still stops its own',async
   await until(()=>expect(kept(b,'incoming').map(job=>job.state)).toEqual(['cancel-requested','cancelled','running']));
   // Its requester has not read yet how it ended.
   expect(kept(b,'incoming')[1]).not.toHaveProperty('told');
+},20000);
+
+it('leaves other messages that were turned away to their sender',async()=>{
+  const {a,b,group,bob,input}=await shared();
+  b.slots(0);await a.execution.request(input);const read={op:'read' as const,id:input.id};
+  b.maintenance(true);await expect(a.service.callExecution(group,bob,read)).rejects.toThrow();b.maintenance(false);
+  b.service.setEnabled(group,false);await expect(a.service.callExecution(group,bob,read)).rejects.toThrow();b.service.setEnabled(group,true);
+  b.statusFails(1);await expect(a.service.callExecution(group,bob,read)).rejects.toThrow();
+  // Nothing was interrupted either, so it does not wait for its requester.
+  a.offline();b.slots(9);await settle(b.execution);expect(b.calls.map(job=>job.id)).toEqual([input.id]);
+},20000);
+
+it('keeps a cancellation through a longer pause, and through maintenance',async()=>{
+  for(const [stop,go] of [[(b:Peer,group:string)=>b.service.setEnabled(group,false),(b:Peer,group:string)=>b.service.setEnabled(group,true)],[(b:Peer)=>b.maintenance(true),(b:Peer)=>b.maintenance(false)]] as const){
+    const {a,b,group,alice,bob,input}=await shared(),submit={op:'submit' as const,id:input.id,targetId:input.targetId,text:input.text};
+    stop(b,group);await a.service.callExecution(group,bob,{op:'cancel',id:input.id}).catch(()=>{});await settle(b.execution);
+    go(b,group);await settle(b.execution);
+    await expect(b.execution.receive(group,b.service.member(group,alice),submit)).rejects.toThrow(/cancelled before it arrived/);
+  }
 },20000);

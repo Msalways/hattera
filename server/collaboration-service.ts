@@ -218,9 +218,9 @@ export class CollaborationService {
   }
   /** Cancellations of this group that are still to be carried out. */
   waitingCancels(groupId: string) { return this.untaken.filter(value => value.groupId === groupId); }
-  /** Those that can be carried out now; they are handed over once. */
+  /** Those that can be carried out now, so none of a paused group or during
+   * maintenance; they are handed over once. */
   takeCancels() {
-    if (this.suspended()) return [];
     const now = this.untaken.filter(value => { try { this.localMember(value.groupId); return true; } catch { return false; } });
     this.untaken = this.untaken.filter(value => !now.includes(value));
     return now;
