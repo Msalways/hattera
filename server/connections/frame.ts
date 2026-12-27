@@ -46,6 +46,10 @@ const LISTINGS: ReadonlySet<string> = new Set(["tools/list", "resources/list", "
 /** Opening a connection and keeping it: nothing of the app is read or changed. */
 const HANDSHAKE: ReadonlySet<string> = new Set(["initialize", "server/discover", "ping"]);
 
+/** Whether JSON text is a string or a number, whole: what a request id and a
+ * progress token may be, and so what is put into a message as it came. */
+const isId = (text: string) => /^["\d-]/.test(text) && jsonValue(text) !== undefined;
+
 /** A request id to compare by: 1 and "1" are two ids. */
 export function requestKey(id: string): string {
   const value = jsonValue(id);
@@ -66,7 +70,7 @@ export function readConnectionMessage(text: string): ConnectionMessage {
   const method = string(whole?.get("method"));
   const given = raw(whole?.get("id")) ?? "null";
   const id = given === "null" ? undefined : given;
-  if (!whole || method === undefined || string(whole.get("jsonrpc")) !== "2.0" || (id !== undefined && !(/^["\d-]/.test(id) && jsonValue(id) !== undefined))) {
+  if (!whole || method === undefined || string(whole.get("jsonrpc")) !== "2.0" || (id !== undefined && !isId(id))) {
     return refused("null", -32600, "Not one JSON-RPC request. Hattera takes one request at a time, so nothing in this message was performed. Send each request on its own.");
   }
   const params = whole.get("params");
@@ -75,10 +79,13 @@ export function readConnectionMessage(text: string): ConnectionMessage {
     // Without an id nobody hears that a call failed or was refused.
     if (!method.startsWith("notifications/")) return refused("null", -32600, "This request has no id, so it was not performed. Send it again with one.");
     const about = method === "notifications/cancelled" ? raw(params?.fields?.get("requestId")) : undefined;
-    return { ...accept({ kind: "notification" }, raw(params)), cancels: about && /^["\d-]/.test(about) ? requestKey(about) : undefined };
+    return { ...accept({ kind: "notification" }, raw(params)), cancels: about && isId(about) ? requestKey(about) : undefined };
   }
 
-  const token = params?.fields?.get("_meta")?.fields?.get("progressToken");
+  // A string or a number, by the protocol. Anything else is no token of ours to
+  // replace: it goes on inside the params, and is checked there.
+  const asked = params?.fields?.get("_meta")?.fields?.get("progressToken");
+  const token = asked && isId(raw(asked)!) ? asked : undefined;
   /** The params to send on, with another progress token when one is given. */
   let paramsWith: (token?: string) => string | undefined;
   let act: ConnectionAct;

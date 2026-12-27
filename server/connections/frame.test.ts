@@ -61,6 +61,12 @@ describe("what is sent on", () => {
       expect(progress?.paramsWith("ours")).toBe('{"name":"a","_meta":{"x":1.0,"progressToken":"ours"}}');
     }
     expect(accepted(request("tools/call", { name: "a", arguments: { _meta: { progressToken: 1 } } })).progress).toBeUndefined();
+    // Only a string or a number is a token. Anything else would come back in
+    // each notice of progress, unchecked.
+    for (const token of ['{"a":]', "[1.]", "null", "1.2.3", "{}"]) {
+      const odd = accepted(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","_meta":{"progressToken":${token}}}}`);
+      expect([odd.progress, odd.params]).toEqual([undefined, `{"name":"a","_meta":{"progressToken":${token}}}`]);
+    }
   });
 
   it("names the request a cancellation is about", () => {
