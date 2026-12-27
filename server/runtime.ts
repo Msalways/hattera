@@ -5358,6 +5358,7 @@ keptAnswers.bind({
     return own ? standing(own) : "gone";
   },
   folders: ownFolders,
+  connectionNow: (name, botId) => connections.identity(name, botId),
   log: (row) => appendDecision(DATA_DIR, { ...row, botName: row.botId ? store.bot(row.botId)?.name : undefined }),
 });
 store.onChange((change) => {

@@ -6,7 +6,8 @@ import { join, parse, sep, win32 } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
 import { THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
-import { EDITION_HEADER } from "./connections/types.ts";
+import { connectionIdentity, EDITION_HEADER } from "./connections/types.ts";
+import type { McpServerSpec } from "./contracts.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
 import { dataFolderGuard, placeCommand, type ResolveFs } from "./lead-review/data-folder.ts";
 import { AgentHeldFile, editsVisibleFileIn, KeptAnswers, scopeCovers, type AskedAction, type AskingTurn, type EngineKeptAnswers } from "./kept-answers.ts";
@@ -26,9 +27,10 @@ function pick(engine: EngineKeptAnswers, by: AskingTurn, request: AskedAction, c
 
 function fixture(level: ApprovalMode | "gone" | null = "auto", guard = dataFolderGuard({ dataFolders: [] })) {
   const rows: NewDecisionRow[] = [];
-  const state = { level };
+  const state: { level: typeof level; now: Record<string, McpServerSpec> } = { level, now: {} };
   const kept = new KeptAnswers();
-  kept.bind({ levelOf: () => state.level, folders: () => guard, log: (row) => rows.push(row) });
+  kept.bind({ levelOf: () => state.level, folders: () => guard, log: (row) => rows.push(row),
+    connectionNow: (name) => (state.now[name] ? connectionIdentity(state.now[name]) : undefined) });
   return { kept, engine: kept.forEngine("claude"), rows, state };
 }
 
@@ -121,59 +123,127 @@ describe("when a kept answer goes", () => {
   });
 
   describe("with a connection it was for", () => {
-    const given = (mail: string, notes = "1") => ({ ...turn, integrations: { custom: {
-      mail: { type: "http" as const, url: "http://127.0.0.1:1/api/internal/connections/mail", headers: { Authorization: `Bearer ${Math.random()}`, [EDITION_HEADER]: mail } },
-      notes: { command: "node", args: [notes], env: {} },
-    } } });
-    // As each driver names one: by the tool's full name, by its server, or
-    // with no more than a kind and a label.
+    type Given = NonNullable<AskingTurn["integrations"]>["custom"];
+    const mail = (edition: string): NonNullable<Given> => ({
+      // another bearer each time, as after a Stop
+      mail: { type: "http", url: "http://127.0.0.1:1/api/internal/connections/mail", headers: { Authorization: `Bearer ${Math.random()}`, [EDITION_HEADER]: edition } },
+    });
+    const notes = (version = "1"): NonNullable<Given> => ({ notes: { command: "node", args: [version], env: {} } });
+    const given = (custom: Given) => ({ ...turn, integrations: { custom } });
+    /** As the server does: these are the bot's connections now, and `name` changed. */
+    function change(at: ReturnType<typeof fixture>, name: string, now: NonNullable<Given>) {
+      at.state.now = now;
+      at.kept.connectionChanged(name);
+    }
+    const label = asked("other", { names: ["read"], keys: ["k"] });
+    const tools = (kept: KeptAnswers) => kept.list().filter((answer) => answer.active).map((answer) => answer.given.tool).sort();
+    // As a driver or a tool names one.
     const ways: [string, AskedAction, AskedAction][] = [
-      ["full name", asked("mcp__mail__read", { keys: ["k"] }), asked("mcp__notes__read", { keys: ["k"] })],
-      ["its server", asked("mail_read", { server: "mail", names: ["read"], keys: ["k"] }), asked("notes_read", { server: "notes", names: ["read"], keys: ["k"] })],
+      ["full name", asked("mcp__mail__read", { keys: ["m"] }), asked("mcp__notes__read", { keys: ["n"] })],
+      ["its server", asked("mail_read", { server: "mail", names: ["read"], keys: ["m"] }), asked("notes_read", { server: "notes", names: ["read"], keys: ["n"] })],
+      ["its input", asked("ReadFromServer", { input: { server: "mail", uri: "a" }, keys: ["m"] }), asked("ReadFromServer", { input: { server: "notes", uri: "a" }, keys: ["n"] })],
     ];
 
-    it.each(ways)("goes when that one is changed, and no other's does (%s)", (_way, ofMail, ofNotes) => {
-      const { kept, engine } = fixture();
-      for (const request of [ofMail, ofNotes, asked("WebFetch", { keys: ["k"] })]) pick(engine, given("a"), request, THIS_ACTION, request.tool, "k");
-      // The next turn has another bearer, and is the same app.
-      expect(engine.covering(given("a"), ofMail)).not.toBeNull();
+    it.each(ways)("goes when that one is another, and no other's does (%s)", (_way, ofMail, ofNotes) => {
+      const at = fixture();
+      const { kept, engine } = at;
+      const fetching = asked("WebFetch", { keys: ["k"] });
+      const all = { ...mail("a"), ...notes() };
+      at.state.now = all;
+      for (const request of [ofMail, ofNotes, fetching]) pick(engine, given(all), request, THIS_ACTION, request.tool, request.keys[0]);
+      expect(engine.covering(given({ ...mail("a"), ...notes() }), ofMail)).not.toBeNull();
       // Nobody has told of a change yet: it answers for what it was given for.
-      expect(engine.covering(given("b"), ofMail)).toBeNull();
-      expect(engine.covering(given("a", "2"), ofNotes)).toBeNull();
-      kept.connectionChanged("mail");
-      expect(kept.list().map((answer) => answer.given.tool).sort()).toEqual(["WebFetch", ofNotes.tool].sort());
-      expect(engine.covering(given("b"), ofNotes)).not.toBeNull();
-      expect(engine.covering(given("b"), asked("WebFetch", { keys: ["k"] }))).not.toBeNull();
+      expect(engine.covering(given({ ...mail("b"), ...notes() }), ofMail)).toBeNull();
+      expect(engine.covering(given({ ...mail("a"), ...notes("2") }), ofNotes)).toBeNull();
+      // It is not for a server of that name that is not the connection.
+      expect(engine.covering(given(notes()), ofMail)).toBeNull();
+      change(at, "mail", { ...mail("b"), ...notes() });
+      expect(tools(kept)).toEqual(["WebFetch", ofNotes.tool].sort());
+      for (const request of [ofNotes, fetching]) expect(engine.covering(given({ ...mail("b"), ...notes() }), request)).not.toBeNull();
+      change(at, "notes", mail("b"));
+      expect(tools(kept)).toEqual(["WebFetch"]);
     });
 
-    it("goes with any of them when the request does not say which", () => {
-      const { kept, engine } = fixture();
-      const label = asked("other", { names: ["read"], keys: ["k"] });
-      for (const name of ["mail", "notes"]) {
-        pick(engine, given("a"), label, THIS_ACTION, "r1", "k");
-        expect(engine.covering(given("a"), label)).not.toBeNull();
-        kept.connectionChanged(name);
-        expect(kept.list()).toEqual([]);
-      }
+    it("counts for each connection a whole tool was allowed for, until that one is another", () => {
+      const at = fixture();
+      const { kept, engine } = at;
+      const all = { ...mail("a"), ...notes() };
+      at.state.now = all;
+      const from = (server: string) => asked("ReadFromServer", { input: { server, uri: "a" } });
+      pick(engine, given(all), from("mail"), everyUse("ReadFromServer"), "r1");
+      expect(engine.covering(given(all), from("notes"))).toBeNull();
+      pick(engine, given(all), from("notes"), everyUse("ReadFromServer"), "r2");
+      expect(kept.list()).toHaveLength(1);
+      expect(engine.covering(given(all), from("mail"))).not.toBeNull();
+      change(at, "mail", { ...mail("b"), ...notes() });
+      expect(engine.covering(given({ ...mail("b"), ...notes() }), from("mail"))).toBeNull();
+      expect(engine.covering(given({ ...mail("b"), ...notes() }), from("notes"))).not.toBeNull();
     });
 
-    it("counts for nothing later when its card was open while that changed", () => {
-      const { kept, engine } = fixture();
-      const request = ways[0]![1];
-      const [offered] = engine.offers(given("a"), request, [THIS_ACTION]);
-      kept.connectionChanged("mail");
-      engine.keep(given("a"), request, offered!, "r1", "k");
-      expect(engine.covering(given("b"), request)).toBeNull();
-      // Given again for the one that is there now, it counts for that one.
-      pick(engine, given("b"), request, THIS_ACTION, "r2", "k");
-      expect(engine.covering(given("b"), request)).toMatchObject({ given: { requestId: "r2" } });
+    it("counts for what may be any connection's while each of them was there and is the same", () => {
+      const at = fixture();
+      const { kept, engine } = at;
+      const all = { ...mail("a"), ...notes() };
+      at.state.now = all;
+      pick(engine, given(all), label, THIS_ACTION, "r1", "k");
+      const covered = (custom: Given) => engine.covering(given(custom), label) !== null;
+      expect(covered({ ...mail("a"), ...notes() })).toBe(true);
+      // left out for a turn, and there again
+      expect([covered(notes()), covered(undefined), covered(all)]).toEqual([true, true, true]);
+      expect(covered({ ...mail("b"), ...notes() })).toBe(false);
+      expect(covered({ ...all, extra: { command: "node", args: [], env: {} } })).toBe(false);
+      // Taken away for good: it still counts for the others.
+      change(at, "mail", notes());
+      expect([kept.list().length, covered(notes())]).toEqual([1, true]);
+      // Another in its place: it counts no more, and is not listed.
+      change(at, "mail", { ...mail("b"), ...notes() });
+      expect(kept.list()).toEqual([]);
     });
+
+    it("is one answer when it was given again for one more connection", () => {
+      const at = fixture();
+      const { kept, engine } = at;
+      at.state.now = { ...mail("a"), ...notes() };
+      pick(engine, given(mail("a")), label, THIS_ACTION, "r1", "k");
+      pick(engine, given(notes()), label, THIS_ACTION, "r2", "k");
+      expect(kept.list()).toMatchObject([{ given: { requestId: "r2" } }]);
+      expect(engine.covering(given({ ...mail("a"), ...notes() }), label)).not.toBeNull();
+    });
+
+    it("is not asked for again for a command, whatever connections come and go", () => {
+      const at = fixture();
+      const command = asked("shell", { names: ["shell"], server: null, input: { command: "npm test" }, folder: tmpdir(), keys: ["k"] });
+      at.state.now = mail("a");
+      pick(at.engine, given(mail("a")), command, THIS_ACTION, "r1", "k");
+      change(at, "mail", { ...mail("b"), ...notes() });
+      expect(at.engine.covering(given({ ...mail("b"), ...notes() }), command)).not.toBeNull();
+    });
+
+    it.each([["what names it", ways[0]![1], mail("b")], ["what names it, when it was removed", ways[0]![1], {}], ["what may be any's", label, mail("b")]])(
+      "is not filed when that changed while its card was open (%s)", (_which, request, now) => {
+        const at = fixture();
+        const { kept, engine } = at;
+        at.state.now = mail("a");
+        for (const [choice, id] of [[THIS_ACTION, "r1"], [agentsOwn, "r2"]] as const) {
+          at.state.now = mail("a");
+          const [offered] = engine.offers(given(mail("a")), request, [choice]);
+          change(at, "mail", now);
+          engine.keep(given(mail("a")), request, offered!, id, request.keys[0]);
+          // What the agent holds is still said to be there, and not repeated.
+          expect(kept.list().map(({ heldBy, active }) => [heldBy, active])).toEqual(choice === agentsOwn ? [["agent", false]] : []);
+        }
+        // Given again for the one that is there now, it counts for that one.
+        at.state.now = mail("b");
+        pick(engine, given(mail("b")), request, THIS_ACTION, "r3", request.keys[0]);
+        expect(engine.covering(given(mail("b")), request)).toMatchObject({ given: { requestId: "r3" } });
+      });
 
     it("is not repeated here either when the agent holds it", () => {
-      const { kept, engine } = fixture();
-      pick(engine, given("a"), ways[0]![1], agentsOwn, "r1", "k");
-      kept.connectionChanged("mail");
-      expect(kept.list()).toMatchObject([{ heldBy: "agent", active: false }]);
+      const at = fixture();
+      at.state.now = mail("a");
+      pick(at.engine, given(mail("a")), ways[0]![1], agentsOwn, "r1", "k");
+      change(at, "mail", mail("b"));
+      expect(at.kept.list()).toMatchObject([{ heldBy: "agent", active: false }]);
     });
   });
 
@@ -507,7 +577,7 @@ describe("what a scope covers", () => {
       const guard = dataFolderGuard({ dataFolders: [join(root, "data")] });
       const kept = new KeptAnswers();
       let calls = 0;
-      kept.bind({ levelOf: () => "ask", log: () => undefined, folders: () => { calls += 1; return guard; } });
+      kept.bind({ levelOf: () => "ask", log: () => undefined, folders: () => { calls += 1; return guard; }, connectionNow: () => undefined });
       return { engine: kept.forEngine("x"), asks: () => calls };
     };
     it("is judged by the guard in any form and under any tool's name", () => {

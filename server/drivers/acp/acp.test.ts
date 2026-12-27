@@ -1396,7 +1396,7 @@ describe("ACP turns (fake CLI)", () => {
     const rows: NewDecisionRow[] = [];
     let level: ApprovalMode = "auto";
     const keptAnswers = new KeptAnswers();
-    keptAnswers.bind({ levelOf: () => level, folders: () => dataFolderGuard({ dataFolders: [] }), log: (row) => rows.push(row) });
+    keptAnswers.bind({ levelOf: () => level, folders: () => dataFolderGuard({ dataFolders: [] }), log: (row) => rows.push(row), connectionNow: () => undefined });
     instance = await GrokAgentDriver.create({
       instanceId: "grok-kept", displayName: "Grok", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false }, keptAnswers,
     });
@@ -1416,6 +1416,19 @@ describe("ACP turns (fake CLI)", () => {
     const asks = await permissionTurn("t-kept", null, { botId: "scout", resumeCursor: "fake-acp-session" }, true);
     await asks.respond({ behavior: "deny" });
     expect(await asks.sent()).toBe("reject");
+  });
+
+  it("does not ask again for a command when the bot gains a connection", async () => {
+    process.env.FAKE_ACP_PERMISSION_TOOL_CALL = JSON.stringify({ kind: "execute", title: "npm test", rawInput: { command: "npm test" } });
+    const first = await permissionTurn("t-command", null, { botId: "scout" });
+    await first.respond({ behavior: "allow", lastingId: THIS_ACTION.id });
+    await first.sent();
+    const { turnId } = await instance.adapter.sendTurn({
+      threadId: "t-command", botId: "scout", text: "go", approvalMode: "ask", resumeCursor: "fake-acp-session",
+      integrations: { custom: { mail: { type: "http", url: "http://127.0.0.1:1/api/internal/connections/mail", headers: { [EDITION_HEADER]: "a" } } } },
+    });
+    const next = await recorder.until((e) => (e.type === "turn.completed" || e.type === "request.opened") && e.turnId === turnId);
+    expect(next.type).toBe("turn.completed");
   });
 
   it.each(["mcp__mail__read_notes", "read_notes"])("asks again for a connection's tool titled %s once the connection is another", async (title) => {

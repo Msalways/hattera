@@ -13,7 +13,7 @@ import { createConnectionRoutes } from "../routes/connections.ts";
 import type { InternalRouteHandler } from "../routes/table.ts";
 import { createConnectionCallLog, type ConnectionCallLogDeps } from "./call-log.ts";
 import { createConnectionHelpers, type ConnectionHelpersOptions } from "./supervisor.ts";
-import { ConnectionCallError, EDITION_HEADER } from "./types.ts";
+import { ConnectionCallError, connectionIdentity, EDITION_HEADER } from "./types.ts";
 
 export const CONNECTIONS_PATH = "/api/internal/connections/";
 
@@ -39,6 +39,9 @@ export interface ConnectionGateway {
    * they are, and one that needs a sign-in is left out. `bearer` is asked once,
    * at once, and only when there is a connection to use it for. */
   mount(servers: Record<string, McpServerSpec>, bearer: () => string): Promise<Record<string, McpServerSpec>>;
+  /** What the bot's connection is now (connectionIdentity), as an engine would
+   * be given it; undefined when the bot does not have it. */
+  identity(connection: string, botId: string): string | undefined;
   /** Somebody signed in to this app, or out of it. */
   signInChanged(connection: string): void;
   /** Settings or the company's policy changed: ends what is under way with
@@ -105,6 +108,10 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     return id;
   }
 
+  /** What an engine is given for a connection that is reached by address. */
+  const inPlaceOf = (connection: string, current: string, headers: Record<string, string> = {}): RemoteMcpSpec =>
+    ({ type: "http", url: `${options.origin}${CONNECTIONS_PATH}${connection}`, headers: { ...headers, [EDITION_HEADER]: current } });
+
   return {
     route,
     async mount(servers, bearer) {
@@ -117,10 +124,16 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
       for (const [name, server] of Object.entries(servers)) {
         if (!Object.hasOwn(usable, name)) continue;
         given[name] = byAddress(server)
-          ? { type: "http", url: `${options.origin}${CONNECTIONS_PATH}${name}`, headers: { ...headers, [EDITION_HEADER]: current.get(name)! } }
+          ? inPlaceOf(name, current.get(name)!, headers)
           : server;
       }
       return given;
+    },
+    identity(connection, botId) {
+      const servers = options.serversOf(botId);
+      if (!Object.hasOwn(servers, connection)) return undefined;
+      const server = servers[connection]!;
+      return connectionIdentity(byAddress(server) ? inPlaceOf(connection, edition(connection)) : server);
     },
     signInChanged: (connection) => void renew(connection),
     recheck() {

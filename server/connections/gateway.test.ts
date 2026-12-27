@@ -19,7 +19,7 @@ import { startFakeHttpMcp, type FakeHttpMcp, type FakeHttpMcpOptions } from "../
 import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "../testing/fake-oauth-server.ts";
 import { betweenTurns, createConnectionGateway, type ConnectionGateway } from "./gateway.ts";
 import { forkConnectionChild } from "./supervisor.ts";
-import { EDITION_HEADER } from "./types.ts";
+import { connectionIdentity, EDITION_HEADER } from "./types.ts";
 
 const KEY = "fixture-key-0123456789";
 const BEARER = "bearer-of-the-conversation";
@@ -109,6 +109,18 @@ describe("what an engine is given", () => {
     // A program on this computer is started by the engine, as before.
     expect(given.notes).toEqual(NOTES);
     expect(asked).toBe(1);
+  });
+
+  it("is known by what it is now, whoever's bearer goes with it, and only while the bot has it", async () => {
+    configured = { mail: { type: "http", url: "https://a.example.test/mcp", headers: {} }, notes: NOTES };
+    const now = (name: string) => gateway.identity(name, "ada");
+    const first = await gateway.mount(serversOf(), () => "one");
+    expect(connectionIdentity((await gateway.mount(serversOf(), () => "after-a-stop")).mail!)).toBe(now("mail"));
+    expect([connectionIdentity(first.mail!), connectionIdentity(first.notes!)]).toEqual([now("mail"), now("notes")]);
+    gateway.signInChanged("mail");
+    expect(now("mail")).not.toBe(connectionIdentity(first.mail!));
+    own.delete("mail");
+    expect([now("mail"), now("nothing")]).toEqual([undefined, undefined]);
   });
 
   it("asks for no bearer when no connection is reached by address", async () => {
