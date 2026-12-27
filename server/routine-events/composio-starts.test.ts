@@ -28,7 +28,8 @@ class InventedSocket implements LineSocket {
   constructor(url: string) { this.url = url; }
   on(event: string, listener: (data?: unknown) => void) { this.on_.set(event, listener); }
   send(text: string) { this.sent.push(JSON.parse(text)); }
-  terminate() {}
+  ended = false;
+  terminate() { this.ended = true; }
   tell(event: string, data: unknown, channel?: string) { this.on_.get("message")!(JSON.stringify({ event, data: typeof data === "string" ? data : JSON.stringify(data), channel })); }
   drop() { this.on_.get("close")!(); }
 }
@@ -56,7 +57,17 @@ class InventedService {
   sockets: InventedSocket[] = [];
   refuse: ((path: string) => Response | null) | null = null;
   auto = true;
+  /** Lines that are open now. */
+  get lines() { return this.sockets.filter(({ ended }) => !ended).length; }
+  /** Does the thing and then does not answer. */
+  silent: ((path: string) => boolean) | null = null;
   fetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
+    init?.signal?.throwIfAborted();
+    const answer = await this.answer(input, init);
+    if (this.silent?.(new URL(String(input)).pathname)) throw new TypeError("fetch failed");
+    return answer;
+  };
+  private answer = async (input: unknown, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input)), method = init?.method ?? "GET", path = url.pathname.replace("/api/v3.1", "");
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     this.asked.push({ method, path, key: new Headers(init?.headers).get("x-api-key"), ...(body ? { body } : {}) });
@@ -181,6 +192,39 @@ describe("a watch over the line", () => {
     expect(h.arrived[0]!.events).toEqual([{ key: "log_2", at: begun, fields: { subject: "Older" } }]);
   });
 
+  it("reads the form of older projects too, by the same rule, and does not take one event for two", async () => {
+    const h = source();
+    await h.made.begin(watchOf(mail), soon());
+    const old = (subject: string, connection: object = {}) => ({ appName: "postbox", clientId: 1, payload: { subject }, originalPayload: {},
+      metadata: { id: "uuid", nanoId: "ti_1", triggerName: "X", connection: { id: "uuid", connectedAccountNanoId: "ca_mail", clientUniqueUserId: "me", status: "ACTIVE", ...connection } } });
+    for (const not of [{ clientUniqueUserId: "someone-else" }, { clientUniqueUserId: null }, { connectedAccountNanoId: "ca_other" }, { connectedAccountNanoId: undefined }]) h.service.tell(old("not yours", not));
+    expect(h.arrived).toEqual([]);
+    for (const subject of ["One", "One", "Two"]) h.service.tell(old(subject));
+    const events = h.arrived.flatMap((one) => one.events);
+    expect(events.map(({ at, fields }) => [at, fields.subject])).toEqual([[begun, "One"], [begun, "One"], [begun, "Two"]]);
+    expect(new Set(events.map(({ key }) => key)).size).toBe(2);
+    // The same again much later is another one.
+    vi.setSystemTime(begun + 20 * MINUTE);
+    h.service.tell(old("One"));
+    expect(new Set(h.arrived.flatMap((one) => one.events).map(({ key }) => key)).size).toBe(3);
+  });
+
+  it("says so when what comes about its own start does not say whose it is", async () => {
+    const h = source();
+    await h.made.begin(watchOf(mail), soon());
+    for (const other of [told("ti_9", "ca_mail", {}, { user: null }), { type: "composio.connected_account.expired", data: {} }, "x"]) h.service.tell(other);
+    expect(h.made.health(watchOf(mail))).toBeNull();
+    for (const nameless of [told("ti_1", "ca_mail", {}, { user: null }), { trigger_name: "x", trigger_id: "ti_1", connection_id: "ca_mail", payload: {} }, { something: "new" }]) {
+      h.service.tell(nameless);
+      expect(h.made.health(watchOf(mail))).toBe("changed");
+      h.service.tell(told("ti_1", "ca_mail", {}));
+      expect(h.made.health(watchOf(mail))).toBeNull();
+    }
+    h.service.tell({ something: "new" });
+    vi.setSystemTime(begun + 25 * 60 * MINUTE);
+    expect(h.made.health(watchOf(mail))).not.toBe("changed");
+  });
+
   it("puts a long message together again, in whatever order it comes", async () => {
     const h = source();
     await h.made.begin(watchOf(request), soon());
@@ -188,12 +232,15 @@ describe("a watch over the line", () => {
     const parts = [text.slice(0, 40), text.slice(40, 90), text.slice(90)];
     for (const index of [2, 0, 0, 1]) socket.tell("chunked-trigger_to_client", { id: "m", index, chunk: parts[index], final: index === 2 }, CHANNEL);
     expect(h.arrived.map(({ events }) => events[0]!.fields.number)).toEqual([7]);
-    // The rest of this one never comes: something was missed, and that is said.
+    // The rest of this one never comes: something was missed, and that is
+    // said without another message.
     socket.tell("chunked-trigger_to_client", { id: "half", index: 0, chunk: "{", final: false }, CHANNEL);
-    vi.setSystemTime(begun + 2 * MINUTE);
-    socket.tell("chunked-trigger_to_client", { id: "next", index: 0, chunk: "{}", final: true }, CHANNEL);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(h.back).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(h.back).toBe(1);
     // Nor does a flood of halves stay: the oldest go, and that is said too.
+    vi.setSystemTime(begun + 10 * MINUTE);
     for (let at = 0; at <= 100; at++) socket.tell("chunked-trigger_to_client", { id: `h${at}`, index: 0, chunk: "{", final: false }, CHANNEL);
     expect(h.back).toBe(2);
   });
@@ -213,6 +260,99 @@ describe("a watch over the line", () => {
     await h.service.up();
     expect(h.back).toBe(1);
     expect(h.made.health(watchOf(mail))).toBeNull();
+  });
+
+  it("goes on waiting longer for a line that comes up and breaks again, and does not have all caught up on each time", async () => {
+    const h = source();
+    await h.made.begin(watchOf(mail), soon());
+    for (let at = 0; at < 10 * 60; at++) {
+      if (h.made.health(watchOf(mail)) === null) h.service.sockets.at(-1)!.drop();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settle();
+    }
+    expect(h.service.sockets.length).toBeLessThan(18);
+    expect(h.back).toBeLessThanOrEqual(3);
+    // One that was up for long is opened again at once.
+    await vi.advanceTimersByTimeAsync(61_000);
+    await settle();
+    expect(h.made.health(watchOf(mail))).toBeNull();
+    for (let at = 0; at < 6; at++) { h.service.sockets.at(-1)!.tell("pusher:pong", {}); await vi.advanceTimersByTimeAsync(MINUTE); }
+    const { length } = h.service.sockets;
+    h.service.sockets.at(-1)!.drop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.service.sockets).toHaveLength(length + 1);
+  });
+
+  it("does not trust a line that slept with the computer", async () => {
+    const h = source(), { bookmark } = await h.made.begin(watchOf(mail), soon());
+    vi.setSystemTime(begun + 60 * MINUTE);
+    await h.made.catchUp(watchOf(mail), bookmark, soon());
+    expect([h.service.sockets.length, h.service.lines]).toEqual([2, 1]);
+  });
+
+  it("is not asked for sooner because many want it", async () => {
+    const h = source();
+    await h.made.begin(watchOf(mail), soon());
+    const credentials = () => h.service.asked.filter(({ path }) => path.endsWith("credentials")).length;
+    h.service.refuse = (path) => path.endsWith("credentials") ? new Response("", { status: 429, headers: { "retry-after": "600" } }) : null;
+    h.service.sockets[0]!.drop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(credentials()).toBe(2);
+    for (let at = 0; at < 5; at++) await expect(h.made.begin(watchOf(request, `r${at}`), soon())).rejects.toMatchObject({ why: "busy", retryAfterMs: 600_000 });
+    expect(credentials()).toBe(2);
+  });
+
+  it.each([[4_004, "busy"], [4_009, "changed"], [4_201, "unreachable"]])("knows what the line refuses with %i", async (code, why) => {
+    const h = source();
+    h.service.auto = false;
+    const begin = h.made.begin(watchOf(mail), soon());
+    begin.catch(() => {});
+    await settle();
+    h.service.sockets[0]!.tell("pusher:error", { code, message: "secret of the service" });
+    await expect(begin).rejects.toMatchObject({ why });
+  });
+
+  it("is open only while something is watched, whatever went wrong", async () => {
+    const h = source();
+    h.service.refuse = (path) => path.endsWith("upsert") ? new Response("", { status: 422 }) : null;
+    await expect(h.made.begin(watchOf(mail), soon())).rejects.toMatchObject({ why: "refused" });
+    expect(h.service.lines).toBe(0);
+    h.service.refuse = (path) => path.endsWith("credentials") ? new Response("", { status: 403 }) : null;
+    await expect(h.made.begin(watchOf(mail), soon())).rejects.toMatchObject({ why: "refused" });
+    const { length } = h.service.asked;
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(h.service.asked).toHaveLength(length);
+  });
+
+  it("is closed when the person's own key goes", async () => {
+    const h = source();
+    await h.made.begin(watchOf(mail), soon());
+    h.project = null;
+    expect(h.made.health(watchOf(mail))).toBe("signed-out");
+    expect(h.service.lines).toBe(0);
+    const { length } = h.service.asked;
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(h.service.asked).toHaveLength(length);
+  });
+
+  it("is not opened any more by what was under way when Hattera stood still", async () => {
+    const h = source(), begin = h.made.begin(watchOf(mail), soon());
+    begin.catch(() => {});
+    h.made.close();
+    await expect(begin).rejects.toMatchObject({ why: "unreachable" });
+    await settle();
+    expect(h.service.lines).toBe(0);
+    // And goes on afterwards.
+    await h.made.begin(watchOf(mail), soon());
+    expect(h.service.lines).toBe(1);
+  });
+
+  it("does not mix up two that ask for different things, if they were given the same", async () => {
+    const h = source();
+    await h.made.begin(watchOf(mail, "r1"), soon());
+    h.service.triggers.get("ti_1")!.config = '{"folder":"bills"}';
+    await expect(h.made.begin(watchOf({ ...mail, settings: { folder: "bills" } }, "r2"), soon())).rejects.toMatchObject({ why: "refused" });
+    expect(h.made.health(watchOf(mail, "r1"))).toBe("gone");
   });
 
   it("notices a line that is dead and says nothing", async () => {
@@ -263,6 +403,22 @@ describe("a watch over the line", () => {
     expect(h.service.triggers.get("ti_1")!.disabled_at).toBeNull();
   });
 
+  it("asks sooner again when it could not find out", async () => {
+    const h = source();
+    await h.made.begin(watchOf(mail), soon());
+    h.made.health(watchOf(mail));
+    h.service.triggers.get("ti_1")!.disabled_at = "now";
+    h.service.refuse = (path) => path.endsWith("active") ? new Response("", { status: 503 }) : null;
+    vi.setSystemTime(begun + 31 * MINUTE);
+    h.made.health(watchOf(mail));
+    await settle();
+    h.service.refuse = null;
+    vi.setSystemTime(begun + 37 * MINUTE);
+    h.made.health(watchOf(mail));
+    await settle();
+    expect(h.made.health(watchOf(mail))).toBe("gone");
+  });
+
   it("lets go of a project that is not the one in use any more", async () => {
     const h = source();
     await h.made.begin(watchOf(mail), soon());
@@ -308,6 +464,54 @@ describe("the end of a watch", () => {
   });
 });
 
+describe("one that Hattera did not hear about", () => {
+  const own = () => ({ id: "ti_own", account: "ca_mail", name: "POSTBOX_NEW_MAIL", config: '{"folder":"inbox"}', disabled_at: null });
+  /** It asks, the answer gets lost, and all that is left is what it noted. */
+  const lost = async (h: ReturnType<typeof source>) => {
+    let noted: string | undefined;
+    h.service.silent = (path) => path.endsWith("upsert");
+    await expect(h.made.begin(watchOf(mail), soon(), (bookmark) => { noted = bookmark; })).rejects.toMatchObject({ why: "unreachable" });
+    h.service.silent = null;
+    h.made.close();
+    h.make();
+    return { ...watchOf(mail), bookmark: noted! };
+  };
+
+  it("is taken away again", async () => {
+    const h = source(), watch = await lost(h);
+    expect(h.service.triggers.size).toBe(1);
+    await h.made.stop(watch, soon());
+    expect(h.service.triggers.size).toBe(0);
+  });
+
+  it("is known as its own when it begins again", async () => {
+    const h = source(), watch = await lost(h);
+    const { bookmark } = await h.made.begin(watch, soon());
+    await h.made.stop({ ...watch, bookmark }, soon());
+    expect(h.service.triggers.size).toBe(0);
+  });
+
+  it("is left alone when it was the person's, or when it is not certain which it is", async () => {
+    const h = source();
+    h.service.triggers.set("ti_own", own());
+    await h.made.stop(await lost(h), soon());
+    expect([...h.service.triggers.keys()]).toEqual(["ti_own"]);
+    const other = source(), watch = await lost(other);
+    other.service.triggers.set("ti_own", { ...own(), config: "{}" });
+    await other.made.stop(watch, soon());
+    expect(other.service.triggers.size).toBe(2);
+  });
+
+  it("is the person's when they made it after Hattera's was deleted over there", async () => {
+    const h = source(), { bookmark } = await h.made.begin(watchOf(mail), soon());
+    h.service.triggers.clear();
+    h.service.triggers.set("ti_own", own());
+    await h.made.catchUp(watchOf(mail), bookmark, soon());
+    await h.made.stop(watchOf(mail), soon());
+    expect([...h.service.triggers.keys()]).toEqual(["ti_own"]);
+  });
+});
+
 describe("with a routine", () => {
   function routine(by?: CatchUpBy) {
     const h = source(by), dir = mkdtempSync(join(tmpdir(), "routine-composio-"));
@@ -340,6 +544,40 @@ describe("with a routine", () => {
     expect(h.files()).not.toContain("not for you");
     expect(h.files()).not.toContain("msg_x");
     expect(h.files()).not.toContain("ak_own");
+  });
+
+  it("leaves nothing over there when it went off and on again while nothing could be reached", async () => {
+    const h = routine();
+    await h.watcher.readOffers();
+    const { id } = h.manager.create(input(mail, { schedule: { type: "daily", time: "09:00", weekdays: [1] } }), { by: "person" });
+    await h.round();
+    h.h.made.close();
+    h.service.refuse = () => new Response("", { status: 503 });
+    (h.h.made as unknown as { watched: Map<string, unknown> }).watched.clear(); // as after a new start of Hattera
+    for (const enabled of [false, true]) { vi.setSystemTime(Date.now() + 1_000); h.manager.update(id, { enabled }, { by: "person" }); }
+    await h.round();
+    h.service.refuse = null;
+    vi.setSystemTime(Date.now() + 10 * MINUTE);
+    await h.round();
+    expect(h.store.watches()).toMatchObject([{ state: "on" }]);
+    h.manager.update(id, { enabled: false }, { by: "person" });
+    await h.round();
+    expect(h.service.triggers.size).toBe(0);
+  });
+
+  it("takes away what it asked for when the answer got lost and the routine went off again", async () => {
+    const h = routine();
+    await h.watcher.readOffers();
+    h.service.silent = (path) => path.endsWith("upsert");
+    const { id } = h.manager.create(input(mail), { by: "person" });
+    await h.round();
+    expect(h.manager.listRoutines().find((one) => one.id === id)!.enabled).toBe(false);
+    expect(h.service.triggers.size).toBe(1);
+    h.service.silent = null;
+    vi.setSystemTime(Date.now() + 10 * MINUTE);
+    await h.round();
+    expect(h.service.triggers.size).toBe(0);
+    expect(h.store.watches()).toEqual([]);
   });
 
   it("says that something may be missing after the line was down, when there is no way to look", async () => {

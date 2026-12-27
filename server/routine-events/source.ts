@@ -67,8 +67,11 @@ export interface EventSource {
    * looked at every few minutes. */
   arrives(start: AppStart): boolean;
   /** Begins to watch, and gives everything that is there already: none of it
-   * starts anything, except at its time what is still ahead. Asked twice for the same watch, it does nothing new. */
-  begin(watch: Watch, signal: AbortSignal): Promise<Look>;
+   * starts anything, except at its time what is still ahead. Asked twice for the same watch, it does nothing new.
+   * `watch.bookmark` is what it gave before, if it was watched until now.
+   * With `note` it can keep a bookmark before it changes something in the app,
+   * so that `stop` can undo it even when Hattera ends before this answers. */
+  begin(watch: Watch & { bookmark?: string }, signal: AbortSignal, note?: (bookmark: string) => void): Promise<Look>;
   /** Asked for a watch it does not have, it does nothing. With the bookmark
    * it gave, when there is one: Hattera may have been started again since. */
   stop(watch: Watch & { bookmark?: string }, signal: AbortSignal): Promise<void>;

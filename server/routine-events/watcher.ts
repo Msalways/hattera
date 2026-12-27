@@ -281,7 +281,10 @@ export class RoutineWatcher {
       let present: Look;
       try {
         if (!source) throw new WatchProblem("unavailable");
-        present = checked(await inTime((signal) => source.begin(watch, signal)), Infinity);
+        const bookmark = store.watch(watch)?.bookmark;
+        present = checked(await inTime((signal) => source.begin({ ...watch, ...(bookmark === undefined ? {} : { bookmark }) }, signal, (kept) => {
+          if (!this.halted && this.stillWanted(watch)) store.note(watch, watch.since, kept, this.now());
+        })), Infinity);
       } catch (error) {
         if (this.halted || !this.stillWanted(watch)) return;
         this.couldNotBegin(store, watch, troubleOf(error));

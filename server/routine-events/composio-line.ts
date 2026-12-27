@@ -44,6 +44,11 @@ const frameShape = z.object({ event: z.string(), channel: z.string().optional(),
 const partShape = z.object({ id: z.string().min(1).max(200), index: z.number().int().min(0).max(1_000), chunk: z.string(), final: z.boolean() });
 const EVENT = "trigger_to_client";
 const FIRST_WAIT_MS = 1_000, LONGEST_WAIT_MS = 60_000, SETUP_MS = 30_000, QUIET_MS = 120_000, ANSWER_MS = 30_000;
+/** Up for this long, it counts as a good line. One that breaks again sooner
+ * goes on waiting longer each time. */
+const STEADY_MS = 5 * 60_000;
+/** Where the service says that the same try would fail again. */
+const HOPELESS_WAIT_MS = 30 * 60_000;
 /** Of messages that come in parts, only so much waits for the rest. */
 const PARTS = { messages: 100, characters: 10_000_000, ms: 60_000 };
 
@@ -60,6 +65,11 @@ export class ComposioLine {
   private failures = 0;
   private trouble: WatchTrouble | null = null;
   private timer: NodeJS.Timeout | null = null;
+  /** When a line that waits is opened again. */
+  private againAt = 0;
+  private upSince = 0;
+  private heardAt = 0;
+  private sweep: NodeJS.Timeout | null = null;
   private waiting: { done(): void; failed(error: WatchProblem): void }[] = [];
   private parts = new Map<string, { chunks: Map<number, string>; last?: number; size: number; since: number }>();
   /** Goes up with every attempt, so that an old one can change nothing. */
@@ -70,9 +80,23 @@ export class ComposioLine {
   /** What is wrong with it, or null while it is up. */
   health(): WatchTrouble | null { return this.state === "up" ? null : this.trouble ?? "unreachable"; }
 
+  /** No timer runs while the computer sleeps, and after that a line can look
+   * well that ended long ago. */
+  private overslept(): boolean {
+    const silent = Date.now() - this.heardAt;
+    return this.state === "up" && (silent < 0 || silent > this.quietMs + ANSWER_MS);
+  }
+
   /** Opens it if need be, and waits until it is up or this try has failed. */
   ready(): Promise<void> {
+    if (this.overslept()) {
+      this.lost = true;
+      void this.connect();
+    }
     if (this.state === "up") return Promise.resolve();
+    // It is opened again by itself, and not sooner because many ask.
+    const left = this.againAt - Date.now();
+    if (this.state === "waiting" && left > 0) return Promise.reject(new WatchProblem(this.trouble ?? "unreachable", left));
     const answer = new Promise<void>((done, failed) => this.waiting.push({ done, failed }));
     if (this.state !== "opening") void this.connect();
     return answer;
@@ -90,6 +114,8 @@ export class ComposioLine {
     this.attempt++;
     this.state = "closed";
     this.parts.clear();
+    if (this.sweep) clearTimeout(this.sweep);
+    this.sweep = null;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     const { socket } = this;
@@ -126,12 +152,17 @@ export class ComposioLine {
 
   private fail(mine: number, problem: WatchProblem): void {
     if (mine !== this.attempt) return;
-    if (this.state === "up") this.lost = true;
+    if (this.state === "up") {
+      this.lost = true;
+      if (Date.now() - this.upSince >= STEADY_MS) this.failures = 0;
+    }
     this.drop();
     this.state = "waiting";
     this.trouble = problem.why;
     this.failures++;
-    this.later(Math.max(problem.retryAfterMs ?? 0, Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** Math.min(this.failures - 1, 10))), () => void this.connect());
+    const wait = Math.max(problem.retryAfterMs ?? 0, Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** Math.min(this.failures - 1, 10)));
+    this.againAt = Date.now() + wait;
+    this.later(wait, () => void this.connect());
     this.settle(problem);
   }
 
@@ -149,6 +180,7 @@ export class ComposioLine {
     if (mine !== this.attempt) return;
     const frame = frameShape.safeParse(parsed(text));
     if (!frame.success) return;
+    this.heardAt = Date.now();
     if (this.state === "up") this.listen(mine, socket, this.quietMs);
     const { event } = frame.data, data = parsed(frame.data.data);
     switch (event) {
@@ -167,7 +199,7 @@ export class ComposioLine {
         if (frame.data.channel !== channel || this.state === "up") return;
         this.state = "up";
         this.trouble = null;
-        this.failures = 0;
+        this.upSince = Date.now();
         this.listen(mine, socket, this.quietMs);
         this.settle();
         if (this.lost) this.options.back();
@@ -176,9 +208,11 @@ export class ComposioLine {
       }
       case "pusher:subscription_error": throw new WatchProblem("refused");
       case "pusher:error": {
+        const code = z.object({ code: z.number() }).safeParse(data).data?.code ?? 0;
+        // Too many lines at once in that project, or too much on them.
+        if (code === 4_004 || code === 4_100) throw new WatchProblem("busy", LONGEST_WAIT_MS);
         // 4000 to 4099 means that the same try would fail again.
-        const code = z.object({ code: z.number() }).safeParse(data);
-        throw new WatchProblem(code.success && code.data.code >= 4_000 && code.data.code < 4_100 ? "changed" : "unreachable");
+        throw code >= 4_000 && code < 4_100 ? new WatchProblem("changed", HOPELESS_WAIT_MS) : new WatchProblem("unreachable");
       }
       case EVENT:
         if (frame.data.channel === channel) this.options.heard(data);
@@ -192,22 +226,18 @@ export class ComposioLine {
   private part(data: unknown): void {
     const read = partShape.safeParse(data);
     if (!read.success) return;
-    const now = Date.now(), { id, index, chunk, final } = read.data;
-    const before = this.parts.size;
-    for (const [name, one] of this.parts) if (now - one.since > PARTS.ms) this.parts.delete(name);
-    let missed = this.parts.size < before;
-    const message = this.parts.get(id) ?? { chunks: new Map<number, string>(), size: 0, since: now };
+    const { id, index, chunk, final } = read.data;
+    const message = this.parts.get(id) ?? { chunks: new Map<number, string>(), size: 0, since: Date.now() };
     message.size += chunk.length - (message.chunks.get(index)?.length ?? 0);
     message.chunks.set(index, chunk);
     if (final) message.last = index;
     this.parts.set(id, message);
     if (message.last !== undefined && message.chunks.size === message.last + 1) {
       this.parts.delete(id);
-      if (missed) this.options.back();
       this.options.heard(parsed(Array.from({ length: message.last + 1 }, (_, at) => message.chunks.get(at) ?? "").join("")));
       return;
     }
-    let size = [...this.parts.values()].reduce((sum, one) => sum + one.size, 0);
+    let missed = false, size = [...this.parts.values()].reduce((sum, one) => sum + one.size, 0);
     for (const [name, one] of this.parts) {
       if (this.parts.size <= PARTS.messages && size <= PARTS.characters) break;
       this.parts.delete(name);
@@ -216,5 +246,18 @@ export class ComposioLine {
     }
     // Whose it was is not known, so everything watched is caught up on.
     if (missed) this.options.back();
+    this.sweepLater();
+  }
+  /** The rest of a message that never comes is noticed without another one. */
+  private sweepLater(): void {
+    if (this.sweep || !this.parts.size) return;
+    this.sweep = setTimeout(() => {
+      this.sweep = null;
+      const before = this.parts.size, now = Date.now();
+      for (const [name, one] of this.parts) if (now - one.since >= PARTS.ms) this.parts.delete(name);
+      if (this.parts.size < before) this.options.back();
+      this.sweepLater();
+    }, PARTS.ms);
+    this.sweep.unref?.();
   }
 }

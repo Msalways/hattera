@@ -20,7 +20,14 @@ import { ComposioLine, type LineSocket } from "./composio-line.ts";
 import { WatchProblem, type EventSource, type FoundEvent, type Look, type SourceListener, type Watch } from "./source.ts";
 
 const SOURCE = "composio";
-const MAX_PAGES = 20, CHECK_MS = 30 * 60_000, CLOCK_SLACK_MS = 5 * 60_000;
+const MAX_PAGES = 20, CHECK_MS = 30 * 60_000, CHECK_AGAIN_MS = 5 * 60_000, CLOCK_SLACK_MS = 5 * 60_000;
+/** Everything watched is caught up on at most this often because of the line. */
+const BACK_MS = 5 * 60_000;
+/** For how long a message that cannot be used is a reason to say so. */
+const ODD_MS = 24 * 60 * 60_000;
+/** The oldest form gives an event no name. The same contents once more within
+ * this time are taken for the same event. */
+const SAME_MS = 10 * 60_000;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 /** The person's own project, and who they are in it. */
@@ -50,6 +57,10 @@ const typeShape = z.object({
   slug: z.string().regex(ID), name: z.string().nullish(), toolkit: z.object({ slug: z.string().min(1), name: z.string().nullish() }),
   config: z.unknown(), payload: z.unknown(),
 });
+const oldest = z.object({
+  appName: z.string(), payload: z.record(z.string(), z.unknown()),
+  metadata: z.object({ nanoId: z.string().min(1), connection: z.object({ connectedAccountNanoId: z.string().min(1), clientUniqueUserId: z.string().min(1) }) }),
+});
 const instanceShape = z.object({ id: z.string(), disabled_at: z.string().nullish() });
 const madeShape = z.object({ trigger_id: z.string().regex(ID) });
 const newer = z.object({
@@ -61,8 +72,9 @@ const older = z.object({
   data: z.object({ trigger_nano_id: z.string(), connection_nano_id: z.string().min(1), user_id: z.string().min(1) }).catchall(z.unknown()),
 });
 
-interface Heard { id: string; trigger: string; account: string; user: string; at: string; data: Record<string, unknown> }
-/** One event in either form that names its user and its account, else null. */
+interface Heard { id?: string; trigger: string; account: string; user: string; at?: string; data: Record<string, unknown> }
+/** One event, in any of the three forms that name its user and its account, else
+ * null. Which form a project gets is set over there. */
 function readHeard(message: unknown): Heard | null {
   const one = newer.safeParse(message);
   if (one.success) {
@@ -70,9 +82,22 @@ function readHeard(message: unknown): Heard | null {
     return { id, at, data, trigger: metadata.trigger_id, account: metadata.connected_account_id, user: metadata.user_id };
   }
   const two = older.safeParse(message);
-  if (!two.success) return null;
+  if (!two.success) {
+    const three = oldest.safeParse(message);
+    if (!three.success) return null;
+    const { payload: data, metadata: { nanoId: trigger, connection } } = three.data;
+    return { data, trigger, account: connection.connectedAccountNanoId, user: connection.clientUniqueUserId };
+  }
   const { trigger_nano_id: trigger, connection_nano_id: account, user_id: user, connection_id: _c, trigger_id: _t, ...data } = two.data.data;
   return { id: two.data.log_id, at: two.data.timestamp, trigger, account, user, data };
+}
+
+/** Which trigger a message is about that names no user or no account, "" when
+ * it does not say, and null when it is not about a trigger at all. */
+function oddAbout(message: unknown): string | null {
+  if (!isObject(message) || (typeof message.type === "string" && message.type.startsWith("composio.") && message.type !== "composio.trigger.message")) return null;
+  const { metadata, data } = message, inside = [isObject(metadata) && (metadata.trigger_id ?? metadata.nanoId), isObject(data) && data.trigger_nano_id, message.trigger_id];
+  return inside.find((id): id is string => typeof id === "string" && id !== "") ?? "";
 }
 
 // ── What Composio says about a start, in the form of the screen ──────────────
@@ -136,8 +161,13 @@ function fieldOf({ key, is }: ReturnType<typeof described>[number]): OfferedFiel
 /** `was`: what stood there before Hattera asked for it. One the person made
  * themself is left as it was found. */
 type Kept = { trigger: string; was: "new" | "on" | "off"; at: number };
+/** What stood there just before Hattera asked, kept in case it stops before
+ * it knows the answer: each trigger of that start, and whether it was on. */
+type Asked = { there: Record<string, boolean> };
 type Watched = Kept & { watch: Watch; account: string; project: string; trouble: WatchTrouble | null };
 const keptShape = z.object({ trigger: z.string().regex(ID), was: z.enum(["new", "on", "off"]), at: z.number() });
+const askedShape = z.object({ there: z.record(z.string(), z.boolean()) });
+const settingsOf = ({ start }: Watch) => JSON.stringify(Object.entries(start.settings ?? {}).sort(([a], [b]) => a < b ? -1 : 1));
 const nameOf = ({ routineId, key }: Pick<Watch, "routineId" | "key">) => JSON.stringify([routineId, key]);
 const accountOf = (start: AppStart) => start.connection?.startsWith(`${SOURCE}:`) ? start.connection.slice(SOURCE.length + 1) : "";
 
@@ -149,6 +179,14 @@ export class ComposioStarts implements EventSource {
   private listener: SourceListener | null = null;
   /** The project the line is open for. */
   private openFor: string | null = null;
+  /** How many are being set up: they need the line too. */
+  private settingUp = 0;
+  /** Ends what is under way when Hattera stands still. */
+  private standing = new AbortController();
+  private backAt = -Infinity;
+  private backLater: NodeJS.Timeout | null = null;
+  /** Messages that could not be used, by trigger, and when. */
+  private readonly odd = new Map<string, number>();
   private checkedAt = 0;
   private fields = new Map<string, OfferedField[]>();
 
@@ -158,17 +196,49 @@ export class ComposioStarts implements EventSource {
       credentials: (signal) => this.ask("GET", this.realtime("credentials"), signal),
       authorize: (channel, socketId, signal) => this.ask("POST", this.realtime("auth"), signal, { socket_id: socketId, channel_name: channel }),
       heard: (message) => this.heard(message),
-      back: () => this.listener?.interrupted(),
+      back: () => this.back(),
       ...(options.open ? { open: options.open } : {}),
     });
   }
 
   listen(listener: SourceListener): void { this.listener = listener; }
   arrives(): boolean { return true; }
-  close(): void { this.line.close(); }
+  close(): void {
+    this.standing.abort();
+    this.standing = new AbortController();
+    if (this.backLater) clearTimeout(this.backLater);
+    this.backLater = null;
+    this.line.close();
+  }
+
+  /** The project in use. The line of another one, or of none, is closed. */
+  private project(): OwnProject | null {
+    const project = this.options.project();
+    if (this.openFor !== null && (!project || projectOf(project) !== this.openFor)) {
+      this.openFor = null;
+      this.odd.clear();
+      this.line.close();
+    }
+    return project;
+  }
+
+  /** Something may have been missed. A line that keeps breaking does not make
+   * every routine ask each time. */
+  private back(): void {
+    if (this.backLater) return;
+    const tell = () => {
+      this.backLater = null;
+      this.backAt = this.now();
+      this.listener?.interrupted();
+    };
+    const wait = this.backAt + BACK_MS - this.now();
+    if (!(wait > 0)) return tell();
+    this.backLater = setTimeout(tell, Math.min(wait, BACK_MS));
+    this.backLater.unref?.();
+  }
 
   async starts(signal: AbortSignal): Promise<OfferedStart[]> {
-    const project = this.options.project();
+    const project = this.project();
     if (!project) return [];
     const accounts = (await this.accounts(project, signal)).filter(({ status }) => status === "ACTIVE");
     const apps = [...new Set(accounts.map(({ toolkit }) => toolkit.slug.toLowerCase()))];
@@ -193,14 +263,14 @@ export class ComposioStarts implements EventSource {
   }
 
   /** Nothing is told of what is there already: it says only what comes. */
-  async begin(watch: Watch, signal: AbortSignal): Promise<Look> {
-    const kept = await this.watchOn(watch, undefined, signal);
+  async begin(watch: Watch & { bookmark?: string }, signal: AbortSignal, note?: (bookmark: string) => void): Promise<Look> {
+    const kept = await this.watchOn(watch, watch.bookmark, signal, note);
     return { events: [], bookmark: JSON.stringify(kept) };
   }
 
   async catchUp(watch: Watch, bookmark: string | undefined, signal: AbortSignal): Promise<Look> {
     const before = readKept(bookmark), from = this.now();
-    const kept = await this.watchOn(watch, before, signal);
+    const kept = await this.watchOn(watch, bookmark, signal);
     const by = this.options.catchUpBy?.(watch.start);
     if (!by) return { events: [], bookmark: JSON.stringify(kept), more: true };
     const events = await by.since(watch.start, (before?.at ?? from) - CLOCK_SLACK_MS, signal);
@@ -208,18 +278,19 @@ export class ComposioStarts implements EventSource {
   }
 
   health(watch: Watch): WatchTrouble | null {
-    const project = this.options.project(), one = this.watched.get(nameOf(watch));
+    const project = this.project(), one = this.watched.get(nameOf(watch));
     if (!project) return "signed-out";
     if (!one || one.project !== projectOf(project)) return "unreachable";
     void this.check();
-    return this.line.health() ?? one.trouble;
+    return this.line.health() ?? one.trouble ?? (["", one.trigger].some((id) => this.now() - (this.odd.get(id) ?? -Infinity) < ODD_MS) ? "changed" : null);
   }
 
   async stop(watch: Watch & { bookmark?: string }, signal: AbortSignal): Promise<void> {
     const one = this.watched.get(nameOf(watch));
     this.watched.delete(nameOf(watch));
-    if (!this.watched.size) this.close();
-    const kept = one ?? readKept(watch.bookmark), project = this.options.project();
+    this.rest();
+    const project = this.project();
+    const kept = one ?? readKept(watch.bookmark) ?? (project && await this.undecided(watch, signal));
     if (!kept || kept.was === "on") return;
     // Another project now: this key cannot reach what the old one made.
     if (!project || (one && one.project !== projectOf(project))) return;
@@ -235,19 +306,45 @@ export class ComposioStarts implements EventSource {
     for (const other of others()) other.trouble = "gone";
   }
 
+  /** Hattera stopped, or heard no answer, between asking for a trigger and
+   * knowing which it was: the one that has changed since then is it. When that
+   * is not certain, it is left alone. */
+  private async undecided(watch: Watch & { bookmark?: string }, signal: AbortSignal): Promise<Pick<Kept, "trigger" | "was"> | null> {
+    const asked = readAsked(watch.bookmark), account = accountOf(watch.start);
+    if (!asked || !ID.test(account)) return null;
+    const now = await this.instances(watch.start, account, signal);
+    const changed = now.items.filter(({ id, disabled_at }) => !disabled_at && asked.there[id] !== true);
+    const [one] = changed;
+    return now.all && one && changed.length === 1 ? { trigger: one.id, was: Object.hasOwn(asked.there, one.id) ? "off" : "new" } : null;
+  }
+  private instances(start: AppStart, account: string, signal: AbortSignal) {
+    return this.pages("/trigger_instances/active", { connected_account_ids: account, trigger_names: start.start, show_disabled: "true" }, instanceShape, signal);
+  }
+
+  /** The line is open only while something is watched or being set up. */
+  private rest(): void {
+    if (!this.watched.size && !this.settingUp) this.line.close();
+  }
+
   // ── Watching ───────────────────────────────────────────────────────────
 
   private now(): number { return this.options.now?.() ?? Date.now(); }
 
-  private async watchOn(watch: Watch, before: Kept | undefined, signal: AbortSignal): Promise<Kept> {
-    const project = this.options.project(), account = accountOf(watch.start);
+  private async watchOn(watch: Watch, bookmark: string | undefined, asked: AbortSignal, note?: (bookmark: string) => void): Promise<Kept> {
+    const signal = AbortSignal.any([asked, this.standing.signal]);
+    this.settingUp++;
+    try { return await this.setUp(watch, bookmark, signal, note); }
+    finally {
+      this.settingUp--;
+      this.rest();
+    }
+  }
+  private async setUp(watch: Watch, bookmark: string | undefined, signal: AbortSignal, note?: (bookmark: string) => void): Promise<Kept> {
+    const goesOn = () => { if (signal.aborted) throw new WatchProblem("unreachable"); };
+    const project = this.project(), account = accountOf(watch.start);
     if (!project) throw new WatchProblem("signed-out");
     if (!ID.test(account)) throw new WatchProblem("gone");
     const mine = projectOf(project);
-    if (this.openFor !== mine) {
-      this.line.close();
-      this.openFor = mine;
-    }
     const connection = (await this.accounts(project, signal)).find(({ id }) => id === account);
     if (!connection) throw new WatchProblem("gone");
     if (connection.status !== "ACTIVE") throw new WatchProblem("signed-out");
@@ -255,16 +352,30 @@ export class ComposioStarts implements EventSource {
     if (!this.fields.has(watch.start.start)) await this.types([connection.toolkit.slug.toLowerCase()], signal);
     if (!this.fields.has(watch.start.start)) throw new WatchProblem("gone");
     // First the line, so that nothing falls between the two.
+    goesOn();
+    if (this.project() && projectOf(this.project()!) !== mine) throw new WatchProblem("unreachable");
+    this.openFor = mine;
     await this.line.ready();
-    const known = this.watched.get(nameOf(watch)) ?? before;
-    const there = known ? null : await this.pages("/trigger_instances/active", { connected_account_ids: account, trigger_names: watch.start.start, show_disabled: "true" }, instanceShape, signal);
+    goesOn();
+    const known = this.watched.get(nameOf(watch)) ?? readKept(bookmark), asked = known ? undefined : readAsked(bookmark);
+    const now = await this.instances(watch.start, account, signal);
+    // What stood there before the first time it asked, if that got no answer.
+    const there = asked?.there ?? Object.fromEntries(now.items.map(({ id, disabled_at }) => [id, !disabled_at]));
+    if (!known && !asked && now.all) note?.(JSON.stringify({ there } satisfies Asked));
     const made = madeShape.safeParse(await this.ask("POST", `/trigger_instances/${encodeURIComponent(watch.start.start)}/upsert`, signal, {
       user_id: project.userId, connected_account_id: account, trigger_config: watch.start.settings ?? {}, toolkit_versions: "latest",
     }));
     if (!made.success) throw new WatchProblem("changed");
     const trigger = made.data.trigger_id;
-    const found = there?.items.find(({ id }) => id === trigger), same = [...this.watched.values()].find((one) => one.trigger === trigger);
-    const was = same?.was ?? (known ? known.trigger === trigger ? known.was : "new" : found ? found.disabled_at ? "off" : "on" : there?.all ? "new" : "on");
+    goesOn();
+    const same = [...this.watched.values()].find((one) => one.trigger === trigger);
+    // One trigger for two that ask for different things would tell each of
+    // them what is meant for the other.
+    if (same && settingsOf(same.watch) !== settingsOf(watch)) {
+      same.trouble = "gone";
+      throw new WatchProblem("refused");
+    }
+    const was = same?.was ?? (known?.trigger === trigger ? known.was : Object.hasOwn(there, trigger) ? there[trigger] ? "on" : "off" : now.all ? "new" : "on");
     const kept: Kept = { trigger, was, at: known?.at ?? this.now() };
     this.watched.set(nameOf(watch), { ...kept, watch, account, project: mine, trouble: null });
     return kept;
@@ -285,16 +396,26 @@ export class ComposioStarts implements EventSource {
         const on = new Set(items.filter(({ disabled_at }) => !disabled_at).map(({ id }) => id));
         if (all) for (const one of asked) if (one.account === account && !on.has(one.trigger)) one.trouble = "gone";
       }
-    } catch { /* the line says it when Composio cannot be reached */ }
+    } catch { this.checkedAt = now - CHECK_MS + CHECK_AGAIN_MS; }
   }
 
   private heard(message: unknown): void {
-    const event = readHeard(message), project = this.options.project();
-    if (!event || !project || event.user !== project.userId) return;
+    const event = readHeard(message), project = this.project();
+    if (!project) return;
+    if (!event) {
+      // Nothing of it is kept, only that there was one that may have been theirs.
+      const about = oddAbout(message);
+      if (about !== null && (about === "" || [...this.watched.values()].some(({ trigger }) => trigger === about))) this.odd.set(about, this.now());
+      return;
+    }
+    this.odd.delete("");
+    this.odd.delete(event.trigger);
+    if (event.user !== project.userId) return;
     for (const one of this.watched.values()) {
       if (one.trigger !== event.trigger || one.account !== event.account || one.project !== projectOf(project)) continue;
-      const at = Date.parse(event.at), { start } = one.watch;
-      const key = this.options.catchUpBy?.(start)?.key(event.data) ?? event.id;
+      const at = Date.parse(event.at ?? ""), { start } = one.watch;
+      const key = this.options.catchUpBy?.(start)?.key(event.data) ?? event.id
+        ?? createHash("sha256").update(JSON.stringify([event.trigger, Math.floor(this.now() / SAME_MS), event.data])).digest("hex");
       this.listener?.arrived(one.watch, [{ key, at: Number.isFinite(at) ? Math.min(at, this.now()) : this.now(), fields: this.fieldsOf(start.start, event.data) }]);
     }
   }
@@ -338,7 +459,7 @@ export class ComposioStarts implements EventSource {
   /** One request with the person's key. What it answers when it refuses can
    * hold anything, so only its number is used. */
   private async ask(method: string, path: string, signal: AbortSignal, body?: Record<string, StartSetting | Record<string, StartSetting>>): Promise<unknown> {
-    const project = this.options.project();
+    const project = this.project();
     if (!project) throw new WatchProblem("signed-out");
     let answer: Response;
     try {
@@ -364,4 +485,8 @@ const projectOf = ({ apiKey, userId }: OwnProject) => createHash("sha256").updat
 function readKept(bookmark: string | undefined): Kept | undefined {
   if (!bookmark) return undefined;
   try { return keptShape.parse(JSON.parse(bookmark)); } catch { return undefined; }
+}
+function readAsked(bookmark: string | undefined): Asked | undefined {
+  if (!bookmark) return undefined;
+  try { return askedShape.parse(JSON.parse(bookmark)); } catch { return undefined; }
 }

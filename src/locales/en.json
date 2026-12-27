@@ -4412,7 +4412,7 @@
   "routines.cameIn.title": "What came in",
   "routines.cameIn.none": "Nothing new since it went on.",
   "routines.cameIn.failed": "Hattera could not ask what came in.",
-  "routines.cameIn.missed": "At {time} Hattera could not see everything that happened, so something may be missing here.",
+  "routines.cameIn.missed": "Hattera did not see everything that happened before {time}, so something may be missing here.",
   "routines.cameIn.waiting": "Waits to start it",
   "routines.cameIn.started": "Started it",
   "routines.cameIn.filtered": "Left out by \"{field}\"",
