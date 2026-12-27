@@ -439,6 +439,13 @@ describe("what the app says by itself", () => {
     await until("it was heard", () => heard.length === 1);
   });
 
+  it("says to the bot that an app at an address wanted to ask the person", async () => {
+    const wiki = await fakeApp({ askOnCall: "elicitation/create" });
+    const { helpers } = gateway({ wiki: wiki.spec });
+    const { content } = JSON.parse(await call(await helpers.session("wiki", ATLAS), "read")) as { content: { text: string }[] };
+    expect(content.map((part) => part.text)).toEqual(["remote execution recorded", expect.stringContaining("wanted to ask the person something")]);
+  });
+
   it("offers only what reaches the engine through here", async () => {
     const wiki = await app(() => {}, { capabilities: { experimental: { x: {} }, tools: { listChanged: true }, tasks: { list: {} }, resources: { subscribe: true }, logging: {}, extensions: {} } });
     const { helpers } = gateway({ wiki: wiki.spec });

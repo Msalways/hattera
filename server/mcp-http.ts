@@ -402,6 +402,7 @@ export class RemoteMcpClient {
   private readonly fetchImpl: typeof fetch;
   private readonly bounds: Bounds;
   private readonly onNotification: ((message: JsonRpcMessage) => void) | undefined;
+  private readonly onAsked: ((method: string) => void) | undefined;
   private readonly keptOpen: boolean;
   private sessionId: string | null = null;
   /** Who gave out the session: nobody else is told of it. */
@@ -419,11 +420,12 @@ export class RemoteMcpClient {
    * conversation lasts. An answer is then given as its JSON text, on one line,
    * and a notification with its `line`; `maxBytes` bounds one answer on the
    * older transport's single stream, not all it ever carries. */
-  constructor(target: RemoteMcpSpec, options: { fetch?: typeof fetch; maxBytes?: number; room?: AnswerRoom; onNotification?: (message: JsonRpcMessage) => void; keptOpen?: boolean } = {}) {
+  constructor(target: RemoteMcpSpec, options: { fetch?: typeof fetch; maxBytes?: number; room?: AnswerRoom; onNotification?: (message: JsonRpcMessage) => void; onAsked?: (method: string) => void; keptOpen?: boolean } = {}) {
     this.target = target;
     this.fetchImpl = options.fetch ?? patientFetch;
     this.bounds = { maxBytes: options.maxBytes ?? MAX_REMOTE_MCP_BYTES, room: options.room };
     this.onNotification = options.onNotification;
+    this.onAsked = options.onAsked;
     this.keptOpen = options.keptOpen ?? false;
   }
 
@@ -704,7 +706,10 @@ export class RemoteMcpClient {
     for (const message of messages) {
       if (typeof message.method !== "string") continue;
       if (message.id === undefined) this.onNotification?.(message);
-      else if (["string", "number"].includes(typeof idValue(message.id))) void this.answerRequest(message.id, message.method);
+      else if (["string", "number"].includes(typeof idValue(message.id))) {
+        this.onAsked?.(message.method);
+        void this.answerRequest(message.id, message.method);
+      }
     }
   }
 

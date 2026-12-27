@@ -45,7 +45,10 @@ interface AppSession {
 }
 
 interface Running {
+  call: ConnectionCall;
   controller: AbortController;
+  /** The app wanted to ask the person something while this was under way. */
+  asked: boolean;
   /** Lets the call out, while it waits for that. */
   go: (() => void) | undefined;
 }
@@ -77,11 +80,15 @@ function use(next: McpServerSpec): void {
 
 function clientFor({ session: key, folder, screen = false }: ConnectionCall): AppClient {
   const onNotification = (message: { line?: string }) => send({ type: "notification", session: key, line: message.line! });
-  if ("url" in spec) return new RemoteMcpClient(spec, { keptOpen: true, room, ...(viaProxy ? { fetch: viaProxy } : {}), onNotification });
+  // It does not say in which call it asks, so each one that is open is told.
+  const onAsked = (method: string) => {
+    if (method === "elicitation/create") for (const one of running.values()) if (one.call.session === key) one.asked = true;
+  };
+  if ("url" in spec) return new RemoteMcpClient(spec, { keptOpen: true, room, ...(viaProxy ? { fetch: viaProxy } : {}), onNotification, onAsked });
   // Where an engine works that was given no folder.
   const cwd = folder ?? homedir();
   const client: ProgramClient = new ProgramClient(spec, {
-    cwd, screen, room, onNotification,
+    cwd, screen, room, onNotification, onAsked,
     onProcess: (pid, runs) => {
       // Told of its start before there is a client to keep.
       if (!runs) programs.delete(pid);
@@ -242,11 +249,28 @@ function cut(call: ConnectionCall, result: string): string {
   }
 }
 
+const ASKED = "This app wanted to ask the person something during this call. Hattera cannot show such a question yet, so the app was told no. "
+  + "Ask the person yourself if their answer is needed, and give it to the app in the next call.";
+
+/** The answer to a tool call in which the app asked: what it made of the
+ * refusal, which may be nothing, and our words after it. */
+function withQuestion(result: string): string {
+  const note = JSON.stringify({ type: "text", text: ASKED });
+  const fields = jsonFields(result);
+  if (!fields) return result;
+  const content = fields.get("content");
+  // An answer without content is an empty one.
+  if (!content) return result.replace("{", () => `{"content":[${note}]${fields.size ? "," : ""}`);
+  if (result[content.start] !== "[") return result;
+  const last = content.end - 1;
+  return `${result.slice(0, last)}${/^\[\s*$/.test(result.slice(content.start, last)) ? "" : ","}${note}${result.slice(last)}`;
+}
+
 const NOT_JSON = "The params are not JSON this connection can pass on, so nothing was sent.";
 const TOO_MUCH = "This app's calls and answers already hold as much as Hattera takes at once, so nothing was sent. Try again when one of them has ended.";
 
 async function answer(call: ConnectionCall): Promise<void> {
-  const one: Running = { controller: new AbortController(), go: undefined };
+  const one: Running = { call, controller: new AbortController(), asked: false, go: undefined };
   running.set(call.id, one);
   const before = clean;
   const share = room.share();
@@ -259,13 +283,16 @@ async function answer(call: ConnectionCall): Promise<void> {
       params = JsonText.of(call.params);
       if (!params) return send({ type: "failed", id: call.id, kind: "rpc", code: -32602, message: NOT_JSON });
     }
-    const result = cut(call, await perform(call, params, one));
+    const whole = cut(call, await perform(call, params, one));
+    const result = one.asked && call.method === "tools/call" ? withQuestion(whole) : whole;
     share.set(length + result.length, true);
     await new Promise<void>((written) => send({ type: "result", id: call.id, result }, written));
   } catch (error) {
     // The supervisor answered a cancelled call when it was cancelled. A
     // sign-in replaced during the call is cleaned out as well as the new one.
-    if (!one.controller.signal.aborted) send({ type: "failed", id: call.id, ...describe(error, call.method, (text) => clean(before(text))) });
+    if (one.controller.signal.aborted) return;
+    const failure = describe(error, call.method, (text) => clean(before(text)));
+    send({ type: "failed", id: call.id, ...failure, ...(one.asked ? { message: `${failure.message} ${ASKED}` } : {}) });
   } finally {
     share.set(0);
     running.delete(call.id);

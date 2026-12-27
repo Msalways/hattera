@@ -48,6 +48,8 @@ export interface ProgramOptions {
   room?: AnswerRoom;
   maxBytes?: number;
   onNotification?: (message: TextMessage) => void;
+  /** The program asked for something, and was refused or answered. */
+  onAsked?: (method: string) => void;
   /** Told of the process, and once it and what it started are gone. */
   onProcess?: (pid: number, running: boolean) => void;
 }
@@ -240,7 +242,10 @@ export class ProgramClient implements AppClient {
       const id = idValue(message.id);
       if (typeof message.method === "string") {
         if (message.id === undefined) this.options.onNotification?.(message);
-        else if (typeof id === "string" || typeof id === "number") this.write(answerTo(message.id, message.method));
+        else if (typeof id === "string" || typeof id === "number") {
+          this.options.onAsked?.(message.method);
+          this.write(answerTo(message.id, message.method));
+        }
         continue;
       }
       const entry = typeof id === "number" ? this.pending.get(id) : undefined;

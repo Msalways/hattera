@@ -60,6 +60,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (name === "answer-and-end") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [], big: "x".repeat(500000) } }) + "\\n", () => process.exit(0));
   if (name === "refuse") say({ id, error: { code: -32602, message: "no " + process.env.NOTES_KEY + " or " + params.arguments.word + " in " + process.cwd() } });
   if (name === "ask" || name === "ping") { waiting.set("asked", text); say({ id: "q", method: name === "ask" ? "elicitation/create" : "ping" }); }
+  if (name === "ask-in-vain") { waiting.set("asked", () => say({ id, error: { code: -32000, message: "nobody answered" } })); say({ id: "q", method: "elicitation/create" }); }
+  if (name === "ask-and-say-little") { waiting.set("asked", () => say({ id, result: params.arguments.result })); say({ id: "q", method: "elicitation/create" }); }
   if (name === "repeat") {
     const proxy = process.env.HTTPS_PROXY ?? process.env.https_proxy;
     const { username, password } = new URL(proxy);
@@ -326,6 +328,23 @@ describe("an app that is a program", () => {
     // What it cannot offer through here it is not said to offer.
     expect(JSON.parse(await session.request("initialize", "{}", live()))).toMatchObject({ capabilities: { tools: {} } });
     expect(await session.request("initialize", "{}", live())).not.toContain("experimental");
+  });
+
+  it("tells the bot when an app wanted to ask the person, whatever the app makes of the refusal", async () => {
+    const { helpers } = gateway({ notes: program() }, { place: () => ({ spillDir: join(dir, "results") }) });
+    const session = await helpers.session("notes", ATLAS);
+    const words = /wanted to ask the person something.*was told no.*Ask the person yourself/;
+    const { content } = JSON.parse(await call(session, "ask")) as { content: { text: string }[] };
+    expect(content).toEqual([{ type: "text", text: expect.stringContaining("-32601") }, { type: "text", text: expect.stringMatching(words) }]);
+    expect((await failureOf(call(session, "ask-in-vain"))).message).toMatch(new RegExp(`^nobody answered.*${words.source}`));
+    // Also where the app itself says little or nothing.
+    const said = async (result: object) => JSON.parse(await call(session, "ask-and-say-little", { result })) as object;
+    const note = { type: "text", text: expect.stringMatching(words) };
+    expect(await said({})).toEqual({ content: [note] });
+    expect(await said({ isError: true })).toEqual({ content: [note], isError: true });
+    expect(await said({ content: [], isError: true })).toEqual({ content: [note], isError: true });
+    // Only the call it asked in, and a ping is no question.
+    for (const name of ["count", "ping"]) expect((JSON.parse(await call(session, name)) as { content: unknown[] }).content).toHaveLength(1);
   });
 
   it("stops a program that writes more in one message than is ever read", async () => {
