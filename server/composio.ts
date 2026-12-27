@@ -14,7 +14,7 @@ import {
   serializeConnectorAllowedTools,
   serializeConnectorServiceSlugs,
 } from "./connector-advertisement.ts";
-import { serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
+import { APPS_UNREAD, serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
 import { keyedFetch, RedirectRefused } from "./keyed-fetch.ts";
 import { readAnswer } from "./mcp-frame.ts";
 
@@ -899,6 +899,14 @@ function allServiceStates(
  * on marketplace ordering or catalog pagination.
  */
 export async function connectedServices(cfg: AppConfig): Promise<Record<string, ConnectorServiceState>> {
+  const identity = connectorToolsIdentity(cfg);
+  const services = await readConnectedServices(cfg);
+  // Not when the settings changed to another backend while this one answered.
+  if (connectorToolsIdentity(cfg) === identity) rememberServiceNames(identity, Object.keys(services));
+  return services;
+}
+
+async function readConnectedServices(cfg: AppConfig): Promise<Record<string, ConnectorServiceState>> {
   const apiKey = projectApiKey(cfg);
   if (!apiKey) {
     const response = await brokerRequest("/v1/connectors/connected");
@@ -1025,50 +1033,81 @@ function connectorToolsIdentity(cfg: AppConfig): string {
   const apiKey = projectApiKey(cfg);
   if (apiKey) return backendFingerprint("project-tools", apiBase(), apiKey);
   const broker = brokerAccess();
-  return broker ? backendFingerprint("managed-tools", broker.url, broker.token) : "none";
+  return broker ? backendFingerprint("managed-tools", broker.url, broker.token) : NO_BACKEND;
 }
+const NO_BACKEND = "none";
 
 let connectorToolsRequest: { identity: string; services: Promise<Record<string, ConnectorToolListing[]>> } | null = null;
 
-/** The service slugs grant enforcement resolves tool-name prefixes
- * against: every key of the connection inventory, connected or not,
- * because the real backend slugs are what separates an underscored
- * service (bland_ai) from a plain-prefix grant (bland). Cached like the
- * tool inventory — 60s, keyed by backend identity, one shared in-flight
- * walk. An unreachable inventory keeps the slugs this backend named last; with
- * none yet it reads as an empty list and callers fall back to the plain split.
- * That is cached too: every app call asks here first, and a service that hangs
- * must not hold up each one until the timeout. */
-export async function connectedServiceSlugs(cfg: AppConfig): Promise<readonly string[]> {
-  const identity = connectorToolsIdentity(cfg);
-  if (connectorServiceSlugsCache?.identity === identity
-    && Date.now() - connectorServiceSlugsCache.at < CONNECTOR_SERVICE_SLUGS_CACHE_MS) {
-    return connectorServiceSlugsCache.slugs;
-  }
-  if (connectorServiceSlugsRequest?.identity === identity) return connectorServiceSlugsRequest.slugs;
-  const walk = connectedServices(cfg).then(
-    (services) => {
-      const slugs = Object.keys(services);
-      connectorServiceSlugsCache = { at: Date.now(), identity, slugs };
-      return slugs;
-    },
-    () => {
-      const slugs = connectorServiceSlugsCache?.identity === identity ? connectorServiceSlugsCache.slugs : [];
-      connectorServiceSlugsCache = { at: Date.now(), identity, slugs };
-      return slugs;
-    },
-  );
-  connectorServiceSlugsRequest = { identity, slugs: walk };
-  try {
-    return await walk;
-  } finally {
-    if (connectorServiceSlugsRequest?.slugs === walk) connectorServiceSlugsRequest = null;
-  }
+const SERVICE_NAMES_FRESH_MS = 60_000;
+const SERVICE_NAMES_RETRY_MS = 1_000;
+const SERVICE_NAMES_RETRY_MAX_MS = 60_000;
+
+/** The service slugs one backend named last. */
+interface ServiceNames {
+  identity: string;
+  /** null until the backend has answered once. */
+  slugs: readonly string[] | null;
+  readAt: number;
+  /** Failed reads since the last good one. */
+  failures: number;
+  reading: Promise<void> | null;
+  retry: ReturnType<typeof setTimeout> | null;
+}
+let serviceNames: ServiceNames | null = null;
+
+function serviceNamesOf(identity: string): ServiceNames {
+  if (serviceNames?.identity === identity) return serviceNames;
+  if (serviceNames?.retry) clearTimeout(serviceNames.retry);
+  serviceNames = { identity, slugs: null, readAt: 0, failures: 0, reading: null, retry: null };
+  return serviceNames;
 }
 
-const CONNECTOR_SERVICE_SLUGS_CACHE_MS = 60_000;
-let connectorServiceSlugsCache: { at: number; identity: string; slugs: readonly string[] } | null = null;
-let connectorServiceSlugsRequest: { identity: string; slugs: Promise<readonly string[]> } | null = null;
+/** Every good answer counts at once, whoever asked for it. */
+function rememberServiceNames(identity: string, slugs: readonly string[]): void {
+  const names = serviceNamesOf(identity);
+  if (names.retry) clearTimeout(names.retry);
+  Object.assign(names, { slugs, readAt: Date.now(), failures: 0, retry: null });
+}
+
+/** One read at a time. A failed one is followed by another in the background,
+ * after a pause that doubles up to a minute, until one succeeds or the backend
+ * is another one. */
+function readServiceNames(cfg: AppConfig, names: ServiceNames): Promise<void> {
+  const startedAt = Date.now();
+  names.reading ??= connectedServices(cfg).then(() => {}, () => {
+    // Someone else's good answer in the meantime is newer than this failure.
+    if (serviceNames !== names || names.readAt >= startedAt) return;
+    names.failures += 1;
+    names.retry = setTimeout(() => {
+      names.retry = null;
+      if (serviceNames === names && connectorToolsIdentity(cfg) === names.identity) void readServiceNames(cfg, names);
+    }, Math.min(SERVICE_NAMES_RETRY_MS * 2 ** (names.failures - 1), SERVICE_NAMES_RETRY_MAX_MS));
+    names.retry.unref();
+  }).finally(() => { names.reading = null; });
+  return names.reading;
+}
+
+/** The service slugs grant enforcement resolves tool-name prefixes against:
+ * every key of the connection inventory, connected or not, because the real
+ * backend slugs are what separates an underscored service (bland_ai) from a
+ * plain-prefix grant (bland). Good for a minute, then read again.
+ *
+ * Every app call asks here first, so only the first failing read is waited
+ * for. After it the last known slugs are given at once, or APPS_UNREAD when
+ * there are none, while the reads go on in the background. */
+export async function connectedServiceSlugs(cfg: AppConfig): Promise<readonly string[]> {
+  const identity = connectorToolsIdentity(cfg);
+  if (identity === NO_BACKEND) return APPS_UNREAD;
+  const names = serviceNamesOf(identity);
+  if (names.failures > 0) {
+    // Its reads stop while another backend is configured.
+    if (!names.reading && !names.retry) void readServiceNames(cfg, names);
+  } else if (!names.slugs || Date.now() - names.readAt >= SERVICE_NAMES_FRESH_MS) {
+    await readServiceNames(cfg, names);
+  }
+  return names.slugs ?? APPS_UNREAD;
+}
 
 /** Tool names longer than any Composio description worth searching. */
 const TOOL_DESCRIPTION_MAX = 240;

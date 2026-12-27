@@ -111,6 +111,9 @@ export interface ConnectorDenial {
   service: string | null;
   /** the service is granted but the exact tool is not on its list. */
   onGrantedService: boolean;
+  /** a grant may cover the tool, but the connected apps could not be read, so
+   * nobody can say whose tool it is. */
+  unread?: true;
 }
 
 export interface ConnectorVerdict {
@@ -147,6 +150,10 @@ export function serviceSlugForCandidates(tool: string, candidates: readonly stri
   }
   return match;
 }
+
+/** The candidates while the connected apps have never been read. This very
+ * list, not merely an empty one: that says no app is connected. */
+export const APPS_UNREAD: readonly string[] = Object.freeze([]);
 
 /** Classify one relayed JSON-RPC frame. A request that is not a tools/call,
  * or is a discovery/connection/platform meta-tool, passes through. */
@@ -221,10 +228,9 @@ function multiExecuteCall(invoked: string, args: unknown): ConnectorCall {
  * a grant.
  * candidates are the caller's connected-service slugs: the real backend
  * slugs, so an underscored service (bland_ai) keeps its own tools instead
- * of a plain-prefix grant (bland) capturing them. An empty list means the
- * connected-service catalog was unreachable, and the plain first-segment
- * split stands as the fallback — call-time enforcement degrades open, the
- * same way advertisement filtering does. */
+ * of a plain-prefix grant (bland) capturing them. With APPS_UNREAD nobody can
+ * say whether BLAND_AI_MAKE_CALL is bland's or bland_ai's, so only a tool the
+ * person granted by its full name runs. */
 export function evaluateConnectorTools(
   names: string[],
   grants: Record<string, ConnectorToolGrant> | undefined,
@@ -236,6 +242,19 @@ export function evaluateConnectorTools(
   const denials: ConnectorDenial[] = [];
   let rule = "";
   for (const tool of new Set(names)) {
+    if (candidates === APPS_UNREAD) {
+      const granted = Object.keys(grants).filter((slug) => tool.startsWith(slug.toUpperCase() + "_"));
+      const byName = granted.find((slug) => grants[slug].tools !== "*" && grants[slug].tools.includes(tool));
+      if (byName) {
+        if (!rule) rule = "connectorTools." + byName;
+        continue;
+      }
+      const whole = serviceSlugForCandidates(tool, granted.filter((slug) => grants[slug].tools === "*"));
+      if (whole) {
+        denials.push({ tool, service: whole, onGrantedService: false, unread: true });
+        continue;
+      }
+    }
     const service = serviceSlugForCandidates(tool, candidates) ?? serviceSlugFor(tool);
     const grant = service !== null && Object.hasOwn(grants, service)
       ? grants[service]
@@ -253,6 +272,16 @@ export function evaluateConnectorTools(
  * can change it. It never lists what the bot could have called instead —
  * a refusal that enumerates adjacent grants teaches the model to probe. */
 export function connectorRefusalText(denials: ConnectorDenial[]): string {
+  const unread = denials.filter((denial) => denial.unread);
+  if (unread.length) {
+    const ungranted = denials.filter((denial) => !denial.unread);
+    return [
+      unread.map((denial) => '"' + denial.tool + '"').join(", ") + " could not be checked: Hattera could not read the connected apps just now.",
+      "This call was not performed.",
+      "No grant is known to be missing for " + (unread.length === 1 ? "it" : "them") + ". Try again in a minute.",
+      ...(ungranted.length ? [connectorRefusalText(ungranted)] : []),
+    ].join(" ");
+  }
   const named = denials.map((denial) => '"' + denial.tool + '"').join(", ");
   const one = denials.length === 1;
   return [

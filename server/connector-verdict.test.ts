@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ConnectorToolGrant } from "../shared/wire.ts";
 import {
+  APPS_UNREAD,
   COMPOSIO_MULTI_EXECUTE_TOOL,
   connectorCallFromFrame,
   connectorRefusalText,
@@ -247,6 +248,43 @@ describe("evaluateConnectorTools", () => {
     expect(evaluateConnectorTools(["BLAND_AI_MAKE_CALL"], grants, ["bland_ai"]).denials).toEqual([
       { tool: "BLAND_AI_MAKE_CALL", service: "bland_ai", onGrantedService: false },
     ]);
+  });
+
+  describe("while the connected apps are unread", () => {
+    const judge = (tool: string, grants: Record<string, ConnectorToolGrant>) => evaluateConnectorTools([tool], grants, APPS_UNREAD);
+
+    it("does not allow a tool by a grant that may be another app's", () => {
+      for (const slug of ["bland", "bland_ai"]) {
+        const verdict = judge("BLAND_AI_MAKE_CALL", { [slug]: { tools: "*" } });
+        expect(verdict).toMatchObject({ allowed: false, denials: [{ tool: "BLAND_AI_MAKE_CALL", service: slug, unread: true }] });
+        const text = connectorRefusalText(verdict.denials);
+        expect(text).toContain("could not read the connected apps just now");
+        expect(text).not.toContain("not granted");
+        expect(text).not.toContain("Ask the person");
+      }
+    });
+
+    it("allows the tool the person granted by its full name", () => {
+      expect(judge("BLAND_AI_MAKE_CALL", { bland_ai: { tools: ["BLAND_AI_MAKE_CALL"] } }))
+        .toMatchObject({ allowed: true, rule: "connectorTools.bland_ai" });
+    });
+
+    it("still names a grant that is missing whatever the apps are", () => {
+      const records: Array<Record<string, ConnectorToolGrant>> = [{}, { gmail: { tools: "*" } }, { slack: { tools: ["SLACK_LIST_CHANNELS"] } }];
+      for (const grants of records) {
+        expect(connectorRefusalText(judge("SLACK_POST_MESSAGE", grants).denials)).toContain("is not granted to this bot");
+      }
+    });
+
+    it("keeps the two reasons apart in one batch", () => {
+      const text = connectorRefusalText(evaluateConnectorTools(["GMAIL_SEND_EMAIL", "SLACK_POST_MESSAGE"], { gmail: { tools: "*" } }, APPS_UNREAD).denials);
+      expect(text).toContain('"GMAIL_SEND_EMAIL" could not be checked');
+      expect(text).toContain('"SLACK_POST_MESSAGE" is not granted');
+    });
+
+    it("does not take a known list without apps for an unread one", () => {
+      expect(evaluateConnectorTools(["GMAIL_SEND_EMAIL"], { gmail: { tools: "*" } }, []).allowed).toBe(true);
+    });
   });
 
   it("denies a name that maps to no service and judges a batch once per distinct tool", () => {

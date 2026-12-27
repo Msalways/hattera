@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppConfig } from "./config.ts";
 import {
@@ -27,6 +27,7 @@ import {
   CONNECTOR_SERVICE_SLUGS_ENV,
   parseConnectorServiceSlugsEnv,
 } from "./connector-advertisement.ts";
+import { APPS_UNREAD, connectorRefusalText, evaluateConnectorTools } from "./connector-verdict.ts";
 import type { ConnectorToolGrant } from "../shared/wire.ts";
 
 let api: Server;
@@ -1003,10 +1004,9 @@ describe.sequential("Composio Sessions", () => {
     }
   });
 
-  it("reads an unreachable connection inventory as no service slugs", async () => {
-    // No project key and no broker: the inventory cannot run, so the
-    // resolver degrades to the plain split instead of caching a failure.
-    await expect(connectedServiceSlugs({})).resolves.toEqual([]);
+  it("says that the apps are unread while there is no service to ask", async () => {
+    // No project key and no broker: that is not a list without apps.
+    await expect(connectedServiceSlugs({})).resolves.toBe(APPS_UNREAD);
   });
 
   it("validates grant patches against connected services and the catalog", async () => {
@@ -1229,7 +1229,7 @@ describe.sequential("Composio Sessions", () => {
     }
   });
 
-  it("asks a failing service for its slugs once a minute, and answers from the last ones meanwhile", async () => {
+  it("answers from the last slugs while the service fails, and asks again in the background", async () => {
     const cfg: AppConfig = {
       composio: { apiKey: "ak_test", userId: "openmausbot_slugs", sessionId: "trs_test" },
     };
@@ -1240,38 +1240,95 @@ describe.sequential("Composio Sessions", () => {
       const slugs = await connectedServiceSlugs(cfg);
       expect(slugs).toContain("github");
       connectedAccountsStatus = 503;
-      for (let minute = 0; minute < 2; minute += 1) {
-        now += 61_000;
-        const before = asked();
-        expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs(cfg)))).toEqual([slugs, slugs, slugs]);
-        now += 58_000;
-        await expect(connectedServiceSlugs(cfg)).resolves.toEqual(slugs);
-        expect(asked() - before).toBe(1);
-      }
-      connectedAccountsStatus = null;
       now += 61_000;
       const before = asked();
+      expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs(cfg)))).toEqual([slugs, slugs, slugs]);
       await expect(connectedServiceSlugs(cfg)).resolves.toEqual(slugs);
-      expect(asked()).toBeGreaterThan(before);
+      expect(asked() - before).toBe(1);
+      connectedAccountsStatus = null;
+      connectedAccountsOverride = [{ id: "ca_new", status: "ACTIVE", toolkit: { slug: "bland_ai" } }];
+      await vi.waitFor(async () => expect(await connectedServiceSlugs(cfg)).toContain("bland_ai"), { timeout: 4_000 });
     } finally {
+      connectedAccountsOverride = null;
       connectedAccountsStatus = null;
       clock.mockRestore();
     }
   });
 
-  it("remembers that nothing is known, too", async () => {
+  describe("before the connected apps were ever read", () => {
+    let up = false;
     let asked = 0;
-    const down = createServer((_req, res) => { asked += 1; res.writeHead(503).end(); });
-    await new Promise<void>((resolve) => down.listen(0, "127.0.0.1", resolve));
-    setManagedBrokerAccess({ url: `http://127.0.0.1:${(down.address() as { port: number }).port}`, token: "d".repeat(64) });
-    try {
-      await expect(connectedServiceSlugs({})).resolves.toEqual([]);
-      await expect(connectedServiceSlugs({})).resolves.toEqual([]);
-      expect(asked).toBe(1);
-    } finally {
+    let service: Server;
+    beforeEach(async () => {
+      up = false;
+      asked = 0;
+      service = createServer((_req, res) => {
+        asked += 1;
+        if (!up) return void res.writeHead(503).end();
+        const state = { connected: true, status: "ACTIVE" };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ services: { bland: state, bland_ai: state } }));
+      });
+      await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+      setManagedBrokerAccess({ url: `http://127.0.0.1:${(service.address() as { port: number }).port}`, token: "d".repeat(64) });
+    });
+    afterEach(async () => {
       setManagedBrokerAccess(null);
-      await new Promise((resolve) => { down.closeAllConnections(); down.close(resolve); });
-    }
+      await new Promise((resolve) => { service.closeAllConnections(); service.close(resolve); });
+    });
+
+    it("asks again by itself after a failed read, and uses the first good answer", async () => {
+      expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs({})))).toEqual([[], [], []]);
+      expect(asked).toBe(1);
+      up = true;
+      // Answered at once: no call asks the service itself while the next read is due.
+      expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs({})))).toEqual([[], [], []]);
+      expect(asked).toBe(1);
+      await vi.waitFor(async () => expect(await connectedServiceSlugs({})).toEqual(["bland", "bland_ai"]), { timeout: 4_000 });
+      expect(asked).toBe(2);
+    });
+
+    it("waits longer after each failed read", async () => {
+      const pauses: number[] = [];
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      try {
+        await connectedServiceSlugs({});
+        await vi.waitFor(() => expect(asked).toBe(2), { timeout: 4_000 });
+        await vi.waitFor(() => {
+          pauses.splice(0, pauses.length, ...timers.mock.calls.map(([, ms]) => Number(ms)));
+          expect(pauses).toContain(2_000);
+        }, { timeout: 4_000 });
+        expect(pauses.indexOf(1_000)).toBeLessThan(pauses.indexOf(2_000));
+      } finally {
+        timers.mockRestore();
+      }
+    });
+
+    it("takes the names from any good read of the connected apps", async () => {
+      await connectedServiceSlugs({});
+      up = true;
+      await connectedServices({});
+      await expect(connectedServiceSlugs({})).resolves.toEqual(["bland", "bland_ai"]);
+      expect(asked).toBe(2);
+    });
+
+    it("judges both bots by the real names once the service is back, and refuses neither for a missing grant before", async () => {
+      const judge = async (grants: Record<string, ConnectorToolGrant>) =>
+        evaluateConnectorTools(["BLAND_AI_MAKE_CALL"], grants, await connectedServiceSlugs({}));
+      const long: Record<string, ConnectorToolGrant> = { bland_ai: { tools: "*" } };
+      const short: Record<string, ConnectorToolGrant> = { bland: { tools: "*" } };
+      for (const grants of [long, short]) {
+        const verdict = await judge(grants);
+        expect(verdict.allowed).toBe(false);
+        expect(connectorRefusalText(verdict.denials)).toContain("could not read the connected apps just now");
+      }
+      up = true;
+      await connectedServices({});
+      expect((await judge(long)).allowed).toBe(true);
+      const refused = await judge(short);
+      expect(refused.allowed).toBe(false);
+      expect(connectorRefusalText(refused.denials)).toContain("not granted");
+    });
   });
 
   it("says in words that the service cannot be reached", async () => {
