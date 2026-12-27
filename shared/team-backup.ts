@@ -100,8 +100,8 @@ function knownRoomResponder(value: unknown): unknown {
 
 const backupSchema = z.object({
   format: z.literal("openmaus.backup"),
-  // 2 when it holds a routine that starts from an app: a Hattera that would
-  // drop the start and its conditions must not read it.
+  // 2 when it holds a routine that starts from an app or gets something from
+  // one: a Hattera that would drop those parts must not read it.
   version: z.union([z.literal(1), z.literal(2)]),
   name,
   exportedAt: timestamp,

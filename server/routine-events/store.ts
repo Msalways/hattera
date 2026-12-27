@@ -230,6 +230,11 @@ export class RoutineEventStore {
     if (!row?.fields) return null;
     return { what: row.what as string, at: row.happened_at as number, fields: JSON.parse(row.fields as string) as EventFields, cut: cutOf(row) };
   }
+  /** What an event came from, while it is still watched. */
+  startOf(id: string): AppStart | null {
+    const row = this.db.prepare(`SELECT w.start FROM routine_events e JOIN routine_watches w ON w.routine_id = e.routine_id AND w.start_key = e.start_key WHERE e.id = ?`).get(id) as Row | undefined;
+    return row ? JSON.parse(row.start as string) as AppStart : null;
+  }
   /** Why these events are too old now for the run that waited, or null. */
   tooLate(ids: readonly string[], now: number): string | null {
     for (const id of ids) {

@@ -3,7 +3,7 @@ import { api, type Bot, type ModelSelection } from "@/state/store";
 import type { BotUpdatePatch } from "@/state/bot-patch-queue";
 import type { Routine, RoutineInput } from "./routines";
 import type { ChosenPreset } from "./bot-presets";
-import { travellingRoutine } from "../../shared/routine-version";
+import { holdsOutside, travellingRoutine } from "../../shared/routine-version";
 import type { MascotBodyId } from "../../shared/mascot-bodies";
 
 export const EMPTY_BOT_DEFAULTS: NewBotDefaults = { profile: {}, memory: {}, skills: [], routines: [] };
@@ -100,7 +100,7 @@ export class BotCreationDraft {
 
   private routine(input: RoutineInput, previous?: Routine): Routine {
     const { groupId: _group, resultsThreadId: _results, schedule, ...fields } = input;
-    if (!schedule || input.starts?.length) throw new Error("Create the bot first. Then give it a routine that starts from an app.");
+    if (!schedule || holdsOutside(input)) throw new Error("Create the bot first. Then give it a routine that starts from an app or gets something from one.");
     const normalizedSchedule = schedule.type === "interval" ? {
       ...schedule, weekdays: schedule.weekdays ?? undefined,
       window: schedule.window ?? undefined, endsAt: schedule.endsAt ?? undefined,
@@ -111,7 +111,7 @@ export class BotCreationDraft {
       enabled: input.enabled ?? previous?.enabled ?? true, target: "bot", botId: this.id,
       timeoutMinutes: input.timeoutMinutes ?? undefined, level: input.level ?? undefined,
       durationMinutes: input.durationMinutes ?? previous?.durationMinutes ?? 30,
-      schedule: normalizedSchedule, starts: undefined, onlyIf: undefined, perHour: undefined, perDay: undefined,
+      schedule: normalizedSchedule, starts: undefined, onlyIf: undefined, perHour: undefined, perDay: undefined, reads: undefined,
     };
   }
 

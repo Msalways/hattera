@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 
 import { canonicalJson, decodeBase64 } from "../shared/package-format.ts";
+import type { ExtraRead } from "../shared/routine-reads.ts";
 import type { AppStart } from "../shared/routine-starts.ts";
 import type {
   PackageAgent,
@@ -98,6 +99,7 @@ export function scheduleValue(routine: {
   runOn: string;
   schedule?: unknown;
   starts?: readonly AppStart[] | null;
+  reads?: readonly ExtraRead[] | null;
   onlyIf?: unknown;
   perHour?: number | null;
   perDay?: number | null;
@@ -118,6 +120,7 @@ export function scheduleValue(routine: {
       starts: routine.starts.map(({ connection: _own, ...start }) => start),
       onlyIf: routine.onlyIf ?? null, perHour: routine.perHour ?? null, perDay: routine.perDay ?? null,
     } : {}),
+    ...(routine.reads?.length ? { reads: routine.reads.map(({ connection: _own, ...read }) => read) } : {}),
   };
 }
 

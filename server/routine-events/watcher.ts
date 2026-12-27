@@ -12,13 +12,13 @@ import type { Routine } from "../../shared/routines.ts";
 import { MOST_PAST, type StartPast } from "../../shared/routine-tryout.ts";
 import type { RoutineManager, WantedWatch } from "../routines.ts";
 import { WatchProblem, sourceOf, type EventSource, type FoundEvent, type Look, type Watch } from "./source.ts";
+import { inTime, troubleOf } from "./trouble.ts";
 import { clipped, isLate, type RoutineEventStore, type WaitingEvent, type WatchRow } from "./store.ts";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 const TICK_MS = 10_000;
 /** The clock jumped: the computer slept, so a line may be dead unnoticed. */
 const SLEPT_MS = MINUTE;
-const LOOK_TIME_MS = MINUTE;
 const MOST_PER_LOOK = 500;
 const AT_ONCE = 4;
 const LONGEST_WAIT_MS = HOUR;
@@ -172,7 +172,7 @@ export class RoutineWatcher {
   private appName(start: AppStart): string {
     return this.offered.find((one) => one.app === start.app)?.appName ?? start.app;
   }
-  private offerOf(start: AppStart): OfferedStart | undefined {
+  offerOf(start: AppStart): OfferedStart | undefined {
     return this.offered.find((one) => one.app === start.app && one.connection === start.connection && one.start === start.start);
   }
 
@@ -487,36 +487,8 @@ export class RoutineWatcher {
   }
 }
 
-/** The same, in a sentence for a notice. */
-export function watchTroubleWords({ why, app }: { why: WatchTrouble; app: string }): string {
-  switch (why) {
-    case "signed-out": return `the sign-in to ${app} has ended. Sign in to it again.`;
-    case "refused": return `${app} does not let Hattera read this.`;
-    case "busy": return `${app} asks for fewer questions. Hattera waits longer and tries again.`;
-    case "unreachable": return `${app} cannot be reached. Hattera tries again.`;
-    case "changed": return `${app} answers in another way than before, so Hattera cannot read it.`;
-    case "gone": return `the connection to ${app}, or what was watched there, is gone.`;
-    case "unavailable": return `nothing here can watch ${app}.`;
-    case "no-store": return `Hattera cannot open the file in which it keeps what it sees in ${app}. Restart Hattera, and check that the disk has room.`;
-  }
-}
-
 /** Longer after each failure. */
 const waitAfter = (failures: number, usual: number): number => Math.min(Math.max(LONGEST_WAIT_MS, usual), usual * 2 ** Math.min(failures - 1, 10));
-
-const troubleOf = (error: unknown): WatchProblem => {
-  if (error instanceof WatchProblem) return error;
-  // Not its message, which may repeat what the app said.
-  if (!(error instanceof DOMException)) console.error(`routine: looking at an app failed (${error instanceof Error ? error.name : typeof error})`);
-  return new WatchProblem("unreachable");
-};
-
-async function inTime<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const signal = AbortSignal.timeout(LOOK_TIME_MS);
-  return Promise.race([work(signal), new Promise<never>((_, reject) => {
-    signal.addEventListener("abort", () => reject(new WatchProblem("unreachable")), { once: true });
-  })]);
-}
 
 /** What a source gives is only used when every event has a name and a time. */
 function checked(look: Look, most = MOST_PER_LOOK): Look {

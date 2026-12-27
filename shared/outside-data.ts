@@ -22,6 +22,8 @@ export interface OutsideAbout {
   event?: string;
   contentType?: string;
   sender?: string;
+  /** What of it is not here. */
+  cut?: string;
 }
 
 /** Characters nobody sees, which can hide text from the person who reads the
@@ -63,7 +65,7 @@ const MARKED = (marker: string) => new RegExp(`\\[${marker}\\]\\n([\\s\\S]*?)\\n
 /** Before 2026-12 a payload's own `task` could be the instruction. */
 const TASK_MARKERS = ["AUTHENTICATED WEBHOOK TASK", OWNER_INSTRUCTIONS, DEFAULT_INSTRUCTIONS, ROUTINE_INSTRUCTIONS];
 const ROUTINE_ALONE = new RegExp(`^${MARKED(ROUTINE_INSTRUCTIONS).source}$`);
-const NEW_BLOCK = /\[OUTSIDE DATA ([0-9a-f]{32})\]\n([^\n]*)\n([\s\S]*)\n\[\/OUTSIDE DATA \1\]$/;
+const ONE_BLOCK = /\[OUTSIDE DATA ([0-9a-f]{32})\]\n([^\n]*)\n([\s\S]*?)\n\[\/OUTSIDE DATA \1\]/g;
 const OLD_BLOCK = "[UNTRUSTED WEBHOOK EVENT DATA]\n";
 
 function taskIn(prefix: string): string {
@@ -82,19 +84,37 @@ function readablePayload(body: string): string {
   } catch { return body; }
 }
 
+/** The blocks a message ends with, one directly after another. */
+function blocksAtEnd(text: string): RegExpExecArray[] {
+  const found: RegExpExecArray[] = [];
+  let end = text.length;
+  for (const block of [...text.matchAll(ONE_BLOCK)].reverse()) {
+    if (block.index + block[0].length !== end) break;
+    found.unshift(block);
+    if (text.slice(block.index - 2, block.index) !== "\n\n") break;
+    end = block.index - 2;
+  }
+  return found;
+}
+
 /** The parts of a message a webhook or an event in an app wrote, in today's
  * form or the one before it; null for any other message. */
 export function readOutsideMessage(text: string): OutsideMessage | null {
-  const block = text.match(NEW_BLOCK);
-  if (block) {
-    const task = taskIn(text.slice(0, block.index));
+  const blocks = blocksAtEnd(text);
+  if (blocks.length) {
+    const task = taskIn(text.slice(0, blocks[0]!.index));
     if (!task) return null;
     let eventName: string | undefined;
-    try {
-      const about = JSON.parse(block[2]!) as OutsideAbout;
-      if (typeof about.event === "string" && about.event.trim()) eventName = about.event.trim();
-    } catch { /* shown without its name */ }
-    const payload = readablePayload(block[3]!).trim();
+    const parts = blocks.map((block) => {
+      let about: OutsideAbout = {};
+      try { about = JSON.parse(block[2]!) as OutsideAbout; } catch { /* shown without its name */ }
+      const name = typeof about.event === "string" ? about.event.trim() : "";
+      const cut = typeof about.cut === "string" ? about.cut.trim() : "";
+      if (name) eventName ??= name;
+      const body = readablePayload(block[3]!).trim();
+      return blocks.length > 1 || cut ? [[name, cut].filter(Boolean).join(", "), body].filter(Boolean).join("\n") : body;
+    });
+    const payload = parts.join("\n\n");
     return { task, ...(eventName ? { eventName } : {}), ...(payload ? { payload } : {}) };
   }
   // Started by its time, so nothing came with it.

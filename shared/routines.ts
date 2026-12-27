@@ -4,6 +4,7 @@
  * frame union and every client consumer share one home; the client file
  * re-exports these under the same names. */
 import type { RoutineCondition } from "./routine-conditions.ts";
+import type { ExtraRead, ReadCut } from "./routine-reads.ts";
 import type { AppStart, WatchTrouble } from "./routine-starts.ts";
 import type { Level } from "./routing.ts";
 import type { RoutineCronSchedule } from "./routine-schedule.ts";
@@ -137,6 +138,8 @@ export interface Routine {
   /** How many events may start it. Missing means START_LIMITS. */
   perHour?: number;
   perDay?: number;
+  /** What Hattera reads from an app before each run. */
+  reads?: ExtraRead[];
   /** Text from outside reaches its runs, so they are confined. */
   confined?: true;
   /** Its app cannot be watched now, since when and why. */
@@ -203,6 +206,10 @@ export interface RoutineRun {
   deliveryId?: string;
   /** The events it was started for, by id (server/routine-events/store.ts). */
   events?: string[];
+  /** What Hattera reads for it before it starts. */
+  reads?: ExtraRead[];
+  /** What of those reads it did not get, said above its report. */
+  cuts?: ReadCut[];
   /** Text from outside reaches it: its conversations are marked, and what it
    * may do is bounded (server/outside-text.ts). */
   confined?: true;
@@ -238,6 +245,8 @@ export interface RoutineInput {
   /** The whole list; `null` or none takes them away. */
   starts?: AppStart[] | null;
   onlyIf?: RoutineCondition[] | null;
+  /** The whole list; `null` or none takes them away. */
+  reads?: ExtraRead[] | null;
   /** `null` goes back to the usual limit. */
   perHour?: number | null;
   perDay?: number | null;

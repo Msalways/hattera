@@ -794,7 +794,10 @@ import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { outsideRunPrompt } from "./routine-events/prompt.ts";
 import { routineEventStore } from "./routine-events/store.ts";
-import { RoutineWatcher, watchTroubleWords } from "./routine-events/watcher.ts";
+import { watchTroubleWords } from "./routine-events/trouble.ts";
+import { RoutineWatcher } from "./routine-events/watcher.ts";
+import { RoutineReader } from "./routine-reads/reader.ts";
+import { cutWords } from "../shared/routine-reads.ts";
 import { createRoutineRoutes } from "./routes/routines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
@@ -15191,6 +15194,7 @@ function routineRunCard(run: RoutineRun): NonNullable<Message["routineRun"]> {
   if (run.deferredAt != null && run.status === "queued") card.deferredAt = run.deferredAt;
   if (run.threadId) card.executionThreadId = run.threadId;
   if (summary) card.summary = summary;
+  if (run.cuts?.length) card.cuts = structuredClone(run.cuts);
   if (error) card.error = error;
   return card;
 }
@@ -15224,7 +15228,7 @@ function routineRunFallbackText(card: NonNullable<Message["routineRun"]>): strin
   );
   // Clients without the card (older phones) draw only this line, so it
   // carries what the run said, not just that it finished.
-  const detail = card.summary ?? card.error;
+  const detail = [...(card.cuts ?? []).map(cutWords), card.summary ?? card.error].filter(Boolean).join("\n");
   return `Routine “${card.routineName}” ${state}${detail ? `\n\n${detail}` : ""}`;
 }
 
@@ -15376,6 +15380,9 @@ const routineWatcher = new RoutineWatcher({
     if (named[0]) tellRoutineTrouble({ ...named[0], name: named.map(({ name }) => name).join(", ") }, `not watching since ${new Date(trouble.since).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false })}, ${watchTroubleWords(trouble)}`);
   },
 });
+/** What Hattera reads from an app for a run. Nothing can yet: such a source
+ * has to call an app the way every other call to one goes. */
+const routineReader = new RoutineReader({ sources: [], offerOf: (start) => routineWatcher.offerOf(start) });
 routines = new RoutineManager({
   emit: broadcast,
   hasPendingDelegations: (threadId) => pendingThreads().includes(threadId) ||
@@ -15485,7 +15492,7 @@ routines = new RoutineManager({
   },
   ownersMark: (routine) => cloudRoutineIsOwners(routine.id) ? cloudRoutineFingerprint(routine) : undefined,
   onRoutineHeld: tellRoutineTrouble,
-  appProblem: (version) => routineWatcher.problem(version),
+  appProblem: (version) => routineWatcher.problem(version) ?? routineReader.problem(version),
   notWatching: (routineId) => routineWatcher.notWatching(routineId),
   onRemoved: (routineId) => routineEventStore()?.forget(routineId),
   onWatchRefused: (routine) => tellRoutineTrouble(routine, `it is off again, since ${watchTroubleWords(routine.wentOff!)}`),
@@ -15493,9 +15500,15 @@ routines = new RoutineManager({
     const events = routineEventStore();
     return events ? events.tooLate(run.events ?? [], now) : "wait";
   },
-  confinedPrompt: (run, prompt) => {
+  getReads: async (run) => {
+    const id = run.events?.[0];
+    const event = id === undefined ? null : routineEventStore()?.event(id), start = id === undefined ? null : routineEventStore()?.startOf(id);
+    if (id !== undefined && !(event && start)) throw new Error("What started this run is not kept any more");
+    return routineReader.get(run.reads ?? [], event && start ? { start, fields: event.fields } : null);
+  },
+  confinedPrompt: (run, prompt, got) => {
     const events = (run.events ?? []).map((id) => routineEventStore()?.event(id) ?? null);
-    return events.some((event) => !event) ? null : outsideRunPrompt(prompt, events.flatMap((event) => event ?? []));
+    return events.some((event) => !event) ? null : outsideRunPrompt(prompt, events.flatMap((event) => event ?? []), got);
   },
   startTurn: async (botId, threadId, prompt, runOn, triggerSource, onDispatchError, confined) => {
     await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError, ...(confined ? { confined } : {}) });
@@ -16240,6 +16253,7 @@ const agentRoutine = (
     durationMinutes: routine.durationMinutes,
     ...(routine.timeoutMinutes === undefined ? {} : { timeoutMinutes: routine.timeoutMinutes }),
     ...(routine.starts?.length ? { startsFrom: routine.starts.map(({ app, start }) => ({ app, start })), onlyIf: routine.onlyIf ?? [] } : {}),
+    ...(routine.reads?.length ? { alsoGets: routine.reads.map(({ app, read }) => ({ app, read })) } : {}),
     schedule: !routine.schedule ? null : routine.schedule.type === "once"
       ? { type: "once" as const, at: new Date(routine.schedule.at).toISOString() }
       : routine.schedule.type === "interval"
