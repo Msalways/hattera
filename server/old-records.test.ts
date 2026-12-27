@@ -81,7 +81,7 @@ it("keeps what a run was told for 30 days, and that an event was seen for 90 aft
 
 it("keeps every timer of an existing database as it was", () => {
   const dataDir = folder();
-  const before = openHdb({ dataDir, appVersion: "9.9.8", migrations: HDB_MIGRATIONS.filter(({ number }) => number < 107) });
+  const before = openHdb({ dataDir, appVersion: "9.9.8", migrations: HDB_MIGRATIONS.filter(({ number }) => number < 108) });
   const timers = createTimerService(before, { now: () => start, alarm: { set: () => 0, clear: () => {} } });
   timers.schedule("run_resume", "run-1", start + 5, { why: "limit" });
   timers.schedule("backup", "daily", start + DAY);

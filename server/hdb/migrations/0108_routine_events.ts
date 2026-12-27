@@ -14,9 +14,9 @@
 // built again for its CHECK, with its rows and indexes, as in 0082 and 0086.
 import type { HdbMigration } from "../migrate.ts";
 
-export const migration0107RoutineEvents: HdbMigration = {
-  number: 107,
-  name: "0107_routine_events",
+export const migration0108RoutineEvents: HdbMigration = {
+  number: 108,
+  name: "0108_routine_events",
   sql: `
     CREATE TABLE routine_watches (
       routine_id TEXT NOT NULL,
