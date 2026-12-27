@@ -200,7 +200,10 @@ posixOnly("admin activity log", () => {
     expect(actions.filter((action) => action === "visibility.update")).toHaveLength(1);
     const audience = rows.find((entry) => entry.action === "visibility.update");
     expect(audience).toMatchObject({ who: BOSS, target: { kind: "bot", id: botId, name: "Audit Owl" }, before: { visibility: "everyone" }, after: { visibility: { people: [ADA] } } });
-    const mcpRow = rows.find((entry) => entry.action === "mcp.update");
+    const serverRow = (name: string) => rows.find((entry) => entry.action === "mcp.update"
+      && entry.changed.some((path: string) => path.startsWith(`mcpServers.${name}.`)));
+    expect(serverRow("chosen")).toMatchObject({ who: BOSS, after: { "mcpServers.chosen.command": process.execPath, "mcpServers.chosen.enabled": false } });
+    const mcpRow = serverRow("fixture");
     expect(JSON.stringify(mcpRow)).not.toContain(MCP_SECRET);
     expect(JSON.stringify(mcpRow)).not.toContain(ARG_SECRET);
     expect(JSON.stringify(mcpRow)).toContain("--api-key");

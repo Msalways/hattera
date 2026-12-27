@@ -708,6 +708,7 @@ import {
   configChangeRows,
   parseActivityWhat,
   flushAdminActivity,
+  MCP_SERVER_ADD_PATHS,
   pruneAdminActivity,
   readAdminActivityRange,
   sharedSignIn,
@@ -2070,7 +2071,7 @@ function adminAuditPlan(method: string, path: string): AuditPlan | null {
     createsBots: method === "POST" && (path === "/api/bots" || path === "/api/teams/import" || path === "/api/org-library/add"),
     createsWebhook: method === "POST" && path === "/api/webhooks",
     pairing: method === "POST" && path === "/api/auth/pairing",
-    givesMcpServer: method === "POST" && (path === "/api/mcp/servers" || path === "/api/mcp/servers/import"),
+    givesMcpServer: method === "POST" && MCP_SERVER_ADD_PATHS.has(path),
   };
   let m = /^\/api\/bots\/([\w-]+)(?:\/(always-allow|model))?$/.exec(path);
   if (m && ((!m[2] && method === "PATCH") || (m[2] === "model" && method === "PATCH") || (m[2] === "always-allow" && method === "POST"))) plan.botId = m[1];

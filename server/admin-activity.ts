@@ -257,6 +257,10 @@ export function configChangeRows(before: unknown, after: unknown): Array<Omit<Ad
   }));
 }
 
+/** The routes that add MCP servers. They may name the bots that get them,
+ * which is a change to each of those bots. */
+export const MCP_SERVER_ADD_PATHS: ReadonlySet<string> = new Set(["/api/mcp/servers", "/api/mcp/servers/import"]);
+
 /** The fields of a bot an audit follows: what it may do, where, and who may
  * see it. Display fields (colour, unread, pins) are not audited. */
 export const BOT_AUDIT_FIELDS = [
