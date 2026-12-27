@@ -57,10 +57,8 @@ it("Clive reviews multi-provider teams once, continues after each decision, and 
     const start = async (text: string, sendId?: string) => {
       if (existsSync(gate)) unlinkSync(gate);
       if (sendId) {
-        const before = await api("GET", `/api/threads/${chief.threadId}/messages`);
-        const accepted = await api("POST", `/api/bots/${chief.id}/messages/guarded`, {
-          threadId: chief.threadId, sendId, text, expectedActiveLeafId: before.activeLeafId,
-        }, 202);
+        // Typed in the app: a line an external interface relays cannot set up a team.
+        const accepted = await api("POST", `/api/bots/${chief.id}/messages`, { threadId: chief.threadId, sendId, text }, 202);
         guardedMessageId = accepted.message.id;
       } else await control("send", "--bot", chief.id, "--task", chief.threadId, "--text", text);
       return (await turnAsking(text)).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN as string;

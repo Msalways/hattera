@@ -36,7 +36,8 @@ it("takes cron through the real routine tools, applying the bot's own routine at
         steps: [{ tool: "list_routines", arguments: {} }, { tool, arguments: args, expectError }],
         reply: expectError ? "That invalid schedule was refused." : "The routine change is applied.",
       } }));
-      await cli("send", "--bot", bot.id, "--task", threadId, "--text", text);
+      // Typed in the app: only the person's own line may change a routine.
+      await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text }, 202);
       await expect.poll(() => providerEvidence().length, { timeout: 20_000 }).toBe(previousTurns + 1);
       await cli("wait", "--bot", bot.id, "--task", threadId, "--timeout", "20");
       const turn = providerEvidence().at(-1);

@@ -95,6 +95,7 @@ describe("aside-queue module", () => {
         bot.id,
         bot.threadId,
         asideEnvelope("Planner", "fyi the cache was flushed"),
+        "Planner",
       );
       expect(_asideCount(bot.threadId)).toBe(0);
       expect(chatFollowups("aside").filter((row) => row.threadId === bot.threadId)).toEqual([]);
@@ -151,6 +152,29 @@ describe("aside-queue module", () => {
       asideEnvelope("Reviewer", "note three"),
     ].join("\n\n"));
     expect(store.messagesFor(bot.threadId)).toHaveLength(3);
+  });
+
+  it("tells the seam whose words come last, and a follow-up turn whether any of them came from outside", async () => {
+    const bot = fakeBot("bot-aside-origin", "thread-aside-origin", true);
+    const store = fakeStore([bot]);
+    const ask = (fromBotName: string, unproven: boolean) =>
+      queueAsideMessage(bot.id, bot.threadId, `from ${fromBotName}`, { fromBotId: fromBotName, fromBotName, commsDepth: 0, unproven });
+    ask("Nova", true);
+    ask("Iris", true);
+    const inject = vi.fn().mockResolvedValue("refused" as const);
+    await drainAsideMessages({ store, inject, run: vi.fn() });
+    expect(inject.mock.calls[0]![3]).toBe("Iris");
+    bot.busy = false;
+    const run = vi.fn();
+    restoreAsideMessages(store); // the difference is on the durable row
+    await drainAsideMessages({ store, inject, run });
+    expect(run.mock.calls[0]![5]).toMatchObject({ unproven: true });
+    bot.busy = true;
+    ask("Nova", true);
+    ask("Hook reader", false);
+    bot.busy = false;
+    await drainAsideMessages({ store, inject, run });
+    expect(run.mock.calls[1]![5].unproven).toBeUndefined();
   });
 
   it("requeues only what never ran: restore skips rows the transcript already shows injected", () => {

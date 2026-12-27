@@ -393,7 +393,8 @@ import { threadModelFallback, type ThreadEngine } from "./thread-model.ts";
 import { computerEngineMoveText, removedComputerInstanceIds, writeComputerEngineMoveLines } from "./computer-engine-removal.ts";
 import { cancelPeerApprovalsFor, cancelPeerApprovalsForThread, dismissStalePeerCards, peerApprovalFailure, requestPeerApproval, resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { peerDeliveryReceipt, type PeerDeliveryReceipt } from "./peer-delivery.ts";
-import { CONSENT_RULE, escapeNotes, OUTSIDE, peerLineText, peerProvenanceNote, quoteInNote, reportNote, requestWorkOrigin, withPeerProvenance, workOriginSchema, type WorkOrigin } from "./peer-provenance.ts";
+import { CALENDAR_SEND_PREFIX, CONSENT_RULE, escapeNotes, mixedBy, mixInto, OUTSIDE, peerLineText, peerProvenanceNote, personSteered, quoteInNote, reportNote, requestWorkOrigin, roomWorkOrigin, UNPROVEN, withPeerProvenance, workOrigin, workOriginSchema, type RequestMix, type WorkOrigin } from "./peer-provenance.ts";
+import { kindOfTurn, lastingToolAt, mayChange, mayChangeRoutine, type TurnStanding } from "./lasting-changes.ts";
 import { decideRoomPost, emptyRoomPostBudget, type RoomPostAttempt, type RoomPostBudget } from "./room-post-budget.ts";
 import {
   isProjectEmoji,
@@ -806,7 +807,7 @@ import { createImportSetupRoutes } from "./routes/import-setup.ts";
 import { planImportSetup, type ImportSetupDeps } from "./import-setup.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
-import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
+import { OWNER_ACTOR, roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
 import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksTestCommand, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput, type QueueAccess } from "./routing/delegate-internal.ts";
 import type { Candidates, QueueEntry } from "./routing/queue.ts";
@@ -1258,17 +1259,107 @@ function threadPersonKey(threadId: string): string | undefined {
  * turn's tree keeps its root's origin, however deep. Any other turn has the
  * origin #1606's record of its request settled on when that request was
  * admitted (startTurn: a Cloud guest's is outside there), and only while
- * that record still owns this exact generation. An external runtime, a
- * room turn or a stopped request has none. */
+ * that record still owns this exact generation. A room turn has its room's
+ * (roomTurnOrigin). An external runtime or a stopped request has none. */
 function turnOrigin(capability: Pick<InternalCapability, "threadId" | "generation" | "roomHandoffId" | "externalRuntime">): WorkOrigin {
   if (capability.externalRuntime) return OUTSIDE;
-  if (capability.roomHandoffId) {
-    const node = roomHandoffs.nodes.get(capability.roomHandoffId);
-    return (node && roomHandoffs.nodes.get(node.rootId)?.origin) ?? OUTSIDE;
-  }
+  const record = requestRecord(capability);
+  const node = capability.roomHandoffId ? roomHandoffs.nodes.get(capability.roomHandoffId) : undefined;
+  const origin = capability.roomHandoffId ? node && roomHandoffs.nodes.get(node.rootId)?.origin
+    : store.groupByThread(capability.threadId) ? roomTurnOrigin(capability.threadId) : record?.origin;
+  // A local API line folded into the person's turn: nothing proves that what
+  // the turn does from then on is still what they asked.
+  return origin?.kind === "user" && record?.mix?.some((words) => words.unproven) ? UNPROVEN : origin ?? OUTSIDE;
+}
+
+/** The record of the request this exact turn works on, unless it is gone,
+ * stopped or replaced. */
+function requestRecord(capability: Pick<InternalCapability, "threadId" | "generation">) {
   const owner = directRequestOwners.get(capability.threadId);
-  if (!owner?.origin || owner.stopped || !owner.generations.has(capability.generation)) return OUTSIDE;
-  return owner.origin;
+  return owner && !owner.stopped && owner.generations.has(capability.generation) ? owner : undefined;
+}
+
+/** Where a room turn's work started: its last line from a person, unless a
+ * guest drives it or a routine's run wrote the line. */
+function roomTurnOrigin(threadId: string): WorkOrigin {
+  const line = store.activePath(threadId).findLast(message => message.role === "user" && message.kind === "text");
+  return roomWorkOrigin({
+    guest: cloudGuestDriven(threadId),
+    run: Boolean(activeRoutineRunForThread(threadId) || (line && duringRoutineRun(threadId, line.at))),
+    line,
+    opened: openedRoomThreads.get(threadId) ??
+      (roomThreadHost.records()?.get(threadId)?.createdBy === OWNER_ACTOR ? "unproven" : undefined),
+  });
+}
+
+/** What the turn was that opened a room thread, for work that goes on there
+ * before anyone writes in it. In memory: after a restart it is not known,
+ * and such a thread counts as outside until someone writes in it. */
+const openedRoomThreads = new Map<string, "unproven" | "outside">();
+
+/** Whether a routine's run was under way in this conversation at that
+ * moment. Its prompt is stored as a plain line, so the run's own record is
+ * what tells such a line from the person's. */
+function duringRoutineRun(threadId: string, at: number): boolean {
+  return routines?.listRuns().some(run => run.threadId === threadId && at >= run.createdAt && at <= (run.finishedAt ?? Infinity)) ?? false;
+}
+
+/** What this turn may change for good (lasting-changes.ts): the person's own,
+ * mixed with other words, unproven, or started outside. A turn whose record
+ * is gone counts as outside. */
+function turnStanding(capability: Pick<InternalCapability, "threadId" | "generation" | "roomHandoffId" | "externalRuntime">): TurnStanding {
+  const record = requestRecord(capability);
+  const kind = kindOfTurn({
+    origin: turnOrigin(capability),
+    room: Boolean(store.groupByThread(capability.threadId)),
+    mixed: !record || record.mix !== undefined,
+  });
+  const by = mixedBy(record?.mix);
+  return { kind, ...(by ? { by } : {}) };
+}
+
+/** Where a turn started that a bot asked for without handing its own work on
+ * (a question, a word in passing, a retry). It never carries the user's
+ * request; it is only told apart from one that began outside. */
+function consultedOrigin(capability: Parameters<typeof turnOrigin>[0]): WorkOrigin {
+  return turnStanding(capability).kind === "outside" ? OUTSIDE : UNPROVEN;
+}
+
+/** The routes that return what other bots wrote in their runs. */
+const RUN_READS: ReadonlySet<string> = new Set(["/api/internal/runs/list", "/api/internal/runs/get"]);
+
+/** Marks a direct conversation's running turn before another bot's words
+ * are handed to it. Returns how to take the mark back when they provably
+ * did not arrive. A room turn is never the person's own, so it has no mark. */
+function wordsFrom(threadId: string, botName: string): () => void {
+  return mixInto(directRequestOwners.get(threadId), { by: botName });
+}
+
+/** The same where the words are several bots' or the bot is not named. */
+function unnamedBotWords(threadId: string): () => void {
+  return mixInto(directRequestOwners.get(threadId), {});
+}
+
+/** The same for a line that nothing proves to be the person's. */
+function unprovenWords(threadId: string): () => void {
+  return mixInto(directRequestOwners.get(threadId), { unproven: true });
+}
+
+/** An answer typed on a question card, about to be handed to the running
+ * turn. The person's own answer is their next line, so a mixed turn is
+ * theirs again once the turn has it; one through the local API is marked
+ * first. Call the result with what became of the answer. */
+function answerHandedOver(threadId: string, text: string | undefined, via: Message["via"]): (outcome: RequestOutcome) => void {
+  if (!text) return () => {};
+  if (via === "api") {
+    const unmark = unprovenWords(threadId);
+    return (outcome) => { if (outcome === "unavailable") unmark(); };
+  }
+  const request = directRequestOwners.get(threadId);
+  const heard = request?.mix;
+  return (outcome) => {
+    if (outcome === "answered" && directRequestOwners.get(threadId) === request) personSteered(request, heard, { role: "user", kind: "text", text, via });
+  };
 }
 
 /** The person whose lent computers this bot turn may use, or null.
@@ -2213,6 +2304,23 @@ const guardedSendSchema = z.object({
   }).strict().refine((who) => Boolean(who.email || who.name)).optional(),
 }).strict();
 
+/** The mark of a line nobody provably typed. On a headless server loopback
+ * is the owner by design, and a bot's shell is a loopback caller too: a
+ * request with no paired session and no browser origin cannot be told from a
+ * script. Its line is stamped (Message.via) rather than trusted as typed,
+ * and logged where the operator can see it. The desktop app never gets one:
+ * its owner capability is checked before any route runs. The phone
+ * companion drops the browser origin and names the phone it signed in
+ * instead (companion/src/proxy.ts). */
+function localApiVia(req: IncomingMessage, auth: RequestAuth, what: string): "api" | undefined {
+  const browserOrigin = typeof req.headers.origin === "string" && req.headers.origin.trim() !== "";
+  const device = req.headers["x-openmausbot-companion-device"];
+  const phone = req.headers["x-openmausbot-companion"] === "1" && typeof device === "string" && /^[\w-]{1,128}$/.test(device);
+  if (auth.kind !== "loopback" || DESKTOP_MANAGED || browserOrigin || phone) return undefined;
+  console.warn(`${what} from ${requestSource(req)} through the local API (no session, no browser origin)`);
+  return "api";
+}
+
 /** Who a request is, for the usage ledger: a paired or signed-in person, or
  * this machine. Captured when the message is accepted and carried with it. */
 function usageTriggerFor(auth: RequestAuth): UsageTrigger {
@@ -3051,6 +3159,9 @@ const directRequestOwners = new Map<string, {
   /** Where this request's work started (turnOrigin), settled once when it
    * was admitted. */
   origin?: WorkOrigin;
+  /** What else came into it since: another bot's words, or a line nothing
+   * proves to be the person's (turnStanding). Stays until their next line. */
+  mix?: RequestMix;
 }>();
 // Stop revokes credentials before completion, but the receipt must retain its
 // exact provider-turn owner until that completion or explicit failure cleanup.
@@ -3819,7 +3930,7 @@ type AskBotOutcome = {
  * turn's result is its asker's (reportsToRequester). */
 const awaitedAsks = new Set<{ threadId: string }>();
 
-function askBotAndWait(targetBotId: string, message: string, depth: number, fromBotId?: string, fromThreadId?: string, targetThreadId?: string): Promise<AskBotOutcome> {
+function askBotAndWait(targetBotId: string, message: string, depth: number, fromBotId?: string, fromThreadId?: string, targetThreadId?: string, origin?: WorkOrigin): Promise<AskBotOutcome> {
   const target = store.bot(targetBotId);
   if (!target) return Promise.resolve({ status: "error", text: "(no such bot)" });
   const threadId = targetThreadId ?? target.threadId;
@@ -3866,6 +3977,7 @@ function askBotAndWait(targetBotId: string, message: string, depth: number, from
           ? { botId: asker.id, name: asker.name, unattended: true }
           : { botId: asker.id, name: asker.name }
         : undefined,
+      ...(origin ? { origin } : {}),
       onDispatchError: (reason) => finish({ status: "error", text: `(couldn't start that bot: ${reason})` }),
     }).catch((err) =>
       finish({ status: "error", text: `(couldn't start that bot: ${err instanceof Error ? err.message : String(err)})` }),
@@ -6305,6 +6417,9 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
           ? directRequestOwners.get(node.threadId)?.messageId : undefined,
         // a card answered in this turn continues the tree's work
         origin: roomHandoffs.nodes.get(node.rootId)?.origin ?? OUTSIDE,
+        // whose words this turn reads: the results it resumes with, else the
+        // brief of the bot that asked
+        heardFrom: resumed ? roomHandoffs.children(node.id).map(child => store.bot(child.botId)?.name).findLast(Boolean) : sender?.name,
         unattended: isUnattended(bot.id, node.threadId),
         coordination: { id: node.id, resumed, settle: finish },
         onDispatchError: error => finish({ ok: false, text: error }),
@@ -7509,10 +7624,12 @@ async function respondToCard(input: {
   await answeringCardAs(auth, threadId, requestId, async () => {
     // peer-approval intercept, as the route: only a card on this thread
     if (card && resolvePeerComms(approvalBus, requestId, behavior)) return;
+    const handedOver = answerHandedOver(threadId, message, "call");
     const outcome = await answerRequest(
       threadId, botForThread(bot.id, threadId)?.modelSelection.instanceId ?? "", requestId, behavior, message,
       { id: bot.id, name: bot.name },
     );
+    handedOver(outcome);
     if (outcome === "unavailable" && isPersistentQuestionCard(card) && behavior === "answer" && cardMessage) {
       const answer = message?.trim() ?? "";
       if (!answer) {
@@ -10789,6 +10906,7 @@ function dispatchDelegationWake(botId: string, threadId: string, targetName: str
   void startTurn(botId, prompt, {
     threadId,
     cardContinuation: true,
+    heardFrom: targetName,
     unattended: isUnattended(botId, threadId),
   })
     .then(() => undefined)
@@ -12584,12 +12702,15 @@ function drainAsideLane() {
   if (!followupsReady) return;
   void drainAsideMessages({
     store,
-    inject: async (botId, threadId, prompt) => {
+    inject: async (botId, threadId, prompt, from) => {
       const bot = store.projectBotForTask(botId, threadId) ?? store.bot(botId);
       if (!bot?.busy) return "refused";
       const instance = runningTurnInstance(bot, threadId);
       if (!instance?.adapter.capabilities.queueing || !instance.adapter.steer) return "refused";
-      return instance.adapter.steer(threadId, prompt).catch((): SteerOutcome => "indeterminate");
+      const unmark = wordsFrom(threadId, from);
+      const outcome = await instance.adapter.steer(threadId, prompt).catch((): SteerOutcome => "indeterminate");
+      if (outcome === "refused") unmark();
+      return outcome;
     },
     run: (botId, threadId, prompt, userMessage, excludeIds, head) =>
       new Promise<void>((resolve, reject) => {
@@ -12598,6 +12719,7 @@ function drainAsideLane() {
           userMessage,
           excludeMessageIds: excludeIds,
           commsDepth: head.aside.commsDepth + 1,
+          origin: head.unproven ? UNPROVEN : OUTSIDE,
           unattended: head.aside.unattended === true,
           peerAsk: {
             botId: head.aside.fromBotId,
@@ -12620,7 +12742,7 @@ function drainAsideLane() {
 
 /** Keep a person's words off the transcript until a direct-thread slot is
  * available. Reuse the existing cancellable, idempotent composer queue. */
-async function startOrQueueDirectMessage(botId: string, threadId: string, text: string, replyTo?: Message, sendId?: string, sender?: ResolvedSender, trigger?: UsageTrigger, via?: "call", dataContext?: DataContext) {
+async function startOrQueueDirectMessage(botId: string, threadId: string, text: string, replyTo?: Message, sendId?: string, sender?: ResolvedSender, trigger?: UsageTrigger, via?: Message["via"], dataContext?: DataContext) {
   const decision = admit("direct", {}, {
     // A room turn holds the bot exactly like the sibling opened-thread queue
     // below: the drain's own block check waits it out, so the words queue
@@ -12694,7 +12816,9 @@ async function acceptDirectSend(
     replyTo?: Message;
     sender?: ResolvedSender;
     trigger: UsageTrigger;
-    via?: "call";
+    /** Spoken on a call, or sent through the local API with nothing to say
+     * that a person sent it (localApiVia). */
+    via?: Message["via"];
     /** The Data result the person was viewing (shared/data-context.ts):
      * recorded on the message, and put in front of the words the model gets. */
     dataContext?: DataContext;
@@ -12772,10 +12896,14 @@ async function acceptDirectSend(
         });
         // steer was offered only when a live instance could take it;
         // the second check carries that fact to the type system.
+        const request = directRequestOwners.get(threadId);
+        const heard = request?.mix;
         if (busyAdmission.action === "steer" && instance?.adapter.steer) {
+          const unmark = via === "api" ? unprovenWords(threadId) : undefined;
           steered = await instance.adapter
             .steer(threadId, promptWithReply(promptWithDataContext(text, dataContext), replyTo, cfg.profile?.name?.trim() || "User"))
             .catch((): SteerOutcome => "indeterminate");
+          if (steered === "refused") unmark?.();
         }
         // steer() is awaited adapter work. The turn can settle, the task can
         // switch, or the whole bot can be deleted before its acknowledgement
@@ -12814,6 +12942,8 @@ async function acceptDirectSend(
             sender,
             ...(via ? { via } : {}),
           });
+          // Their next line makes a mixed turn the person's own again.
+          if (steered === "steered" && directRequestOwners.get(threadId) === request) personSteered(request, heard, message);
           // Written here, as the words that start a turn are (startTurn).
           store.setTaskAskedAt(botId, threadId, message.at);
           // Offered to the next turn again unless the person stops this one.
@@ -12848,7 +12978,7 @@ async function deliverLateQuestionAnswer(
   answer: string,
   cardMessage: Message,
   owner: BotRecord,
-  via?: "call",
+  via?: Message["via"],
 ): Promise<{ queued: boolean }> {
   const group = store.groupByThread(threadId);
   const roomTarget = group
@@ -12901,12 +13031,13 @@ async function deliverLateQuestionAnswer(
           replyToId: cardMessage.id,
           sendId,
           mode: "chat",
+          ...(via === "api" ? { via } : {}),
           sender,
           trigger,
         });
         return { queued: true, queueId: queued.id };
       }
-      startGroupTurn(current.id, threadId, text, cardMessage, sendId, "chat", undefined, { sender, trigger });
+      startGroupTurn(current.id, threadId, text, cardMessage, sendId, "chat", undefined, { ...(via === "api" ? { via } : {}), sender, trigger });
       return { queued: false };
     }
     const direct = await startOrQueueDirectMessage(owner.id, threadId, text, cardMessage, sendId, sender, trigger, via);
@@ -13191,6 +13322,9 @@ async function startTurn(
      * delegation, the coordinated tree or the opened thread that hands it
      * over (turnOrigin). */
     origin?: WorkOrigin;
+    /** Harness-only: the bot whose words this turn is started with, a result
+     * that came back or a brief. The turn is not the person's alone. */
+    heardFrom?: string;
     /** A single tool-requested surface change continues the same human ask. */
     computerSelectionContinuation?: boolean;
     /** Earlier text message this user turn is replying to. */
@@ -13198,8 +13332,9 @@ async function startTurn(
     /** Stable identity supplied by the composer so a network retry cannot
      * dispatch the same user action twice. */
     sendId?: string;
-    /** The words were spoken in a Live call, not typed. */
-    via?: "call";
+    /** The words were spoken in a Live call, not typed, or came through the
+     * local API with nothing to say a person sent them (localApiVia). */
+    via?: Message["via"];
     /** An external interface relayed the words through the guarded send
      * route (Message.relayed): nobody typed them in a client here. */
     relayed?: boolean;
@@ -13415,7 +13550,7 @@ async function startTurn(
   // an edit hands us its already-branched user message; a plain send appends
   let userMessage = opts?.userMessage;
   if (opts?.editedMessageId) {
-    const edited = store.branchMessage(threadId, opts.editedMessageId, text, opts.sendId, opts.sender, opts.dataContext);
+    const edited = store.branchMessage(threadId, opts.editedMessageId, text, opts.sendId, opts.sender, opts.dataContext, opts.via);
     if (!edited) throw Object.assign(new Error("only a user text message can be edited"), { status: 400 });
     store.patchTask(bot.id, threadId, { rewound: true });
     keptAnswers.startOver(bot.id, threadId);
@@ -13491,12 +13626,18 @@ async function startTurn(
   // still its own, and never re-reads a stored line: nothing on one says a
   // routine or a webhook wrote it.
   const continuation = Boolean(opts?.cardContinuation || opts?.computerSelectionContinuation);
-  const continued = previousRequest && !previousRequest.stopped &&
-    (requestMessageId ? previousRequest.messageId === requestMessageId : opts?.cardContinuation) ? previousRequest.origin : undefined;
+  const continues = previousRequest && !previousRequest.stopped &&
+    (requestMessageId ? previousRequest.messageId === requestMessageId : opts?.cardContinuation) ? previousRequest : undefined;
+  const continued = continues?.origin;
   const requestOrigin = requestWorkOrigin({ trigger: opts?.automationSource, guest: guestConfined, handed: opts?.origin, continued,
     line: !continuation && requestMessageId === userMessage.id ? userMessage : undefined });
   directRequestOwners.set(threadId, { generation: dispatchClaimId, messageId: requestMessageId,
-    generations: requestGenerations, turnId: null, ...(opts?.automationSource ? { automation: opts.automationSource } : {}), origin: requestOrigin });
+    generations: requestGenerations, turnId: null, ...(opts?.automationSource ? { automation: opts.automationSource } : {}), origin: requestOrigin,
+    // A continuation keeps what came in before it. Work a bot hands over is
+    // never the person's alone, whoever's request it serves; their own next
+    // line in the conversation is.
+    ...(continues?.mix ? { mix: continues.mix } : {}) });
+  if (opts?.origin || opts?.heardFrom) mixInto(directRequestOwners.get(threadId), { by: opts.heardFrom ?? (opts.peerAsk?.botId === botId ? undefined : opts.peerAsk?.name) });
   // On a Cloud home, a turn that is not provably the owner's leaves this
   // bot's memory "pending" until it ends (server/lending-memory.ts).
   if (CLOUD_HOME && cloudHomeLendingRefusal(cloudLendingTurn({ botId, threadId, generation: dispatchClaimId })) !== null) noteForeignTurn(botId, threadId, dispatchClaimId);
@@ -18388,7 +18529,7 @@ function deliverCalendarCall(call: CalendarCall, scheduledFor: number): void {
       `<${attachment.kind === "image" ? "attached-image" : "attached-file"} path="${escapeAttribute(attachment.path)}" name="${escapeAttribute(attachment.name)}" />`
     ),
   ].join("\n\n");
-  const sendId = `calendar_${call.id}_${scheduledFor}`;
+  const sendId = `${CALENDAR_SEND_PREFIX}${call.id}_${scheduledFor}`;
   const messages = roomThreadIds(room.group).flatMap((threadId) => store.messagesFor(threadId));
   if (messages.some((message) => message.sendId === sendId)) return;
   startGroupTurn(room.group.id, room.threadId, text, undefined, sendId);
@@ -21804,12 +21945,23 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         depth: z.number().int().min(0).max(MAX_COMMS_DEPTH).default(0),
         skillAuthoring: z.boolean().default(false),
         deliversSavedFiles: z.boolean().default(false),
+        startedBy: z.literal("person").optional(),
       }).strict().safeParse(await readBody(req));
       if (!parsed.success || !store.bot(parsed.data.botId)) {
         return json(res, 400, { error: "invalid test capability" });
       }
       const generation = beginInternalCapabilityGeneration(parsed.data.threadId);
-      const { deliversSavedFiles, ...grants } = parsed.data;
+      // It stands in for the running turn: the request under way in a direct
+      // conversation, or one the person started when there is none, or when
+      // the test says so (`startedBy`). In a room, a turn like any other there.
+      if (store.groupByThread(parsed.data.threadId)) openedRoomThreads.set(parsed.data.threadId, "unproven");
+      else {
+        const running = directRequestOwners.get(parsed.data.threadId);
+        if (running && !running.stopped && !parsed.data.startedBy) running.generations.add(generation);
+        else directRequestOwners.set(parsed.data.threadId, { generation, generations: new Set([generation]), turnId: null,
+          origin: { kind: "user", request: "A test's request" } });
+      }
+      const { deliversSavedFiles, startedBy: _startedBy, ...grants } = parsed.data;
       const token = mintInternalCapability({
         ...grants,
         ...(deliversSavedFiles ? { deliversSavedFiles } : {}),
@@ -21856,6 +22008,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (internalCapability.roomCoordination && method === "POST" && ["/api/internal/ask-bot", "/api/internal/delegate-bot"].includes(path)) {
         return json(res, 409, { error: "Use coordinate_bots for teamwork; it queues actual teammates and resumes you automatically." });
       }
+      // What this turn may change for good (lasting-changes.ts), asked before
+      // the body is read and again once it has arrived.
+      const lastingTool = lastingToolAt(method, path);
+      const requireMayChange = () => {
+        const verdict = lastingTool ? mayChange(lastingTool, turnStanding(internalCapability)) : undefined;
+        if (verdict && !verdict.ok) throw Object.assign(new Error(verdict.error), { status: 403 });
+      };
+      requireMayChange();
       // Query/body sender ids remain on the wire for proxy compatibility,
       // but the opaque bearer is the authority. Refuse disagreement instead
       // of letting a Full bot reuse its own token to impersonate a peer.
@@ -21877,6 +22037,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!internalCapabilityIsActive(internalCapability)) {
           throw Object.assign(new Error("the internal turn capability has expired"), { status: 401 });
         }
+        requireMayChange();
         if (body && typeof body === "object" && !Array.isArray(body)) {
           for (const key of ["fromBotId", "botId"] as const) {
             if (body[key] !== undefined && String(body[key]) !== internalSender.id) {
@@ -22456,6 +22617,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           proposal: proposedInput,
           from: owner.group ? { botId: from.id, name: from.name, color: from.color } : undefined,
           canCommit: () => internalCapabilityIsActive(internalCapability),
+          // Asked at the start and again as the change is written: another
+          // bot's words may come in while a cloud computer is being checked.
+          mayChange: (action, isOff) => mayChangeRoutine(action, isOff, turnStanding(internalCapability)),
+          mixedBy: () => turnStanding(internalCapability).by,
         });
         const proposedCard = store.messagesFor(fromThreadId).find((message) => message.id === proposed.messageId)?.card;
         // Applied at once in a Full-access conversation. In the owner's own (one
@@ -22968,6 +23133,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // A mid-turn injection is delivery, so it never routes through the
         // peer-review card: review gates turns a peer would start, and a
         // bot whose comms need approval keeps the delegation queue below.
+        const asked = consultedOrigin(internalCapability);
         const tryAsideDelivery = async (): Promise<Record<string, unknown> | null> => {
           if (peerReviewRequired(from, fromThreadId)) return null;
           // A guest's request never folds into a turn running in the
@@ -22985,9 +23151,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             fromBotName: from.name,
             unattended: isUnattended(from.id, fromThreadId),
             commsDepth: depth,
+            unproven: asked.kind === "outside" && asked.unproven === true,
           });
-          const attempt = await attemptAsideInjection(store, toBotId, target.threadId, (_botId, threadId, prompt) =>
-            steer(threadId, prompt).catch((): SteerOutcome => "indeterminate"));
+          const attempt = await attemptAsideInjection(store, toBotId, target.threadId, async (_botId, threadId, prompt, from) => {
+            // Marked before the words are handed over, never after.
+            const unmark = wordsFrom(threadId, from);
+            const outcome = await steer(threadId, prompt).catch((): SteerOutcome => "indeterminate");
+            if (outcome === "refused") unmark();
+            return outcome;
+          });
           if (!attempt) return null;
           return attempt.delivered
             ? {
@@ -23090,7 +23262,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const guestThread = guestWorkThread(currentFrom, currentTarget, fromThreadId, message);
         if (guestThread === null) return json(res, 500, { error: "couldn't open a conversation for that work" });
         const targetThreadId = guestThread ?? currentTarget.threadId;
-        const outcome = await askBotAndWait(toBotId, prefixed, depth, fromBotId, fromThreadId, targetThreadId);
+        const outcome = await askBotAndWait(toBotId, prefixed, depth, fromBotId, fromThreadId, targetThreadId, consultedOrigin(internalCapability));
         requireActiveInternalCapability();
         const replySender = store.bot(fromBotId);
         const replyTarget = store.bot(toBotId);
@@ -23125,6 +23297,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             receipt: peerDeliveryReceipt({ botId: toBotId, botName: currentTarget.name, outcome: "injected", taskId,
               detail: "the teammate's turn started and is still running; only the synchronous wait ended" }) });
         }
+        // A dispatch error arrives as outcome "error" with the reason folded
+        // into text: to the sender it reads like a reply from the peer. The
+        // receipt is what keeps that honest: the turn never started, so the
+        // message was never delivered, and there are no words of the peer.
+        const dispatchFailed = outcome.status === "error";
+        // From here on the asker's turn reads the teammate's words.
+        if (!dispatchFailed) wordsFrom(fromThreadId, currentTarget.name);
         if (outcome.status === "failed") {
           // The asker gets the cause, what the turn did and its last words,
           // never partial text passed off as a finished reply; the exchange
@@ -23139,11 +23318,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           ? outcome.text || "(timed out waiting for the bot to reply)"
           : outcome.text;
         mirrorReply(commsBus, currentTarget, reply, channel);
-        // A dispatch error arrives as outcome "error" with the reason folded
-        // into text — to the sender it reads like a reply from the peer. The
-        // receipt is what keeps that honest: the turn never started, so the
-        // message was never delivered.
-        const dispatchFailed = outcome.status === "error";
         return json(res, 200, { botName: currentTarget.name, text: reply,
           receipt: peerDeliveryReceipt({ botId: toBotId, botName: currentTarget.name,
             outcome: dispatchFailed ? "failed" : "injected",
@@ -23188,6 +23362,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             if (!sender || (target && !canReachPeer(sender, target))) {
               return json(res, 403, { error: "Result withheld: team access changed while the teammate was working" });
             }
+            wordsFrom(fromThreadId, receipt.toBotName);
             return json(res, 200, {
               status: receipt.status, toBotName: receipt.toBotName, result: receipt.result ?? "", ...projectOfTask(receipt.toBotId),
               ...(receipt.approvalOutcome ? {
@@ -23216,6 +23391,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 store.messagesFor(runningEntry[0]),
                 running.startedAtMs ?? Date.now(),
               );
+              wordsFrom(fromThreadId, store.bot(toBotId)?.name ?? toBotId);
               return json(res, 200, {
                 status: "running",
                 toBotName: store.bot(toBotId)?.name ?? toBotId, ...projectOfTask(toBotId, runningEntry[0]),
@@ -23283,7 +23459,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const unattended = isUnattended(from.id, fromThreadId);
         const text = `[Retry requested by ${peerName(from.name)}, your Chief of Staff, after this thread's last run stopped.${note ? ` Note from ${peerName(from.name)}: ${quoteInNote(note, 300)}` : ""} Continue the request above from where it stopped and finish it. If the same problem comes back, say exactly what is blocking and stop.]`;
         try {
-          await startTurn(target.id, text, { threadId, unattended, peerAsk: { botId: from.id, name: from.name, ...(unattended ? { unattended: true } : {}) } });
+          await startTurn(target.id, text, { threadId, unattended, peerAsk: { botId: from.id, name: from.name, ...(unattended ? { unattended: true } : {}) },
+            origin: consultedOrigin(internalCapability) });
         } catch (error) {
           return json(res, 409, { error: error instanceof Error ? error.message : String(error) });
         }
@@ -23986,9 +24163,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       // create_room_thread, update_task_card, close_room_thread (1b-02).
       const roomThreadReply = await roomThreadInternal(method, path, readInternalBody, internalCapability);
+      if (roomThreadReply?.status === 201 && typeof roomThreadReply.body.threadId === "string") {
+        openedRoomThreads.set(roomThreadReply.body.threadId, turnStanding(internalCapability).kind === "outside" ? "outside" : "unproven");
+      }
       if (roomThreadReply) return json(res, roomThreadReply.status, roomThreadReply.body);
       // route_preview (P1-14), delegate (P1-08) and submit_result (routing/delegate-internal.ts).
       const delegateReply = await delegateInternal(method, path, readInternalBody, internalCapability, internalSender);
+      // A lead's runs, read with what the workers wrote in their results.
+      if (delegateReply && RUN_READS.has(path)) unnamedBotWords(internalCapability.threadId);
       if (delegateReply) return json(res, delegateReply.status, delegateReply.body);
       if (method === "POST" && path === "/api/internal/create-bot") {
         const body = await readInternalBody();
@@ -26042,20 +26224,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       const sendId = parseSendId(body.sendId);
       const replyTo = resolveReplyTarget(threadId, body.replyToId);
-      // Who is this "user"? On a headless server loopback is the owner by
-      // design, and a bot's shell is a loopback caller too. A request with
-      // no paired session and no browser origin cannot be told from a
-      // script, so its message is stamped rather than trusted as typed —
-      // the room's readers, its posting budget and its transcript all look
-      // at that stamp — and the send is logged where the operator can see
-      // it. The desktop app never gets here: its owner capability is
-      // checked before this handler runs.
-      const browserOrigin = typeof req.headers.origin === "string" && req.headers.origin.trim() !== "";
-      const via: "api" | undefined =
-        auth.kind === "loopback" && !DESKTOP_MANAGED && !browserOrigin ? "api" : undefined;
-      if (via) {
-        console.warn(`room message from ${requestSource(req)} through the local API (no session, no browser origin) into "${group.name}"`);
-      }
+      // The room's readers, its posting budget and its transcript all look
+      // at this stamp.
+      const via = localApiVia(req, auth, `room message into "${group.name}"`);
       const receipt = await sendSequencer.run(
         sendId ? `group:${group.id}:${threadId}:${sendId}` : undefined,
         sendFingerprint(text, replyTo?.id, channelMode),
@@ -27948,6 +28119,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       try {
         const receipt = await acceptDirectSend({
           botId: bot.id, threadId, text, sendId, replyTo, sender, trigger, dataContext,
+          via: localApiVia(req, auth, `message to ${bot.name}`),
           // A person steering a webhook turn is present, and auto mode may
           // follow them again. But this route is also reachable from the
           // bot's own shell on a headless server (loopback is the owner
@@ -28003,10 +28175,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const prompt = held.items.map((item) => item.prompt).join("\n\n");
       const steerTarget = handoffs.current(bot.threadId);
       let steered: SteerOutcome = "refused";
+      // Marked before the words are handed over, by who wrote each of them.
+      const request = directRequestOwners.get(bot.threadId);
+      const heard = request?.mix;
+      const notPersons = held.items.filter((item) => item.peerAsk || item.unattended || item.via === "api");
       if (currentAtStart?.busy && instance?.adapter.capabilities.queueing && instance.adapter.steer) {
+        const unmark = notPersons.map((item) => item.peerAsk ? wordsFrom(bot.threadId, item.peerAsk.name) : unprovenWords(bot.threadId)).reverse();
         steered = await instance.adapter
           .steer(bot.threadId, prompt)
           .catch((): SteerOutcome => "indeterminate");
+        if (steered === "refused") for (const undo of unmark) undo();
       }
       // The steer was awaited adapter work: re-read every ownership
       // invariant before writing anything, exactly like the live-send path.
@@ -28038,6 +28216,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // drained turn starts with them (startTurn); a bot's own never are.
         const asked = messages.filter((_, index) => !held.items[index]?.unattended && !held.items[index]?.peerAsk).at(-1);
         if (asked) store.setTaskAskedAt(bot.id, bot.threadId, asked.at);
+        if (asked && !notPersons.length && steered === "steered" && directRequestOwners.get(bot.threadId) === request) personSteered(request, heard, asked);
         // Offered to the next turn again unless the person stops this one.
         for (const message of messages) handoffs.steered(bot.threadId, steerTarget, instance?.instanceId, message.id);
         const queueIds = held.items.map((item) => item.messageId);
@@ -28136,7 +28315,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const dataContext = parseDataContext(body.dataContext) ?? (text === source.text ? source.dataContext : undefined);
       // On a Cloud home an edit is its author's line, so the owner's own edit
       // keeps their conversation theirs for lending (server/cloud-lending.ts).
+      // Sent again word for word, a line stays whose it was: a bot's brief or
+      // a routine's prompt does not become the person's request by a click.
+      const again = text !== source.text ? undefined : duringRoutineRun(bot.threadId, source.at) ? OUTSIDE : workOrigin(source);
       const message = await startTurn(bot.id, text, { threadId: bot.threadId, editedMessageId: messageId, replyTo, sendId, trigger: usageTriggerFor(auth), dataContext,
+        via: localApiVia(req, auth, `edited message to ${bot.name}`), ...(again?.kind === "outside" ? { origin: again } : {}),
         ...(CLOUD_HOME ? { sender: messageSender(auth) } : {}) });
       return json(res, 202, { ok: true, message });
     }
@@ -28227,13 +28410,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           store.patchMessage(bot.threadId, pending.id, { card: { ...pending.card, dismissed: true } });
           return json(res, 200, { ok: true, dismissed: true });
         }
+        const via = body.message ? localApiVia(req, auth, `answer to ${bot.name}`) : undefined;
+        const handedOver = answerHandedOver(bot.threadId, body.message, via);
         const outcome = await answerRequest(bot.threadId, bot.modelSelection.instanceId, requestId, behavior, body.message, { id: bot.id, name: bot.name }, body.always === true, body.rememberCommand === true, lastingId);
+        handedOver(outcome);
         if (outcome === "unavailable" && isPersistentQuestionCard(pending?.card) && behavior === "answer") {
           if (!pending) return json(res, 404, { error: "this question is no longer available" });
           const answer = typeof body.message === "string" ? body.message.trim() : "";
           if (!answer) return json(res, 400, { error: "a question answer is required" });
           try {
-            const reply = await deliverLateQuestionAnswer(auth, bot.threadId, requestId, answer, pending, bot);
+            const reply = await deliverLateQuestionAnswer(auth, bot.threadId, requestId, answer, pending, bot, via);
             return json(res, 200, { ok: true, outcome: "answered", late: true, ...(reply.queued ? { queued: true } : {}) });
           } catch (error) {
             return json(res, 409, { error: error instanceof Error ? error.message : "the late answer could not be queued" });
@@ -28373,7 +28559,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // as the reason, and the card keeps them once the bot has them.
         const note = behavior === "deny" && typeof body.note === "string" ? body.note.trim().slice(0, DENIAL_NOTE_CHARS) : "";
         const message = note ? denialWithNote(note) : body.message;
+        const via = message ? localApiVia(req, auth, `answer to ${owner?.name ?? "a bot"}`) : undefined;
+        const handedOver = answerHandedOver(threadId, message, via);
         const outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior, message, owner ? { id: owner.id, name: owner.name } : undefined, body.always === true, body.rememberCommand === true, lastingId);
+        handedOver(outcome);
         if (note && outcome === "rejected" && pending?.card) {
           const settled = store.messagesFor(threadId).find((m) => m.id === pending.id)?.card;
           if (settled) store.patchMessage(threadId, pending.id, { card: { ...settled, answeredText: note } });
@@ -28384,7 +28573,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (!answer) return json(res, 400, { error: "a question answer is required" });
           if (!owner) return json(res, 409, { error: "the bot that asked this question is no longer available" });
           try {
-            const reply = await deliverLateQuestionAnswer(auth, threadId, requestId, answer, pending, owner);
+            const reply = await deliverLateQuestionAnswer(auth, threadId, requestId, answer, pending, owner, via);
             return json(res, 200, { ok: true, outcome: "answered", late: true, ...(reply.queued ? { queued: true } : {}) });
           } catch (error) {
             return json(res, 409, { error: error instanceof Error ? error.message : "the late answer could not be queued" });
@@ -31212,7 +31401,7 @@ for (const row of chatFollowups()) {
     role: "user", kind: "text", text: row.kind === "aside" ? row.payload.prompt ?? row.payload.text : row.payload.text, replyToId: row.payload.replyToId,
     sendId: row.payload.sendId, queueId: row.id, sender: row.payload.sender,
     ...(row.kind === "channel" ? { channelMode: row.payload.mode, via: row.payload.via } : {}),
-    ...(row.kind === "bot" && row.payload.via === "call" ? { via: "call" as const } : {}),
+    ...(row.kind === "bot" && row.payload.via ? { via: row.payload.via } : {}),
     ...(row.kind === "aside" ? {
       aside: true,
       peerAsk: row.payload.aside

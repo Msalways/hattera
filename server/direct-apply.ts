@@ -5,8 +5,9 @@
 // - at any other level a bot's change to ITSELF applies directly (its own
 //   routines, skills, profile, model), and the person sees a one-line
 //   receipt with Undo. A change for another bot keeps its card.
-// The one exception is a Cloud home's guest-driven turn, which keeps today's
-// card for everything (`blocked`). Team setup and peer approvals are not
+// Which turn may ask for a change at all is settled before this, by who
+// started it (lasting-changes.ts); a Cloud home's guest-driven turn may ask
+// for none, and never applies one here either (`blocked`). Team setup and peer approvals are not
 // changes to the bot itself and stay Full access only.
 
 /** Why a change applied without a person. Also the decision log's source. */

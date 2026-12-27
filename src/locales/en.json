@@ -2209,6 +2209,7 @@
   "chat.viewPayload": "View event payload",
   "chat.sentMidTurn": "sent mid-turn",
   "chat.sentMidTurnHint": "Sent while the bot was working — it saw this before its next step, inside the same turn.",
+  "chat.viaApi": "Sent through the API, not typed here",
   "chat.viaCall": "via call",
   "chat.showFull": "Show full message",
   "chat.showLess": "Show less",

@@ -243,6 +243,26 @@ describe("steer-queue module", () => {
     expect(run.mock.calls[0][3].via).toBe("call");
   });
 
+  it("keeps the local API's mark through a restart, and never merges such a line with a person's", () => {
+    const bot = fakeBot("bot-api-drain", "thread-api-drain", true);
+    const store = fakeStore([bot]);
+    const run = vi.fn();
+    queueSteeredMessage(bot.id, bot.threadId, "typed by the owner");
+    queueSteeredMessage(bot.id, bot.threadId, "sent by a script", { via: "api" });
+    queueSteeredMessage(bot.id, bot.threadId, "sent by another script", { via: "api" });
+    restoreSteeredMessages();
+    bot.busy = false;
+    queueSteeredMessage(bot.id, bot.threadId, "typed again");
+    // merged with the owner's, a script's line would start a turn in their name
+    drainSteeredMessages(store, run);
+    expect(store.messages.map((message) => [message.text, message.via])).toEqual([["typed by the owner", undefined]]);
+    drainSteeredMessages(store, run);
+    drainSteeredMessages(store, run);
+    expect(run.mock.calls.map((call) => [call[2], call[3].via])).toEqual([
+      ["typed by the owner", undefined], ["sent by a script\n\nsent by another script", "api"], ["typed again", undefined],
+    ]);
+  });
+
   it("still loads and drains a durable row written before senders were kept", () => {
     const bot = fakeBot("bot-sender-legacy", "thread-sender-legacy", false);
     const store = fakeStore([bot]);

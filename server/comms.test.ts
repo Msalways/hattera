@@ -561,11 +561,16 @@ describe("legacy routine comms e2e (fake ACP fleet)", () => {
       // discovered.
       expect((await api("PATCH", "/api/config", { defaultModelSelection: defaultSelection })).status).toBe(200);
 
-      const send = await startRoutine(chief.id, "Create the specialist team and start the design review.");
-      expect(send.status).toBe(201);
+      // Typed in the app: a routine's run and a script's line make no bots.
+      const threadId = chief.threadId;
+      const asked = await fetch(`${BASE}/api/bots/${chief.id}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: BASE },
+        body: JSON.stringify({ threadId, text: "Create the specialist team and start the design review." }),
+      });
+      expect(asked.status, await asked.clone().text()).toBe(202);
       // Below Full access create_bot shows the team setup card and creates
       // nothing. Applying it resumes the Chief, which then delegates.
-      const threadId = send.body.run.threadId;
       let card: any;
       await waitUntil(async () => {
         const messages = (await api("GET", `/api/threads/${threadId}/messages?limit=50`)).body.messages ?? [];

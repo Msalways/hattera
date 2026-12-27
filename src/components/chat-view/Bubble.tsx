@@ -311,6 +311,9 @@ export const Bubble = memo(function Bubble({
                   {t("chat.sentMidTurn")}
                 </div>
               )}
+              {message.via === "api" && (
+                <span className="mt-1 text-[11px] text-ink-tertiary">{t("chat.viaApi")}</span>
+              )}
               {message.via === "call" && (
                 <span className="mt-1 text-[11px] text-ink-tertiary" title={t("chat.viaCall")}>
                   {t("chat.viaCall")}

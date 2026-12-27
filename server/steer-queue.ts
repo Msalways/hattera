@@ -63,9 +63,10 @@ interface QueueEntry {
     /** When the words were queued (epoch ms): drain-time coalescing splits
      * one sender's items when the gap between them outgrows the window. */
     queuedAt: number;
-    /** The words were spoken in a Live call, not typed: the drained line
-     * says so, like an immediate send would. */
-    via?: "call";
+    /** The words were spoken in a Live call ("call"), or came through the
+     * local API with nothing to say a person sent them ("api"): the drained
+     * line says so, like an immediate send would. */
+    via?: "api" | "call";
   }>;
 }
 
@@ -87,12 +88,11 @@ export function restoreSteeredMessages(): void {
     if (row.status !== "pending") continue;
     const entry = queues.get(row.threadId) ?? { botId: row.ownerId, items: [] };
     if (entry.botId !== row.ownerId) throw new Error("queued task belongs to another bot");
-    // a 1:1 line is only ever stamped "call"; "api" belongs to channel rows
     const { via, origin: storedOrigin, ...payload } = row.payload;
     const origin = workOriginSchema.safeParse(storedOrigin);
     entry.items.push({
       ...payload,
-      ...(via === "call" ? { via } : {}),
+      ...(via === "call" || via === "api" ? { via } : {}),
       ...(origin.success ? { origin: origin.data } : {}),
       messageId: row.id,
       prompt: row.payload.prompt ?? row.payload.text,
@@ -136,7 +136,7 @@ export function queueSteeredMessage(
   botId: string,
   threadId: string,
   text: string,
-  options: { prompt?: string; replyToId?: string; sendId?: string; dataContext?: Message["dataContext"]; reason?: SteerQueueReason; unattended?: boolean; peerAsk?: Message["peerAsk"]; origin?: WorkOrigin; sender?: ResolvedSender; trigger?: UsageTrigger; via?: "call" } = {},
+  options: { prompt?: string; replyToId?: string; sendId?: string; dataContext?: Message["dataContext"]; reason?: SteerQueueReason; unattended?: boolean; peerAsk?: Message["peerAsk"]; origin?: WorkOrigin; sender?: ResolvedSender; trigger?: UsageTrigger; via?: "api" | "call" } = {},
 ): QueuedSteer {
   const id = newId();
   const entry = queues.get(threadId) ?? { botId, items: [] };
@@ -291,13 +291,16 @@ export function drainSteeredMessages(
  * person's; a bot's own queued work (peerAsk/unattended) never merges with
  * anyone's person texts, nor with its own work from another request, and
  * unattributed local sends (the loopback owner) are one identity — the
- * transcript already names them all the same.
+ * transcript already names them all the same. A line through the local API
+ * has no person behind it, so it merges only with others like it: with a
+ * person's it would start a turn in their name.
  * Team incidents reports are Hattera's, whichever bot broke (none
  * carries a request's origin): the ones that waited behind a busy Chief are
  * answered as one turn. */
 function coalesceIdentity(item: QueueEntry["items"][number]): string {
   if (item.peerAsk?.incident) return "incident";
   if (item.peerAsk) return `peer:${item.peerAsk.botId}:${item.unattended === true ? "unattended" : "attended"}:${JSON.stringify(item.origin ?? null)}`;
+  if (item.via === "api") return "api";
   if (item.unattended === true) return "unattended";
   if (item.sender) return `person:${item.sender.id ?? item.sender.name}`;
   return "person:local";

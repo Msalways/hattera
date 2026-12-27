@@ -6,6 +6,7 @@ import { z } from "zod";
 import { cronScheduleLabel } from "../shared/cron-label.ts";
 import { normalizeCronSchedule, nextCronRuns } from "../shared/routine-schedule.ts";
 import { newId } from "./contracts.ts";
+import { mixedReason, type LastingVerdict, type RoutineChangeAction } from "./lasting-changes.ts";
 import { SELF_ROUTINE_CAP, UNDO_STALE, type DirectApply, type DirectApplyCheck } from "./direct-apply.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { parseJson, schemaIssue, type JsonObject, type JsonValue } from "./schema.ts";
@@ -235,7 +236,7 @@ const storedManageBase = {
   forBot: targetBotSchema.optional(),
 };
 const storedOperationSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("create"), routine: storedDefinitionSchema, forBot: targetBotSchema.optional() }).strict(),
+  z.object({ action: z.literal("create"), routine: storedDefinitionSchema, forBot: targetBotSchema.optional(), startsOff: z.literal(true).optional() }).strict(),
   z.object({ action: z.literal("update"), ...storedManageBase, changes: storedChangesSchema }).strict(),
   z.object({ action: z.literal("pause"), ...storedManageBase }).strict(),
   z.object({ action: z.literal("resume"), ...storedManageBase }).strict(),
@@ -346,6 +347,12 @@ export interface ProposeRoutineRequestArgs {
   /** Exact caller/turn lease checked synchronously after any readiness await
    * and immediately before the durable card append. */
   canCommit?: () => boolean;
+  /** Whether the turn that asks may make this change, by who started it
+   * (server/lasting-changes.ts). Harness-owned; asked before anything is
+   * looked up and again, synchronously, right before the append. */
+  mayChange?: (action: RoutineChangeAction, isOff: boolean) => LastingVerdict;
+  /** The bot whose words came into that turn, for the reason it is told. */
+  mixedBy?: () => string | undefined;
 }
 
 export interface RoutineProposalResult {
@@ -358,6 +365,8 @@ export interface RoutineProposalResult {
   detail: string;
   nextRunAt: number | null;
   timeZone: string;
+  /** What the bot must know about how the change was made. */
+  note?: string;
 }
 
 interface RoutineCardCopy {
@@ -878,12 +887,15 @@ function cardCopy(
   const current = operation.action === "create"
     ? null
     : manager.listRoutines().find((routine) => routine.id === operation.routineId) ?? null;
+  const startsOff = operation.action === "create" && operation.startsOff === true;
   const remainsPaused = operation.action === "update" && current?.enabled === false;
   const deferredInterval = definition.schedule.type === "interval" && definition.schedule.anchorAt === undefined;
   const deferredRestrictedInterval = deferredInterval &&
     definition.schedule.type === "interval" &&
     intervalHasRestrictions(definition.schedule);
-  const nextDescription = remainsPaused
+  const nextDescription = startsOff
+    ? "None, it is saved and off"
+    : remainsPaused
     ? "None — this routine remains paused"
     : deferredInterval
       ? deferredRestrictedInterval
@@ -896,7 +908,7 @@ function cardCopy(
           : operation.action === "delete"
             ? "None — this routine will be deleted"
             : "None";
-  const status = remainsPaused ? " · Remains paused" : "";
+  const status = startsOff ? " · Saved, off" : remainsPaused ? " · Remains paused" : "";
   // Existing routines may predate nested-card redaction. The approval still
   // shows every instruction, but credential-shaped values never travel back
   // through the bot's MCP response or into the transcript.
@@ -913,7 +925,7 @@ function cardCopy(
       ...(forBot ? [`For: @${redactSecretsInText(forBot.name)} — each run uses that bot's engine and permissions`] : []),
       `Schedule: ${when}`,
       `Next run: ${nextDescription}`,
-      ...(definition.schedule.type === "cron" && nextRunAt !== null && operation.action !== "run_now"
+      ...(definition.schedule.type === "cron" && nextRunAt !== null && operation.action !== "run_now" && !startsOff
         ? [`Next 3 runs (${scheduleTimeZone}): ${nextCronRuns(definition.schedule, now, 3).map((at) => formatInstant(at, scheduleTimeZone)).join(" · ")}`]
         : []),
       `Runs on: ${destination}`,
@@ -929,24 +941,29 @@ function cardCopy(
       "Instructions:",
       visibleInstructions,
     ].join("\n"),
-    nextRunAt,
+    nextRunAt: startsOff ? null : nextRunAt,
     tool: operation.action === "create" ? "schedule_routine" : "manage_routine",
   };
 }
 
-function inputFromDefinition(definition: RoutineRequestDefinition, botId: string, now: number): RoutineInput {
+function inputFromDefinition(definition: RoutineRequestDefinition, botId: string, now: number, enabled: boolean): RoutineInput {
   return {
     name: definition.name,
     prompt: definition.instructions,
     botId,
     runOn: definition.runOn,
-    enabled: true,
+    enabled,
     schedule: asSchedule(definition.schedule, now),
     durationMinutes: definition.durationMinutes,
     ...(definition.timeoutMinutes === undefined ? {} : { timeoutMinutes: definition.timeoutMinutes }),
     ...(definition.continuity ? { continuity: true } : {}),
     ...(definition.overlap === "queue" ? { overlap: "queue" as const } : {}),
   };
+}
+
+/** Told to the bot when a routine was saved but stays off. */
+function keptOffNote(operation: RoutineRequestOperation, by: string | undefined): string {
+  return `${operation.action === "create" ? "The routine is saved and off" : "The routine is changed and still off"}: it does not run. ${mixedReason(by)} Tell the person: "Say it once more and I'll start it." When they do, use propose_routine_action with action resume; do not create it again.`;
 }
 
 function updateFromChanges(
@@ -1031,8 +1048,10 @@ function revalidateOperation(operation: RoutineRequestOperation, manager: Routin
     const definition = operation.routine;
     const owner = operation.forBot?.botId ?? botId;
     const schedule = asSchedule(definition.schedule, now);
+    // One saved off is not saved off a second time either; the person's own
+    // request may still make one like a routine that is off.
     const duplicate = manager.listRoutines().find((routine) => {
-      if (!routine.enabled || routine.target !== "bot" || routine.botId !== owner
+      if ((!routine.enabled && !operation.startsOff) || routine.target !== "bot" || routine.botId !== owner
         || routine.runOn !== definition.runOn || routine.prompt !== definition.instructions
         || routine.durationMinutes !== definition.durationMinutes
         || routine.timeoutMinutes !== definition.timeoutMinutes
@@ -1051,7 +1070,7 @@ function revalidateOperation(operation: RoutineRequestOperation, manager: Routin
       // The tool cannot choose a result destination. Return the existing ID,
       // without moving its reports or treating a renamed request as new work.
       throw new RoutineRequestError(
-        `An enabled routine with the same instructions and execution settings already exists (${duplicate.id}). Use list_routines to review it, then update or run that routine instead.`,
+        `${duplicate.enabled ? "An enabled" : "A saved"} routine with the same instructions and execution settings already exists (${duplicate.id}${duplicate.enabled ? "" : ", off"}). Use list_routines to review it, then ${duplicate.enabled ? "update or run" : "resume"} that routine instead${duplicate.enabled ? "" : " once the person asks for it again"}.`,
         409,
         { terminal: true },
       );
@@ -1202,7 +1221,18 @@ export class RoutineRequestService {
       const refusal = this.validateTarget(botId, operation.forBot);
       if (refusal) throw new RoutineRequestError(refusal, 403);
     }
+    const owner = operation.forBot?.botId ?? botId;
+    this.requireMayChange(args, operation, owner);
     await this.requireCloudReadiness(operation, botId);
+    // From here to the append nothing is awaited, so what the turn may do
+    // cannot change between this answer and the write.
+    const verdict = this.requireMayChange(args, operation, owner);
+    // Resolve the current source-thread grant after the asynchronous probe.
+    const grant = submitted ? this.autoApply?.(botId, threadId, owner) ?? null : null;
+    // Kept off only where the change applies by itself: a card is confirmed
+    // by the person, on screen, and that is their own act.
+    const keptOff = verdict.off && grant !== null;
+    if (keptOff && operation.action === "create") operation.startsOff = true;
     // The readiness probe is asynchronous. Another request can edit or
     // delete the routine while it is in flight, so re-check the captured
     // revision before rendering and persisting the confirmation snapshot.
@@ -1233,9 +1263,6 @@ export class RoutineRequestService {
       },
     };
     if (args.from) messageInput.from = args.from;
-    // Resolve the current source-thread grant after the asynchronous probe.
-    const owner = operation.forBot?.botId ?? botId;
-    const grant = submitted ? this.autoApply?.(botId, threadId, owner) ?? null : null;
     // A bot applying its own routines keeps at most SELF_ROUTINE_CAP of them
     // on; a create or resume past that shows the card, as before. Full
     // access has no cap.
@@ -1267,6 +1294,7 @@ export class RoutineRequestService {
       detail: copy.detail,
       nextRunAt: copy.nextRunAt,
       timeZone,
+      ...(keptOff ? { note: keptOffNote(operation, args.mixedBy?.()) } : {}),
     };
     if (!automatic) return proposal;
     // Persist a hidden receipt first, then use the existing validated,
@@ -1294,9 +1322,19 @@ export class RoutineRequestService {
     throw new RoutineRequestError(result.state === "invalid" ? result.error : "The routine change could not be applied", result.state === "invalid" ? result.status : 409);
   }
 
+  /** Refuses a change the turn may not make (lasting-changes.ts), with the
+   * sentence the bot passes on. */
+  private requireMayChange(args: ProposeRoutineRequestArgs, operation: RoutineRequestOperation, owner: string): { off: boolean } {
+    const current = operation.action === "create" ? null : ownedRoutine(this.routines, operation.routineId, owner);
+    const verdict = args.mayChange?.(operation.action, current?.enabled === false) ?? { ok: true as const, off: false };
+    if (!verdict.ok) throw new RoutineRequestError(verdict.error, 403);
+    return verdict;
+  }
+
   /** Whether one more enabled routine would take the bot past the cap. */
   private overSelfCap(operation: RoutineRequestOperation, owner: string): boolean {
     if (operation.action !== "create" && operation.action !== "resume") return false;
+    if (operation.action === "create" && operation.startsOff) return false;
     const enabled = this.routines.listRoutines().filter((routine) => routine.botId === owner && routine.enabled).length;
     return enabled + 1 > SELF_ROUTINE_CAP;
   }
@@ -1660,6 +1698,7 @@ export class RoutineRequestService {
           operation.routine,
           operation.forBot?.botId ?? payload.botId,
           confirmationAt,
+          operation.startsOff !== true,
         ), {
           requestId: payload.requestId,
           messageId,

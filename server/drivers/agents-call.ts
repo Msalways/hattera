@@ -358,6 +358,8 @@ function completedProposalResult(r: Json, subject: string): { text: string; isEr
   if (state !== "applied" || (result?.state !== undefined && result.state !== "applied")) {
     return { text: `The request for ${subject} did not complete successfully.${error ? ` ${error}` : ""}${summary}${details}\n\nDo not claim it was applied. Address the reported blocker rather than repeating the request or asking for a duplicate confirmation.`, isError: true };
   }
+  // Saved, but not running: the one thing the bot must not get wrong.
+  if (typeof r.note === "string" && r.note) return { text: `Saved ${subject}.${summary}${details}${attention ? `\n\nNeeds attention: ${attention}` : ""}\n\n${r.note}` };
   return { text: `Applied ${subject}.${summary}${details}${attention ? `\n\nNeeds attention: ${attention}` : ""}\n\nNo additional confirmation is needed. Continue the requested work; do not wait for a review card or ask the user to approve this change again.` };
 }
 
