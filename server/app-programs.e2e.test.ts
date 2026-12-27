@@ -351,6 +351,10 @@ describe("a call that takes longer than two minutes, with every limit shortened"
     expect(JSON.stringify(refused)).not.toContain("git said");
   }, hostTimeout(90_000));
 
+  // Its limits are not shortened: the server starts its program for the app
+  // with an environment of its own, without SHORT_LIMITS. This is about the way
+  // there, search and permission included; that no limit is left on it is shown
+  // in mcp-remote-proxy.test.ts.
   it("is answered to a model's API", async () => {
     let told = "";
     const provider = createServer(async (req, res) => {

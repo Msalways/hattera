@@ -1693,7 +1693,7 @@
   "mcp.probe.toolsOne": "· 1 ferramenta: {names}",
   "mcp.probe.toolsMany": "· {count} ferramentas: {names}",
   "mcp.probe.noTools": "· nenhuma ferramenta anunciada",
-  "mcp.probe.limits": "Os bots usam este app pelas ferramentas dele. O app em si não pode fazer uma pergunta a você, ver em quais pastas um bot trabalha nem pedir que o modelo de um bot escreva algo para ele.",
+  "mcp.probe.limits": "Os bots usam este app pelas ferramentas dele. O app em si não pode fazer uma pergunta a você, perguntar em quais pastas um bot trabalha nem pedir que o modelo de um bot escreva algo para ele.",
   "engineSetup.chatgpt.description": "Use seu plano do ChatGPT para solicitações de IA elegíveis no Hattera. Ele é separado do Hattera Cloud e da cobrança da API.",
   "engineSetup.chatgpt.welcomeBody": "As solicitações de IA elegíveis no Hattera usam seu plano do ChatGPT. Gerencie o uso e o acesso nas configurações do ChatGPT. Seu plano do ChatGPT é separado do Hattera Cloud.",
   "remote.serverPairing.title": "Parear um celular ou outro computador",

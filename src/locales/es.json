@@ -1677,7 +1677,7 @@
   "mcp.probe.toolsOne": "· 1 herramienta: {names}",
   "mcp.probe.toolsMany": "· {count} herramientas: {names}",
   "mcp.probe.noTools": "· no se anunció ninguna herramienta",
-  "mcp.probe.limits": "Los bots usan esta aplicación mediante sus herramientas. La aplicación en sí no puede hacerte una pregunta, ver en qué carpetas trabaja un bot ni hacer que el modelo de un bot escriba algo para ella.",
+  "mcp.probe.limits": "Los bots usan esta aplicación mediante sus herramientas. La aplicación en sí no puede hacerte una pregunta, preguntar en qué carpetas trabaja un bot ni hacer que el modelo de un bot escriba algo para ella.",
   "engineSetup.chatgpt.description": "Usa tu plan de ChatGPT para las solicitudes de IA aptas en Hattera. Es independiente de Hattera Cloud y de la facturación de la API.",
   "engineSetup.chatgpt.welcomeBody": "Las solicitudes de IA aptas en Hattera usan tu plan de ChatGPT. Gestiona el uso y el acceso en los ajustes de ChatGPT. Tu plan de ChatGPT es independiente de Hattera Cloud.",
   "remote.serverPairing.title": "Vincular un teléfono u otro ordenador",

@@ -1677,7 +1677,7 @@
   "mcp.probe.toolsOne": "· 1 outil : {names}",
   "mcp.probe.toolsMany": "· {count} outils : {names}",
   "mcp.probe.noTools": "· aucun outil annoncé",
-  "mcp.probe.limits": "Les bots utilisent cette application par ses outils. L’application elle-même ne peut pas vous poser de question, ni voir dans quels dossiers un bot travaille, ni faire écrire quelque chose par le modèle d’un bot.",
+  "mcp.probe.limits": "Les bots utilisent cette application par ses outils. L’application elle-même ne peut pas vous poser de question, ni demander dans quels dossiers un bot travaille, ni faire écrire quelque chose par le modèle d’un bot.",
   "engineSetup.chatgpt.description": "Utilisez votre forfait ChatGPT pour les requêtes IA éligibles dans Hattera. Il est distinct de Hattera Cloud et de la facturation de l'API.",
   "engineSetup.chatgpt.welcomeBody": "Les requêtes IA éligibles dans Hattera utilisent votre forfait ChatGPT. Gérez l'utilisation et l'accès dans les paramètres de ChatGPT. Votre forfait ChatGPT est distinct de Hattera Cloud.",
   "remote.serverPairing.title": "Associer un téléphone ou un autre ordinateur",
