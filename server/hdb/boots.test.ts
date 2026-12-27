@@ -1,12 +1,12 @@
 // What stays of the boot log and of the copies taken before an update.
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startRoutingSpine, stopRoutingSpine } from "../routing/spine.ts";
+import { lockFile } from "../testing/locked-file.ts";
 import { testClock } from "../testing/test-clock.ts";
 import { backupsDir, MIGRATION_COPIES_KEPT } from "./backup.ts";
 import { BOOTS_KEPT, BOOTS_PER_START, firstSpineBoot, pruneBoots } from "./boots.ts";
@@ -147,24 +147,22 @@ describe("the copies taken before an update", () => {
     expect([...copies, last, next].map((file) => existsSync(file))).toEqual([false, true, true, false, true]);
   });
 
-  it("opens and says so when an old one cannot be removed", () => {
+  it("opens, says so and removes the others when an old one cannot be removed", () => {
     const dataDir = tempDir();
     update(dataDir, 0, T0);
     const copies = [1, 2, 3].map((step) => update(dataDir, step, T0 + step * DAY)!);
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const real = fs.rmSync;
-    fs.rmSync = (path, options) => {
-      if (path === copies[0]) throw new Error("not permitted");
-      real(path, options);
-    };
-    syncBuiltinESMExports();
+    const unlock = lockFile(copies[0]!);
     try {
-      expect(existsSync(update(dataDir, 4, T0 + 4 * DAY)!)).toBe(true);
+      copies.push(...[4, 5].map((step) => update(dataDir, step, T0 + step * DAY)!));
+      expect(copies.map((file) => existsSync(file))).toEqual([true, false, true, true, true]);
     } finally {
-      fs.rmSync = real;
-      syncBuiltinESMExports();
+      unlock();
     }
-    expect(error.mock.calls.flat().join()).toContain("old copies of hattera.db could not be removed: not permitted");
+    expect(error.mock.calls.flat().join()).toContain(`${basename(copies[0]!)} could not be removed`);
+    // The next update tries again.
+    copies.push(update(dataDir, 6, T0 + 6 * DAY)!);
+    expect(copies.map((file) => existsSync(file))).toEqual([false, false, false, true, true, true]);
   });
 
   it("removes none when the update fails, nor at a start that updates nothing", () => {

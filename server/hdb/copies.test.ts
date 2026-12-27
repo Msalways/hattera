@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NEEDS_YOU_TEXT_CHARS } from "../needs-you/sources.ts";
 import { backupsDir, scheduledBackups, takeScheduledBackup } from "./backup.ts";
+import { lockFile } from "../testing/locked-file.ts";
 import type { HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { HDB_FILE_NAME, HdbOpenError, openHdb } from "./open.ts";
@@ -154,6 +155,24 @@ describe("a copy that a kill cut off", () => {
     expect(scheduledBackups(dataDir, "daily")).toEqual([]);
     openStore({ dataDir, appVersion });
     expect(copies(dataDir)).toEqual([...others, `hattera-0.0.1-s1-${stamp}.db.partial`].sort());
+  });
+
+  it("that cannot go keeps neither the others from going nor a new copy from being made", () => {
+    const dataDir = tempDir();
+    openHdb({ dataDir, appVersion }).close();
+    const [locked, other] = ["a", "b"].map((version) => join(backupsDir(dataDir), `hattera-${version}-s1-${stamp}.db.partial`)) as [string, string];
+    mkdirSync(backupsDir(dataDir), { recursive: true });
+    for (const file of [locked, other]) writeFileSync(file, "half");
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const unlock = lockFile(locked);
+    try {
+      const store = openStore({ dataDir, appVersion });
+      expect([existsSync(locked), existsSync(other)]).toEqual([true, false]);
+      expect(said.mock.calls.flat().join()).toContain("could not be removed");
+      expect(existsSync(takeScheduledBackup(store.hdb.db, dataDir, "daily", 1_000))).toBe(true);
+    } finally {
+      unlock();
+    }
   });
 
   it("is refused by a restore under any name, in words that say what it is", async () => {

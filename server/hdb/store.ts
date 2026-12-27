@@ -69,12 +69,8 @@ export function openStore(options: {
   const alarm = options.timerAlarm ?? REAL_ALARM;
   resetStoreHealth();
   let hdb: Hdb | null = null;
-  try {
-    // First, for the room they take.
-    removeCutCopies(backupsDir(options.dataDir));
-  } catch (error) {
-    console.error(`[store] what a stop left of a copy could not be removed: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  // First, for the room they take.
+  removeCutCopies(backupsDir(options.dataDir));
   try {
     // allowExtension: only for the sqlite-vec loadable the owner downloads
     // (K-16, knowledge/vector-index.ts); off until that one load call.

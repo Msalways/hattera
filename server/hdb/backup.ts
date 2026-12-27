@@ -38,11 +38,29 @@ const PARTIAL = /^hattera-[0-9A-Za-z.+_-]+-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z
 
 export const isUnderWay = (file: string) => file.endsWith(UNDER_WAY);
 
+/** Removes each file of `list` and returns those that went. Never throws:
+ * one that cannot go (locked, or held open by another program) is said, keeps
+ * no other from going, and is tried again with the next copy. */
+function removeOld(list: () => readonly string[]): string[] {
+  const attempt = (what: string, work: () => void) => {
+    try {
+      work();
+      return true;
+    } catch (error) {
+      console.error(`[store] ${what} could not be removed, and is tried again with the next copy: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  };
+  let files: readonly string[] = [];
+  attempt("old copies", () => { files = list(); });
+  return files.filter((file) => attempt(basename(file), () => rmSync(file, { force: true })));
+}
+
 /** Removes what a kill left of a copy. One process writes copies at a time,
  * so whoever is about to write one, or has just started, owns them all. */
 export function removeCutCopies(dir: string): void {
   if (!existsSync(dir)) return;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) if (entry.isFile() && PARTIAL.test(entry.name)) rmSync(join(dir, entry.name), { force: true });
+  removeOld(() => readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && PARTIAL.test(entry.name)).map((entry) => join(dir, entry.name)));
 }
 
 /** A `VACUUM INTO` copy of `db` at `target`, there whole or not at all.
@@ -62,7 +80,7 @@ export function vacuumInto(db: DatabaseSync, target: string): void {
     }
     renameSync(partial, target);
   } catch (error) {
-    rmSync(partial, { force: true });
+    removeOld(() => [partial]);
     // Damage is the database's own, which a person must hear of, or only
     // this copy's.
     if (!isDamage(error)) throw error;
@@ -105,15 +123,7 @@ export function scheduledBackups(dataDir: string, kind: BackupKind): string[] {
 
 /** Removes the oldest scheduled backups beyond each kind's count. */
 export function pruneBackups(dataDir: string, keep: Record<BackupKind, number> = BACKUP_KEEP): string[] {
-  const removed: string[] = [];
-  for (const kind of BACKUP_KINDS) {
-    const files = scheduledBackups(dataDir, kind);
-    for (const file of files.slice(0, Math.max(0, files.length - keep[kind]))) {
-      rmSync(file, { force: true });
-      removed.push(file);
-    }
-  }
-  return removed;
+  return BACKUP_KINDS.flatMap((kind) => removeOld(() => scheduledBackups(dataDir, kind).reverse().slice(keep[kind])));
 }
 
 export const MIGRATION_COPIES_KEPT = 3;
@@ -165,9 +175,7 @@ export function migrationCopyOf(db: DatabaseSync, dataDir: string): string | nul
  * beyond the newest MIGRATION_COPIES_KEPT. `latest`, this migration's own,
  * stays whatever the clock says. Returns the removed files. */
 export function pruneMigrationCopies(dataDir: string, latest: string): string[] {
-  const removed = migrationCopies(dataDir).slice(MIGRATION_COPIES_KEPT).map((copy) => copy.file).filter((file) => file !== latest);
-  for (const file of removed) rmSync(file, { force: true });
-  return removed;
+  return removeOld(() => migrationCopies(dataDir).slice(MIGRATION_COPIES_KEPT).map((copy) => copy.file).filter((file) => file !== latest));
 }
 
 /** The next due time after `due` for a kind: one period on, or one period

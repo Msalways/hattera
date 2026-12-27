@@ -95,14 +95,7 @@ export function openHdb(options: OpenHdbOptions): Hdb {
       if (!backupFile || !(error instanceof HdbOpenError)) throw error;
       throw new HdbOpenError(error.code, `${error.message} The copy taken before migrating is ${backupFile}.`, { cause: error.cause, backupFile });
     }
-    if (backupFile) {
-      try {
-        pruneMigrationCopies(options.dataDir, backupFile);
-      } catch (error) {
-        // An old copy too many is no reason not to open.
-        console.error(`[store] old copies of hattera.db could not be removed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
+    if (backupFile) pruneMigrationCopies(options.dataDir, backupFile);
     const startedAt = now().getTime();
     const bootId = ulid(startedAt);
     db.prepare("INSERT INTO boots (id, started_at, app_version, clean_exit) VALUES (?, ?, ?, 0)").run(bootId, startedAt, options.appVersion);

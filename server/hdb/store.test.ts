@@ -3,7 +3,7 @@
 // Every database is a fixture in its own temporary folder.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -13,6 +13,7 @@ import { spawnCli } from "../procs.ts";
 import { currentRoutingSpine, startRoutingSpine, startSpineTimers, stopRoutingSpine } from "../routing/spine.ts";
 import { spineStart } from "../routing/spine-health.ts";
 import { DATABASE_RETRY_MS, TIMER_KINDS } from "../routing/timers.ts";
+import { lockFile } from "../testing/locked-file.ts";
 import { testClock } from "../testing/test-clock.ts";
 import { BACKUP_KEEP, scheduledBackups } from "./backup.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
@@ -257,6 +258,30 @@ describe("a store that fails while it runs", () => {
     expect(scheduledBackups(dataDir, "daily")).toHaveLength(1);
     await clock.advance(DAY_MS);
     expect(scheduledBackups(dataDir, "daily")).toHaveLength(2);
+  });
+
+  it("counts a copy that was made as made when an old one cannot go, which keeps no other from going", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const clock = movingClock();
+    const dataDir = tempDir();
+    const store = openStore({ dataDir, appVersion: "1.2.3", timerAlarm: clock.alarm });
+    await store.start();
+    await clock.advance(BACKUP_KEEP.daily * DAY_MS);
+    const locked = scheduledBackups(dataDir, "daily")[0]!;
+    const unlock = lockFile(locked);
+    try {
+      await clock.advance(3 * DAY_MS + 5 * 3_600_000);
+      const kept = scheduledBackups(dataDir, "daily");
+      expect(kept).toHaveLength(BACKUP_KEEP.daily + 1);
+      expect(kept[0]).toBe(locked);
+      expect(storeFailure()).toBeNull();
+      expect(said.mock.calls.flat().map(String)).toEqual(Array(3).fill(expect.stringContaining(`${basename(locked)} could not be removed`)));
+    } finally {
+      unlock();
+    }
+    await clock.advance(DAY_MS);
+    expect(scheduledBackups(dataDir, "daily")).toHaveLength(BACKUP_KEEP.daily);
+    expect(existsSync(locked)).toBe(false);
   });
 
   it("still starts its timers when what was not delivered cannot be read, and delivers it later", async () => {
