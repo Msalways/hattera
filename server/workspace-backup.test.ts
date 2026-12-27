@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gzipSync } from "node:zlib";
 import { Header } from "tar";
+import { takeScheduledBackup } from "./hdb/backup.ts";
 import { openHdb } from "./hdb/open.ts";
+import { restoreHdb } from "./hdb/restore.ts";
+import { closeStore, openStore } from "./hdb/store.ts";
 import { SessionRegistry } from "./sessions.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -211,6 +214,53 @@ describe("encrypted full workspace backups", () => {
       restored.close();
     } finally { store.close(); }
   }, 30_000);
+
+  it.each([
+    ["its first page", 0, 200],
+    ["a page inside it", 4096 * 60, 4096],
+  ])("names a damaged store, with %s gone, and the way out it says works", async (_where, at, length) => {
+    const source = directory();
+    fixture(source).close();
+    const before = openHdb({ dataDir: source, appVersion: "test" });
+    const copy = takeScheduledBackup(before.db, source, "daily", Date.now());
+    before.close();
+    const file = join(source, "hattera.db");
+    const bytes = readFileSync(file);
+    bytes.fill(7, at, at + length);
+    writeFileSync(file, bytes);
+    const make = () => createWorkspaceBackup(source, { password: PASSWORD, appVersion: "test" });
+    const refused = await make().then(() => null, (error: Error) => error.message);
+    expect(refused).toContain("No backup was made. hattera.db is damaged.");
+    expect(refused).toContain("move hattera.db, hattera.db-wal and hattera.db-shm out of its data folder");
+    expect(refused).toContain("Lost with the old one");
+    expect(refused).toContain("hattera db restore FILE");
+
+    // As it says: the three files go elsewhere, and a start makes a new one.
+    const elsewhere = directory();
+    for (const name of ["hattera.db", "hattera.db-wal", "hattera.db-shm"]) {
+      if (existsSync(join(source, name))) renameSync(join(source, name), join(elsewhere, name));
+    }
+    openStore({ dataDir: source, appVersion: "test" });
+    try {
+      expect((await make()).summary).toMatchObject({ bots: 1, messages: 1 });
+    } finally { closeStore(); }
+    // And the copy goes back in.
+    await restoreHdb({ dataDir: source, backupFile: copy, appVersion: "test", serverRunning: () => false });
+    const back = openHdb({ dataDir: source, appVersion: "test" });
+    expect(back.db.prepare("SELECT 1 AS n FROM boots WHERE id = ?").get(before.bootId)).toEqual({ n: 1 });
+    back.close();
+  }, 60_000);
+
+  it("does not call a store damaged that is only locked", async () => {
+    const source = directory();
+    fixture(source).close();
+    openHdb({ dataDir: source, appVersion: "test" }).close();
+    const holder = new DatabaseSync(join(source, "hattera.db"));
+    try {
+      holder.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE");
+      await expect(createWorkspaceBackup(source, { password: PASSWORD, appVersion: "test" })).rejects.toThrow(/^hattera\.db could not be read, so no backup was made: (?!.*damaged)/);
+    } finally { holder.close(); }
+  }, 60_000);
 
   it("also pauses pending chat follow-ups when restoring into the original home", async () => {
     const source = directory();

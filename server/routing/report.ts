@@ -16,6 +16,7 @@ import { LEVELS, type Level } from "../../shared/routing.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { TerminalReason } from "../drivers/retry.ts";
+import { firstSpineBoot } from "../hdb/boots.ts";
 import type { UsageRow } from "../usage-ledger.ts";
 import {
   ROOM_THREAD_KINDS,
@@ -148,22 +149,6 @@ export interface HdbRecords {
   match: MatchFacts;
 }
 
-/** The boot in which the routing spine wrote its first record. hattera.db
- * opens on every install (hdb/store.ts), so its own first boot can be long
- * before routing was switched on. */
-function firstSpineBoot(db: DatabaseSync): number | null {
-  // A hattera.db from before 0061 has no timers.
-  const timers = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'timers'").get() !== undefined;
-  const { first } = db.prepare(`SELECT min(at) AS first FROM (
-    SELECT min(created_at) AS at FROM runs UNION ALL SELECT min(at) FROM model_changes UNION ALL SELECT min(added_at) FROM pool_entries
-    ${timers ? "UNION ALL SELECT min(created_at) FROM timers WHERE kind <> 'backup'" : ""})`).get() as { first: number | null };
-  if (first === null) return null;
-  // A record from before every boot (the clock was set back) counts as the
-  // first one's.
-  const { at } = db.prepare("SELECT coalesce(max(CASE WHEN started_at <= ? THEN started_at END), min(started_at)) AS at FROM boots").get(first) as { at: number | null };
-  return at === null ? null : Number(at);
-}
-
 /** Reads only: nothing here writes, and the role store's writer is refused. */
 export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonly string[] }): HdbRecords {
   const pool = (db.prepare("SELECT instance_id, model, variant, vendor, tier FROM pool_entries").all() as Array<{ instance_id: string; model: string; variant: string; vendor: string | null; tier: string }>)
@@ -187,7 +172,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     ? (db.prepare("SELECT thread_id, kind FROM room_threads").all() as Array<{ thread_id: string; kind: RoomThreadKind }>).map((row) => [row.thread_id, row.kind])
     : []);
   return {
-    firstBootAt: firstSpineBoot(db),
+    firstBootAt: firstSpineBoot(db)?.startedAt ?? null,
     // A hattera.db from before 0031 has no target.
     pool,
     runs,

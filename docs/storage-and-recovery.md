@@ -11,11 +11,19 @@ Hattera's own records are kept in `hattera.db` in the data folder, in both
 modes and on every install. It starts at about 1.3 MB. Sound copies of it go to
 `backups/` beside it: the last 7 daily and 4 weekly ones, and hourly ones only
 while model routing has runs at work (the last 24). An update that changes the
-database's layout first keeps a copy there too; those are not removed. If the
-file cannot be opened, Hattera starts without it and says so in Needs you.
-To put a copy back, stop Hattera and run `hattera db restore FILE`. To delete
-these records, stop Hattera and delete `hattera.db`, `hattera.db-wal`,
-`hattera.db-shm` and `backups/`.
+database's layout first keeps a copy there too; the last three of those stay.
+If the file cannot be opened, Hattera starts without it and says so in Needs
+you.
+
+To put a copy back, stop Hattera and run `hattera db restore FILE`. That needs
+a sound `hattera.db` to restore into. If the file is damaged, first move
+`hattera.db`, `hattera.db-wal` and `hattera.db-shm` out of the data folder,
+start Hattera once so that it makes a new one, and stop it. Without a copy,
+what only the damaged file held is lost: model routing's choices, runs,
+projects and knowledge memory. Bots and chats are not in it.
+
+To delete these records, stop Hattera and delete `hattera.db`,
+`hattera.db-wal`, `hattera.db-shm` and `backups/`.
 
 ## Choose a filesystem provider
 

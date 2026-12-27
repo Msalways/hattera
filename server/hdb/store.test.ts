@@ -1,12 +1,13 @@
 // The store on its own (hdb/store.ts): what every start opens, with the
 // routing spine and without it, and across a switch of features.routingSpine.
 // Every database is a fixture in its own temporary folder.
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { NEEDS_YOU_TEXT_CHARS } from "../needs-you/sources.ts";
 import { currentRoutingSpine, startRoutingSpine, startSpineTimers, stopRoutingSpine } from "../routing/spine.ts";
 import { spineStart } from "../routing/spine-health.ts";
 import { TIMER_KINDS } from "../routing/timers.ts";
@@ -214,6 +215,15 @@ describe("a store that cannot be opened", () => {
     expect(error).toBeInstanceOf(HdbOpenError);
     expect(error).toMatchObject({ code: "migration_failed" });
     expect(existsSync((error as HdbOpenError).backupFile!)).toBe(true);
+  });
+
+  it("damaged: says what to do, in words a Needs you item holds whole, and leaves the file alone", () => {
+    const dataDir = tempDir();
+    writeFileSync(join(dataDir, HDB_FILE_NAME), "not a database, only words");
+    const { message } = failing(dataDir) as Error;
+    expect(message).toMatch(/is damaged\. Stop Hattera, move hattera\.db, .* Lost with the old one: .* stay\.$/);
+    expect(message.length).toBeLessThanOrEqual(NEEDS_YOU_TEXT_CHARS);
+    expect(readFileSync(join(dataDir, HDB_FILE_NAME), "utf8")).toBe("not a database, only words");
   });
 
   it("in a folder that cannot be written: says so, and the spine says the same and stays off", () => {

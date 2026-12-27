@@ -12,6 +12,7 @@
 import { SPINE_TIMER_KINDS, createTimerService, type Alarm, type TimerService } from "../routing/timers.ts";
 import { createOutbox, type Outbox } from "../routing/outbox.ts";
 import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "./backup.ts";
+import { pruneBoots } from "./boots.ts";
 import { openHdb, type Hdb } from "./open.ts";
 
 export interface Store {
@@ -53,6 +54,12 @@ export function openStore(options: {
     // allowExtension: only for the sqlite-vec loadable the owner downloads
     // (K-16, knowledge/vector-index.ts); off until that one load call.
     hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion, now: () => new Date(now()), allowExtension: true });
+    try {
+      pruneBoots(hdb.db, hdb.bootId);
+    } catch (error) {
+      // Rows too many are no reason to run without the store.
+      console.error(`[store] old boots could not be removed: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const timers = createTimerService(hdb, { now, ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
     const outbox = createOutbox(hdb, timers, { now });
     // Until the spine wakes them; the outbox takes its own with its first

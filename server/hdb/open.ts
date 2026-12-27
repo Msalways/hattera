@@ -14,6 +14,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { migrationCopyStem, pruneMigrationCopies } from "./backup.ts";
 import { applyPending, checkMigrationList, HdbOpenError, pendingMigrations, schemaVersion, verifyApplied, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { ulid } from "./ulid.ts";
@@ -80,6 +81,14 @@ export function openHdb(options: OpenHdbOptions): Hdb {
       if (!backupFile || !(error instanceof HdbOpenError)) throw error;
       throw new HdbOpenError(error.code, `${error.message} The copy taken before migrating is ${backupFile}.`, { cause: error.cause, backupFile });
     }
+    if (backupFile) {
+      try {
+        pruneMigrationCopies(options.dataDir, backupFile);
+      } catch (error) {
+        // An old copy too many is no reason not to open.
+        console.error(`[store] old copies of hattera.db could not be removed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     const startedAt = now().getTime();
     const bootId = ulid(startedAt);
     db.prepare("INSERT INTO boots (id, started_at, app_version, clean_exit) VALUES (?, ?, ?, 0)").run(bootId, startedAt, options.appVersion);
@@ -102,8 +111,27 @@ export function openHdb(options: OpenHdbOptions): Hdb {
     };
   } catch (error) {
     db.close();
-    throw error;
+    throw isDamage(error) ? new Error(DAMAGED, { cause: error }) : error;
   }
+}
+
+/** What a person can do about a damaged hattera.db. It is short enough for a
+ * Needs you item, and the way it says is tested (workspace-backup.test.ts). */
+export const DAMAGED = "hattera.db is damaged. Stop Hattera, move hattera.db, hattera.db-wal and hattera.db-shm out of its data folder, and start it again: it makes a new file. "
+  + "Lost with the old one: model routing's choices, runs, projects and knowledge memory. Bots and chats stay.";
+
+/** Throws, as damage, when the pages of an open database do not hold together. */
+export function assertSound(db: DatabaseSync): void {
+  const { integrity_check: result } = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
+  if (result !== "ok") throw Object.assign(new Error(result), { errcode: 11 });
+}
+
+/** Whether SQLite says that the file itself is damaged or no database, and
+ * not that it is locked or that the disk is full. */
+export function isDamage(error: unknown): boolean {
+  const code = (error as { errcode?: unknown } | null)?.errcode;
+  // SQLITE_CORRUPT and SQLITE_NOTADB, with their extended codes.
+  return typeof code === "number" && [11, 26].includes(code & 0xff);
 }
 
 /** A VACUUM INTO copy under backups/. Outside any transaction, and never onto
@@ -111,9 +139,7 @@ export function openHdb(options: OpenHdbOptions): Hdb {
 function backup(db: DatabaseSync, dataDir: string, appVersion: string, version: number, at: Date): string {
   const dir = join(dataDir, "backups");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const stamp = at.toISOString().replace(/[:.]/g, "-");
-  const safeVersion = appVersion.replace(/[^0-9A-Za-z.+-]/g, "_");
-  const stem = `hattera-${safeVersion}-s${version}-${stamp}`;
+  const stem = migrationCopyStem(appVersion, version, at.getTime());
   let target = join(dir, `${stem}.db`);
   for (let suffix = 2; existsSync(target); suffix += 1) target = join(dir, `${stem}-${suffix}.db`);
   try {

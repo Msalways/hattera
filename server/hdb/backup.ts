@@ -8,9 +8,9 @@
 // - weekly: 4.
 //
 // The store fires them from durable `backup` timers (P2-10), one per kind,
-// each setting its next one. The copies taken before a migration
-// (open.ts) and before a restore (restore.ts) are named differently and
-// are never pruned here.
+// each setting its next one. Of the copies taken before a migration
+// (open.ts) the newest MIGRATION_COPIES_KEPT stay, and always the last
+// one's. The copy taken before a restore (restore.ts) is never pruned.
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -74,6 +74,31 @@ export function pruneBackups(dataDir: string, keep: Record<BackupKind, number> =
       removed.push(file);
     }
   }
+  return removed;
+}
+
+export const MIGRATION_COPIES_KEPT = 3;
+/** As migrationCopyStem names them, with vacuum's suffix for a second one in
+ * the same millisecond. Nothing else in the folder matches. */
+const MIGRATION_COPY = /^hattera-[0-9A-Za-z.+_-]+-s\d+-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)(?:-(\d+))?\.db$/;
+
+/** The name, without its ending, of the copy taken before a migration from
+ * schema `version`. */
+export function migrationCopyStem(appVersion: string, version: number, at: number): string {
+  return `hattera-${appVersion.replace(/[^0-9A-Za-z.+-]/g, "_")}-s${version}-${stampOf(at)}`;
+}
+
+/** After a migration succeeded: removes the oldest copies taken before one,
+ * beyond the newest MIGRATION_COPIES_KEPT. `latest`, this migration's own,
+ * stays whatever the clock says. Returns the removed files. */
+export function pruneMigrationCopies(dataDir: string, latest: string): string[] {
+  const dir = backupsDir(dataDir);
+  const copies = readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const match = entry.isFile() ? MIGRATION_COPY.exec(entry.name) : null;
+    return match ? [{ file: join(dir, entry.name), stamp: match[1]!, suffix: Number(match[2] ?? 1) }] : [];
+  }).sort((a, b) => (a.stamp < b.stamp ? 1 : a.stamp > b.stamp ? -1 : b.suffix - a.suffix));
+  const removed = copies.slice(MIGRATION_COPIES_KEPT).map((copy) => copy.file).filter((file) => file !== latest);
+  for (const file of removed) rmSync(file, { force: true });
   return removed;
 }
 

@@ -14,6 +14,7 @@ import { Worker } from "node:worker_threads";
 import * as tar from "tar";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { writeFileAtomic } from "./atomic.ts";
+import { assertSound, DAMAGED, HDB_FILE_NAME, isDamage } from "./hdb/open.ts";
 import { escapeAttribute, splitTranscriptAttachments } from "../src/lib/composer-attachments.ts";
 import { WORKSPACE_BACKUP_CLIENT_KEYS } from "../shared/workspace-backup-client.ts";
 import { ephemeralWorkspaceTokenPath, excludedWorkspaceAuthPath, liveDataEnginePath, portableWorkspaceConfig, redownloadedOrgLibraryPath, restoredWorkspaceConfig, storeCompanionPath } from "./workspace-backup-policy.ts";
@@ -44,7 +45,7 @@ const EXCLUDED = new Set([
   "cloud-owner.json",
 ]);
 /** SQLite databases the server may hold open: exported as snapshots. */
-const DATABASES = ["messages.db", "hattera.db"];
+const DATABASES = ["messages.db", HDB_FILE_NAME];
 const snapshotOf = (directory: string, name: string) => join(directory, name.replace(/\.db$/, "-snapshot.db"));
 const EXCLUSION_NOTES = [
   "Device pairing, server identity, live leases and runtime files (existing destination identities are preserved).",
@@ -340,11 +341,19 @@ export async function createWorkspaceBackupSnapshot(dataDir: string, options: Cr
       // activity after an async scrypt. A scoped pulse prevents an idle server
       // from waiting indefinitely; it owns no data and always stops here.
       const completionPulse = setInterval(() => {}, 25);
-      try { await backup(db, snapshotOf(snapshot, name)); }
-      catch (error) { throw new Error(`${name} could not be read, so no backup was made: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
-      finally { clearInterval(completionPulse); db.close(); }
-      const snapshotDb = new DatabaseSync(snapshotOf(snapshot, name));
-      try { snapshotDb.exec("PRAGMA journal_mode = DELETE"); } finally { snapshotDb.close(); }
+      try {
+        try { await backup(db, snapshotOf(snapshot, name)); }
+        finally { clearInterval(completionPulse); db.close(); }
+        const snapshotDb = new DatabaseSync(snapshotOf(snapshot, name));
+        try {
+          snapshotDb.exec("PRAGMA journal_mode = DELETE");
+          // The copy is page by page, so damage inside the store shows here.
+          if (name === HDB_FILE_NAME) assertSound(snapshotDb);
+        } finally { snapshotDb.close(); }
+      } catch (error) {
+        if (name === HDB_FILE_NAME && isDamage(error)) throw new Error(`No backup was made. ${DAMAGED} Then make the backup again. A copy from the backups folder can be put back with "hattera db restore FILE" while Hattera is stopped.`, { cause: error });
+        throw new Error(`${name} could not be read, so no backup was made: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      }
     }
     const walk = (directory: string, prefix = "") => {
       for (const name of readdirSync(directory).sort()) {
