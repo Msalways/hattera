@@ -2381,6 +2381,16 @@ export async function persistTaskApproval(
   return result.bot;
 }
 
+/** What a copy starts with besides its look: the original's tool selection
+ * and its MCP servers. The list is always sent, since leaving it out would
+ * give the copy the saved defaults for new bots instead. */
+export function duplicateBotSettings(source: Bot) {
+  return {
+    ...(Object.hasOwn(source, "toolScope") ? { toolScope: source.toolScope } : {}),
+    mcpServers: source.mcpServers ?? [],
+  };
+}
+
 /** Persist one coalesced bot edit without ever putting Full/Custom authority
  * on the bot-accessible HTTP surface. Entering a trusted mode writes ordinary
  * fields first, then grants authority. Leaving Custom reverses that order so a
@@ -3207,7 +3217,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             method: "POST",
             body: JSON.stringify({
               ...(source.visibility && source.visibility !== "everyone" ? { visibility: source.visibility } : {}),
-              ...(Object.hasOwn(source, "toolScope") ? { settings: { toolScope: source.toolScope } } : {}),
+              settings: duplicateBotSettings(source),
             }),
           })
             .then(({ bot }) =>

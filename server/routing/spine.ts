@@ -68,12 +68,13 @@ import { loadEnvironmentId } from "../environment.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
 import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } from "../procs.ts";
-import { createSessionModels, RouteRefusedError, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
+import { createSessionModels, RouteRefusedError, routeAtLevel, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
 import { failedTurnTool, type FailedTurnTool } from "../../shared/failed-turn.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { createRunCheckStates, type RunCheckStates } from "../workspaces/check-gate.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
-import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import type { ApprovalMode } from "../../shared/approval-mode.ts";
+import type { LeadSelection, Level, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { ToolFacts } from "../../shared/tool-events.ts";
 import { recordSpineFailure, recordSpineStarted, recordSpineStartFailed, recordSpineStopped, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
@@ -1273,6 +1274,38 @@ export function chooseSessionModel(threadId: string, botId: string, route: Sessi
     if (!leadChooses && servesLead(spine, botId, route.chiefBotIds) && !(ownModel && route.waitsForYes(spine, ownModel))) return null;
     const { thread, picked } = freezeSession(spine, threadId, botId, route);
     return { selection: thread.selection, picked, source: thread.source };
+  });
+}
+
+/** The model a routine's run at a level gives this bot (routines.ts keeps it
+ * for the whole run), with its decision on record. Must: the owner chose the
+ * level, so nothing else may stand in for it. */
+export function chooseLevelModel(botId: string, level: Level, approvalMode: ApprovalMode, route: SessionRoute): LeadSelection {
+  if (!current) throw new RouteRefusedError({ ok: false, code: "no-candidates", roleId: null, excluded: 0, error: "model routing is off, so there are no levels" });
+  return guarded("must", "level-model", `could not choose a model of level ${level} for bot ${botId}`, null as never, (spine) => {
+    const decided = routeAtLevel(route.world(spine), route.roles(spine), botId, level, approvalMode);
+    if (!decided.ok) throw new RouteRefusedError(decided);
+    const { chosen } = spine.routeDecisions.record(decided.decision);
+    return { instanceId: chosen.instanceId, model: chosen.model, ...(chosen.variant ? { variant: chosen.variant } : {}) };
+  });
+}
+
+/** Whether the person chose this bot's model for this room thread themselves.
+ * Must: a choice that cannot be read is not passed over. */
+export function hasRoomOverride(threadId: string, botId: string): boolean {
+  return guarded("must", "room-override", `could not choose the model of thread ${threadId}`, false, (spine) => spine.roomTurns.override(threadId, botId) !== null);
+}
+
+/** Why a routine at this level could not run these bots now, or null. Records
+ * nothing. A store that cannot be read counts as no model. */
+export function levelProblem(bots: readonly { id: string; approvalMode: ApprovalMode }[], level: Level, route: SessionRoute): "needs-yes" | "no-model" | "levels-off" | null {
+  return !current ? "levels-off" : guarded("may", "level-problem", `could not look for a model of level ${level}`, "no-model" as const, (spine) => {
+    const world = route.world(spine), roles = route.roles(spine);
+    for (const bot of bots) {
+      const decided = routeAtLevel(world, roles, bot.id, level, bot.approvalMode);
+      if (!decided.ok) return decided.code === "needs-yes" ? "needs-yes" : "no-model";
+    }
+    return null;
   });
 }
 

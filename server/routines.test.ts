@@ -12,6 +12,7 @@ import {
   type RoutineRun,
   type RoutineSchedule,
 } from "./routines.ts";
+import { earlierFile, PersonRoutines } from "./testing/person-routines.ts";
 
 const dirs: string[] = [];
 
@@ -84,7 +85,7 @@ function harness(start = new Date(2026, 7, 17, 8, 0, 0).getTime()) {
     onRunFailed: (run) => failed.push(run),
     onRunDeferred: (run) => deferred.push(run),
   };
-  const manager = new RoutineManager(options);
+  const manager = new PersonRoutines(options);
   return {
     manager,
     options,
@@ -135,7 +136,7 @@ describe("bounded scheduled overlap and run health", () => {
     const saved = h.manager.listRoutines()[0];
     expect(saved).toMatchObject({ skippedRuns: 1, lastSkippedAt: skippedAt, updatedAt: routine.updatedAt });
     expect(h.emitted.filter(event => event.kind === "routine").at(-1)?.routine).toMatchObject({ skippedRuns: 1 });
-    expect(new RoutineManager(h.options).listRoutines()[0]).toMatchObject({ skippedRuns: 1, lastSkippedAt: skippedAt, nextRunAt: saved.nextRunAt });
+    expect(new PersonRoutines(h.options).listRoutines()[0]).toMatchObject({ skippedRuns: 1, lastSkippedAt: skippedAt, nextRunAt: saved.nextRunAt });
   });
 
   it("keeps one queued schedule behind delegated work even when the bot has spare capacity", async () => {
@@ -165,10 +166,10 @@ describe("bounded scheduled overlap and run health", () => {
     }
     expect(h.manager.listRuns()).toHaveLength(1);
     expect(h.manager.listRoutines()[0]).toMatchObject({ skippedRuns: 9, overlap: "queue" });
-    expect(new RoutineManager(h.options).listRoutines()[0]).toMatchObject({ skippedRuns: 9, overlap: "queue" });
+    expect(new PersonRoutines(h.options).listRoutines()[0]).toMatchObject({ skippedRuns: 9, overlap: "queue" });
     expect(h.manager.update(routine.id, { name: "Renamed" })?.overlap).toBe("queue");
     expect(h.manager.update(routine.id, { overlap: "skip" })?.overlap).toBeUndefined();
-    expect(new RoutineManager(h.options).listRoutines()[0].overlap).toBeUndefined();
+    expect(new PersonRoutines(h.options).listRoutines()[0].overlap).toBeUndefined();
   });
 
   it("leaves explicit manual requests independent of the scheduled queue", async () => {
@@ -231,7 +232,7 @@ describe("bounded scheduled overlap and run health", () => {
     expect(h.emitted.filter(event => event.kind === "routine").at(-1)?.routine.failureStreak).toBeUndefined();
     const disk = JSON.parse(readFileSync(h.options.file!, "utf8"));
     expect(disk.routines[0]).not.toHaveProperty("failureStreak");
-    expect(new RoutineManager(h.options).listRoutines()[0].failureStreak).toBeUndefined();
+    expect(new PersonRoutines(h.options).listRoutines()[0].failureStreak).toBeUndefined();
     await h.manager.tick();
   });
 
@@ -240,10 +241,11 @@ describe("bounded scheduled overlap and run health", () => {
     const routine = h.manager.create({ ...input(), enabled: false });
     h.manager.runNow(routine.id); await h.manager.tick();
     const disk = JSON.parse(readFileSync(h.options.file!, "utf8"));
-    Object.assign(disk.routines[0], { failureStreak: 99, skippedRuns: -1, lastSkippedAt: 9e15, overlap: "invalid" });
+    Object.assign(disk.routines[0], { failureStreak: 99, skippedRuns: -1, lastSkippedAt: 9e15 });
+    disk.routines[0].draft.after.overlap = "invalid";
     writeFileSync(h.options.file!, JSON.stringify(disk));
     for (let i = 0; i < 2; i++) {
-      const saved = new RoutineManager(h.options).listRoutines()[0];
+      const saved = new PersonRoutines(h.options).listRoutines()[0];
       expect(saved.failureStreak).toBe(1);
       expect(saved.skippedRuns).toBeUndefined(); expect(saved.lastSkippedAt).toBeUndefined(); expect(saved.overlap).toBeUndefined();
     }
@@ -285,11 +287,11 @@ describe("cron routines use the existing persistent scheduler", () => {
     expect(routine.nextRunAt).toBe(Date.parse("2026-10-01T09:00:00Z"));
     (routine.schedule as typeof monthly).expression = "0 9 2 * *";
     expect(h.manager.listRoutines()[0].schedule).toEqual(monthly);
-    const restored = new RoutineManager(h.options);
+    const restored = new PersonRoutines(h.options);
     expect(restored.listRoutines()[0]).toEqual(h.manager.listRoutines()[0]);
     h.setNow(Date.parse("2026-10-01T10:00:00Z"));
     expect(restored.update(routine.id, { name: "Renamed overdue report" })?.nextRunAt).toBe(routine.nextRunAt);
-    expect(new RoutineManager(h.options).listRoutines()[0].nextRunAt).toBe(routine.nextRunAt);
+    expect(new PersonRoutines(h.options).listRoutines()[0].nextRunAt).toBe(routine.nextRunAt);
   });
 
   it("recalculates only intentional expression or timezone changes", () => {
@@ -377,7 +379,7 @@ describe("cron routines use the existing persistent scheduler", () => {
     expect(queued).toMatchObject({ status: "queued", deferredAt: routine.nextRunAt });
     expect(h.changed.at(-1)).toMatchObject({ id: queued!.id, deferredAt: routine.nextRunAt });
     // The stamp is durable: a restart neither loses the wait nor re-notices.
-    expect(new RoutineManager(h.options).listRuns()[0]?.deferredAt).toBe(routine.nextRunAt);
+    expect(new PersonRoutines(h.options).listRuns()[0]?.deferredAt).toBe(routine.nextRunAt);
     h.setNow(routine.nextRunAt! + 29 * 60_000); await h.manager.tick();
     expect(h.deferred).toHaveLength(0);
     h.setNow(routine.nextRunAt! + 30 * 60_000); await h.manager.tick();
@@ -416,7 +418,7 @@ describe("cron routines use the existing persistent scheduler", () => {
     h.setNow(routine.nextRunAt!); await h.manager.tick();
     expect(h.manager.update(routine.id, { enabled: false })).toMatchObject({ schedule: monthly, enabled: false, nextRunAt: null });
     expect(h.manager.listRuns()[0].status).toBe("cancelled");
-    const restored = new RoutineManager(h.options);
+    const restored = new PersonRoutines(h.options);
     h.setNow(Date.parse("2026-11-15T12:00:00Z"));
     await restored.tick(); expect(h.started).toHaveLength(0);
     expect(restored.update(routine.id, { enabled: true })?.nextRunAt).toBe(Date.parse("2026-12-01T09:00:00Z"));
@@ -479,7 +481,7 @@ describe("persistent routine results destinations", () => {
       { botId: "maus-1", threadId: "thread-2", prompt: "Write a fresh report" },
     ]);
     complete(h, "thread-2");
-    const loaded = new RoutineManager(h.options);
+    const loaded = new PersonRoutines(h.options);
     expect(loaded.listRoutines()[0]?.resultsThreadId).toBe(first.resultsThreadId);
     expect(loaded.listRuns().every((run) => run.resultsThreadId === first.resultsThreadId)).toBe(true);
   });
@@ -528,7 +530,7 @@ describe("persistent routine results destinations", () => {
       const routine = h.manager.create({
         ...input(), enabled: trigger !== "manual", schedule: { type: "once", at: due },
         ...(["chosen", "deleted"].includes(destination) ? { resultsThreadId: "chosen" } : {}),
-      }, destination === "trusted" ? request("create", "trusted-source") : undefined);
+      }, destination === "trusted" ? { by: "bot", request: request("create", "trusted-source") } : undefined);
       if (destination === "deleted") h.visible.delete("chosen");
       h.setNow(trigger === "missed" ? due + 13 * 3_600_000 : due);
       const beforeRoutines = h.manager.listRoutines();
@@ -581,9 +583,13 @@ describe("persistent routine results destinations", () => {
       // their matching destination and receipt in the already-saved file.
       expect(observations.length).toBeGreaterThan(0);
       for (const { payload, persisted: saved } of observations) {
+        // What the file says is what a start from it would show.
+        const file = tempFile();
+        writeFileSync(file, JSON.stringify(saved));
         const value = payload.kind === "routine" ? payload.routine : payload.run;
-        const records = payload.kind === "routine" ? saved.routines : saved.runs;
-        expect(records.find((record: any) => record.id === value.id)).toEqual(JSON.parse(JSON.stringify(value)));
+        const shown = new RoutineManager({ ...h.options, file });
+        const records = payload.kind === "routine" ? shown.listRoutines() : shown.listRuns();
+        expect(JSON.parse(JSON.stringify(records.find((record: any) => record.id === value.id)))).toEqual(JSON.parse(JSON.stringify(value)));
       }
     });
   });
@@ -623,7 +629,7 @@ describe("persistent routine results destinations", () => {
 
   it("retains trusted legacy chat reporting, while null overrides it and runNow does not rebind a chosen thread", () => {
     const h = resultsHarness();
-    const routine = h.manager.create(input(), request("create", "trusted-source"));
+    const routine = h.manager.create(input(), { by: "bot", request: request("create", "trusted-source") });
     expect(h.manager.runNow(routine.id)?.resultsThreadId).toBeUndefined();
     expect(h.created()).toBe(0);
     const updated = h.manager.update(routine.id, { resultsThreadId: null })!;
@@ -665,7 +671,8 @@ describe("persistent routine results destinations", () => {
     h.visible.set("chosen", "maus-1");
     expect(h.manager.update(routine.id, { resultsThreadId: "chosen" })?.resultsThreadId).toBe("chosen");
     expect(h.manager.update(routine.id, { resultsThreadId: null })?.resultsThreadId).toBeUndefined();
-    expect(JSON.parse(readFileSync(h.options.file!, "utf8")).routines[0]).not.toHaveProperty("resultsThreadId");
+    expect(JSON.parse(readFileSync(h.options.file!, "utf8")).routines[0]).not.toHaveProperty("results");
+    expect(new PersonRoutines(h.options).listRoutines()[0]).not.toHaveProperty("resultsThreadId");
     expect(h.created()).toBe(0);
   });
 
@@ -683,18 +690,18 @@ describe("persistent routine results destinations", () => {
     const destination = (manager: RoutineManager, id: string) => manager.listRoutines().find((routine) => routine.id === id)?.resultsThreadId;
     // Nothing clears before whose threads are whose is settled (a Cloud
     // home's earlier keys), and a save meanwhile does not say it is done.
-    const booting = new RoutineManager(h.options);
+    const booting = new PersonRoutines(h.options);
     expect(destination(booting, frozen.id)).toBe("first-chat");
     booting.update(chosen.id, { name: "Chosen report, renamed" });
     expect(JSON.parse(readFileSync(h.options.file!, "utf8"))).not.toHaveProperty("frozenResultsCleared");
-    const upgraded = new RoutineManager(h.options);
+    const upgraded = new PersonRoutines(h.options);
     upgraded.clearFrozenResultsThreads();
     expect(destination(upgraded, frozen.id)).toBeUndefined();
     expect(destination(upgraded, chosen.id)).toBe("chosen");
     expect(JSON.parse(readFileSync(h.options.file!, "utf8")).frozenResultsCleared).toBe(true);
     // Picked after the upgrade, the same thread is a person's choice.
     upgraded.update(frozen.id, { resultsThreadId: "first-chat" });
-    const later = new RoutineManager(h.options);
+    const later = new PersonRoutines(h.options);
     later.clearFrozenResultsThreads();
     expect(destination(later, frozen.id)).toBe("first-chat");
   });
@@ -843,7 +850,7 @@ describe("RoutineManager", () => {
     const file = h.options.file as string;
     const corrupt = readFileSync(file, "utf8").slice(0, 100);
     writeFileSync(file, corrupt);
-    const reloaded = new RoutineManager(h.options);
+    const reloaded = new PersonRoutines(h.options);
     expect(reloaded.listRoutines()).toEqual([]);
     expect(() => reloaded.create(input)).toThrow(expect.objectContaining({ status: 503 }));
     expect(() => reloaded.remove("anything")).toThrow(expect.objectContaining({ status: 503 }));
@@ -864,7 +871,7 @@ describe("RoutineManager", () => {
     const file = h.options.file as string;
     const damaged = JSON.stringify({ version: 1, routines: "garbage", runs: [] });
     writeFileSync(file, damaged);
-    const reloaded = new RoutineManager(h.options);
+    const reloaded = new PersonRoutines(h.options);
     expect(reloaded.listRoutines()).toEqual([]);
     expect(() => reloaded.create({
       name: "Health check",
@@ -1091,7 +1098,7 @@ describe("RoutineManager", () => {
       h.failed.push(run);
       failureWasPersistedBeforeCallback = readFileSync(routineFile, "utf8").includes('"status": "failed"');
     };
-    const reloaded = new RoutineManager(h.options);
+    const reloaded = new PersonRoutines(h.options);
     expect(reloaded.listRoutines()).toHaveLength(1);
     expect(reloaded.listRuns()).toMatchObject([
       {
@@ -1134,7 +1141,7 @@ describe("RoutineManager", () => {
     });
     h.manager.runNow(routine.id);
 
-    const persisted = new RoutineManager(h.options);
+    const persisted = new PersonRoutines(h.options);
     expect(persisted.listRoutines()[0]?.attachments).toEqual([{
       id: "file-1",
       kind: "file",
@@ -1145,17 +1152,14 @@ describe("RoutineManager", () => {
     expect(persisted.listRuns()[0]?.attachments).toEqual(persisted.listRoutines()[0]?.attachments);
 
     const file = h.options.file!;
-    const oldFile = JSON.parse(readFileSync(file, "utf8")) as {
-      routines: Array<{ attachments?: unknown; timeoutMinutes?: unknown }>;
-      runs: Array<{ attachments?: unknown; timeoutMinutes?: unknown }>;
-    };
+    const oldFile = earlierFile(h.manager, file);
     delete oldFile.routines[0]!.attachments;
     delete oldFile.runs[0]!.attachments;
     oldFile.routines[0]!.timeoutMinutes = 2;
     oldFile.runs[0]!.timeoutMinutes = "invalid";
     writeFileSync(file, JSON.stringify(oldFile));
 
-    const migrated = new RoutineManager(h.options);
+    const migrated = new PersonRoutines(h.options);
     expect(migrated.listRoutines()[0]?.attachments).toEqual([]);
     expect(migrated.listRuns()[0]?.attachments).toEqual([]);
     expect(migrated.listRoutines()[0]).not.toHaveProperty("timeoutMinutes");
@@ -1173,17 +1177,14 @@ describe("RoutineManager", () => {
     });
     h.manager.runNow(routine.id);
 
-    const stored = JSON.parse(readFileSync(h.options.file!, "utf8")) as {
-      routines: Array<{ target?: unknown; groupId?: unknown }>;
-      runs: Array<{ target?: unknown; groupId?: unknown }>;
-    };
+    const stored = earlierFile(h.manager, h.options.file!);
     delete stored.routines[0]!.target;
     delete stored.runs[0]!.target;
     stored.routines[0]!.groupId = "stale-room";
     stored.runs[0]!.groupId = "stale-room";
     writeFileSync(h.options.file!, JSON.stringify(stored));
 
-    const migrated = new RoutineManager(h.options);
+    const migrated = new PersonRoutines(h.options);
     expect(migrated.listRoutines()[0]).toMatchObject({ target: "bot", botId: "maus-legacy" });
     expect(migrated.listRoutines()[0]?.groupId).toBeUndefined();
     expect(migrated.listRuns()[0]).toMatchObject({ target: "bot", botId: "maus-legacy" });
@@ -1206,12 +1207,12 @@ describe("RoutineManager", () => {
       schedule: { type: "interval", everyMinutes: 15, anchorAt },
     });
     const stored = JSON.parse(readFileSync(h.options.file!, "utf8")) as {
-      routines: Array<{ id: string; schedule: { anchorAt?: unknown } }>;
+      routines: Array<{ id: string; active: { when: Array<{ schedule: { anchorAt?: unknown } }> } }>;
     };
-    stored.routines.find((routine) => routine.id === malformed.id)!.schedule.anchorAt = Number.MAX_SAFE_INTEGER;
+    stored.routines.find((routine) => routine.id === malformed.id)!.active.when[0]!.schedule.anchorAt = Number.MAX_SAFE_INTEGER;
     writeFileSync(h.options.file!, JSON.stringify(stored));
 
-    const reloaded = new RoutineManager(h.options);
+    const reloaded = new PersonRoutines(h.options);
     expect(reloaded.listRoutines()).toMatchObject([{ id: valid.id, name: "Valid interval" }]);
 
     // Unrelated writes must not delete the row that failed to load.
@@ -1225,7 +1226,7 @@ describe("RoutineManager", () => {
     const saved = JSON.parse(readFileSync(h.options.file!, "utf8")) as { routines: Array<{ id: string }> };
     expect(saved.routines.find((routine) => routine.id === malformed.id)).toEqual(malformedOnDisk);
     expect(saved.routines).toHaveLength(3);
-    expect(new RoutineManager(h.options).listRoutines().map((routine) => routine.name).sort()).toEqual(["Added later", "Valid interval"]);
+    expect(new PersonRoutines(h.options).listRoutines().map((routine) => routine.name).sort()).toEqual(["Added later", "Valid interval"]);
   });
 
   it("persists confirmation receipts with the scheduler mutation and removes them after settlement", () => {
@@ -1245,9 +1246,9 @@ describe("RoutineManager", () => {
       fingerprintVersion: 1 as const,
       fingerprint: "a".repeat(64),
     };
-    h.manager.update(routine.id, { name: "After" }, request);
+    h.manager.update(routine.id, { name: "After" }, { by: "bot", request });
 
-    const reloaded = new RoutineManager(h.options);
+    const reloaded = new PersonRoutines(h.options);
     expect(reloaded.routineRequestReceipt(request.requestId)).toMatchObject({
       ...request,
       resultId: routine.id,
@@ -1258,15 +1259,15 @@ describe("RoutineManager", () => {
       botId: request.botId,
       threadId: request.threadId,
     }]);
-    expect(() => reloaded.update(routine.id, { name: "Never applied" }, {
+    expect(() => reloaded.update(routine.id, { name: "Never applied" }, { by: "bot", request: {
       ...request,
       fingerprint: "b".repeat(64),
-    })).toThrow(/does not match/);
+    } })).toThrow(/does not match/);
     expect(reloaded.listRoutines()[0]!.name).toBe("After");
 
     expect(reloaded.reconcileRoutineRequestReceipts([request])).toBe(0);
     expect(reloaded.forgetRoutineRequestReceipt(request)).toBe(true);
-    expect(new RoutineManager(h.options).routineRequestReceipt(request.requestId)).toBeNull();
+    expect(new PersonRoutines(h.options).routineRequestReceipt(request.requestId)).toBeNull();
   });
 
   it("persists trusted chat provenance and snapshots it onto detached runs", async () => {
@@ -1285,10 +1286,10 @@ describe("RoutineManager", () => {
       prompt: "Summarize the queue",
       botId: "maus-1",
       schedule: { type: "once", at: new Date(2026, 7, 17, 8, 5).getTime() },
-    }, request);
+    }, { by: "bot", request });
 
     expect(routine.sourceThreadId).toBe(request.threadId);
-    const reloaded = new RoutineManager(h.options);
+    const reloaded = new PersonRoutines(h.options);
     expect(reloaded.listRoutines()[0]?.sourceThreadId).toBe(request.threadId);
 
     h.setNow(routine.nextRunAt!);
@@ -1337,7 +1338,7 @@ describe("RoutineManager", () => {
       prompt: "Keep this routine",
       botId: "maus-1",
       schedule: { type: "daily", time: "09:00", weekdays: [1] },
-    }, request);
+    }, { by: "bot", request });
     const file = h.options.file;
     if (!file) throw new Error("test harness did not configure routine persistence");
     const stored = readFileSync(file, "utf8");
@@ -1345,11 +1346,9 @@ describe("RoutineManager", () => {
     expect(malformed).not.toBe(stored);
     writeFileSync(file, malformed);
 
-    const reloaded = new RoutineManager(h.options);
-    expect(reloaded.listRoutines()).toMatchObject([{
-      name: "Survives malformed provenance",
-      sourceThreadId: undefined,
-    }]);
+    const reloaded = new PersonRoutines(h.options);
+    expect(reloaded.listRoutines()).toMatchObject([{ name: "Survives malformed provenance" }]);
+    expect(reloaded.listRoutines()[0]).not.toHaveProperty("sourceThreadId");
   });
 
   it("reports a chat-confirmed run-now to its invoking thread without rebinding the routine", () => {
@@ -1368,7 +1367,7 @@ describe("RoutineManager", () => {
       prompt: "Review it",
       botId: "maus-1",
       schedule: { type: "daily", time: "09:00", weekdays: [1] },
-    }, createRequest);
+    }, { by: "bot", request: createRequest });
     const runRequest = {
       ...createRequest,
       requestId: "request-run-now-elsewhere",
@@ -1400,11 +1399,11 @@ describe("RoutineManager", () => {
       fingerprintVersion: 1 as const,
       fingerprint: "d".repeat(64),
     };
-    h.manager.update(routine.id, { enabled: false }, request);
+    h.manager.update(routine.id, { enabled: false }, { by: "bot", request });
 
     expect(h.manager.forgetRoutineRequestReceiptsForThread("another-thread")).toBe(0);
     expect(h.manager.forgetRoutineRequestReceiptsForThread("thread-deleted")).toBe(1);
-    expect(new RoutineManager(h.options).routineRequestReceipt(request.requestId)).toBeNull();
+    expect(new PersonRoutines(h.options).routineRequestReceipt(request.requestId)).toBeNull();
   });
 
   it("rolls back an uncommitted confirmation when the atomic file write fails", () => {
@@ -1429,14 +1428,14 @@ describe("RoutineManager", () => {
       schedule: { type: "daily" as const, time: "09:00", weekdays: [1] },
     };
 
-    expect(() => h.manager.create(input, request)).toThrow();
+    expect(() => h.manager.create(input, { by: "bot", request })).toThrow();
     expect(h.manager.listRoutines()).toEqual([]);
     expect(h.manager.routineRequestReceipt(request.requestId)).toBeNull();
     expect(h.emitted).toEqual([]);
 
     rmSync(file, { recursive: true, force: true });
     rmSync(`${file}.tmp`, { force: true });
-    const routine = h.manager.create(input, request);
+    const routine = h.manager.create(input, { by: "bot", request });
     expect(h.manager.listRoutines()).toHaveLength(1);
     expect(h.manager.routineRequestReceipt(request.requestId)).toMatchObject({
       ...request,
@@ -2002,7 +2001,8 @@ describe("RoutineManager", () => {
       runId: run.id,
     });
     expect(run).toMatchObject({ status: "running", threadId: "goal-thread-1" });
-    expect(h.manager.listRoutines()[0]).toMatchObject({ target: "bot", groupId: undefined });
+    expect(h.manager.listRoutines()[0]).toMatchObject({ target: "bot" });
+    expect(h.manager.listRoutines()[0]).not.toHaveProperty("groupId");
     expect(h.taskActivations).toEqual([]);
   });
 
@@ -2768,7 +2768,7 @@ describe("RoutineManager", () => {
     expect(frames.map((frame) => frame.run.seenAt)).toEqual([stampAt, stampAt]);
 
     expect(h.manager.markAllSeen()).toEqual([]);
-    const reloadedByName = new Map(new RoutineManager(h.options).listRuns().map((run) => [run.routineName, run]));
+    const reloadedByName = new Map(new PersonRoutines(h.options).listRuns().map((run) => [run.routineName, run]));
     expect(reloadedByName.get("Broken report")!.seenAt).toBe(stampAt);
     expect(reloadedByName.get("Stale check")!.seenAt).toBe(stampAt);
   });
@@ -2794,7 +2794,7 @@ describe("RoutineManager", () => {
     expect(() => h.manager.markAllSeen()).toThrow("fixture disk full");
     expect(h.manager.listRuns()[0].seenAt).toBeUndefined();
     expect(h.emitted).toHaveLength(0);
-    const persisted = new RoutineManager(h.options).listRuns().find((run) => run.routineName === routine.name);
+    const persisted = new PersonRoutines(h.options).listRuns().find((run) => run.routineName === routine.name);
     expect(persisted!.seenAt).toBeUndefined();
 
     save.mockRestore();
@@ -2996,7 +2996,7 @@ describe("routine continuity", () => {
     disk.runs[0].output = "x".repeat(5_000);
     writeFileSync(file, JSON.stringify(disk));
 
-    const reloaded = new RoutineManager(h.options);
+    const reloaded = new PersonRoutines(h.options);
     h.setNow(anchorAt + 60 * 60_000);
     await reloaded.tick();
 
@@ -3046,7 +3046,7 @@ describe("routine continuity", () => {
     });
     await runOnce(h, routine.id, anchorAt, "Yesterday's number was 41.");
 
-    const reloaded = new RoutineManager(h.options);
+    const reloaded = new PersonRoutines(h.options);
     expect(reloaded.listRoutines().find((candidate) => candidate.id === routine.id)?.continuity).toBe(true);
   });
 

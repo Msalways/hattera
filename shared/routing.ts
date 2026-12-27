@@ -777,7 +777,7 @@ export type SpineOperation =
   | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-money" | "turn-money" | "run-level" | "run-starting"
   | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
-  | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "model-change"
+  | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "level-model" | "level-problem" | "room-override" | "model-change"
   | "run-tool-call" | "process-register" | "process-facts" | "process-exit" | "reconcile-queued" | "cancel-run" | "cancel-request" | "after-wake"
   | "run-lease" | "run-handover" | "run-turn-read" | "run-turn-check" | "folder-workspace" | "chain-step" | "knowledge-intake" | "workspace-places";
 

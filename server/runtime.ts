@@ -30,7 +30,7 @@ import { carriedSummaryText } from "./fresh-thread.ts";
 import { compactBudget, contextWindowFor, shouldCompact } from "./context-budget.ts";
 import { autoCompactWindow } from "./drivers/claude.ts";
 import { provenRequestPerson, SharedComputers, sharedComputerOperation, sharedComputerRegistration } from "./shared-computers.ts";
-import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversation, type CloudLendingTurn } from "./cloud-lending.ts";
+import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversation, pastVersionIsOwners, routineFingerprint as cloudRoutineFingerprint, type CloudLendingTurn } from "./cloud-lending.ts";
 import { botMemoryFiles, createLendingMemory } from "./lending-memory.ts";
 import { SharedComputerControl } from "./shared-computer-control.ts";
 import { handoffRowLine, RoomHandoffs, type RoomHandoff } from "./room-handoffs.ts";
@@ -528,7 +528,7 @@ import { LocalVmSeatPool, type LocalVmSeatHolder } from "./local-vm-seat-pool.ts
 import { RepeatDetector, callKey } from "./repeat-detector.ts";
 import { redactSecretsInText } from "./redact.ts";
 import * as vps from "./vps-computer.ts";
-import { ROUTINE_RESTARTED, RoutineManager, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
+import { pickedDuringRun, changeRoutineFromScreen, routineChangeAsked, ROUTINE_RESTARTED, RoutineManager, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
 import { CalendarCallManager, type CalendarCall } from "./calendar-calls.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import { BrowserRuntime, browserRuntimeEnv } from "./browser-runtime.ts";
@@ -600,7 +600,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun, missingMoneyYes, spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine, routingSpineIdle,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
-  chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
+  chooseLevelModel, chooseSessionModel, hasRoomOverride, levelProblem, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
 import { hatteraPorts } from "./workspaces/sandbox.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
@@ -712,6 +712,7 @@ import {
   configChangeRows,
   parseActivityWhat,
   flushAdminActivity,
+  MCP_SERVER_ADD_PATHS,
   pruneAdminActivity,
   readAdminActivityRange,
   sharedSignIn,
@@ -732,6 +733,7 @@ import {
   pathSubject,
   roomFeeds,
   routineVisible,
+  visibleRoutine,
   sameAudience,
   SEES_EVERYTHING,
   VisibleSet,
@@ -790,6 +792,7 @@ import { createNeedsYouRoutes, createServerNeedsYou } from "./needs-you/server.t
 import type { SetupFacts } from "./needs-you/setup-notices.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
+import { createRoutineRoutes } from "./routes/routines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
@@ -2180,6 +2183,8 @@ interface AuditPlan {
   webhookId?: string;
   sessionId?: string;
   pairing: boolean;
+  /** Adding servers, which may name the bots that get them. */
+  givesMcpServer?: boolean;
   engineAction?: { id: string; action: string };
   /** A room whose audience an admin may reset (PATCH {resetAudience}). */
   roomId?: string;
@@ -2197,6 +2202,7 @@ function adminAuditPlan(method: string, path: string): AuditPlan | null {
     createsBots: method === "POST" && (path === "/api/bots" || path === "/api/teams/import" || path === "/api/org-library/add"),
     createsWebhook: method === "POST" && path === "/api/webhooks",
     pairing: method === "POST" && path === "/api/auth/pairing",
+    givesMcpServer: method === "POST" && MCP_SERVER_ADD_PATHS.has(path),
   };
   let m = /^\/api\/bots\/([\w-]+)(?:\/(always-allow|model))?$/.exec(path);
   if (m && ((!m[2] && method === "PATCH") || (m[2] === "model" && method === "PATCH") || (m[2] === "always-allow" && method === "POST"))) plan.botId = m[1];
@@ -2247,6 +2253,7 @@ function beginAdminAudit(req: IncomingMessage, res: ServerResponse, method: stri
   if (!plan || !actor) return;
   const before = {
     bot: auditBot(plan.botId ?? plan.deletesBot),
+    bots: plan.givesMcpServer ? new Map(store.bots.map((bot) => [bot.id, auditBot(bot.id)])) : undefined,
     botName: store.bot(plan.botId ?? plan.deletesBot ?? "")?.name,
     hook: auditHook(plan.webhookId),
     session: plan.sessionId ? sessions.list().find((session) => session.id === plan.sessionId) : undefined,
@@ -2265,7 +2272,7 @@ function adminAuditRows(
   plan: AuditPlan,
   req: IncomingMessage,
   path: string,
-  before: { bot: Record<string, unknown> | null; botName?: string; hook?: WebhookTrigger; session?: ReturnType<typeof sessions.list>[number]; roomFloor?: unknown },
+  before: { bot: Record<string, unknown> | null; bots?: Map<string, Record<string, unknown> | null>; botName?: string; hook?: WebhookTrigger; session?: ReturnType<typeof sessions.list>[number]; roomFloor?: unknown },
   answered: unknown,
 ): Array<Omit<AdminActionRow, "at" | "actor">> {
   const rows: Array<Omit<AdminActionRow, "at" | "actor">> = [];
@@ -2273,6 +2280,13 @@ function adminAuditRows(
   const idOf = (value: unknown) => (value && typeof value === "object" && typeof (value as { id?: unknown }).id === "string" ? (value as { id: string }).id : undefined);
   if (plan.botId) {
     rows.push(...botChangeRows({ id: plan.botId, name: store.bot(plan.botId)?.name }, before.bot, auditBot(plan.botId), requestedBotFields(req, path)));
+  }
+  if (plan.givesMcpServer) {
+    // The bots chosen while adding a server, recorded as on their own settings.
+    const chosen = (parsedBodyOf(req) as { bots?: unknown } | null | undefined)?.bots;
+    for (const id of new Set(Array.isArray(chosen) ? chosen as string[] : [])) {
+      rows.push(...botChangeRows({ id, name: store.bot(id)?.name }, before.bots?.get(id) ?? null, auditBot(id), ["mcpServers"]));
+    }
   }
   if (plan.createsBots) {
     const created = [idOf(reply.bot), ...(Array.isArray(reply.bots) ? reply.bots.map(idOf) : [])].filter((id): id is string => Boolean(id));
@@ -4403,10 +4417,13 @@ function threadModelGivingWay(botId: string, threadId: string): ModelSelection |
   }) ? own : null;
 }
 
-/** The model a turn in this thread would run on now: the routing spine's
+/** The model a turn in this thread would run on now: that of the routine's run
+ * it belongs to, unless it is the `person`'s own, else the routing spine's
  * frozen pick (A6), else its own or its bot's (healThreadModel). */
-function turnSelection(botId: string, threadId: string): ModelSelection | undefined {
+function turnSelection(botId: string, threadId: string, person = false): ModelSelection | undefined {
+  const run = person ? null : activeRoutineRunForThread(threadId), atLevel = run?.models?.[botId];
   const pick = sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId);
+  if (atLevel && !pickedDuringRun(run, pick)) return { ...atLevel };
   if (pick) return { ...pick.selection };
   return threadModelGivingWay(botId, threadId) ? store.bot(botId)?.modelSelection : store.projectBotForTask(botId, threadId)?.modelSelection;
 }
@@ -9926,6 +9943,7 @@ ROUTES.push(createBrowserSignInRoutes({
   unavailable: () => SIGN_IN_ELSEWHERE,
   workingBots: workingBotNames,
 }));
+ROUTES.push(createRoutineRoutes({ routines: () => routines!, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 /** The last restart after an internal error, until the owner has seen it. */
 const errorRestarts = createErrorRestartReport(DATA_DIR);
@@ -13486,8 +13504,13 @@ async function startTurn(
   let leadTurn: LeadTurn | null;
   let sessionModel: ModelSelection | null = null;
   try {
-    leadTurn = leadTurnFor(botId, threadId);
-    if (!leadTurn || leadTurn.kind === "choose") sessionModel = sessionModelFor(botId, threadId, leadTurn !== null);
+    // A routine's run at a level its owner chose keeps to that level, the
+    // lead's too. What the person writes meanwhile in its conversation does not.
+    const ofRun = opts?.automationSource || opts?.cardContinuation || opts?.computerSelectionContinuation || opts?.peerAsk || opts?.userMessage?.peerAsk;
+    const atLevel = ofRun ? routineLevelModel(botId, threadId) : null;
+    leadTurn = atLevel ? null : leadTurnFor(botId, threadId);
+    if (atLevel) sessionModel = atLevel;
+    else if (!leadTurn || leadTurn.kind === "choose") sessionModel = sessionModelFor(botId, threadId, leadTurn !== null);
     // The bot's model is not this turn's: nothing gives way to it.
     if (!sessionModel) healThreadModel(botId, threadId);
   } catch (error) {
@@ -15400,6 +15423,17 @@ routines = new RoutineManager({
       handoffs.forget(threadId);
     }
   },
+  levelProblem: ({ who }) => {
+    if (!who.level) return null;
+    const ids = who.groupId ? store.group(who.groupId)?.memberIds ?? [] : [who.botId];
+    const bots = ids.flatMap((id) => store.bot(id) ?? []).filter((bot) => !bot.hidden);
+    return levelProblem(bots.map((bot) => ({ id: bot.id, approvalMode: approvalModeForTurn(bot) })), who.level, sessionRoute);
+  },
+  ownersMark: (routine) => cloudRoutineIsOwners(routine.id) ? cloudRoutineFingerprint(routine) : undefined,
+  onRoutineHeld: (routine, words) => {
+    const bot = store.bot(routine.botId);
+    if (bot) notify(buildNotification("routine-failed", bot, routine.resultsThreadId ?? bot.threadId, `${redactSecretsInText(routine.name)}: ${words}`));
+  },
   startTurn: async (botId, threadId, prompt, runOn, triggerSource, onDispatchError) => {
     await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError });
   },
@@ -15509,6 +15543,10 @@ if (CLOUD_HOME && CLOUD_OWNER_KEY && cloudRoutineAuthors) {
 // Whether an oldest thread is someone else's (frozenResultsThread) is known
 // only now: an earlier key of the owner's is theirs once settled.
 routines.clearFrozenResultsThreads();
+// The first start with versions: routines a bot had made with nobody's click
+// are shown to the person once.
+routines.settleOldRoutines((routine) => routine.sourceThreadId !== undefined && store.messagesFor(routine.sourceThreadId).some(({ card }) =>
+  card?.autoApplied === true && card.routineRequest?.operation.action === "create" && card.routineRequest.resultId === routine.id));
 orgLibrary = new OrgLibrary({
   dataDir: DATA_DIR,
   store,
@@ -19997,13 +20035,41 @@ function engineMcpServers(bot: BotRecord) {
   return withoutPendingSignIn(managedPolicy.filterMcp(customMcpServers(cfg, bot.mcpServers)), mcpOAuth);
 }
 
-function persistMcpServers(next: Record<string, unknown>): void {
-  saveConfig({ mcpServers: next });
+/** Save the servers. A new one is given to `botIds` only: a bot, or the saved
+ * defaults for new bots, still holding its name from an earlier server of
+ * that name loses it first. */
+function persistMcpServers(next: Record<string, unknown>, botIds: readonly string[] = []): void {
+  const before = cfg.mcpServers ?? {};
+  const added = Object.keys(next).filter((name) => !Object.hasOwn(before, name));
+  const removed = Object.keys(before).filter((name) => !Object.hasOwn(next, name));
+  if (store.bots.some((bot) => bot.mcpServers?.some((name) => added.includes(name)))) store.assignMcpServers(added, []);
+  const stale = (name: string) => added.includes(name) || removed.includes(name);
+  const defaults = cfg.newBotDefaults;
+  const newBotDefaults = defaults?.profile.mcpServers?.some(stale)
+    ? { ...defaults, profile: { ...defaults.profile, mcpServers: defaults.profile.mcpServers.filter((name) => !stale(name)) } } : undefined;
+  saveConfig({ mcpServers: next, ...(newBotDefaults ? { newBotDefaults } : {}) });
+  if (newBotDefaults) cfg.newBotDefaults = newBotDefaults;
   // Do not reload the provider fleet: integrations are assembled from cfg at
   // the next turn boundary. Updating this property directly also correctly
   // clears the final entry; Object.assign(loadConfig()) would leave it stale
   // when an empty section is omitted by an older config file.
   cfg.mcpServers = next;
+  store.assignMcpServers(removed, []);
+  store.assignMcpServers(added, botIds);
+}
+
+/** The bots a person chose while adding a server (`bots`, by id). Giving a bot
+ * a server widens what it may do, so it needs the same proof as on the bot's
+ * own Access settings. A new server is saved switched off, so a bot that is
+ * working may be chosen: its running turn does not change. */
+function botsForNewMcpServer(body: unknown, auth: RequestAuth): { ok: true; botIds: string[] } | { ok: false; status: number; body: object } {
+  const chosen = (body as { bots?: unknown } | null | undefined)?.bots;
+  if (chosen === undefined) return { ok: true, botIds: [] };
+  if (!Array.isArray(chosen) || chosen.some((id) => typeof id !== "string" || !store.bot(id))) {
+    return { ok: false, status: 400, body: { error: "bots must be a list of existing bot ids." } };
+  }
+  if (chosen.length && widenRefused(auth)) return { ok: false, status: 409, body: widenNeedsPerson(workingBotNames()) };
+  return { ok: true, botIds: [...new Set(chosen as string[])] };
 }
 
 async function describeInstances() {
@@ -20753,6 +20819,18 @@ function projectThread(botId: string, threadId: string): BotRecord | null {
   const pick = projected ? sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId) : undefined;
   return projected && pick ? { ...projected, modelSelection: { ...pick.selection } } : projected;
 }
+/** The model this bot works with in a run of a routine that has a level: one
+ * of that level, chosen at the run's first turn and kept. Null for any other
+ * thread. Throws as sessionModelFor does. */
+function routineLevelModel(botId: string, threadId: string): ModelSelection | null {
+  if (spineOwnsThread(threadId)) return null;
+  if (pickedDuringRun(activeRoutineRunForThread(threadId), sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId))) return null;
+  return routines?.runModel(threadId, botId, (level) => {
+    const bot = store.bot(botId);
+    if (!bot) throw Object.assign(new Error("no such bot"), { status: 404 });
+    return chooseLevelModel(botId, level, approvalModeForTurn(bot), sessionRoute);
+  }) ?? null;
+}
 /** P1-17: what a lead's turn runs on (its constant or a backup), or null
  * when the spine does not choose this turn's model. A store failure throws
  * SpineStoreError (recorded in the spine's health): startTurn fails the turn
@@ -20901,6 +20979,9 @@ function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | u
     // model and backups cannot run (P1-17): it waits, and the thread says
     // until when.
     try {
+      // Only a run at a level has something for the person's own choice to go before.
+      const atLevel = activeRoutineRunForThread(threadId)?.level && !hasRoomOverride(threadId, bot.id) ? routineLevelModel(bot.id, threadId) : null;
+      if (atLevel) return { ok: true, plan: { selection: atLevel, source: "router_top" } };
       return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute) };
     } catch (error) {
       if (error instanceof LeadWaitError) return { ok: false, error: error.message, ...(error.notice ? { notice: error.notice } : {}) };
@@ -25097,7 +25178,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const from = fromParam == null ? undefined : Number(fromParam);
       const to = toParam == null ? undefined : Number(toParam);
       return json(res, 200, {
-        routines: routines!.listRoutines().filter((routine) => routineVisible(routine, visible)),
+        routines: routines!.listRoutines().flatMap((routine) => visibleRoutine(routine, visible) ?? []),
         runs: routines!.listRuns(from != null && Number.isFinite(from) ? from : undefined, to != null && Number.isFinite(to) ? to : undefined)
           .filter((run) => routineVisible(run, visible)),
       });
@@ -25114,7 +25195,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const notYours = routineResultsRefusal(body);
       if (notYours) return json(res, 403, { error: notYours });
       const writer = auth.kind === "session" ? actorKey(auth) : CLOUD_NOBODY_KEY;
-      const routine = withRoutineWriter(writer, () => routines!.create(body));
+      const routine = withRoutineWriter(writer, () =>
+        routines!.create({ ...body, enabled: body?.enabled !== false }, { by: "person" }));
       // On a Cloud home, a routine the owner writes from their own device may
       // use their lent Mac when it runs (server/cloud-lending.ts).
       if (cloudRoutineAuthors && cloudOwnerSession(auth)) cloudRoutineAuthors.record(routine.id, routine);
@@ -25138,9 +25220,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     routineMatch = path.match(/^\/api\/routines\/([\w-]+)$/);
     if (routineMatch && method === "PATCH") {
       const body = await readBody(req);
-      const hidden = hiddenRoutineTarget(body, visible);
+      // Another version is checked as if the person had typed it in.
+      const change = routineChangeAsked(routines!, routineMatch[1], body);
+      const hidden = hiddenRoutineTarget(change, visible);
       if (hidden) return json(res, 404, { error: hidden });
-      const notYours = routineResultsRefusal(body);
+      const notYours = routineResultsRefusal(change);
       if (notYours) return json(res, 403, { error: notYours });
       const before = cloudRoutineAuthors ? routines!.listRoutines().find((candidate) => candidate.id === routineMatch![1]) : undefined;
       const wasOwners = Boolean(before && cloudRoutineAuthors?.authored(before.id, before));
@@ -25154,12 +25238,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // a fingerprint that no longer matches means someone else changed what
       // it runs, and only the owner rewriting its instructions renews it.
       const ownerWriterOnly = CLOUD_OWNER_KEY !== null && previous === CLOUD_OWNER_KEY && !cloudRoutineAuthors?.recorded(routineMatch[1]);
-      const ownerAuthors = cloudOwnerSession(auth) && (wasOwners || ownerWriterOnly ||
-        (body && typeof body === "object" && "prompt" in body));
+      // An earlier version is the owner's when it was while it was in use. A
+      // change that waited is approved here as on its card: the routine stays whose it was.
+      const goneBack = typeof body?.goBackTo === "number";
+      const ownerAuthors = cloudOwnerSession(auth) && (goneBack
+        ? pastVersionIsOwners(change, routines!.pastOwnersMark(routineMatch[1], body.goBackTo), wasOwners || ownerWriterOnly ? before : undefined)
+        : wasOwners || ownerWriterOnly || (body && typeof body === "object" && "prompt" in body));
       const writer = ownerAuthors && CLOUD_OWNER_KEY ? CLOUD_OWNER_KEY
         : auth.kind === "session" && !cloudOwnerSession(auth) ? actorKey(auth)
           : previous && !cloudOwnerPerson(previous) ? previous : CLOUD_NOBODY_KEY;
-      const routine = withRoutineWriter(writer, () => routines!.update(routineMatch![1], body));
+      const routine = withRoutineWriter(writer, () => changeRoutineFromScreen(routines!, routineMatch![1], body));
       // The owner's own edit keeps (or, when it rewrites the instructions,
       // makes) the routine theirs. Anyone else's edit, of any field (its
       // schedule, where its results go, whether it is on), makes it no longer
@@ -25169,7 +25257,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         else if (ownerAuthors) cloudRoutineAuthors.record(routine.id, routine);
         cloudRoutineAuthors.wrote(routine.id, writer);
       }
-      return routine ? json(res, 200, { routine }) : json(res, 404, { error: "no such routine" });
+      return routine ? json(res, 200, { routine: visibleRoutine(routine, visible) ?? routine }) : json(res, 404, { error: "no such routine" });
     }
     if (routineMatch && method === "DELETE") {
       const removed = routines!.remove(routineMatch[1]);
@@ -26819,6 +26907,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (settings.mcpServers?.some(name => mcpServerNameError(name) !== null) || (settings.mcpServers?.length ?? 0) > MAX_MCP_SERVERS) {
         return json(res, 400, { error: "Invalid MCP server selection" });
       }
+      // Servers beyond the saved defaults are the caller's own choice: the
+      // same proof as giving them to a bot that already exists.
+      if (settings.mcpServers?.some(name => !cfg.newBotDefaults?.profile.mcpServers?.includes(name)) && widenRefused(auth)) {
+        return json(res, 409, widenNeedsPerson(workingBotNames()));
+      }
       if (settings.managedSections?.length) {
         if (!settings.chiefOfStaff || settings.managedSections.some(name => name !== "" && !store.sections.includes(name))) {
           return json(res, 400, { error: "Only a Chief may manage existing additional teams" });
@@ -26883,7 +26976,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           mascotExpression: ordinary.mascotExpression ?? undefined,
           avatarUrl: ordinary.avatarUrl || undefined,
           computer: ordinary.computer ?? undefined, cwd: checkedCwd.cwd ?? undefined,
-          peers: ordinary.peers ?? undefined, mcpServers: ordinary.mcpServers ?? undefined,
+          peers: ordinary.peers ?? undefined, mcpServers: ordinary.mcpServers ?? [],
           browserProfile: ordinary.browserProfile || undefined,
           autoApprove: ordinary.approvalMode === "auto",
         });
@@ -26917,7 +27010,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // (and the conversations they report into) are theirs.
         const ownersRoutines = CLOUD_OWNER_KEY && auth.kind === "session" && cloudOwnerSession(auth) ? CLOUD_OWNER_KEY : null;
         for (const routine of template.routines) {
-          const created = routines!.create({ ...routine, botId: bot.id, enabled: false });
+          const created = routines!.create({ ...routine, botId: bot.id, enabled: false }, { madeFrom: { by: "template" } });
           createdRoutines.push({ id: created.id, enabled: routine.enabled !== false });
           if (ownersRoutines) cloudRoutineAuthors?.wrote(created.id, ownersRoutines);
         }
@@ -26937,10 +27030,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           warnings.push("Bot created; review its Chief of Staff setting before delegating work.");
         }
       }
+      const turnedOn: string[] = [];
       for (const routine of createdRoutines) if (routine.enabled) {
-        try { routines!.update(routine.id, { enabled: true }); }
+        try { turnedOn.push(routines!.update(routine.id, { enabled: true }, { by: "person" })!.name); }
         catch { warnings.push(`Bot created; routine ${routine.id} could not be activated.`); }
       }
+      // The template brought them along: one line says which ones now run.
+      if (turnedOn.length) store.appendMessage(bot.threadId, { role: "bot", kind: "activity", tool: {
+        name: `notice: ${turnedOn.length === 1 ? "A routine is" : `${turnedOn.length} routines are`} on: ${turnedOn.map((name) => `“${redactSecretsInText(name)}”`).join(", ")}. They came with the template. Turn them off in Routines.`, ok: true,
+      } });
       return json(res, 201, {
         ...(warnings.length ? { warnings } : {}),
         bot: {
@@ -27314,7 +27412,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         patch.parkDirectMessages = body.parkDirectMessages;
       }
       // Per-bot selection of app-wide MCP servers. Omitted keeps the current
-      // selection; null restores all enabled servers; [] explicitly mounts none.
+      // selection; [] mounts none. There is no value that means all of them.
       let requestedMcpServers = existingBot?.mcpServers;
       if (Object.hasOwn(body, "toolScope")) {
         const parsed = parseToolScope(body.toolScope === null ? undefined : body.toolScope);
@@ -27325,15 +27423,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
           return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
-        if (body.mcpServers === null) {
-          requestedMcpServers = undefined;
-        } else if (!Array.isArray(body.mcpServers) || body.mcpServers.some((t: unknown) => typeof t !== "string" || mcpServerNameError(t) !== null)) {
-          return json(res, 400, { error: "mcpServers must be a list of server names, or null" });
-        } else {
-          requestedMcpServers = [...new Set(body.mcpServers as string[])];
-          if (requestedMcpServers.length > MAX_MCP_SERVERS) {
-            return json(res, 400, { error: `Select at most ${MAX_MCP_SERVERS} MCP servers.` });
-          }
+        if (!Array.isArray(body.mcpServers) || body.mcpServers.some((t: unknown) => typeof t !== "string" || mcpServerNameError(t) !== null)) {
+          return json(res, 400, { error: "mcpServers must be a list of server names. An empty list gives the bot none." });
+        }
+        requestedMcpServers = [...new Set(body.mcpServers as string[])];
+        if (requestedMcpServers.length > MAX_MCP_SERVERS) {
+          return json(res, 400, { error: `Select at most ${MAX_MCP_SERVERS} MCP servers.` });
         }
         patch.mcpServers = requestedMcpServers;
       }
@@ -27606,8 +27701,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (Array.isArray(patch.alwaysAllow) && patch.alwaysAllow.some((key) => !(existingBot?.alwaysAllow ?? []).includes(key))) {
         loosened.push("alwaysAllow");
       }
-      if (body.mcpServers !== undefined && Array.isArray(existingBot?.mcpServers) &&
-          (requestedMcpServers === undefined || requestedMcpServers.some((name) => !existingBot.mcpServers!.includes(name)))) {
+      if (body.mcpServers !== undefined && requestedMcpServers?.some((name) => !existingBot?.mcpServers?.includes(name))) {
         loosened.push("mcpServers");
       }
       if (Object.hasOwn(body, "toolScope") && toolScopeWidens(existingBot?.toolScope, patch.toolScope)) loosened.push("toolScope");
@@ -27658,13 +27752,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
           return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
-        if (Array.isArray(freshBrowserBot?.mcpServers) &&
-            (requestedMcpServers === undefined || requestedMcpServers.some((name) => !freshBrowserBot.mcpServers!.includes(name))) &&
+        if (requestedMcpServers?.some((name) => !freshBrowserBot?.mcpServers?.includes(name)) &&
             auth.kind === "loopback" && !provesPerson(auth, DESKTOP_MANAGED) && store.bots.some((candidate) => candidate.busy)) {
           return json(res, 409, { error: "A bot is working right now, so this change has to come from the desktop app or a paired device. Try again once every bot is idle." });
         }
         if (freshBrowserBot &&
-            JSON.stringify(requestedMcpServers?.toSorted()) !== JSON.stringify(freshBrowserBot.mcpServers?.toSorted()) &&
+            JSON.stringify(requestedMcpServers?.toSorted()) !== JSON.stringify((freshBrowserBot.mcpServers ?? []).toSorted()) &&
             (freshBrowserBot.busy || activeGroupTurnForBot(freshBrowserBot.id))) {
           return json(res, 409, { error: "Stop this bot's turns before changing its MCP servers." });
         }
@@ -28460,7 +28553,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       // A thread's own model that can't run gives way to the bot's when the
       // rerun starts (healThreadModel), so check the model it will run on.
-      const rerunSelection = turnSelection(bot.id, bot.threadId) ?? bot.modelSelection;
+      const rerunSelection = turnSelection(bot.id, bot.threadId, true) ?? bot.modelSelection;
       if (modelChoiceNeeded(rerunSelection)) {
         const refusal = modelChoiceError(bot.name);
         return json(res, refusal.status, { error: refusal.message, code: refusal.code });
@@ -30318,7 +30411,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!parsed.ok) return json(res, 400, { error: parsed.error });
         const refusal = mcpPolicyRefusal(name, parsed.server);
         if (refusal) return json(res, 403, { error: refusal, code: "managed_policy" });
-        persistMcpServers({ ...current, [name]: parsed.server });
+        const chosen = botsForNewMcpServer(body, auth);
+        if (!chosen.ok) return json(res, chosen.status, chosen.body);
+        persistMcpServers({ ...current, [name]: parsed.server }, chosen.botIds);
         return json(res, 201, mcpServerResponse());
       } finally {
         mcpConfigBusy = false;
@@ -30353,7 +30448,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const refused = names.filter(name => mcpPolicyRefusal(name, parsed.servers[name] as object));
         if (refused.length) return json(res, 403, { error: `${mcpPolicyRefusal(refused[0]!, parsed.servers[refused[0]!] as object)} Not approved: ${refused.join(", ")}.`, code: "managed_policy" });
-        persistMcpServers({ ...current, ...parsed.servers });
+        const chosen = botsForNewMcpServer(body, auth);
+        if (!chosen.ok) return json(res, chosen.status, chosen.body);
+        persistMcpServers({ ...current, ...parsed.servers }, chosen.botIds);
         return json(res, 201, { ...mcpServerResponse(), added: names });
       } finally {
         mcpConfigBusy = false;
@@ -30449,6 +30546,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         patch.automaticRecovery.backup = checked.selection;
       }
       if (!Object.keys(patch).length) return json(res, 400, { error: "nothing to save" });
+      // Every new bot gets the servers named in its defaults: the same proof
+      // as giving them to a bot.
+      if (patch.newBotDefaults?.profile.mcpServers?.some((name) => !cfg.newBotDefaults?.profile.mcpServers?.includes(name)) && widenRefused(auth)) {
+        return json(res, 409, widenNeedsPerson(workingBotNames()));
+      }
       if (patch.decider) {
         // Saving a key is the "turn it on"; clearing it turns it off, or
         // falls back to Cloud Pro's included decisions where there are some.

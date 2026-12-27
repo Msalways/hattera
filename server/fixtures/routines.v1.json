@@ -1,0 +1,210 @@
+{
+  "version": 1,
+  "frozenResultsCleared": true,
+  "routines": [
+    {
+      "id": "c555fd3c-3f5f-46d7-826d-e38505e228f5",
+      "name": "Library digest",
+      "prompt": "Write the digest.",
+      "target": "bot",
+      "botId": "bot-b",
+      "runOn": "maus",
+      "enabled": false,
+      "schedule": {
+        "type": "daily",
+        "time": "07:00",
+        "weekdays": [
+          2
+        ]
+      },
+      "durationMinutes": 30,
+      "attachments": [],
+      "nextRunAt": null,
+      "createdAt": 1796112000000,
+      "updatedAt": 1796112000000,
+      "installedPackage": {
+        "installId": "cccccccccccccccccccccccccccccccc",
+        "key": "digest",
+        "parts": {
+          "name": {
+            "r": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "w": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "prompt": {
+            "r": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "w": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "schedule": {
+            "r": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "w": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "target": {
+            "r": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "w": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        }
+      }
+    },
+    {
+      "id": "be77b5d7-2ef5-4536-8404-19fb3cf7b41d",
+      "name": "Send the deck",
+      "prompt": "Review the attached deck.",
+      "target": "bot",
+      "botId": "bot-b",
+      "runOn": "maus",
+      "enabled": true,
+      "schedule": {
+        "type": "once",
+        "at": 1798106400000
+      },
+      "durationMinutes": 30,
+      "attachments": [
+        {
+          "id": "file-1",
+          "kind": "file",
+          "name": "deck.pdf",
+          "path": "/tmp/deck.pdf",
+          "size": 4096
+        }
+      ],
+      "nextRunAt": 1798106400000,
+      "createdAt": 1796112000000,
+      "updatedAt": 1796112000000,
+      "resultsThreadId": "thread-chosen"
+    },
+    {
+      "id": "06e5f004-8ca8-46c9-9a95-43fa41d26bb9",
+      "name": "Plan the week",
+      "prompt": "Agree on the three things that matter.",
+      "target": "room-goal",
+      "botId": "bot-a",
+      "groupId": "room-a",
+      "runOn": "maus",
+      "enabled": true,
+      "schedule": {
+        "type": "daily",
+        "time": "08:30",
+        "weekdays": [
+          1
+        ]
+      },
+      "durationMinutes": 30,
+      "attachments": [],
+      "nextRunAt": 1796632200000,
+      "createdAt": 1796112000000,
+      "updatedAt": 1796112000000
+    },
+    {
+      "id": "d5e7e32d-96da-4979-b5ab-28bd7a222f0d",
+      "name": "Month end",
+      "prompt": "Prepare the month end list.",
+      "target": "bot",
+      "botId": "bot-b",
+      "runOn": "cloud",
+      "enabled": false,
+      "schedule": {
+        "type": "cron",
+        "expression": "0 9 1 * *",
+        "timeZone": "Europe/Amsterdam"
+      },
+      "durationMinutes": 30,
+      "attachments": [],
+      "nextRunAt": null,
+      "createdAt": 1796112000000,
+      "updatedAt": 1796112000000
+    },
+    {
+      "id": "7d8438de-1fa7-463a-abd0-f98258637e00",
+      "name": "Inbox check",
+      "prompt": "Look for anything urgent.",
+      "target": "bot",
+      "botId": "bot-a",
+      "runOn": "maus",
+      "enabled": true,
+      "schedule": {
+        "type": "interval",
+        "everyMinutes": 30,
+        "anchorAt": 1796112000000,
+        "weekdays": [
+          1,
+          3
+        ],
+        "window": {
+          "start": "08:00",
+          "end": "18:00"
+        },
+        "endsAt": 1803859200000
+      },
+      "durationMinutes": 30,
+      "attachments": [],
+      "overlap": "queue",
+      "sourceThreadId": "thread-chat",
+      "nextRunAt": 1796198400000,
+      "createdAt": 1796112000000,
+      "updatedAt": 1796112000000
+    },
+    {
+      "id": "eb6710ee-8b39-4e4e-93f0-2b2ab67b1a74",
+      "name": "Morning brief",
+      "prompt": "Summarize the overnight queue.",
+      "target": "bot",
+      "botId": "bot-a",
+      "runOn": "maus",
+      "enabled": true,
+      "schedule": {
+        "type": "daily",
+        "time": "09:00",
+        "weekdays": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "durationMinutes": 60,
+      "timeoutMinutes": 45,
+      "attachments": [],
+      "continuity": true,
+      "nextRunAt": 1796202000000,
+      "createdAt": 1796112000000,
+      "updatedAt": 1796112000000
+    }
+  ],
+  "runs": [
+    {
+      "id": "5e4af016-fa77-4de1-b2f7-70366d5a970c",
+      "routineId": "eb6710ee-8b39-4e4e-93f0-2b2ab67b1a74",
+      "routineName": "Morning brief",
+      "prompt": "Summarize the overnight queue.",
+      "durationMinutes": 60,
+      "timeoutMinutes": 45,
+      "attachments": [],
+      "target": "bot",
+      "botId": "bot-a",
+      "runOn": "maus",
+      "scheduledFor": 1796115600000,
+      "status": "completed",
+      "manual": false,
+      "triggerSource": "schedule",
+      "createdAt": 1796115600000,
+      "threadId": "thread-1",
+      "startedAt": 1796115600000,
+      "finishedAt": 1796115600000
+    }
+  ],
+  "routineRequestReceipts": [
+    {
+      "action": "create",
+      "threadId": "thread-chat",
+      "requestId": "request-inbox",
+      "messageId": "message-inbox",
+      "botId": "bot-a",
+      "fingerprintVersion": 1,
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "resultId": "7d8438de-1fa7-463a-abd0-f98258637e00",
+      "appliedAt": 1796112000000
+    }
+  ],
+  "webhookRunReceipts": []
+}

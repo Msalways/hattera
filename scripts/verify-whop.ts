@@ -130,7 +130,7 @@ try {
   await row.getByRole("button", { name: "Connect Whop", exact: true }).waitFor();
   assert.equal((await status()).find((server: any) => server.name === "whop-2").enabled, false);
   assert.ok(oauth.counts.revoke > 0);
-  assert.equal(await page.getByText("Whop is connected and enabled. Bot access follows each bot’s MCP server selection.", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("Whop is connected and on. Only the bots you choose can use it.", { exact: true }).count(), 0);
   assert.equal(await row.getByText(/list_products/).count(), 0);
   // A successful login alone must not claim the tool connection is ready.
   failTest = true;

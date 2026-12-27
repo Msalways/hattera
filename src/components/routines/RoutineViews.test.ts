@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import { RoutineList } from "./RoutineList";
 import { RoutineLogs } from "./RoutineLogs";
-import { latestRoutineRun, routineNextLabel } from "@/lib/routine-display";
+import { latestRoutineRun } from "@/lib/routine-display";
+
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => ({ state: {} })),
+}));
 
 const routine: Routine = {
   id: "brief", name: "Morning brief", prompt: "Report progress", target: "bot", botId: "scout", runOn: "maus", enabled: true,
@@ -50,16 +55,31 @@ describe("routine list", () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
     const markup = list({ routines: [{ ...routine, schedule: { type: "once", at: 10 }, enabled: false, nextRunAt: null }], runs: [{ ...run, status: "failed", error: "Provider disconnected." }] });
-    expect(markup).toContain("Finished schedule");
-    expect(markup.match(/Finished schedule/g)).toHaveLength(1);
+    expect(markup.match(/>Done</g)).toHaveLength(1);
     expect(markup).toContain("Latest: Failed");
     expect(markup).toContain("Provider disconnected.");
     expect(markup).not.toContain("Latest: Completed");
   });
 
-  it("never advertises a stale next timestamp for a paused routine", () => {
-    expect(routineNextLabel({ ...routine, enabled: false })).toBe("Paused");
-    expect(list({ routines: [{ ...routine, enabled: false }] })).not.toContain("Next Jan");
+  it("says for each routine whether it is on, off, missing something or on hold, and why", () => {
+    expect(list()).toContain(">On<");
+    expect(list()).toContain("Next Jan");
+    const off = list({ routines: [{ ...routine, enabled: false }] });
+    expect(off).toContain(">Off<");
+    expect(off).not.toContain("Next Jan");
+    const missing = list({ routines: [{ ...routine, enabled: false, missing: ["who.botId"] }] });
+    expect(missing).toContain("Something missing");
+    expect(missing).toContain("Its bot is gone");
+    const hold = list({ routines: [{ ...routine, hold: { reason: "changed", fields: ["do", "when"], since: 1 } }] });
+    expect(hold).toContain(">On hold<");
+    expect(hold).toContain("Changed since it was turned on: When, Do.");
+    expect(hold).not.toContain("Next Jan");
+  });
+
+  it("says that a change waits, for a routine that is on and for one that is off", () => {
+    const proposed = { name: "Evening brief" } as Routine["proposed"];
+    for (const enabled of [true, false]) expect(list({ routines: [{ ...routine, enabled, proposed }] })).toContain("A change is waiting for you.");
+    expect(list()).not.toContain("A change is waiting");
   });
 
   it("chooses a new pending run ahead of an older run that finished later", () => {

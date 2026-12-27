@@ -3,15 +3,13 @@ import { api, type Bot, type ModelSelection } from "@/state/store";
 import type { BotUpdatePatch } from "@/state/bot-patch-queue";
 import type { Routine, RoutineInput } from "./routines";
 import type { ChosenPreset } from "./bot-presets";
+import { travellingRoutine } from "../../shared/routine-version";
 import type { MascotBodyId } from "../../shared/mascot-bodies";
 
 export const EMPTY_BOT_DEFAULTS: NewBotDefaults = { profile: {}, memory: {}, skills: [], routines: [] };
 
 const routineTemplate = (routine: Routine): BotRoutineTemplate => ({
-  name: routine.name, prompt: routine.prompt, schedule: routine.schedule,
-  enabled: routine.enabled, runOn: routine.runOn, durationMinutes: routine.durationMinutes,
-  timeoutMinutes: routine.timeoutMinutes, overlap: routine.overlap,
-  attachments: routine.attachments,
+  ...travellingRoutine(routine), enabled: routine.enabled, attachments: routine.attachments,
 });
 
 /** One dialog owns one draft. No workspace writes or synthetic bots in the
@@ -35,14 +33,13 @@ export class BotCreationDraft {
 
   get bot(): Bot {
     // The template writes "cleared" as null; a bot keeps it as an absent field.
-    const { computer, cwd, peers, toolScope, mcpServers, browserProfile, ...profile } = this.template.profile;
+    const { computer, cwd, peers, toolScope, browserProfile, ...profile } = this.template.profile;
     return {
       id: this.id, threadId: this.id, name: "", title: "", description: "", soul: "",
       color: "green", notifications: true, unread: false, messages: [], createdAt: this.createdAt, avatarUrl: null,
       modelSelection: { instanceId: "", model: "" }, ...profile,
       computer: computer ?? undefined, cwd: cwd ?? undefined, peers: peers ?? undefined,
-      toolScope: toolScope ?? undefined, mcpServers: mcpServers ?? undefined,
-      browserProfile: browserProfile ?? undefined,
+      toolScope: toolScope ?? undefined, browserProfile: browserProfile ?? undefined,
     };
   }
 
@@ -111,7 +108,7 @@ export class BotCreationDraft {
       id: previous?.id ?? `draft-${crypto.randomUUID()}`, createdAt: previous?.createdAt ?? Date.now(),
       updatedAt: Date.now(), nextRunAt: null, runOn: "maus", ...previous, ...fields,
       enabled: input.enabled ?? previous?.enabled ?? true, target: "bot", botId: this.id,
-      timeoutMinutes: input.timeoutMinutes ?? undefined,
+      timeoutMinutes: input.timeoutMinutes ?? undefined, level: input.level ?? undefined,
       durationMinutes: input.durationMinutes ?? previous?.durationMinutes ?? 30,
       schedule: normalizedSchedule,
     };

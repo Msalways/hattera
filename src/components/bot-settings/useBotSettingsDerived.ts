@@ -43,8 +43,7 @@ export type BotPatch = Partial<
     | "modelSelection"
   >
 > & {
-  /** null clears the explicit list: every enabled MCP server again. */
-  mcpServers?: Bot["mcpServers"] | null;
+  mcpServers?: Bot["mcpServers"];
   computer?: Bot["computer"] | null;
   /** null drops the explicit record and returns the bot to the legacy
    * all-tools boolean. */

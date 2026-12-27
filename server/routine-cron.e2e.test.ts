@@ -116,7 +116,7 @@ it("takes cron through the real routine tools, applying the bot's own routine at
     expect(await current()).toEqual(before);
     expect((await api("GET", "/api/routines")).routines).toHaveLength(1);
     const persisted = JSON.parse(readFileSync(join(fixture.info.dataDir, "routines.json"), "utf8"));
-    expect(persisted.routines.find((routine: any) => routine.id === routineId).schedule).toEqual(lastDay);
+    expect(persisted.routines.find((routine: any) => routine.id === routineId).active.when).toEqual([{ kind: "time", schedule: lastDay }]);
     evidence.push({ final: await api("GET", "/api/routines"), persisted });
   } finally {
     const evidencePath = `${fixture.info.logPath}.cron.json`;

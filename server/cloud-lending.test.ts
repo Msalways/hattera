@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversation, routineFingerprint, type CloudLendingTurn } from "./cloud-lending.ts";
+import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversation, pastVersionIsOwners, routineFingerprint, type CloudLendingTurn } from "./cloud-lending.ts";
 
 const OWNER = "p_owner", GUEST = "p_guest";
 const ownerPerson = (person: string | undefined) => person === OWNER;
@@ -132,6 +132,17 @@ describe("the owner's routines", () => {
     expect(createCloudRoutineAuthors(join(dir, "lending-routines.json")).authored("r1", routine)).toBe(true);
     authors.forget("r1");
     expect(createCloudRoutineAuthors(join(dir, "lending-routines.json")).authored("r1", routine)).toBe(false);
+  });
+  it("going back leaves it the owner's when the earlier version was, or does the same work as the owner's now", () => {
+    const mark = routineFingerprint(routine), other = { ...routine, prompt: "Something a guest wrote" };
+    expect(pastVersionIsOwners(routine, mark, undefined)).toBe(true);
+    expect(pastVersionIsOwners(routine, mark, other)).toBe(true);
+    expect(pastVersionIsOwners(other, undefined, routine)).toBe(false);
+    // Changed since it was kept: no longer what the owner wrote.
+    expect(pastVersionIsOwners(other, mark, routine)).toBe(false);
+    expect(pastVersionIsOwners({ ...routine, attachments: [] }, undefined, routine)).toBe(false);
+    expect(pastVersionIsOwners({ ...routine, schedule: { type: "daily", time: "09:00" } }, undefined, routine)).toBe(true);
+    expect(pastVersionIsOwners(routine, undefined, undefined)).toBe(false);
   });
   it("a damaged or linked record grants nothing", () => {
     dir = mkdtempSync(join(tmpdir(), "omb-cloud-lending-"));

@@ -12,6 +12,7 @@ import {
   pathSubject,
   roomFeeds,
   routineVisible,
+  visibleRoutine,
   sameAudience,
   SEES_EVERYTHING,
   storedVisibility,
@@ -171,6 +172,15 @@ describe("VisibleSet", () => {
     expect(routineVisible({ botId: "pub" }, bob)).toBe(true);
     expect(routineVisible({ botId: "hr" }, bob)).toBe(false);
     expect(routineVisible({ botId: "pub", groupId: "room-mixed" }, bob)).toBe(false);
+  });
+
+  it("leaves out a change that waits and is for a bot they cannot see", () => {
+    const bob = new VisibleSet(bots, groups, BOB);
+    const proposed = (botId: string) => ({ id: "r1", botId: "pub", proposed: { who: { botId } } });
+    expect(visibleRoutine(proposed("pub"), bob)).toEqual(proposed("pub"));
+    expect(visibleRoutine(proposed("hr"), bob)).toEqual({ id: "r1", botId: "pub" });
+    expect(visibleRoutine(proposed("deleted"), bob)).toEqual({ id: "r1", botId: "pub" });
+    expect(visibleRoutine({ botId: "hr" }, bob)).toBeUndefined();
   });
 });
 

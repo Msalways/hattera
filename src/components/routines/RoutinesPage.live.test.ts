@@ -7,16 +7,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppState, Bot } from "@/state/store";
 import type { Routine } from "../../../shared/routines";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({ state: undefined as AppState | undefined, dispatch: vi.fn() }));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({ state: fixture.state ?? original.initialState, dispatch: fixture.dispatch }) };
 });
-vi.mock("@/state/app-store", async (importOriginal) => {
-  const stubbed = await import("@/state/store");
-  return { ...await importOriginal<typeof import("@/state/app-store")>(), ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbed.useStore()) };
-});
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("../DesktopCapabilities", async (importOriginal) => ({
   ...await importOriginal<typeof import("../DesktopCapabilities")>(),
   useDesktopCapabilities: () => ({ capabilities: { host: {}, dictation: { available: false } }, ready: true }),
@@ -88,5 +89,36 @@ describe("Routines in the layout (UI-52)", () => {
     expect(open[0]!.dataset.openItsThread).toBe("results");
     await act(async () => open[0]!.click());
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "select", id: "pepper" });
+  });
+});
+
+describe("a new routine from the page", () => {
+  const scout = { ...bot, id: "scout", threadId: "scout-main", name: "Scout" } as Bot;
+  const who = () => [...host.querySelectorAll('[role="dialog"] button[aria-controls]')].find((line) => line.firstElementChild?.textContent === "Who")?.textContent;
+  const press = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+
+  it("from an empty place in the calendar is for the bot it is filtered by", async () => {
+    fixture.state = { ...initialState, bots: [bot, scout], routines: [], routinesFocus: { view: "calendar", botId: "scout", nonce: 1 } };
+    await act(async () => root.render(createElement(RoutinesPage, { onBack: vi.fn(), onOpenRoom: vi.fn() })));
+    await act(async () => {
+      host.querySelector('[role="gridcell"][aria-label$="calendar"]')!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+      document.dispatchEvent(new PointerEvent("pointerup"));
+    });
+    expect(who()).toContain("Scout");
+  });
+
+  it("leaves letters alone while a dialog is open", async () => {
+    await render({ view: "list", nonce: 1 });
+    await press("c");
+    const title = () => host.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(title()), "value")!.set!.call(title(), "Mine");
+      title().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    host.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-controls]')!.focus();
+    await press("w");
+    await press("c");
+    expect(title().value).toBe("Mine");
+    expect(host.querySelector('[aria-pressed="true"]')!.textContent).toBe("List");
   });
 });

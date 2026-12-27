@@ -25,8 +25,9 @@ describe("isolated creation draft", () => {
     draft.patch({ name: "Ada", approvalMode: "full", confirmFullAccess: true });
     draft.setMemory("MEMORY.md", "A synthetic preference");
     await draft.request("/api/routines", { method: "POST", body: JSON.stringify({ botId: draft.id,
-      name: "Status", prompt: "Check status", schedule: { type: "daily", time: "09:00", weekdays: [1] } }) });
+      name: "Status", prompt: "Check status", schedule: { type: "daily", time: "09:00", weekdays: [1] }, level: "hard", continuity: true }) });
     const template = draft.export();
+    expect(template.routines[0]).toMatchObject({ level: "hard", continuity: true });
     expect(network).not.toHaveBeenCalled();
     expect(template.profile).toEqual({ name: "Ada", approvalMode: "full" });
     expect(template.memory).toEqual({ "MEMORY.md": "A synthetic preference" });

@@ -1,6 +1,7 @@
 import { newId, type ModelSelection } from "./contracts.ts";
 import { botMascotBody } from "../shared/mascot-bodies.ts";
 import { narrowedShowsIn } from "../shared/shows-in.ts";
+import { travellingRoutine } from "../shared/routine-version.ts";
 import { takeImportName } from "../shared/import-name.ts";
 import { MAX_TEAM_BACKUP_BYTES, parseTeamBackup, type BackupTask, type TeamBackup } from "../shared/team-backup.ts";
 import type { BotVisibility } from "../shared/wire.ts";
@@ -132,9 +133,7 @@ export function createTeamBackup(store: Store, routines: Routine[], name: string
     })),
     groups,
     routines: validRoutines.map((routine) => ({
-      name: routine.name, prompt: routine.prompt, target: routine.target, botId: routine.botId,
-      groupId: routine.groupId, runOn: routine.runOn, schedule: routine.schedule,
-      durationMinutes: routine.durationMinutes, timeoutMinutes: routine.timeoutMinutes,
+      ...travellingRoutine(routine), target: routine.target, botId: routine.botId, groupId: routine.groupId,
     })),
   });
   // Never download a file our own importer cannot read; never truncate history.
@@ -196,7 +195,7 @@ export function importTeamBackup(store: Store, routines: RoutineManager, input: 
       bots.push(bot);
       botIds.set(source.key, bot.id);
       store.patchBot(bot.id, { composio: false, computer: "off", browser: false, approvalMode: "ask", autoApprove: false,
-        connectorTools: {}, toolScope: source.toolScope, hidden: source.hidden, chiefOfStaff: source.chiefOfStaff, playbooks: source.playbooks,
+        connectorTools: {}, mcpServers: [], toolScope: source.toolScope, hidden: source.hidden, chiefOfStaff: source.chiefOfStaff, playbooks: source.playbooks,
         ...(source.showsIn ? { showsIn: source.showsIn } : {}) });
       if (source.memory) restoreMemory(bot.id, source.memory);
     }
@@ -268,7 +267,8 @@ export function importTeamBackup(store: Store, routines: RoutineManager, input: 
     }
     for (const source of backup.routines) {
       createdRoutines.push(routines.create({ ...source, botId: botIds.get(source.botId)!,
-        groupId: source.target === "room-goal" ? groupIds.get(source.groupId!) : undefined, enabled: false }));
+        groupId: source.target === "room-goal" ? groupIds.get(source.groupId!) : undefined, enabled: false },
+        { madeFrom: { by: "backup", name: backup.name } }));
     }
     return { name: backup.name, bots, groups, routines: createdRoutines };
   } catch (error) {

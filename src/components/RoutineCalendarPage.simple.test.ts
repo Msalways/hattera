@@ -46,7 +46,7 @@ vi.mock("./DesktopCapabilities", async (importOriginal) => ({
 vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
 
 const { initialState } = await import("@/state/store");
-const { EventDetails, EventEditor, RoutinesPage } = await import("./RoutineCalendarPage");
+const { EventDetails, RoutinesPage } = await import("./RoutineCalendarPage");
 const { calendarRangeLabel, startOfWeek } = await import("@/lib/routine-calendar");
 const { scheduleLabel } = await import("@/lib/schedule-label");
 
@@ -172,9 +172,14 @@ describe("Routines header", () => {
     expect(buttons(page()).has("Webhooks")).toBe(true);
   });
 
-  it("opens the plain editor from New routine in Simple mode", () => {
-    click(buttons(page()).get("New routine"));
-    expect(page().find(named("EventEditor"))!.props.seed).toMatchObject({ kind: "routine", botIds: [] });
+  it("opens the one form from New routine, in Simple and Advanced mode alike", () => {
+    for (const advanced of [false, true]) {
+      fixture.advanced = advanced;
+      fixture.values = [];
+      click(buttons(page()).get("New routine"));
+      expect(page().find(named("RoutineForm"))!.props).toMatchObject({ bots: [bot] });
+      expect(page().find(named("RoutineForm"))!.props.routine).toBeUndefined();
+    }
   });
 });
 
@@ -192,7 +197,7 @@ describe("routine drawer", () => {
   it("shows bot, plain schedule, instructions, where it runs, results and the last three runs", () => {
     const { html } = details(routineItem(routine));
     for (const text of ["Bot", "Runner", "Schedule", scheduleLabel(routine.schedule), "What to do", routine.prompt,
-      "Runs on", "This computer", "Post results to", "Morning briefs", "Run logs", "Active"]) {
+      "Runs on", "This computer", "Send the results to", "Morning briefs", "Run logs", "On"]) {
       expect(html, text).toContain(text);
     }
     expect(html.match(/aria-label="Open Morning brief run:/g)).toHaveLength(3);
@@ -211,22 +216,40 @@ describe("routine drawer", () => {
     expect(details(routineItem({ ...routine, runOn: "cloud" })).html).toContain("Cloud computer");
   });
 
-  it("Run now and Pause send the same requests as before", () => {
+  it("Run now and Turn off send their requests", () => {
     const { tree } = details(routineItem(routine));
     const controls = buttons(tree);
     click(controls.get("Run now"));
     expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "runRoutine", routineId: routine.id }));
-    click(controls.get("Pause routine"));
+    click(controls.get("Turn off"));
     expect(fixture.api).toHaveBeenCalledWith(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ enabled: false }) });
   });
 
-  it("offers Resume and a Paused pill for a paused routine", () => {
+  it("offers Turn on for a routine that is off", () => {
     const pausedRoutine = { ...routine, enabled: false };
     fixture.state = { ...fixture.state!, routines: [pausedRoutine] };
     const { tree, html } = details(routineItem(pausedRoutine));
-    expect(html).toContain("Paused");
-    click(buttons(tree).get("Resume routine"));
-    expect(fixture.api).toHaveBeenCalledWith(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ enabled: true }) });
+    expect(html).toContain(">Off<");
+    click(buttons(tree).get("Turn on"));
+    expect(fixture.api).toHaveBeenCalledWith(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ enabled: true, seen: routine.updatedAt }) });
+  });
+
+  it("says why a routine is on hold, and offers Turn on when it changed since", () => {
+    const held = { ...routine, hold: { reason: "changed" as const, fields: ["do" as const], since: 1 } };
+    fixture.state = { ...fixture.state!, routines: [held] };
+    const { tree, html } = details(routineItem(held));
+    expect(html).toContain("On hold");
+    expect(html).toContain("Changed since it was turned on: Do.");
+    // Someone who does not trust the change can stop it here.
+    expect(buttons(tree).has("Turn off")).toBe(true);
+    click(buttons(tree).get("Turn on"));
+    expect(fixture.api).toHaveBeenCalledWith(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ enabled: true, seen: routine.updatedAt }) });
+  });
+
+  it("does not offer to turn on one whose only time has passed", () => {
+    const done = { ...routine, enabled: false, nextRunAt: null, schedule: { type: "once" as const, at: 1 } };
+    fixture.state = { ...fixture.state!, routines: [done] };
+    expect(buttons(details(routineItem(done)).tree).has("Turn on")).toBe(false);
   });
 
   it("shows a cron routine's schedule sentence", () => {
@@ -239,90 +262,5 @@ describe("routine drawer", () => {
     expect(controls.has("Open its thread")).toBe(true);
     click(controls.get("Edit"));
     expect(props.onEdit).toHaveBeenCalledOnce();
-  });
-});
-
-describe("routine editor", () => {
-  const editor = (routineToEdit?: Routine) => markup(createElement(EventEditor, {
-    seed: { kind: "routine", at: Date.now() + 3_600_000, durationMinutes: 30, botIds: [bot.id], routine: routineToEdit },
-    bots: [bot], onClose: vi.fn(), onSavedCall: vi.fn(),
-  }));
-  const hidden = ['<select aria-label="Repeat"', "Routine safety limit", "Runs the whole job on the bot&#x27;s cloud computer", "Add attachment", "Post results to", "Routine type"];
-
-  it("keeps Simple mode to the basics with everything else behind More options", () => {
-    const html = editor();
-    for (const text of ["New routine", 'placeholder="What should happen?"', "Who does it", "When", "Once", "Every day", "Weekdays", "Every week", "More options"]) {
-      expect(html, text).toContain(text);
-    }
-    expect(html).toContain('aria-expanded="false"');
-    for (const text of hidden) expect(html, text).not.toContain(text);
-  });
-
-  it("marks the routine's repeat choice", () => {
-    expect(editor(routine)).toMatch(/aria-pressed="true"[^>]*>Every day</);
-  });
-
-  it("opens More options for a schedule the basics cannot show", () => {
-    const html = editor(cronRoutine);
-    expect(html).toContain('aria-expanded="true"');
-    for (const text of hidden.filter((text) => text !== "Routine type")) expect(html, text).toContain(text);
-    expect(html).not.toMatch(/aria-pressed="true"/);
-  });
-
-  // Continuity was only reachable by asking a bot; the editor offers it for
-  // repeating bot routines, right under the instructions.
-  it("offers Remember the last run for a repeating routine, off unless the routine has it", () => {
-    expect(editor(routine)).toMatch(/<input type="checkbox" aria-label="Remember the last run"(?![^>]*checked)[^>]*>/);
-    expect(editor({ ...routine, continuity: true })).toMatch(/<input type="checkbox" aria-label="Remember the last run"[^>]*checked[^>]*>/);
-    expect(editor(routine)).toContain("Each run starts with the previous run&#x27;s report");
-  });
-
-  it("hides Remember the last run for a one-time routine", () => {
-    expect(editor()).not.toContain("Remember the last run");
-  });
-
-  it("saves the switch with the routine, and turning it off saves false", () => {
-    const props = {
-      seed: { kind: "routine" as const, at: Date.now() + 3_600_000, durationMinutes: 30, botIds: [bot.id], routine },
-      bots: [bot], onClose: vi.fn(), onSavedCall: vi.fn(),
-    };
-    fixture.values = [];
-    let tree = capture(() => EventEditor(props));
-    const toggle = () => tree.find((node) => node.type === "input" && node.props["aria-label"] === "Remember the last run")!;
-    (toggle().props.onChange as (event: unknown) => void)({ target: { checked: true } });
-    tree = capture(() => EventEditor(props));
-    expect(toggle().props.checked).toBe(true);
-    click(buttons(tree).get("Save"));
-    const [path, init] = fixture.api.mock.calls.at(-1) as unknown as [string, { method: string; body: string }];
-    expect(path).toBe(`/api/routines/${routine.id}`);
-    expect(init.method).toBe("PATCH");
-    expect(JSON.parse(init.body)).toMatchObject({ continuity: true });
-
-    fixture.values = [];
-    const on = { ...props, seed: { ...props.seed, routine: { ...routine, continuity: true } } };
-    tree = capture(() => EventEditor(on));
-    (toggle().props.onChange as (event: unknown) => void)({ target: { checked: false } });
-    tree = capture(() => EventEditor(on));
-    click(buttons(tree).get("Save"));
-    const [, off] = fixture.api.mock.calls.at(-1) as unknown as [string, { body: string }];
-    expect(JSON.parse(off.body)).toMatchObject({ continuity: false });
-  });
-
-  it("shows a routine with no thread of its own reporting into the bot's main thread", () => {
-    fixture.advanced = true;
-    const { resultsThreadId: _chosen, ...unchosen } = routine;
-    const destination = (html: string) => html.slice(html.indexOf("Post results to")).match(/^[\s\S]*?<\/select>/)![0];
-    expect(destination(editor(unchosen))).toContain('<option value="new" selected="">The bot&#x27;s main thread</option>');
-    expect(destination(editor(routine))).toContain('<option value="brief-thread" selected="">Morning briefs</option>');
-  });
-
-  it("leaves the Advanced editor as it was", () => {
-    fixture.advanced = true;
-    const html = editor();
-    for (const text of ['placeholder="Add title"', '<select aria-label="Repeat"', "Assign a bot", "Runs the whole job on the bot&#x27;s cloud computer", "Post results to", "Routine type", "New event"]) {
-      expect(html, text).toContain(text);
-    }
-    expect(html).not.toContain("More options");
-    expect(html).not.toContain("What should happen?");
   });
 });

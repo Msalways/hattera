@@ -1,1 +1,1 @@
-export { RoutineEditor, RoutinesPage } from "./RoutineCalendarPage";
+export { RoutinesPage } from "./RoutineCalendarPage";

@@ -101,7 +101,7 @@ function answeredByPerson(card: Card | undefined): boolean {
 }
 
 type RoutineShape = {
-  prompt?: string; target?: unknown; botId?: string; groupId?: string; attachments?: { id: string; path: string }[];
+  prompt?: string; target?: unknown; botId?: string; groupId?: string | null; attachments?: { id: string; path: string }[];
   schedule?: unknown; runOn?: string;
 };
 
@@ -116,6 +116,15 @@ export function routineFingerprint(routine: RoutineShape): string {
     routine.prompt ?? "", routine.target ?? null, routine.botId ?? "", routine.groupId ?? null, attachments,
     routine.schedule ?? null, routine.runOn ?? null,
   ])).digest("hex");
+}
+
+/** Whether going back to an earlier version leaves the routine the owner's,
+ * when the owner is the one who goes back. `mark`: the fingerprint it had while
+ * it was theirs, kept with it. Without one it may be someone else's work, so
+ * only the same work as they have now (`current`, when that is theirs) stays theirs. */
+export function pastVersionIsOwners(past: RoutineShape, mark: string | undefined, current: RoutineShape | undefined): boolean {
+  const work = (routine: RoutineShape) => routineFingerprint({ ...routine, schedule: undefined });
+  return (mark !== undefined && mark === routineFingerprint(past)) || (current !== undefined && work(past) === work(current));
 }
 
 const authorsFile = z.object({

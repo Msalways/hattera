@@ -1,4 +1,4 @@
-import { normalizeCronSchedule, nextCronRuns, type RoutineCronSchedule } from "../../../shared/routine-schedule";
+import { normalizeCronSchedule, type RoutineCronSchedule } from "../../../shared/routine-schedule";
 
 export type CronChoice = "monthly" | "yearly" | "cron";
 export type CronDraft = { expression: string; timeZone: string; day: string; month: string; time: string };
@@ -39,18 +39,15 @@ export function cronDraftFor(schedule: RoutineCronSchedule | undefined, at: numb
   };
 }
 
-export function cronEditorValue(choice: CronChoice, draft: CronDraft, after: number, unchanged?: RoutineCronSchedule) {
+export function cronEditorValue(choice: CronChoice, draft: CronDraft, after: number) {
   try {
-    if (choice !== "cron" && !/^\d{2}:\d{2}$/.test(draft.time)) throw new Error("Choose a time for this routine.");
     const [hour, minute] = draft.time.split(":");
-    const proposed: RoutineCronSchedule = unchanged ?? {
+    const proposed: RoutineCronSchedule = {
       type: "cron", timeZone: draft.timeZone,
       expression: choice === "cron" ? draft.expression : `${Number(minute)} ${Number(hour)} ${draft.day} ${choice === "yearly" ? draft.month : "*"} *`,
     };
-    const normalized = normalizeCronSchedule(proposed, after);
-    // Unrelated edits must preserve arbitrary expressions and their zone exactly.
-    return { schedule: unchanged ?? normalized, runs: nextCronRuns(normalized, after, 3), error: "" };
+    return { schedule: normalizeCronSchedule(proposed, after), error: "" };
   } catch (error) {
-    return { schedule: null, runs: [], error: error instanceof Error ? error.message : String(error) };
+    return { schedule: null, error: error instanceof Error ? error.message : String(error) };
   }
 }

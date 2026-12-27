@@ -307,8 +307,7 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
     // merge into an existing section (or replace its Chief).
     section = takeImportName(teamName, existingSections, 60);
 
-    // Connection slots first, so bots can be bound to exactly these servers.
-    const serverForKey = new Map<string, string>();
+    // Connection slots: added switched off, and given to no bot.
     const connections: PackageImportResult["connections"] = [];
     if (pkg?.connections?.length) {
       const next: Record<string, unknown> = { ...deps.mcp.servers() };
@@ -336,7 +335,6 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
         }
         next[serverName] = server;
         createdServers.push(serverName);
-        serverForKey.set(connection.key, serverName);
         connections.push({ key: connection.key, name: serverName, label: connection.label });
         if (org) {
           orgIndex.connections[connection.key] = { name: serverName, ...pair(connectionReleaseValue(connection), connectionLocalValue(server)) };
@@ -389,14 +387,16 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
           }
         : undefined;
       // composio: false — a shared persona never starts with reach into the
-      // person's connected apps (absence would mean allowed). Approval is
+      // person's connected apps (absence would mean allowed). The same for the
+      // servers its package brought: they are added, switched off, and the
+      // person chooses which bots may use them. Approval is
       // never set: every imported bot starts on Ask, whatever was suggested.
       store.patchBot(created.id, {
         composio: false,
         connectorTools: {},
+        mcpServers: [],
         ...(playbooks.length ? { playbooks } : {}),
         ...(installed ? { installedPackage: installed } : {}),
-        ...(agent?.connections ? { mcpServers: agent.connections.flatMap((key) => serverForKey.has(key) ? [serverForKey.get(key)!] : []) } : {}),
         ...avatar,
       });
       for (const skillName of agent?.skills ?? []) {
@@ -486,25 +486,20 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
       // Routines always arrive paused from a file. The organization channel
       // also pauses them for now; honouring enabledAfterInstall there is a
       // later, Admin-side decision.
+      const { key: _key, agent, room, enabledAfterInstall: _theirs, ...definition } = routine;
       let timeoutMinutes = routine.timeoutMinutes;
       if (timeoutMinutes !== undefined && (timeoutMinutes < 5 || timeoutMinutes > 240)) {
         timeoutMinutes = Math.min(240, Math.max(5, timeoutMinutes));
         skipped.push({ part: `routines[${routine.key}].timeoutMinutes`, reason: "run_limit_adjusted" });
       }
       const input: RoutineInput = {
-        name: routine.name,
-        prompt: routine.prompt,
-        botId: botIds.get(routine.agent)!,
-        ...(routine.room !== undefined ? { target: "room-goal" as const, groupId: groupIds.get(routine.room)! } : {}),
-        runOn: routine.runOn,
+        ...definition,
+        botId: botIds.get(agent)!,
+        ...(room !== undefined ? { target: "room-goal" as const, groupId: groupIds.get(room)! } : {}),
         enabled: false,
-        schedule: routine.schedule,
-        durationMinutes: routine.durationMinutes,
         ...(timeoutMinutes === undefined ? {} : { timeoutMinutes }),
-        ...(routine.overlap ? { overlap: routine.overlap } : {}),
-        ...(routine.continuity && routine.room === undefined ? { continuity: true } : {}),
       };
-      const created = deps.routines.create(input);
+      const created = deps.routines.create(input, { madeFrom: { by: "package", name: pkg!.name } });
       createdRoutines.push(created);
       if (org) {
         const local = {

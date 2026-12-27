@@ -3,7 +3,9 @@
  * from the client's hand-maintained mirrors (src/lib/routines.ts) so the
  * frame union and every client consumer share one home; the client file
  * re-exports these under the same names. */
+import type { Level } from "./routing.ts";
 import type { RoutineCronSchedule } from "./routine-schedule.ts";
+import type { RoutineField, RoutineMadeFrom, RoutineVersion } from "./routine-version.ts";
 
 export interface RoutineIntervalWindow {
   start: string;
@@ -84,6 +86,35 @@ export function isRoutineProblemRun(run: { status: RoutineRunStatus }): boolean 
  * indicators count, or one exact status. */
 export type RoutineRunStatusFilter = "all" | "problems" | RoutineRunStatus;
 
+/** Why a routine that is on does not run. Looked at again at each of its times. */
+export type RoutineHoldReason =
+  /** It is not what was switched on: `fields` differ. */
+  | "changed"
+  /** Every model of its level waits for the person's yes to spending money. */
+  | "needs-yes"
+  /** No model of its level can run now. */
+  | "no-model"
+  /** Hattera chooses no models here, so there are no levels. */
+  | "levels-off";
+export interface RoutineHold {
+  reason: RoutineHoldReason;
+  since: number;
+  fields?: RoutineField[];
+}
+
+/** Who switched a routine on. `before`: it was on already when Hattera began
+ * to keep this. */
+export type RoutineSwitchedOnBy = "person" | "bot" | "before";
+
+export interface RoutinePastVersion {
+  version: RoutineVersion;
+  /** When another one took its place. */
+  until: number;
+  switchedOn?: { by: RoutineSwitchedOnBy; at: number };
+}
+
+/** A routine as clients read it: the fields of the version that is in use, or
+ * of the one that would be when it is off. */
 export interface Routine {
   id: string;
   name: string;
@@ -91,6 +122,8 @@ export interface Routine {
   target: RoutineTarget;
   botId: string;
   groupId?: string;
+  /** Picks the model from the person's groups at every run. Missing means the bot's own. */
+  level?: Level;
   runOn: RoutineRunOn;
   enabled: boolean;
   schedule: RoutineSchedule;
@@ -106,6 +139,19 @@ export interface Routine {
   attachments?: RoutineContextAttachment[];
   sourceThreadId?: string;
   resultsThreadId?: string;
+  switchedOn?: { by: RoutineSwitchedOnBy; at: number };
+  hold?: RoutineHold;
+  /** What it lacks to be switched on: its bot or its room is gone. */
+  missing?: RoutineField[];
+  /** A change that waits beside the version in use. */
+  proposed?: RoutineVersion;
+  madeFrom?: RoutineMadeFrom;
+  /** It has not been on yet. */
+  neverOn?: true;
+  /** A bot made it by itself before Hattera said so. Until the person has looked. */
+  look?: true;
+  /** How many earlier versions there are to go back to. */
+  pastVersions?: number;
   nextRunAt: number | null;
   createdAt: number;
   updatedAt: number;
@@ -124,9 +170,18 @@ export interface RoutineRun {
   botId: string;
   groupId?: string;
   runOn: RoutineRunOn;
+  level?: Level;
+  /** With a level: the model each bot of this run got, by bot id. */
+  models?: Record<string, { instanceId: string; model: string; variant?: string }>;
   scheduledFor: number;
   status: RoutineRunStatus;
   manual: boolean;
+  /** First tick a queued run was skipped because its target bot or room was
+   * busy. Waiting behind a busy target is unbounded, so this is what shows
+   * the wait instead of leaving the run looking freshly queued. */
+  deferredAt?: number;
+  /** When the one notice about that wait was raised, so restarts stay quiet. */
+  deferredNoticeAt?: number;
   triggerSource?: RoutineRunTrigger;
   webhookId?: string;
   deliveryId?: string;
@@ -153,6 +208,8 @@ export interface RoutineInput {
   target?: RoutineTarget;
   botId: string;
   groupId?: string | null;
+  /** `null` goes back to the bot's own model. */
+  level?: Level | null;
   runOn?: RoutineRunOn;
   enabled?: boolean;
   schedule: RoutineScheduleInput;

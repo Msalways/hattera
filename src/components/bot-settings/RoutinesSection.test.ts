@@ -6,7 +6,7 @@ import type { Bot } from "@/state/store";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import * as stubbedStore from "@/state/store";
 
-// RoutinesSection mounts RoutineEditor from RoutineCalendarPage.tsx (only
+// RoutinesSection mounts RoutineForm (only
 // when "New schedule" is clicked, which these tests never do) but that
 // module's top-level import of DesktopCapabilities reads `window.ogb` at
 // import time; the src test suite runs under vitest's "node" environment
@@ -95,17 +95,17 @@ describe("RoutinesSection", () => {
     expect(markup).toContain("No schedules yet.");
   });
 
-  it("renders a capitalized schedule sentence and name for each routine", () => {
+  it("renders the schedule in words and name for each routine", () => {
     const markup = render([activeRoutine, pausedRoutine], []);
     expect(markup).toContain("Every weekday at");
     expect(markup).toContain("Morning brief");
     expect(markup).toContain("Weekly digest");
   });
 
-  it("chips an enabled routine Active and a disabled one Paused", () => {
+  it("says which routine is on and which is off", () => {
     const markup = render([activeRoutine, pausedRoutine], []);
-    expect(markup).toContain(">Active<");
-    expect(markup).toContain(">Paused<");
+    expect(markup).toContain(">On<");
+    expect(markup).toContain(">Off<");
   });
 
   it("shows the next run time for a routine that has one", () => {

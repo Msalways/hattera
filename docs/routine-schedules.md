@@ -9,9 +9,9 @@ it. The existing confirmation card shows the rule, its timezone and the next
 three dates. Nothing is scheduled until you confirm. The scheduler wakes the
 bot at the matching time; no model runs in the background to check the date.
 
-In **Automations → Schedule**, choose **Monthly**, **Yearly**, or **Custom cron
-(advanced)** in the existing routine editor. Monthly offers days 1–31 and
-**Last day**. The timezone defaults to your browser's zone for a new preset and
+In **Routines → New routine**, open the **When** line and choose **Every month**,
+**Every year** or **Cron expression**. Every month offers days 1–31 and
+**Last day**. The form shows the next five runs before you turn it on. The timezone defaults to your browser's zone for a new preset and
 can be changed. Saved cron routines retain their own zone even on another
 computer. Editing just a title or instructions preserves the exact schedule.
 
@@ -71,10 +71,61 @@ use an appropriate event/webhook workflow instead of a fake weekly schedule.
   advances without replaying every missed minute. Queued/running/waiting work
   for the same cron routine does not accumulate overlapping copies.
 - Existing one-time, daily/weekday and interval schedules are not migrated or
-  reinterpreted. Team exports retain cron expressions and zones; imports remain
-  paused until enabled. Older phone apps safely treat cron as a newer schedule;
+  reinterpreted. Packages, team backups and bot templates carry every kind
+  of schedule and the level; imports stay off until you turn them on. Older phone apps safely treat cron as a newer schedule;
   use chat or the desktop/web editor for it, rather than converting it to daily.
 
-Cron series are edited through the routine editor rather than calendar dragging,
+Cron series are edited through the routine form rather than calendar dragging,
 which could otherwise ambiguously change an entire expression. Dense calendar
 projections are bounded per day; Run logs remain the source of actual outcomes.
+
+## Turning on, versions, and "On hold"
+
+A routine is on because you turned it on, or because a bot you asked did so in
+your conversation. One that comes with a package, a team backup or a copy of a
+workspace arrives off. Routines that were on before routines had versions stay
+on, and say so.
+
+What you turned on is what runs. Hattera keeps the version that is in use, a
+change that is not in use yet, and the last ten versions that ran, so you can
+go back to an earlier one. Going back makes a new version with the old content.
+
+A routine can name a **level** (very easy to extra hard) instead of using its
+bot's own model. Each run then takes a model from your own group for that
+level, and every bot in the run keeps the one it was given. A run never moves
+to another level by itself. A model you pick in the run's conversation while
+it is going is used instead, and what you write there yourself runs on that
+conversation's own model.
+
+A routine goes **On hold** instead of running when:
+
+- it is no longer what was turned on, for example because its file was edited;
+- no model of its level can run now, or every one of them charges for each use
+  and waits for your yes;
+- it has a level and model routing is off.
+
+It says which, and you are told once. The first needs you to look at it and
+turn it on again; changing something else in it does not do that. The others
+end by themselves once a model can run. A routine
+on hold keeps no backlog and does not keep the computer awake. One that runs a single time keeps that time, and
+counts as missed after twelve hours.
+
+A screen sends along which version it showed (`seen`, the routine's
+`updatedAt`). When the routine has changed since, the change is refused and
+the person sees the newer one first. In the form, what they typed stays on
+their side, and the lines they did not touch follow the newer version.
+
+A one-time routine whose time has passed cannot be turned on until it has a
+later time.
+
+### The file
+
+Routines are kept in `routines.json`. The first time this version changes a
+file from before, it leaves a copy beside it: `routines.before-versions.json`.
+An earlier Hattera that opens the new file shows none of these routines and
+starts none, and leaves them in the file as they are. To go back to an earlier
+Hattera for good, quit it and put the copy in place of `routines.json`.
+
+One reader, `readRoutineVersion` in `shared/routine-version.ts`, reads a
+routine from the form, a bot's request, a package, a team backup, a template
+and a saved file. Its table `ROUTINE_FIELDS` has one line for each field.

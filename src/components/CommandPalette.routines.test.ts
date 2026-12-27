@@ -64,7 +64,7 @@ describe("routines in the palette", () => {
     await type("routine");
     expect(host.textContent).toContain("Routines");
     expect(rows()).toContain("Morning briefPepper");
-    expect(rows()).toContain("Check pricesScout · Paused");
+    expect(rows()).toContain("Check pricesScout · Off");
     await act(async () => row("Morning brief").click());
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "showRoutines", view: "list", routineId: "r-brief" });
     expect(host.querySelector('[role="dialog"]')).toBeNull();

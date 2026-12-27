@@ -63,11 +63,15 @@ export function useMcpServers(): { servers: McpServerSummary[] | null; error: bo
   return { ...current, refresh: () => loadMcpServers(true) };
 }
 
-/** The servers a bot actually mounts: its own list when it has one (names
- * that no longer exist fall away), else every enabled server. Mirrors
- * server/config.ts customMcpServers so the controls and the turn agree. */
-export function mcpServersForBot(all: McpServerSummary[], own: string[] | null | undefined): McpServerSummary[] {
-  const enabled = all.filter((server) => server.enabled);
-  if (own == null) return enabled;
-  return enabled.filter((server) => own.includes(server.name));
+/** Whether a bot has been given this server. The bot's Access page and the
+ * server's own row both ask here, so they always say the same. A server that
+ * is switched off can already be given: the bot gets it once it is on. */
+export function botHasMcpServer(bot: { mcpServers?: string[] | null }, name: string): boolean {
+  return bot.mcpServers?.includes(name) ?? false;
+}
+
+/** The bot's whole list after giving it a server, or taking it back. */
+export function withMcpServer(own: string[] | null | undefined, name: string, given: boolean): string[] {
+  const rest = (own ?? []).filter((server) => server !== name);
+  return given ? [...rest, name] : rest;
 }

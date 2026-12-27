@@ -4,10 +4,10 @@
 
 See [schedule behavior and examples](../routine-schedules.md). In the isolated
 renderer below, create a monthly routine for day 1 at 09:00 in Asia/Kolkata.
-Check that the next three dates are all on the 1st, then save, reload and edit
-the title without changing its expression or zone. Switch to Custom cron and
-try `0 9 31 2 *`: the inline error must disable Save and leave the stored rule
-untouched. Check `0 9 L * *` and `0 9 * * MON#2` for real month-end/nth-weekday
+Check that the next five dates are all on the 1st, then save, reload and edit
+the name without changing its expression or zone. Switch to Cron expression
+and try `0 9 31 2 *`: saving must say what is wrong at the When line and leave the
+stored rule untouched. Check `0 9 L * *` and `0 9 * * MON#2` for real month-end/nth-weekday
 previews. Calendar calls deliberately retain their existing scheduling choices.
 
 The automated cron tool fixture calls the real MCP proxy through a disposable
@@ -21,12 +21,26 @@ neither a second approval card nor a second schedule. The proposal-service
 tests cover competing confirmations, Full Access, per-bot ownership, explicit
 interval starts, meaningful punctuation and differing execution settings.
 This guard only applies to agent creation proposals; intentional duplicates
-in the manual editor remain possible. Existing routines are never removed.
+in the form remain possible. Existing routines are never removed.
 
 ```sh
 pnpm exec vitest run shared/routine-schedule.test.ts server/routine-cron.e2e.test.ts server/routine-requests.test.ts server/routines.test.ts server/routines-startup.test.ts src/components/routines/cron-editor.test.ts src/lib/routine-calendar.test.ts src/lib/schedule-label.test.ts server/bot-package.test.ts server/package-export.test.ts
 OMB_UI_E2E=1 pnpm exec vitest run scripts/testing/cron-routines-ui.e2e.test.ts
 ```
+
+## Versions, turning on and holds
+
+These need no server. `server/fixtures/routines.v1.json` is a file written by
+the last version without routine versions; keep it as it is.
+
+```sh
+pnpm exec vitest run shared/routine-version.test.ts server/routine-versions.test.ts server/routine-formats.test.ts server/routing/session-models.test.ts
+```
+
+A new field gets its line in `ROUTINE_FIELDS`, which does not compile without
+one. `server/routine-formats.test.ts` then fails until the field comes back unchanged
+from a package, a team backup and a template, and `shared/routine-version.test.ts`
+until its line says what leaving it out, emptying it and a wrong value mean.
 
 ## Launch the isolated renderer
 
@@ -94,7 +108,7 @@ The final startup JSON includes the server `url`, `previewUrl`, `pepperId`,
    same bot-scoped list. Check next-run dates, latest results and log links.
    Switch to Miso and back; never show Pepper's routines under Miso. Each bot's
    selected side-panel tab should survive closing and reopening the panel.
-7. Open bot settings → Routines. It must use the same routine editor and central
+7. Open bot settings → Routines. It must use the same routine form and central
    logs, without creating a second definition or competing history page.
    Confirm that the chat's model header and Ask composer retain their positions.
 8. Expand Pepper's threads. **OMB management** contains one **Fleet health
@@ -106,11 +120,11 @@ The final startup JSON includes the server `url`, `previewUrl`, `pepperId`,
    **Back to results**. **Run logs** retains the full execution history.
    A user follow-up sent in a completed execution makes it an ordinary visible
    thread; marking the older run seen must not hide that conversation again.
-10. In the routine editor, **Post results to** offers visible threads grouped by
-    folder or **The bot's main thread** (the default). Save to Fleet health
-    reports, reload, and confirm the selection persists. In quick create,
-    **More options** must preserve the chosen destination. Changing the owning
-    bot, including via Call/Team goal selectors, must reset a foreign destination.
+10. In the routine form, the **Then** line sends the results to a visible
+    conversation, grouped by folder, or to **The bot's main conversation** (the
+    default). Save to Fleet health
+    reports, reload, and confirm the selection persists. Choosing another
+    bot in the **Who** line must reset it.
     Run a new routine twice: both reports use the chosen thread, while Run logs
     links to two different executions. The default reports every run into the
     bot's main thread and never creates a "· Results" thread.
@@ -159,12 +173,12 @@ never kill processes by name or delete a broad temporary root.
 
 ## Automated regressions
 
-In the editor's Advanced section, recurring routines offer **Skip this
-occurrence** (the default) or **Queue one run**. The queued scheduled run waits
+In the form's **Then** line, a routine that repeats skips a run while the last one
+is working (the default), or, with **Let one run wait**, keeps one. That run waits
 for the same routine to finish, including delegated work; extra occurrences
 are skipped, not accumulated. Manual runs and webhook deliveries remain
 independent. Pausing still cancels queued work. The cron renderer test changes
-this option, saves it, opens the editor again and switches it back.
+this option, saves it, opens the form again and switches it back.
 
 The List view and `list_routines` expose saved skipped-occurrence counts and
 recent consecutive failures. Skips count occurrences observed by the scheduler

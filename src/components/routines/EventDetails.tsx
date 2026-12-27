@@ -1,9 +1,9 @@
 import { useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, CircleAlert, Cloud, ExternalLink, FileText, Laptop, Loader2, Pause, Play, Trash2, UsersRound, Video, X, XCircle } from "lucide-react";
 import { BotAvatar } from "@/components/Avatar";
-import { CronSchedulePreview } from "@/components/routines/CronScheduleFields";
-import { routineRunLabel, routineRunsOn, routineRunTime, routineScheduleState } from "@/lib/routine-display";
-import { useAdvancedMode } from "@/lib/interface-mode";
+import { LEVEL_NAMES } from "@/components/model-groups/level-names";
+import { routineRunLabel, routineRunsOn, routineRunTime } from "@/lib/routine-display";
+import { routineState, routineTrouble, STATE_NAMES } from "@/lib/routine-words";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
@@ -12,6 +12,7 @@ import { isRoutineProblemRun, type RoutineRun } from "@/lib/routines";
 import { api, openBotThread, openNotificationTarget, useStore, type Bot } from "@/state/store";
 import { type CalendarEventItem, statusState } from "./calendar-model";
 import { AttachmentChips } from "./editor-pickers";
+import { NextRuns } from "./NextRuns";
 
 export function EventDetails({
   item,
@@ -32,7 +33,6 @@ export function EventDetails({
   onOpenRun?: (run: RoutineRun) => void;
 }) {
   const { state, dispatch } = useStore();
-  const advanced = useAdvancedMode();
   const showThreads = useShowThreads();
   const [working, setWorking] = useState(false);
   const runNowPending = useRef(false);
@@ -65,6 +65,8 @@ export function EventDetails({
   const description = call?.description ?? run?.prompt ?? routine?.prompt ?? "";
   const attachments = call?.attachments ?? run?.attachments ?? routine?.attachments ?? [];
   const roomId = call?.botIds.length === 1 ? primary?.id : undefined;
+  const shownState = routine && routineState(routine);
+  const trouble = routine ? routineTrouble(routine) : "";
   const safetyLimit = run ? run.timeoutMinutes : routine?.timeoutMinutes;
 
   // UI-52: one "Open its thread": where the results went (a run's own
@@ -88,6 +90,8 @@ export function EventDetails({
     onClose();
   };
 
+  // One that changed since it was turned on waits for the person's word.
+  const on = Boolean(routine?.enabled && routine.hold?.reason !== "changed");
   const invoke = async (path: string, method = "POST", body?: unknown) => {
     setWorking(true);
     setError("");
@@ -101,6 +105,10 @@ export function EventDetails({
       setWorking(false);
     }
   };
+
+  /** Turning on is said about what is on this screen, so the server refuses it for anything newer. */
+  const switchTo = (enabled: boolean) => { if (routine) void invoke(`/api/routines/${routine.id}`, "PATCH", enabled ? { enabled, seen: routine.updatedAt } : { enabled }); };
+  const switchClass = "flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[12px] font-medium text-ink hover:bg-raised-hover disabled:opacity-40";
 
   const runRoutineNow = () => {
     if (!routine || working || runNowPending.current) return;
@@ -164,8 +172,8 @@ export function EventDetails({
     ? [...state.bots, ...state.groups].find((owner) => owner.threadId === resultsThreadId || owner.tasks?.some((task) => task.threadId === resultsThreadId))
     : undefined;
   const resultsTitle = !resultsThreadId
-    ? t("routines.results.main")
-    : resultsOwner?.tasks?.find((task) => task.threadId === resultsThreadId)?.title ?? resultsOwner?.name ?? t("routines.results.missing");
+    ? t("routines.then.mainOption")
+    : resultsOwner?.tasks?.find((task) => task.threadId === resultsThreadId)?.title ?? resultsOwner?.name ?? t("routines.then.gone");
 
   return (
     <aside aria-label={t("routines.drawer.label")} className="flex h-full w-[min(310px,100vw)] shrink-0 flex-col border-l border-hairline/40 bg-panel">
@@ -178,7 +186,7 @@ export function EventDetails({
         <div className="min-w-0 flex-1">
           <div className="break-words text-[15px] font-semibold leading-snug text-ink">{title}</div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            {routine && <span className={cn("rounded-full px-2 py-0.5 text-[10.5px] font-medium", routine.enabled ? "bg-success/15 text-success" : "bg-inset text-ink-secondary")}>{routineScheduleState(routine)}</span>}
+            {routine && <span className={cn("rounded-full px-2 py-0.5 text-[10.5px] font-medium", shownState === "on" ? "bg-success/15 text-success" : "bg-inset text-ink-secondary")}>{t(STATE_NAMES[shownState!])}</span>}
             <span className="text-[11px] text-ink-secondary">{niceDate(item.at)} · {niceTime(item.at)}{isCall ? ` – ${niceTime(item.at + item.durationMinutes * 60_000)}` : ""}</span>
           </div>
         </div>
@@ -186,6 +194,8 @@ export function EventDetails({
       </div>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        {trouble && <p className="rounded-xl bg-warning/10 px-3 py-2.5 text-[12px] leading-relaxed text-ink">{trouble}</p>}
+        {routine?.proposed && <p className="rounded-xl bg-inset px-3 py-2.5 text-[12px] leading-relaxed text-ink">{t("routines.waitingChange")}</p>}
         {run && <div role="status" aria-live="polite" className="rounded-xl border border-hairline/40 bg-inset p-3"><div className="flex items-center gap-2 text-[12px] font-medium text-ink">{run.status === "running" && <Loader2 size={13} className="animate-spin text-accent" />}{routineRunLabel(run)}</div>{run.output && <div className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap text-[11.5px] leading-relaxed text-ink-secondary">{run.output}</div>}{run.error && <div className="mt-2 text-[11.5px] text-danger">{run.error}</div>}</div>}
         {run?.attention && <div className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2.5 text-warning"><CircleAlert size={15} className="mt-0.5 shrink-0" /><div className="min-w-0 whitespace-pre-wrap text-[11.5px] leading-relaxed">{run.attention}</div></div>}
         {run?.status === "waiting" && !run.attention && <div className="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2.5 text-[11.5px] text-warning">This run is waiting. Open its execution thread for more context.</div>}
@@ -200,7 +210,7 @@ export function EventDetails({
         {(routine || call) && (
           <DrawerField label={t("routines.drawer.schedule")}>
             <div className="text-[12.5px] text-ink">{scheduleLabel((routine ?? call)!.schedule)}</div>
-            {routine?.schedule.type === "cron" && <div className="mt-2"><CronSchedulePreview schedule={routine.schedule} paused={!routine.enabled} /></div>}
+            {routine && <div className="mt-2"><NextRuns schedule={routine.schedule} off={!routine.enabled} /></div>}
           </DrawerField>
         )}
         {description && <DrawerField label={isCall ? t("routines.drawer.agenda") : t("routines.drawer.what")}><div className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-ink">{description}</div></DrawerField>}
@@ -210,9 +220,10 @@ export function EventDetails({
             <div className="mt-0.5 text-[11px] leading-relaxed text-ink-secondary">{runsOn.hint}</div>
           </DrawerField>
         )}
-        {!isCall && !isRoomGoal && <DrawerField label={t("routines.results.label")}><div className="text-[12.5px] text-ink">{resultsTitle}</div></DrawerField>}
+        {!isCall && !isRoomGoal && <DrawerField label={t("routines.then.where")}><div className="text-[12.5px] text-ink">{resultsTitle}</div></DrawerField>}
         {attachments.length > 0 && <DrawerField label="Attachments"><AttachmentChips attachments={attachments} />{call && <div className="mt-1.5 text-[11px] leading-relaxed text-ink-secondary">{call.botIds.length > 1 ? "These references will be shared in the group when the event starts." : "These references stay with the event and are available when you join the group."}</div>}</DrawerField>}
-        {advanced && !isCall && <DrawerField label={t("routines.drawer.runLimit")}><div className="text-[12.5px] text-ink">{safetyLimit == null ? "No time limit" : `Stops if still running after ${durationLabel(safetyLimit)}`}</div></DrawerField>}
+        {!isCall && safetyLimit != null && <DrawerField label={t("routines.drawer.runLimit")}><div className="text-[12.5px] text-ink">{t("routines.then.limit", { time: durationLabel(safetyLimit) })}</div></DrawerField>}
+        {routine?.level && <DrawerField label={t("routines.level.label")}><div className="text-[12.5px] text-ink">{t(LEVEL_NAMES[routine.level])}</div></DrawerField>}
         {!isCall && (
           <DrawerField label={t("routines.logs")} action={routine && <button type="button" onClick={() => { dispatch({ type: "showRoutines", section: "logs", routineId: routine.id, botId: routine.botId }); onClose(); }} className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-accent-text hover:bg-raised"><FileText size={11} />{t("routines.drawer.allRuns")}</button>}>
             {recentRuns.length === 0
@@ -225,11 +236,13 @@ export function EventDetails({
 
       <div className="space-y-2 border-t border-hairline/40 px-4 py-3">
         {routine && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button onClick={runRoutineNow} disabled={working} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[12px] font-semibold text-accent-ink hover:brightness-110 disabled:opacity-50">{starting ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}{starting ? t("routines.starting") : t("routines.runNow")}</button>
-            <button disabled={working} onClick={() => void invoke(`/api/routines/${routine.id}`, "PATCH", { enabled: !routine.enabled })} title={routine.enabled ? "Pause routine" : "Resume routine"} className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[12px] font-medium text-ink hover:bg-raised-hover disabled:opacity-40">{routine.enabled ? <Pause size={13} /> : <Play size={13} />}{routine.enabled ? t("routines.pause") : t("routines.resume")}</button>
+            {!on && shownState !== "finished" && <button disabled={working} onClick={() => switchTo(true)} className={switchClass}><Play size={13} />{t("routines.turnOn")}</button>}
+            {routine.enabled && <button disabled={working} onClick={() => switchTo(false)} className={switchClass}><Pause size={13} />{t("routines.turnOff")}</button>}
           </div>
         )}
+        {routine && <p className="text-[11.5px] text-ink-tertiary">{routine.target === "room-goal" ? t("routines.realRunRoom") : t("routines.realRun", { name: primary?.name ?? t("routines.who.bot") })}</p>}
         <div className="flex flex-wrap items-center gap-1">
           {roomId && <button onClick={() => onOpenRoom(roomId)} className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[12px] font-semibold text-accent-ink hover:brightness-110"><ExternalLink size={13} />Join group</button>}
           {call && call.botIds.length > 1 && <button onClick={joinRoom} disabled={working} className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[12px] font-semibold text-accent-ink hover:brightness-110 disabled:opacity-50"><ExternalLink size={13} />Join group</button>}

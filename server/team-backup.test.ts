@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { Store, UNTITLED_TASK } from "./store.ts";
-import { RoutineManager } from "./routines.ts";
+import { PersonRoutines } from "./testing/person-routines.ts";
 import { createTeamBackup, importTeamBackup } from "./team-backup.ts";
 import { parseTeamBackup } from "../shared/team-backup.ts";
 import { soulFile, soulHash } from "./bot-folder.ts";
@@ -13,7 +13,7 @@ const selection = () => ({ instanceId: "fixture", model: "fixture-model" });
 
 function fixture() {
   const store = new Store(selection);
-  const routines = new RoutineManager({
+  const routines = new PersonRoutines({
     botState: (id) => store.bot(id) ? "ready" : "missing",
     goalState: (id, botId) => store.group(id)?.memberIds.includes(botId) ? "ready" : "missing",
     createTask: (id, title) => store.createTask(id, title),
@@ -61,12 +61,12 @@ describe("additive portable team backups", () => {
   it("carries tool restrictions through backup and import without restoring execution grants", () => {
     const { store, routines, chief, scout } = fixture();
     const scope = { allow: ["native:read", "mcp:notes:read"], deny: ["mcp:notes:write"] };
-    store.patchBot(chief.id, { toolScope: scope } as never);
+    store.patchBot(chief.id, { toolScope: scope, mcpServers: ["notes"] } as never);
     store.patchBot(scout.id, { toolScope: { allow: [] } } as never);
     const backup = createTeamBackup(store, routines.listRoutines(), "Selected tools");
     expect(backup.bots.find((bot) => bot.key === chief.id)).toHaveProperty("toolScope", scope);
     const restored = importTeamBackup(store, routines, backup, selection());
-    expect(restored.bots.find((bot) => bot.name === "Mira 2")).toMatchObject({ toolScope: scope, computer: "off", composio: false, approvalMode: "ask", connectorTools: {} });
+    expect(restored.bots.find((bot) => bot.name === "Mira 2")).toMatchObject({ toolScope: scope, computer: "off", composio: false, approvalMode: "ask", connectorTools: {}, mcpServers: [] });
     expect(restored.bots.find((bot) => bot.name === "Scout 2")).toHaveProperty("toolScope", { allow: [] });
     const invalid = structuredClone(backup) as unknown as { bots: Array<{ toolScope: unknown }> };
     invalid.bots[0].toolScope = { allow: null };
