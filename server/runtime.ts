@@ -11,7 +11,7 @@ import { configureProviderAccount, providerAccountInput } from "./provider-accou
 import { openPostgresSessions } from "./postgres-sessions.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { CollaborationExecution } from "./collaboration-execution.ts";
+import { CollaborationExecution, executionReadiness } from "./collaboration-execution.ts";
 let sharedExecution: CollaborationExecution | undefined;
 import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -20375,8 +20375,7 @@ sharedExecution = new CollaborationExecution({ dataDir: DATA_DIR, service: colla
     if (sharedBotFingerprint(botId) !== fingerprint) throw new Error("The shared bot changed while its account was checked. Refresh and request again.");
     return { botName: bot.name, account: (instance?.displayName ?? bot.modelSelection.instanceId).slice(0, 160), driver: instance?.driverKind ?? "unknown",
       model: bot.modelSelection.model, effort: bot.modelSelection.effort, variant: bot.modelSelection.variant,
-      ready: Boolean(instance?.enabled && snapshot.state === "available" && snapshot.authenticated !== false && bot.modelSelection.model && !bot.approvalGrant),
-      ...(snapshot.state !== "available" || snapshot.authenticated === false ? { reason: "The owner must finish provider setup or sign-in on their computer." } : {}), fingerprint };
+      ...executionReadiness(snapshot, Boolean(instance?.enabled && bot.modelSelection.model && !bot.approvalGrant)), fingerprint };
   },
   prepare: (job, botId) => {
     const bot = store.bot(botId), binding = collaboration.status().find(value => value.groupId === job.groupId);

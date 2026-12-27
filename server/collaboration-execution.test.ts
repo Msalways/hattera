@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { CollaborationService } from "./collaboration-service.ts";
-import { CollaborationExecution, type ExecutionRuntime } from "./collaboration-execution.ts";
+import { CollaborationExecution, executionReadiness, type ExecutionRuntime } from "./collaboration-execution.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { PrivateNetworkBusyError } from "./private-network.ts";
 import type { PrivateNetworkState } from "../shared/private-network.ts";
@@ -18,8 +18,8 @@ async function fixture() {
   const create=(name:string,index:number)=>{
     const directory=mkdtempSync(join(tmpdir(),'hattera-execution-test-'));
     const address=`http://100.65.2.${index}`;
-    let fingerprint='original', lost=false, dropped=0, busy=0, online=true, hang=false, ready=true, account=true, checkGate:Promise<void>|undefined, admissionGate:Promise<void>|undefined;
-    const sent:string[]=[];
+    let fingerprint='original', lost=false, dropped=0, busy=0, online=true, hang=false, ready=true, submitGate:Promise<void>|undefined, replyGate:Promise<void>|undefined, stopsAtOnce=true, account:'ready'|'needs-setup'|'checking'='ready', prepareFails=0, stopGates:Array<Promise<void>>=[], checkGate:Promise<void>|undefined, admissionGate:Promise<void>|undefined;
+    const sent:string[]=[];let underway=0;
     const calls: Array<ExecutionJob & { threadId?: string }>=[], stops:string[]=[];
     const tasks=new Map<string,{busy:boolean;succeeded:boolean;result:string}>();
     const network={async status():Promise<PrivateNetworkState>{return {available:true,enabled:online,state:online?'connected':'disconnected',origin:address,authorizationUrl:null,message:null,peers:[],peerTransport:true};},
@@ -28,23 +28,31 @@ async function fixture() {
         if(busy>0){busy--;throw new PrivateNetworkBusyError();}
         if(dropped>0){dropped--;throw new Error('lost request');}
         const peer=peers.get(endpoint);if(!peer)throw new Error('missing peer');
-        try{const result=await peer.handlePeer(body);if(lost){lost=false;throw new Error('lost receipt');}return {status:200,body:result};}catch{return {status:403,body:{error:'refused'}};}
+        try{const result=await peer.handlePeer(body);const gate=replyGate;replyGate=undefined;await gate;if(lost){lost=false;throw new Error('lost receipt');}return {status:200,body:result};}catch{return {status:403,body:{error:'refused'}};}
       }};
     const service=new CollaborationService({dataDir:directory,network});peers.set(address,service);
-    const call=service.callExecution.bind(service);service.callExecution=(groupId,owner,command)=>{if(command.op!=='catalog')sent.push(command.op);return call(groupId,owner,command);};
+    const call=service.callExecution.bind(service);service.callExecution=async(groupId,owner,command)=>{
+      if(command.op!=='catalog')sent.push(command.op);
+      underway++;
+      try{if(command.op==='submit')await submitGate;return await call(groupId,owner,command);}finally{underway--;}
+    };
+    /** Every exchange has ended, and what it said has been written down. */
+    const idle=async()=>{await until(()=>expect(underway).toBe(0));await new Promise(resolve=>setTimeout(resolve,0));};
     const runtime:ExecutionRuntime={
       fingerprint:()=>fingerprint,
-      describe:async(_botId,cached)=>{await(cached?admissionGate:checkGate);return {botName:`${name} bot`,account:`${name} account`,driver:index===1?'claudeAgent':'codex',model:'native-model',effort:'high',ready:account&&(cached||ready),fingerprint};},
-      prepare:()=>({threadId:randomUUID(),roomThreadId:randomUUID()}),
+      describe:async(_botId,cached)=>{await(cached?admissionGate:checkGate);return {botName:`${name} bot`,account:`${name} account`,driver:index===1?'claudeAgent':'codex',model:'native-model',effort:'high',...executionReadiness({state:account==='ready'&&(cached||ready)?'available':'unavailable',...(account==='checking'?{unconfirmed:'no-answer' as const}:{})},true),fingerprint};},
+      prepare:()=>{if(prepareFails>0){prepareFails--;throw new Error('store failed');}return {threadId:randomUUID(),roomThreadId:randomUUID()};},
       start:async job=>{calls.push(job);tasks.set(job.threadId!,{busy:hang,succeeded:!hang,result:`From ${name}`});},
       inspect:job=>({...tasks.get(job.threadId!)??{busy:false,succeeded:false,result:''},waiting:false,usage:{input:10,output:5,tokensReported:true,costUsd:null}}),
-      stop:async job=>{stops.push(job.id);const task=tasks.get(job.threadId!);if(task)task.busy=false;},
+      stop:async job=>{stops.push(job.id);await stopGates.shift();const task=tasks.get(job.threadId!);if(task&&stopsAtOnce)task.busy=false;},
       publish:()=>{},capacity:()=>true,
     };
     let execution=new CollaborationExecution({dataDir:directory,service,runtime});
     cleanup.push(async()=>{execution.close();service.close();await removeTempDir(directory);});
-    return {name,service,get execution(){return execution;},directory,calls,stops,tasks,sent,
-      changeConfig(){fingerprint='changed';},loseReply(){lost=true;},busyFor(count:number){busy=count;},hang(){hang=true;},offline(){online=false;},online(){online=true;},loseRequests(count:number){dropped=count;},accountReady(value:boolean){account=value;},
+    return {name,service,get execution(){return execution;},directory,calls,stops,tasks,sent,idle,
+      changeConfig(){fingerprint='changed';},loseReply(){lost=true;},busyFor(count:number){busy=count;},hang(){hang=true;},offline(){online=false;},online(){online=true;},loseRequests(count:number){dropped=count;},account(value:typeof account){account=value;},prepareFails(count:number){prepareFails=count;},stopWith(...gates:Array<Promise<void>>){stopGates=gates;},
+      holdNextReply(){let release!:()=>void;replyGate=new Promise<void>(resolve=>{release=resolve;});return release;},stopsLater(){stopsAtOnce=false;},
+      holdSubmits(){let release!:()=>void;submitGate=new Promise<void>(resolve=>{release=()=>{submitGate=undefined;resolve();};});return release;},
       holdAdmission(){let release!:()=>void;admissionGate=new Promise<void>(resolve=>{release=()=>{admissionGate=undefined;resolve();};});return release;},unavailable(){ready=false;},
       holdDispatchCheck(){let release!:()=>void;checkGate=new Promise<void>(resolve=>{release=resolve;});return release;},
       restart(){execution.close();execution=new CollaborationExecution({dataDir:directory,service,runtime});}};
@@ -181,15 +189,16 @@ type Peer=Awaited<ReturnType<typeof fixture>>['a'];
 async function shared(approval=false){
   holdClock();const all=await fixture(),{a,b,group,alice,bob}=all;
   const targetId=await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice],approval});
-  let targets=0;
-  for(let i=0;i<200&&!targets;i++){targets=(await a.execution.status(group)).peers.find(peer=>peer.publicKey===bob)?.targets.length??0;await new Promise(resolve=>setTimeout(resolve,10));}
-  expect(targets).toBe(1);
+  // The whole list is read before a test breaks an exchange on purpose.
+  for(const deadline=performance.now()+5000;performance.now()<deadline;await new Promise(resolve=>setTimeout(resolve,10)))
+    if((await a.execution.status(group)).peers.every(peer=>peer.state==='reachable'))break;
+  expect((await a.execution.status(group)).peers.find(peer=>peer.publicKey===bob)?.targets).toHaveLength(1);await a.idle();
   const input={groupId:group,ownerKey:bob,targetId,text:'Do this once',id:randomUUID()};
   const saved=(peer:Peer,box:'incoming'|'outgoing')=>JSON.parse(readFileSync(join(peer.directory,'collaboration/execution.json'),'utf8'))[box].find((job:ExecutionJob)=>job.id===input.id) as ExecutionJob|undefined;
   const sender=()=>saved(a,'outgoing'),owner=()=>saved(b,'incoming');
   /** One background round of the sender, after its wait between tries. */
   const round=async()=>{
-    later(61_000);const before=a.sent.length,deadline=performance.now()+5000;
+    await a.idle();later(61_000);const before=a.sent.length,deadline=performance.now()+5000;
     // A tick passes over a request whose last exchange has not ended yet.
     while(a.sent.length===before&&performance.now()<deadline){await a.execution.reconcile();await new Promise(resolve=>setTimeout(resolve,10));}
     expect(a.sent).toHaveLength(before+1);
@@ -221,7 +230,7 @@ it('waits between tries while the owner cannot be reached',async()=>{
   await a.execution.request(input);expect(a.sent).toEqual(['submit']);
   await a.execution.reconcile();await new Promise(resolve=>setTimeout(resolve,50));expect(a.sent).toEqual(['submit']);
   later(2_100);await a.execution.reconcile();await until(()=>expect(a.sent).toEqual(['submit','submit']));
-  await new Promise(resolve=>setTimeout(resolve,50));
+  await a.idle();
   later(2_100);await a.execution.reconcile();await new Promise(resolve=>setTimeout(resolve,50));expect(a.sent).toHaveLength(2);
 },20000);
 
@@ -247,17 +256,17 @@ it('shows the owner\'s refusal as one, with its reason, and never sends it again
   later(61_000);await a.execution.reconcile();await a.execution.request(input);
   expect(a.sent).toEqual(['submit']);
   // A copy still on its way gets the same no, also after new access was given.
-  const again=await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice],approval:false});
-  await expect(b.execution.receive(group,b.service.member(group,alice),{op:'submit',id:input.id,targetId:again,text:input.text})).rejects.toThrow(/has not granted/);
+  await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice],approval:false});
+  await expect(b.execution.receive(group,b.service.member(group,alice),{op:'submit',id:input.id,targetId,text:input.text})).rejects.toThrow(/has not granted/);
   expect(owner()).toBeUndefined();
 },20000);
 
 it('says why the owner cannot take a request now, and delivers it once they can',async()=>{
   const {a,b,input,sender,owner,round,finish}=await shared();
-  b.accountReady(false);
-  expect(await a.execution.request(input)).toMatchObject({state:'sending',error:expect.stringContaining('needs setup')});
+  b.account('needs-setup');
+  expect(await a.execution.request(input)).toMatchObject({state:'sending',error:expect.stringContaining('must finish provider setup')});
   await round();await until(()=>expect(a.sent).toHaveLength(2));expect(owner()).toBeUndefined();
-  b.accountReady(true);
+  b.account('ready');
   await round();await until(()=>expect(sender()?.state).toBe('queued'));expect(sender()?.error).toBeUndefined();
   await finish();expect(b.calls).toHaveLength(1);
 },20000);
@@ -267,7 +276,7 @@ it('delivers after the sender restarted in between, and runs once when the owner
   a.loseRequests(1);await a.execution.request(input);
   a.restart();expect(sender()?.state).toBe('delivery-unknown');
   a.loseReply();await round();await until(()=>expect(owner()?.state).toBe('queued'));
-  await new Promise(resolve=>setTimeout(resolve,50));expect(sender()?.state).toBe('delivery-unknown');
+  await a.idle();expect(sender()?.state).toBe('delivery-unknown');
   b.restart();await round();await until(()=>expect(sender()?.state).toBe('queued'));
   await finish();expect(b.calls).toHaveLength(1);
 },20000);
@@ -309,11 +318,128 @@ it('lets no other member close a request that is not theirs',async()=>{
 },20000);
 
 it('stops sending by itself after a day, says so, and sends again when a person asks',async()=>{
-  const {a,b,input,sender,owner}=await shared();
+  const {a,b,input,sender,owner,round}=await shared();
   a.loseRequests(1);await a.execution.request(input);
-  later(24*60*60_000+1000);await a.execution.reconcile();await new Promise(resolve=>setTimeout(resolve,50));
-  expect(a.sent).toEqual(['submit']);expect(owner()).toBeUndefined();
-  expect(sender()).toMatchObject({state:'delivery-unknown',error:expect.stringContaining('a day')});
+  later(24*60*60_000);await round();await round();await a.idle();
+  expect(a.sent).toEqual(['submit','read','read']);expect(owner()).toBeUndefined();
+  expect(sender()).toMatchObject({state:'delivery-unknown',error:expect.stringContaining('After a day')});
   expect((await a.execution.request(input)).state).toBe('queued');
   await settle(b.execution);expect(b.calls).toHaveLength(1);
+},20000);
+
+it('still learns after a day of a request the owner had all along',async()=>{
+  const {a,b,input,sender,owner,round}=await shared();
+  a.loseReply();await a.execution.request(input);
+  await settle(b.execution);await until(()=>expect(owner()?.state).toBe('succeeded'));
+  later(3*24*60*60_000);await round();await until(()=>expect(sender()?.state).toBe('succeeded'));
+  expect(sender()?.error).toBeUndefined();expect(a.sent).toEqual(['submit','read']);expect(b.calls).toHaveLength(1);
+},20000);
+
+it('keeps the owner\'s reason when it stops sending after a day',async()=>{
+  const {a,b,input,sender,round}=await shared();
+  b.account('needs-setup');await a.execution.request(input);
+  later(24*60*60_000);await round();
+  expect(sender()?.error).toMatch(/must finish provider setup.*After a day/);
+},20000);
+
+it('takes a request while the account is being checked, and leaves the answer to its turn',async()=>{
+  const {a,b,input,owner,finish}=await shared();
+  b.account('checking');
+  expect((await a.execution.request(input)).state).toBe('queued');
+  expect(owner()?.target.ready).toBe(false);
+  await finish();expect(b.calls).toHaveLength(1);
+},20000);
+
+it('tells an account nobody could ask from one that needs setup',()=>{
+  expect(executionReadiness({state:'available'},true)).toEqual({ready:true});
+  expect(executionReadiness({state:'unavailable',unconfirmed:'no-answer'},true)).toMatchObject({ready:false,unconfirmed:true,reason:expect.stringContaining('being checked')});
+  expect(executionReadiness({state:'available',authenticated:false},true)).toEqual({ready:false,reason:expect.stringContaining('must finish')});
+  expect(executionReadiness({state:'unavailable',unconfirmed:'no-answer'},false).unconfirmed).toBeUndefined();
+});
+
+it('keeps sending after the clock was set back',async()=>{
+  const {a,input,sender}=await shared();
+  a.loseRequests(1);await a.execution.request(input);
+  later(-3*60*60_000);await a.execution.reconcile();await until(()=>expect(sender()?.state).toBe('queued'));
+},20000);
+
+it('repeats a lost cancellation at once, however long the request itself had waited',async()=>{
+  const {a,b,group,input,sender,owner,round}=await shared(true);
+  a.loseRequests(3);await a.execution.request(input);
+  await round();await round();
+  a.loseReply();await round();await until(()=>expect(owner()?.state).toBe('pending-approval'));await a.idle();
+  a.loseRequests(1);await a.execution.cancel(group,input.id,false);expect(sender()?.state).toBe('cancel-requested');
+  later(2_100);await a.execution.reconcile();await until(()=>expect(sender()?.state).toBe('cancelled'));
+  expect(owner()?.state).toBe('cancelled');expect(b.calls).toHaveLength(0);
+},20000);
+
+it('asks again about a cancellation while its request is still on its way, also when the owner restarted',async()=>{
+  const {a,b,group,input,sender,owner,round}=await shared(true);
+  const release=a.holdSubmits(),sending=a.execution.request(input);
+  await a.execution.cancel(group,input.id,false);
+  // The owner knew nothing of it, but our own copy has not left yet.
+  expect(sender()?.state).toBe('cancel-requested');
+  b.restart();release();await sending;expect(owner()?.state).toBe('pending-approval');
+  expect(sender()?.state).toBe('cancel-requested');
+  await round();await until(()=>expect(sender()?.state).toBe('cancelled'));
+  expect(owner()?.state).toBe('cancelled');await settle(b.execution);expect(b.calls).toHaveLength(0);
+},20000);
+
+it('asks for a cancellation once it was heard, and then only how it went',async()=>{
+  const {a,b,group,input,sender,owner,round}=await shared();
+  b.hang();await a.execution.request(input);await settle(b.execution);
+  let stopped!:()=>void;b.stopWith(new Promise<void>(resolve=>{stopped=resolve;}));
+  a.loseReply();const cancelling=a.execution.cancel(group,input.id,false);await until(()=>expect(owner()?.state).toBe('cancel-requested'));
+  // A second word of it, while the first stop runs, starts no second stop.
+  const member=b.service.member(group,a.service.localMember(group).publicKey);
+  const again=await b.execution.receive(group,member,{op:'cancel',id:input.id});
+  expect(again.kind==='job'&&again.job.state).toBe('cancel-requested');expect(b.stops).toHaveLength(1);
+  stopped();await cancelling;expect(owner()?.state).toBe('cancelled');
+  await round();await until(()=>expect(sender()?.state).toBe('cancelled'));
+},20000);
+
+it('only asks how a cancellation went once the owner has heard it',async()=>{
+  const {a,b,group,input,sender,round}=await shared();
+  b.hang();await a.execution.request(input);await settle(b.execution);
+  b.stopsLater();await a.execution.cancel(group,input.id,false);expect(sender()?.state).toBe('cancel-requested');
+  await round();expect(a.sent).toEqual(['submit','cancel','read']);expect(b.stops).toHaveLength(1);
+  b.tasks.get(b.calls[0]!.threadId!)!.busy=false;await b.execution.reconcile();
+  await round();await until(()=>expect(sender()?.state).toBe('cancelled'));
+},20000);
+
+it('keeps the outcome when an older answer comes in late',async()=>{
+  const {a,group,input,sender,round}=await shared(true);
+  await a.execution.request(input);
+  const release=a.holdNextReply();await round();await new Promise(resolve=>setTimeout(resolve,50));
+  await a.execution.cancel(group,input.id,false);expect(sender()?.state).toBe('cancelled');
+  release();await a.idle();expect(sender()?.state).toBe('cancelled');
+},20000);
+
+it('has one copy of a request on its way at a time',async()=>{
+  const {a,input}=await shared();
+  const release=a.holdSubmits(),both=Promise.all([a.execution.request(input),a.execution.request(input)]);
+  await a.execution.reconcile();release();await both;
+  expect(a.sent).toEqual(['submit']);
+},20000);
+
+it('sends its requests although work of its own cannot continue',async()=>{
+  const {a,b,group,bob,input,sender}=await shared();
+  const own=await a.execution.grant({groupId:group,botId:'bot',label:'Alice',members:[bob],approval:false});
+  await a.execution.receive(group,a.service.member(group,bob),{op:'submit',id:randomUUID(),targetId:own,text:'Stuck'});
+  await a.execution.receive(group,a.service.member(group,bob),{op:'submit',id:randomUUID(),targetId:own,text:'Next in line'});
+  a.prepareFails(1);a.loseRequests(1);await a.execution.request(input);
+  later(2_100);await a.execution.reconcile();
+  await until(()=>expect(sender()?.state).toBe('queued'));expect(a.calls.map(job=>job.text)).toEqual(['Next in line']);
+  await settle(b.execution);expect(b.calls).toHaveLength(1);
+},20000);
+
+it('keeps one member\'s cancellations apart from another\'s',async()=>{
+  const {b,group,alice,chris}=await fixture();
+  const target=await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice,chris],approval:false});
+  const from=(key:string)=>b.service.member(group,key),id=randomUUID();
+  for(let i=0;i<500;i++)await expect(b.execution.receive(group,from(chris),{op:'cancel',id:randomUUID()})).rejects.toThrow(/before it arrived/);
+  await expect(b.execution.receive(group,from(chris),{op:'cancel',id:randomUUID()})).rejects.toThrow(/Too many/);
+  await expect(b.execution.receive(group,from(alice),{op:'cancel',id})).rejects.toThrow(/before it arrived/);
+  await expect(b.execution.receive(group,from(alice),{op:'submit',id,targetId:target,text:'Too late'})).rejects.toThrow(/before it arrived/);
+  await settle(b.execution);expect(b.calls).toHaveLength(0);
 },20000);

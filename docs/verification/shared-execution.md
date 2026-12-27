@@ -56,12 +56,14 @@ Durable request IDs prevent concurrent retries of an acknowledged or unacknowled
 submission from launching a second task. A request is therefore sent again, with the
 same ID, until the owner's computer answers: after a lost request, a lost answer, a
 busy connection or a restart of either side. The wait between tries grows to a minute.
-After a day without an answer Hattera stops and leaves **Retry** and **Cancel** to the
-requester, so work nobody waits for any more does not start.
+After a day without an answer Hattera stops sending it, so work nobody waits for any
+more does not start. It keeps asking whether the owner has it, and leaves **Retry**
+and **Cancel** to the requester.
 
 The owner's computer answers a request it does not take with the reason. Without a
 grant the request ends as denied. When the account needs setup or the queue is full it
-stays with the requester as sending, with that reason, and is sent again. A
+stays with the requester as sending, with that reason, and is sent again. An account
+that is only being checked is no reason to refuse; the task itself finds out. A
 cancellation is written down first and repeated until the owner's computer answers. If
 the request had not arrived, a late copy of it is refused.
 An owner on an older version gives no reason, so there a refusal still shows as

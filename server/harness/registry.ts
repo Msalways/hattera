@@ -252,7 +252,7 @@ export class ProviderRegistry {
     const read: SnapshotRead = previous?.instance === instance ? previous : { instance, at: 0, valueSeq: 0, valueGeneration: 0, seq: 0 };
     if (cached && read.value && read.valueGeneration === generation && Date.now() - read.at < 8000) return read.value;
     const lastKnown = () => read.value && Date.now() - read.at < 40_000 ? read.value
-      : { state: "unavailable" as const, reason: "Checking provider account. Refresh status shortly." };
+      : { state: "unavailable" as const, unconfirmed: "no-answer" as const, reason: "Checking provider account. Refresh status shortly." };
     // A read started before the engine changed is not reused for an answer
     // asked for after it (an update finished while it ran).
     if (read.pending && read.pendingGeneration === generation) return cached ? lastKnown() : read.pending;

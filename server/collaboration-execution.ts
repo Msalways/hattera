@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { executionCommand, executionJob, executionTarget, terminalExecution, type ExecutionCommand, type ExecutionJob, type ExecutionReply, type ExecutionStatus, type ExecutionTarget } from "../shared/collaboration-execution.ts";
 import type { CollaborationMember } from "../shared/collaboration.ts";
+import type { ProviderSnapshot } from "./contracts.ts";
 import { ExecutionRefusal, type CollaborationService } from "./collaboration-service.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { PrivateNetworkBusyError } from "./private-network.ts";
@@ -18,7 +19,16 @@ type Grant = z.infer<typeof grantSchema>;
 const ownedSchema = executionJob.extend({ botId: z.string(), fingerprint: z.string(), threadId: z.string().optional(), roomThreadId: z.string().optional(), published: z.boolean().optional() });
 type Owned = z.infer<typeof ownedSchema>;
 const stateSchema = z.object({ version: z.literal(1), grants: z.array(grantSchema).max(128), incoming: z.array(ownedSchema).max(2000), outgoing: z.array(executionJob).max(2000) }).strict();
-export type BotExecutionDescription = Omit<ExecutionTarget, "id" | "label" | "approval"> & { fingerprint: string };
+export type BotExecutionDescription = Omit<ExecutionTarget, "id" | "label" | "approval"> & { fingerprint: string; unconfirmed?: boolean };
+/** Whether a shared bot's account can take work. `unconfirmed`: nobody knows
+ * right now, which is no reason to refuse; its turn finds out
+ * (ProviderSnapshot.unconfirmed). `usable`: the bot itself is set up. */
+export function executionReadiness(snapshot: Pick<ProviderSnapshot, "state" | "authenticated" | "unconfirmed">, usable: boolean): Pick<BotExecutionDescription, "ready" | "reason" | "unconfirmed"> {
+  const answers = snapshot.state === "available" && snapshot.authenticated !== false;
+  if (answers) return { ready: usable };
+  if (usable && snapshot.unconfirmed) return { ready: false, unconfirmed: true, reason: "The account on the owner's computer is being checked." };
+  return { ready: false, reason: "The owner must finish provider setup or sign-in on their computer." };
+}
 export interface ExecutionRuntime {
   describe(botId: string, cached?: boolean): Promise<BotExecutionDescription>;
   fingerprint(botId: string): string;
@@ -37,8 +47,11 @@ const undelivered = (state: ExecutionJob["state"]) => state === "sending" || sta
 const DELIVER_FOR_MS = 24 * 60 * 60_000;
 // A signed request is accepted up to 5 minutes either side of the owner's clock.
 const LATE_COPY_MS = 10 * 60_000;
+const MAX_UNSEEN_CANCELS = 500;
 const UNCONFIRMED = "Delivery is not confirmed yet. Hattera keeps sending this same request; the owner runs it once at most.";
-const GAVE_UP = "Delivery was not confirmed within a day, so Hattera stopped sending this request. Retry or cancel it.";
+const STOPPED = "After a day Hattera stopped sending this request. Retry or cancel it.";
+const LONGEST_WAIT_MS = 60_000;
+const CANCELLED_UNSEEN = "This request was cancelled before it arrived.";
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 /** Grants and exactly-once admission stay on the executing installation.
@@ -52,9 +65,15 @@ export class CollaborationExecution {
   private tries = new Map<string, { failures: number; at: number }>();
   /** Sent requests whose cancellation the owner has answered. */
   private cancelHeard = new Set<string>();
-  /** Request IDs this owner refused for good. Kept until no copy sent earlier
-   * can still arrive; a restart ends every exchange that could carry one. */
-  private refused = new Map<string, { reason: string; until: number }>();
+  /** The one submit under way per sent request. */
+  private submitting = new Map<string, Promise<void>>();
+  /** Requests each member cancelled before this owner had them, and until when
+   * a copy could still arrive. In memory only: a restart ends the exchanges
+   * this computer was reading, and the sender takes "cancelled" as settled only
+   * when no submit of its own is under way (`unanswered`). */
+  private unseen = new Map<string, Map<string, number>>();
+  /** Owned jobs whose native turn is being stopped. */
+  private stopping = new Set<string>();
   private ticking = false;
   private closed = false;
   private timer: ReturnType<typeof setInterval>;
@@ -139,17 +158,15 @@ export class CollaborationExecution {
     }
     let job = this.data.incoming.find(value => value.id === command.id);
     if (job && (job.groupId !== groupId || job.requesterKey !== member.publicKey)) throw new Error("This request belongs to another person or group.");
-    const refusedKey = `${groupId}/${member.publicKey}/${command.id}`;
+    const memberKey = `${groupId}/${member.publicKey}`;
     if (command.op === "submit") {
       if (job) {
         if (job.targetId !== command.targetId || digest(job.text) !== digest(command.text)) throw new ExecutionRefusal("This request ID already names different work.", true);
         return { kind: "job", job: this.publicJob(job) };
       }
       const allowed = () => {
-        const no = this.refused.get(refusedKey);
-        if (no && no.until > Date.now()) throw new ExecutionRefusal(no.reason, true);
-        try { return this.grantFor(groupId, command.targetId, member.publicKey); }
-        catch (error) { throw error instanceof ExecutionRefusal ? this.refuse(refusedKey, error.message) : error; }
+        if ((this.unseen.get(memberKey)?.get(command.id) ?? 0) > Date.now()) throw new ExecutionRefusal(CANCELLED_UNSEEN, true);
+        return this.grantFor(groupId, command.targetId, member.publicKey);
       };
       const grant = allowed();
       const description = await this.options.runtime.describe(grant.botId, true).catch(() => {
@@ -164,7 +181,7 @@ export class CollaborationExecution {
         if (admitted.groupId !== groupId || admitted.requesterKey !== member.publicKey || admitted.targetId !== command.targetId || digest(admitted.text) !== digest(command.text)) throw new ExecutionRefusal("This request ID already names different work.", true);
         return { kind: "job", job: this.publicJob(admitted) };
       }
-      if (!description.ready) throw new ExecutionRefusal(description.reason ?? "This provider account needs setup on the owner's computer.", false);
+      if (!description.ready && !description.unconfirmed) throw new ExecutionRefusal(description.reason ?? "This provider account needs setup on the owner's computer.", false);
       if (this.data.incoming.length >= 2000 || this.data.incoming.filter(value => !terminalExecution(value.state)).length >= 32) throw new ExecutionRefusal("The owner's shared request queue is full.", false);
       const owner = this.options.service.localMember(groupId), now = Date.now();
       job = { id: command.id, groupId, targetId: grant.id, requester: member.name, requesterKey: member.publicKey,
@@ -173,17 +190,16 @@ export class CollaborationExecution {
       this.data.incoming.push(job); this.save();
     }
     // The request itself may still be on its way: it must not start after this.
-    if (!job && command.op === "cancel") throw this.refuse(refusedKey, "This request was cancelled before it arrived.");
+    if (!job && command.op === "cancel") { this.closeUnseen(memberKey, command.id); throw new ExecutionRefusal(CANCELLED_UNSEEN, true); }
     if (!job) throw new Error("This request was not received by the owner.");
     if (command.op === "cancel") await this.cancelOwned(job);
     return { kind: "job", job: this.publicJob(job) };
   }
-  private refuse(key: string, reason: string) {
-    const now = Date.now();
-    for (const [known, value] of this.refused) if (value.until <= now) this.refused.delete(known);
-    if (this.refused.size >= 2000) return new Error("The owner's computer is busy with other shared requests.");
-    this.refused.set(key, { reason, until: now + LATE_COPY_MS });
-    return new ExecutionRefusal(reason, true);
+  private closeUnseen(memberKey: string, id: string) {
+    const now = Date.now(), own = new Map([...this.unseen.get(memberKey) ?? []].filter(([, until]) => until > now));
+    // Per member, so one member's requests never leave another's uncancelled.
+    if (own.size >= MAX_UNSEEN_CANCELS && !own.has(id)) throw new Error("Too many requests were cancelled before they arrived. Retry later.");
+    this.unseen.set(memberKey, own.set(id, now + LATE_COPY_MS));
   }
   async decide(groupId: string, id: string, allow: boolean) {
     this.available(); this.options.service.localMember(groupId);
@@ -193,11 +209,13 @@ export class CollaborationExecution {
     job.state = allow ? "queued" : "denied"; job.updatedAt = Date.now(); this.save();
   }
   private async cancelOwned(job: Owned) {
-    if (terminalExecution(job.state)) return;
+    if (terminalExecution(job.state) || this.stopping.has(job.id)) return;
     if (!job.threadId) { job.state = "cancelled"; job.updatedAt = Date.now(); this.save(); return; }
     job.state = "cancel-requested"; job.updatedAt = Date.now(); this.save();
-    try { await this.options.runtime.stop(job); if (!this.options.runtime.inspect(job).busy) { job.state = "cancelled"; this.save(); } }
-    catch { job.state = "uncertain"; job.error = "Cancellation could not be confirmed. Review the owner's task."; this.save(); }
+    this.stopping.add(job.id);
+    try { await this.options.runtime.stop(job); if (!terminalExecution(job.state) && !this.options.runtime.inspect(job).busy) { job.state = "cancelled"; this.save(); } }
+    catch { if (!terminalExecution(job.state)) { job.state = "uncertain"; job.error = "Cancellation could not be confirmed. Review the owner's task."; this.save(); } }
+    finally { this.stopping.delete(job.id); }
   }
   async cancel(groupId: string, id: string, incoming: boolean) {
     this.available(); this.options.service.localMember(groupId);
@@ -210,7 +228,7 @@ export class CollaborationExecution {
     if (!job) throw new Error("Unknown sent execution request.");
     if (terminalExecution(job.state)) return;
     // Written down first: an owner who cannot be reached now is told later.
-    this.cancelHeard.delete(id);
+    this.cancelHeard.delete(id); this.tries.delete(id);
     if (job.state !== "cancel-requested") { job.state = "cancel-requested"; delete job.error; job.updatedAt = Date.now(); this.save(); }
     await this.exchange(job);
   }
@@ -228,20 +246,33 @@ export class CollaborationExecution {
       this.data.outgoing.push(job); this.save();
     }
     else if (terminalExecution(job.state)) return job;
-    else if (undelivered(job.state)) { job.updatedAt = Date.now(); this.save(); }
+    else if (undelivered(job.state)) {
+      if (job.error?.endsWith(STOPPED)) job.error = UNCONFIRMED;
+      job.updatedAt = Date.now(); this.tries.delete(job.id); this.save();
+    }
     await this.exchange(job);
     return job;
   }
+  /** Nobody asked for this request again for a day: it is no longer sent. */
+  private overdue(job: ExecutionJob) { return undelivered(job.state) && Date.now() - job.updatedAt >= DELIVER_FOR_MS; }
   /** One exchange about a sent request, chosen by its state. Until the owner
    * is known to have it that is the request itself: the same ID is admitted
-   * once, so sending it again is safe, and asking about it delivers nothing. */
-  private async exchange(job: ExecutionJob) {
-    const key = `poll:${job.id}`;
-    const command: ExecutionCommand = undelivered(job.state) ? { op: "submit", id: job.id, targetId: job.targetId, text: job.text }
+   * once, so sending it again is safe, and asking about it delivers nothing.
+   * One submit at a time, so its answer is never older than another's. */
+  private exchange(job: ExecutionJob): Promise<void> {
+    const command: ExecutionCommand = undelivered(job.state) && !this.overdue(job) ? { op: "submit", id: job.id, targetId: job.targetId, text: job.text }
       : job.state === "cancel-requested" && !this.cancelHeard.has(job.id) ? { op: "cancel", id: job.id } : { op: "read", id: job.id };
+    if (command.op !== "submit") return this.send(job, command);
+    const underway = this.submitting.get(job.id) ?? this.send(job, command);
+    this.submitting.set(job.id, underway);
+    return underway;
+  }
+  private async send(job: ExecutionJob, command: Exclude<ExecutionCommand, { op: "catalog" }>) {
+    const key = `poll:${job.id}`;
     this.working.add(key);
     try {
-      const reply = await this.options.service.callExecution(job.groupId, job.ownerKey, command);
+      const reply = await this.options.service.callExecution(job.groupId, job.ownerKey, command)
+        .finally(() => { if (command.op === "submit") this.submitting.delete(job.id); });
       if (this.closed) return;
       if (reply.kind !== "job") throw new Error("Unexpected execution receipt.");
       this.updateOutgoing(job, reply.job);
@@ -249,17 +280,19 @@ export class CollaborationExecution {
       if (command.op === "cancel") this.cancelHeard.add(job.id);
     } catch (error) {
       if (this.closed || this.error) return;
-      if (command.op !== "read") {
+      if (command.op !== "read" || undelivered(job.state)) {
         const failures = (this.tries.get(job.id)?.failures ?? 0) + 1;
-        this.tries.set(job.id, { failures, at: Date.now() + Math.min(60_000, 2000 * 2 ** Math.min(failures - 1, 5)) });
+        this.tries.set(job.id, { failures, at: Date.now() + Math.min(LONGEST_WAIT_MS, 2000 * 2 ** Math.min(failures - 1, 5)) });
       }
       this.unanswered(job, command.op, error);
-      const warning = `warning:${job.id}`;
-      if (Date.now() - (this.checked.get(warning) ?? 0) > 30_000) {
-        this.checked.set(warning, Date.now());
-        console.warn(`[shared-execution] ${command.op === "read" ? "Status unavailable" : command.op === "cancel" ? "Cancellation unconfirmed" : "Delivery unconfirmed"} for ${job.id}: ${redactSecretsInText(error instanceof Error ? error.message : "Peer unavailable").slice(0, 300)}`);
-      }
+      this.warn(job.id, command.op === "read" ? "Status unavailable" : command.op === "cancel" ? "Cancellation unconfirmed" : "Delivery unconfirmed", error);
     } finally { this.working.delete(key); }
+  }
+  private warn(id: string, what: string, error: unknown) {
+    const warning = `warning:${id}`;
+    if (Date.now() - (this.checked.get(warning) ?? 0) <= 30_000) return;
+    this.checked.set(warning, Date.now());
+    console.warn(`[shared-execution] ${what} for ${id}: ${redactSecretsInText(error instanceof Error ? error.message : "Peer unavailable").slice(0, 300)}`);
   }
   /** What an exchange without a job in its answer says about the request. An
    * answer that came in meanwhile by another exchange is never overwritten. */
@@ -270,7 +303,9 @@ export class CollaborationExecution {
       if (terminalExecution(state)) job.updatedAt = Date.now();
       this.save();
     };
-    if (op === "cancel" && job.state === "cancel-requested" && error instanceof ExecutionRefusal && error.final) return set("cancelled");
+    // The owner does not have it and takes no copy it was reading. One of ours
+    // still on its way could outlast that owner's memory: ask again after it.
+    if (op !== "read" && job.state === "cancel-requested" && error instanceof ExecutionRefusal && error.final && !this.submitting.has(job.id)) return set("cancelled");
     if (op !== "submit" || !undelivered(job.state)) return;
     if (error instanceof ExecutionRefusal) return set(error.final ? "denied" : "sending", error.message.slice(0, 300));
     // Refused on this computer before sending: this try changes nothing.
@@ -324,49 +359,64 @@ export class CollaborationExecution {
       outgoing: this.data.outgoing.filter(value => value.groupId === groupId).slice(-50) };
   }
   async reconcile() {
-    if (this.ticking || this.closed || this.error) return;
+    if (this.closed || this.error) return;
+    // Sending does not wait for this computer's own work, nor fail with it.
+    try { this.deliver(); } catch { /* The sticky write error disables further dispatch. */ }
+    if (this.ticking) return;
     this.ticking = true;
     try {
       for (const job of this.data.incoming) {
-        if (terminalExecution(job.state)) {
-          if (!job.published && job.roomThreadId) { this.options.runtime.publish(job); job.published = true; this.save(); }
-          continue;
-        }
-        try { this.valid(job); }
-        catch { await this.cancelOwned(job); continue; }
-        if (job.state === "queued") {
-          if (!this.options.runtime.capacity(job.botId)) continue;
-          const description = await this.options.runtime.describe(job.botId);
-          if (this.closed || job.state !== "queued" || !this.options.runtime.capacity(job.botId)) continue;
-          this.valid(job);
-          if (!description.ready) { job.state = "failed"; job.error = "The owner's provider account is no longer ready."; this.save(); continue; }
-          const prepared = this.options.runtime.prepare(this.publicJob(job), job.botId);
-          Object.assign(job, prepared, { state: "starting", updatedAt: Date.now() }); this.save();
-          void this.options.runtime.start(job).then(() => {
-            if (job.state === "starting") job.state = "running";
-            job.updatedAt = Date.now(); this.save();
-          }).catch(() => { if (!this.error && !terminalExecution(job.state)) { job.state = "failed"; job.error = "The owner's provider could not complete this request. Review its local task."; job.updatedAt = Date.now(); this.save(); } }).catch(() => { /* The sticky write error disables further dispatch. */ });
-        } else if (job.threadId && job.state !== "starting") {
-          const result = this.options.runtime.inspect(job);
-          if (!result.busy) {
-            job.state = job.state === "cancel-requested" ? "cancelled" : result.succeeded ? "succeeded" : "failed";
-            job.result = portable(result.result); job.usage = result.usage; job.updatedAt = Date.now(); this.save();
-          } else if (job.state !== "cancel-requested") {
-            const next = result.waiting ? "awaiting-tool-approval" : "running";
-            if (job.state !== next) { job.state = next; job.updatedAt = Date.now(); this.save(); }
-          }
-        }
+        if (this.closed || this.error) return;
+        try { await this.advance(job); }
+        catch (error) { this.warn(job.id, "Queued work could not continue", error); /* Revalidated next tick. */ }
       }
-      const now = Date.now();
-      const pending = this.data.outgoing.filter(job => {
-        if (terminalExecution(job.state) || this.working.has(`poll:${job.id}`)) return false;
-        if (!undelivered(job.state) || now - job.updatedAt < DELIVER_FOR_MS) return (this.tries.get(job.id)?.at ?? 0) <= now;
-        if (job.error !== GAVE_UP) { job.state = "delivery-unknown"; job.error = GAVE_UP; this.save(); }
-        return false;
-      });
-      if (pending.length) void this.exchange(pending[this.pollRotation++ % pending.length]!).catch(() => { /* The sticky write error disables further dispatch. */ });
-    } catch { /* Fail closed; queued work is revalidated next tick. */ }
-    finally { this.ticking = false; }
+    } finally { this.ticking = false; }
+  }
+  private deliver() {
+    const now = Date.now();
+    const due = this.data.outgoing.filter(job => {
+      if (terminalExecution(job.state) || this.working.has(`poll:${job.id}`)) return false;
+      const wait = (this.tries.get(job.id)?.at ?? 0) - now;
+      return wait <= 0 || wait > LONGEST_WAIT_MS; // The clock was set back.
+    });
+    if (!due.length) return;
+    const job = due[this.pollRotation++ % due.length]!;
+    // From here on it only asks, which starts nothing, in case the owner has it.
+    if (this.overdue(job) && !job.error?.endsWith(STOPPED)) {
+      const reason = job.state === "sending" && job.error ? job.error : "Delivery was not confirmed.";
+      job.state = "delivery-unknown"; job.error = `${reason.slice(0, 299 - STOPPED.length)} ${STOPPED}`; this.save();
+    }
+    void this.exchange(job).catch(() => { /* The sticky write error disables further dispatch. */ });
+  }
+  private async advance(job: Owned) {
+    if (terminalExecution(job.state)) {
+      if (!job.published && job.roomThreadId) { this.options.runtime.publish(job); job.published = true; this.save(); }
+      return;
+    }
+    try { this.valid(job); }
+    catch { await this.cancelOwned(job); return; }
+    if (job.state === "queued") {
+      if (!this.options.runtime.capacity(job.botId)) return;
+      const description = await this.options.runtime.describe(job.botId);
+      if (this.closed || job.state !== "queued" || !this.options.runtime.capacity(job.botId)) return;
+      this.valid(job);
+      if (!description.ready && !description.unconfirmed) { job.state = "failed"; job.error = "The owner's provider account is no longer ready."; this.save(); return; }
+      const prepared = this.options.runtime.prepare(this.publicJob(job), job.botId);
+      Object.assign(job, prepared, { state: "starting", updatedAt: Date.now() }); this.save();
+      void this.options.runtime.start(job).then(() => {
+        if (job.state === "starting") job.state = "running";
+        job.updatedAt = Date.now(); this.save();
+      }).catch(() => { if (!this.error && !terminalExecution(job.state)) { job.state = "failed"; job.error = "The owner's provider could not complete this request. Review its local task."; job.updatedAt = Date.now(); this.save(); } }).catch(() => { /* The sticky write error disables further dispatch. */ });
+    } else if (job.threadId && job.state !== "starting") {
+      const result = this.options.runtime.inspect(job);
+      if (!result.busy) {
+        job.state = job.state === "cancel-requested" ? "cancelled" : result.succeeded ? "succeeded" : "failed";
+        job.result = portable(result.result); job.usage = result.usage; job.updatedAt = Date.now(); this.save();
+      } else if (job.state !== "cancel-requested") {
+        const next = result.waiting ? "awaiting-tool-approval" : "running";
+        if (job.state !== next) { job.state = next; job.updatedAt = Date.now(); this.save(); }
+      }
+    }
   }
   close() { this.closed = true; clearInterval(this.timer); }
 }
