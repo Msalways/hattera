@@ -9,6 +9,8 @@ import type { AppState, Bot, Group } from "@/state/store";
 import type { Routine } from "../../../shared/routines";
 import type { PoolResponse } from "../../../shared/routing";
 import { ApiError } from "@/lib/api";
+import type { OfferedStart } from "../../../shared/routine-starts";
+import type { StartPast } from "../../../shared/routine-tryout";
 import type { RoutineFormProps } from "./RoutineForm";
 
 const fixture = vi.hoisted(() => ({ state: undefined as AppState | undefined, dispatch: vi.fn(), pool: undefined as PoolResponse | undefined, poolStatus: undefined as string | undefined }));
@@ -47,6 +49,9 @@ const version = (of: Routine) => { const read = readRoutineVersion(of, { now: Da
 let host: HTMLDivElement;
 let root: Root;
 let sent: { path: string; method: string; body: Record<string, unknown> }[];
+let offers: OfferedStart[];
+let past: (start: { app: string }) => StartPast;
+let asked: unknown[];
 let answer: (path: string, body: Record<string, unknown>) => { status?: number; body: unknown };
 const onClose = vi.fn();
 beforeEach(() => {
@@ -57,11 +62,17 @@ beforeEach(() => {
   picked.intake = undefined;
   onClose.mockClear();
   sent = [];
+  offers = [];
+  asked = [];
+  past = () => ({ events: [] });
   answer = (_path, body) => ({ body: { routine: { ...routine, ...body } } });
   vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
     const path = String(input).replace(/^https?:\/\/[^/]+/, "");
     const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
     if (path.includes("preview")) return new Response(JSON.stringify({ next: [1, 2, 3, 4, 5].map((day) => Date.UTC(2027, 0, day, 8)), timeZone: "UTC" }), { headers: { "content-type": "application/json" } });
+    const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+    if (path === "/api/routines/starts") return json({ starts: offers });
+    if (path === "/api/routines/past") { asked.push(body.start); return json(past(body.start as { app: string })); }
     sent.push({ path, method: init.method ?? "GET", body });
     const { status = 200, body: reply } = answer(path, body);
     return new Response(JSON.stringify(reply), { status, headers: { "content-type": "application/json" } });
@@ -86,8 +97,8 @@ const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("b
 const press = (name: string) => act(async () => { const found = button(name); if (!found) throw new Error(`No button "${name}"`); found.click(); await vi.advanceTimersByTimeAsync(300); });
 const line = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button[aria-controls]")].find((element) => element.firstElementChild?.textContent === name)!;
 const open = (name: string) => act(async () => line(name).click());
-const type = (selector: string, value: string) => act(async () => {
-  const field = host.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(selector)!;
+const type = (selector: string, value: string, at = 0) => act(async () => {
+  const field = host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(selector)[at]!;
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
   field.dispatchEvent(new Event(field instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
 });
@@ -383,5 +394,158 @@ describe("a routine that is there", () => {
     await press("Ask Atlas to change it");
     expect(fixture.dispatch).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a routine that starts from an app", () => {
+  const mails: OfferedStart = { app: "postbox", appName: "Postbox", connection: "post:mine", start: "mail-arrived", words: "a mail arrives", settings: [], looks: true,
+    fields: [{ key: "subject", words: "Subject", kind: "text" }, { key: "from", words: "From", kind: "people" }] };
+  const requests: OfferedStart = { app: "codehost", appName: "Code Host", connection: "code:team", account: "web team", start: "request-opened", words: "a request is opened", looks: false,
+    settings: [{ key: "project", words: "Project", kind: "text", required: true }],
+    fields: [{ key: "title", words: "Title", kind: "text" }, { key: "draft", words: "Draft", kind: "yes-no" }, { key: "author", words: "Author", kind: "text" }] };
+  const closed: OfferedStart = { ...requests, start: "request-closed", words: "a request is closed" };
+  const happened: Record<string, StartPast> = {
+    postbox: { events: [{ key: "m2", at: 3_000, fields: { subject: "Invoice 7", from: ["Eve <eve@outside.example>"] } }, { key: "m1", at: 1_000, fields: { subject: "Lunch", from: ["kofi@home.example"] } }] },
+    codehost: { events: [{ key: "r3", at: 4_000, fields: { title: "Fix the menu", draft: false, author: "anna" } }, { key: "r2", at: 2_000, fields: { title: "Try a colour", draft: true, author: "kofi" } }, { key: "r1", at: 500, fields: { title: "Mine", draft: false, author: "me" }, own: true }] },
+  };
+  const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(700); }); };
+  const pick = (label: string, value: string, at = 0) => type(`select[aria-label="${label}"]`, value, at);
+  const lately = () => host.querySelector("[data-lately]")!;
+  const last = () => sent.at(-1)!.body;
+  beforeEach(() => { offers = [mails, requests, closed]; past = ({ app }) => happened[app]!; });
+
+  it("is not spoken of while no app here can be watched", async () => {
+    offers = [];
+    await show();
+    await open("When");
+    expect(host.textContent).not.toMatch(/app/i);
+  });
+
+  it("takes the place of a time nobody chose, and is saved with its condition", async () => {
+    await show();
+    await type(name, "Mail");
+    await type(text, "Sum it up.");
+    await open("When");
+    await press("Start from an app");
+    expect(host.querySelector('select[aria-label="Repeat"]')).toBeNull();
+    await pick("App", "post:mine");
+    expect(line("When").textContent).toContain("Postbox: a mail arrives");
+    await settle();
+    expect(lately().textContent).toContain("2 of 2 since");
+    await open("Only if");
+    await press("Add a condition");
+    await pick("How", "contains");
+    await press("Invoice 7");
+    expect(lately().textContent).toContain("1 of 2 since");
+    expect([...lately().querySelectorAll("li")].map((row) => row.dataset.would)).toEqual(["true", "false"]);
+    expect(asked).toHaveLength(1);
+    await press("Turn on");
+    expect(last()).toMatchObject({ enabled: true, resultsThreadId: null, continuity: false, runOn: "maus", attachments: [],
+      starts: [{ kind: "app", app: "postbox", connection: "post:mine", start: "mail-arrived" }], onlyIf: [{ field: "subject", kind: "text", compare: "contains", values: ["Invoice 7"] }] });
+    expect(last()).not.toHaveProperty("schedule");
+  });
+
+  it("asks for the app, then its settings, and looks at the past only once they are there", async () => {
+    await show();
+    await type(name, "Review");
+    await type(text, "Review it.");
+    await open("When");
+    await press("Start from an app");
+    await press("Turn on");
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe("Choose an app and what has to happen there.");
+    await pick("App", "code:team");
+    await pick("What has to happen", "request-opened");
+    await settle();
+    expect(asked).toEqual([]);
+    await press("Turn on");
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe('Fill in "Project".');
+    expect(sent).toEqual([]);
+    await type('input[aria-label="Project"]', "web");
+    await settle();
+    expect(asked).toEqual([expect.objectContaining({ settings: { project: "web" } })]);
+    expect(lately().textContent).toContain("Your own doing starts nothing");
+    expect(lately().textContent).toContain("2 of 2 since");
+    await press("Turn on");
+    expect(last().starts).toEqual([expect.objectContaining({ settings: { project: "web" } })]);
+  });
+
+  it("says when a condition stops everything or nothing", async () => {
+    await show({ routine: { ...routine, schedule: undefined, starts: [{ kind: "app", id: "r", app: "codehost", connection: "code:team", start: "request-opened", settings: { project: "web" } }],
+      onlyIf: [{ field: "author", kind: "text", compare: "is", values: ["nobody"] }, { field: "title", kind: "text", compare: "is-not-empty" }] } as unknown as Routine });
+    await settle();
+    expect(lately().textContent).toContain("This condition stops all of them: Author is nobody");
+    expect(lately().textContent).toContain("This condition stops none of them: Title is not empty");
+  });
+
+  it("keeps the meaning of a condition when another start or a time comes beside it", async () => {
+    const saved = { ...routine, schedule: undefined, starts: [{ kind: "app", id: "m", app: "postbox", connection: "post:mine", start: "mail-arrived" }], onlyIf: [{ field: "subject", kind: "text", compare: "contains", values: ["Invoice"] }] } as unknown as Routine;
+    await show({ routine: saved });
+    await open("When");
+    await press("Add a time");
+    await pick("Repeat", "daily");
+    await press("Start from an app");
+    await pick("App", "code:team", 1);
+    await pick("What has to happen", "request-closed", 1);
+    await press("Save");
+    expect(last()).toMatchObject({ schedule: { type: "daily" }, starts: [{ id: "m" }, { id: "start-1", start: "request-closed" }], onlyIf: [{ field: "subject", start: "m" }] });
+  });
+
+  it("gives a routine its time back when its last start goes, and says so to the server", async () => {
+    const saved = { ...routine, schedule: undefined, starts: [{ kind: "app", id: "m", app: "postbox", connection: "post:mine", start: "mail-arrived" }], onlyIf: [{ field: "subject", kind: "text", compare: "contains", values: ["Invoice"] }], perHour: 3 } as unknown as Routine;
+    await show({ routine: saved });
+    expect(line("Then").textContent).toContain("at most 3 an hour");
+    await open("When");
+    await press("Remove this start");
+    await pick("Repeat", "daily");
+    await press("Save");
+    expect(last()).toMatchObject({ schedule: { type: "daily" }, starts: null, onlyIf: null, perHour: null, perDay: null });
+    expect(host.querySelector("[data-lately]")).toBeNull();
+  });
+
+  it("counts a value that was typed and not confirmed, and puts the name of a field into the text", async () => {
+    await show({ routine: { ...routine, schedule: undefined, starts: [{ kind: "app", id: "m", app: "postbox", connection: "post:mine", start: "mail-arrived" }] } as unknown as Routine });
+    await open("Only if");
+    await press("Add a condition");
+    await press("Save");
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe("Choose or type a value.");
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="Value"]')!;
+    await type('input[aria-label="Value"]', "Invoice");
+    await act(async () => { field.focus(); field.blur(); });
+    await open("Do");
+    await press("Subject");
+    expect(host.querySelector<HTMLTextAreaElement>(text)!.value).toBe("Read the news. {subject}");
+    await press("Save");
+    expect(last()).toMatchObject({ prompt: "Read the news. {subject}", onlyIf: [{ values: ["Invoice"] }] });
+  });
+
+  it("says what is wrong with the app instead of showing that nothing happened", async () => {
+    past = () => ({ events: [], trouble: { why: "signed-out", app: "Postbox" } });
+    await show({ routine: { ...routine, schedule: undefined, starts: [{ kind: "app", id: "m", app: "postbox", connection: "post:mine", start: "mail-arrived" }] } as unknown as Routine });
+    await settle();
+    expect(lately().textContent).toContain("Sign in to Postbox again.");
+    expect(lately().textContent).not.toMatch(/nothing/i);
+  });
+
+  it("keeps one whose app cannot be reached now as it is", async () => {
+    offers = [];
+    const starts = [{ kind: "app", id: "m", app: "postbox", connection: "post:mine", start: "mail-arrived", everyMinutes: 30 }], onlyIf = [{ field: "subject", kind: "text", compare: "contains", values: ["Invoice"] }];
+    await show({ routine: { ...routine, schedule: undefined, starts, onlyIf } as unknown as Routine });
+    await type(name, "Other name");
+    await open("When");
+    expect(host.textContent).toContain("Nothing here can watch postbox");
+    await press("Save");
+    expect(last()).toMatchObject({ name: "Other name", starts, onlyIf });
+  });
+
+  it("is only for a bot, and has nothing in it that such a run does not get", async () => {
+    await show({ routine: { ...routine, schedule: undefined, starts: [{ kind: "app", id: "m", app: "postbox", connection: "post:mine", start: "mail-arrived" }] } as unknown as Routine }, { groups: [team] });
+    await open("Who");
+    expect(host.textContent).toContain("Only a bot's routine can start from an app");
+    expect([...host.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Room");
+    await open("Then");
+    expect(host.textContent).not.toMatch(/Remember the last run|Send the results to/);
+    await open("More");
+    expect(host.textContent).not.toContain("Add files");
+    expect(host.textContent).toContain("Anyone may have written what comes from an app.");
   });
 });

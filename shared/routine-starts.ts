@@ -42,6 +42,8 @@ export interface OfferedStart {
   /** The app's own name, for the screen. */
   appName: string;
   connection: string;
+  /** Whose connection it is, as the app names it, to tell two apart. */
+  account?: string;
   start: string;
   /** What happens, as a sentence without its subject: "a pull request is opened". */
   words: string;

@@ -26,7 +26,8 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 async function ask(method: string, path: string, body?: unknown, visible = seeing(() => true)) {
   let answer: { status: number; body: any } | undefined;
-  const handled = await dispatchRoutes([createRoutineRoutes({ routines: () => manager, events: (id) => ({ events: [{ id: `event-of-${id}`, at: 1, savedAt: 2, outcome: "late" }], missedAt: 3 }), visibleFor: () => visible })], {
+  const handled = await dispatchRoutes([createRoutineRoutes({ routines: () => manager, events: (id) => ({ events: [{ id: `event-of-${id}`, at: 1, savedAt: 2, outcome: "late" }], missedAt: 3 }),
+    starts: async () => [{ app: "postbox" }] as never, past: async (start) => ({ events: [{ key: `${start.app}/${start.start}`, at: 1, fields: {} }] }), visibleFor: () => visible })], {
     path, method, auth: { kind: "loopback", scopes: ["client"] }, res: {}, req: {},
     json: (_res: unknown, status: number, value: unknown) => { answer = { status, body: value }; }, readBody: async () => body,
   } as unknown as RouteContext);
@@ -51,6 +52,14 @@ it("gives the earlier versions, without those for a bot the person cannot see", 
 
 it("gives what became of the events of a routine", async () => {
   expect(await ask("GET", "/api/routines/r1/events")).toEqual({ status: 200, body: { events: [{ id: "event-of-r1", at: 1, savedAt: 2, outcome: "late" }], missedAt: 3 } });
+});
+
+it("gives the starts there are and what one would have seen lately, only to someone with all rights", async () => {
+  expect(await ask("GET", "/api/routines/starts")).toEqual({ status: 200, body: { starts: [{ app: "postbox" }] } });
+  const start = { kind: "app", app: "postbox", connection: "post:mine", start: "mail-arrived" };
+  expect(await ask("POST", "/api/routines/past", { start })).toEqual({ status: 200, body: { events: [{ key: "postbox/mail-arrived", at: 1, fields: {} }] } });
+  for (const wrong of [undefined, "x", { ...start, app: "" }, { ...start, more: 1 }]) expect(await ask("POST", "/api/routines/past", { start: wrong })).toMatchObject({ status: 400 });
+  expect([requiredScope("GET", "/api/routines/starts"), requiredScope("POST", "/api/routines/past")]).toEqual(["admin", "admin"]);
 });
 
 it("marks as looked at what the person was shown and can see", async () => {

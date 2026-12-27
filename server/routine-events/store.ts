@@ -53,7 +53,7 @@ export const eventId = (watch: Pick<Watch, "routineId" | "key">, key: string): s
   createHash("sha256").update(JSON.stringify([watch.routineId, watch.key, key])).digest("hex");
 
 /** An event may say anything, of any length. */
-function clipped(fields: EventFields): { fields: string; cut: string | null } {
+export function clipped(fields: EventFields): { fields: EventFields; cut: string[] } {
   const cut = new Set<string>();
   const text = (key: string, value: string) => {
     if (value.length <= MAX_TEXT) return value;
@@ -66,8 +66,8 @@ function clipped(fields: EventFields): { fields: string; cut: string | null } {
     if (value.length > MAX_ITEMS) cut.add(key);
     return value.slice(0, MAX_ITEMS).map((item) => text(key, item));
   };
-  const kept = JSON.stringify(Object.fromEntries(Object.entries(fields).slice(0, MAX_FIELDS).map(([key, value]) => [key, clip(key, value)])));
-  return { fields: kept, cut: cut.size ? JSON.stringify([...cut]) : null };
+  const kept = Object.fromEntries(Object.entries(fields).slice(0, MAX_FIELDS).map(([key, value]) => [key, clip(key, value)]));
+  return { fields: kept, cut: [...cut] };
 }
 const cutOf = (row: Row): string[] => row.cut ? JSON.parse(row.cut as string) as string[] : [];
 
@@ -165,7 +165,8 @@ export class RoutineEventStore {
    * read anew, and waits again after its routine was off or it was called off. */
   private write(watch: Watch, event: FoundEvent, outcome: RoutineEventOutcome, now: number): void {
     const waits = outcome === "waiting";
-    const { fields, cut } = waits ? clipped(event.fields) : { fields: null, cut: null };
+    const kept = waits ? clipped(event.fields) : null;
+    const fields = kept && JSON.stringify(kept.fields), cut = kept?.cut.length ? JSON.stringify(kept.cut) : null;
     this.db.prepare(`INSERT INTO routine_events (id, routine_id, start_key, event_key, what, happened_at, due_at, saved_at, seen_at, fields, cut, outcome, settled_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at`)
       .run(eventId(watch, event.key), watch.routineId, watch.key, event.key, `${watch.start.app}: ${watch.start.start}`, event.at, event.dueAt ?? null, now, now,
@@ -212,7 +213,7 @@ export class RoutineEventStore {
   settle(id: string, outcome: Exclude<RoutineEventOutcome, "waiting">, now: number, more: { runId?: string; reason?: string; shown?: EventFields } = {}): void {
     this.db.prepare(`UPDATE routine_events SET outcome = ?, settled_at = ?, run_id = ?, reason = ?, fields = CASE WHEN ? = 'started' THEN fields ELSE ? END
       WHERE id = ? AND outcome = 'waiting'`)
-      .run(outcome, now, more.runId ?? null, more.reason ?? null, outcome, more.shown ? clipped(more.shown).fields : null, id);
+      .run(outcome, now, more.runId ?? null, more.reason ?? null, outcome, more.shown ? JSON.stringify(clipped(more.shown).fields) : null, id);
   }
   /** Every event that waits, of all routines, whatever its time. */
   unsettled(): string[] {

@@ -75,6 +75,10 @@ export interface EventSource {
   catchUp(watch: Watch, bookmark: string | undefined, signal: AbortSignal): Promise<Look>;
   /** What is wrong with a watch whose events arrive by themselves, or null. */
   health(watch: Watch): WatchTrouble | null;
+  /** What this start would have seen lately, for a person who is choosing it.
+   * It only reads: nothing is watched or remembered from it. Left out where
+   * the app has no way to give what is past. */
+  past?(start: AppStart, signal: AbortSignal): Promise<Look>;
   /** Reads an event with a `dueAt` once more, just before it starts a run.
    * Null when it is off, or not at that time any more. */
   again?(watch: Watch, event: { key: string; at: number }, signal: AbortSignal): Promise<FoundEvent | null>;

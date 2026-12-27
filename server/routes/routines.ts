@@ -1,12 +1,14 @@
 // What the screens ask about routines besides the list and its changes:
 // POST /api/routines/preview (the next times of a schedule not saved yet),
-// POST /api/routines/looked (the person has seen what a bot made by itself)
-// GET /api/routines/:id/versions (the earlier ones) and GET
+// POST /api/routines/looked (the person has seen what a bot made by itself),
+// GET /api/routines/starts (what an app here can start a routine with), POST
+// /api/routines/past (what such a start would have seen lately), GET /api/routines/:id/versions (the earlier ones) and GET
 // /api/routines/:id/events (what became of what happened in its app). The
 // contracts are in shared/api/routines.ts; who may see the routine itself is
 // settled before any route runs (pathSubject, server/bot-visibility.ts).
 import { routineVisible, type VisibleSet } from "../bot-visibility.ts";
-import type { RoutineEventRow } from "../../shared/routine-starts.ts";
+import { readAppStart, type AppStart, type OfferedStart, type RoutineEventRow } from "../../shared/routine-starts.ts";
+import type { StartPast } from "../../shared/routine-tryout.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { previewRoutineTimes, type RoutineManager } from "../routines.ts";
 import { PASS, type RouteHandler } from "./table.ts";
@@ -16,6 +18,9 @@ export interface RoutineRouteDeps {
   /** The latest events of a routine that starts from an app, and when a look
    * last found more than it could read. */
   events(routineId: string): { events: RoutineEventRow[]; missedAt?: number };
+  /** The starts there are now, over every app that can be watched. */
+  starts(): Promise<OfferedStart[]>;
+  past(start: AppStart): Promise<StartPast>;
   visibleFor(auth: RequestAuth): VisibleSet;
 }
 
@@ -27,6 +32,15 @@ export function createRoutineRoutes(deps: RoutineRouteDeps): RouteHandler {
     // Worked out here, since a routine runs in this computer's time zone.
     if (path === "/api/routines/preview" && method === "POST") {
       return json(res, 200, previewRoutineTimes((await readBody(req))?.schedule, Date.now()));
+    }
+    // These two read an app through its connection, so they are not in
+    // CLIENT_ALLOW (request-auth.ts): only someone with all rights here asks.
+    if (path === "/api/routines/starts" && method === "GET") return json(res, 200, { starts: await deps.starts() });
+    if (path === "/api/routines/past" && method === "POST") {
+      const given: unknown = (await readBody(req))?.start;
+      try {
+        return json(res, 200, await deps.past(readAppStart((given && typeof given === "object" ? given : {}) as Record<string, unknown>, 0)));
+      } catch (error) { return json(res, 400, { error: (error as Error).message }); }
     }
     if (path === "/api/routines/looked" && method === "POST") {
       const ids: unknown = (await readBody(req))?.ids;

@@ -13,6 +13,7 @@ export function MoreFields({ draft, cloudReady, files, onChange }: {
   onChange: (patch: Partial<RoutineDraft>) => void;
 }) {
   if (draft.groupId !== null) return <p className="text-[12.5px] leading-relaxed text-ink-secondary">{t("routines.more.roomOnly")}</p>;
+  if (draft.starts.length) return <p className="text-[12.5px] leading-relaxed text-ink-secondary">{t("routines.more.fromApp")}</p>;
   const cloud = draft.runOn === "cloud";
   return <div className="space-y-4">
     {(cloud || cloudReady) && <div className="space-y-1.5">

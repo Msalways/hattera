@@ -9,9 +9,10 @@ import { firstUnmet } from "../../shared/routine-conditions.ts";
 import { LOOK_MINUTES, START_LIMITS, type AppStart, type OfferedStart, type WatchTrouble } from "../../shared/routine-starts.ts";
 import { appStarts, type RoutineVersion } from "../../shared/routine-version.ts";
 import type { Routine } from "../../shared/routines.ts";
+import { MOST_PAST, type StartPast } from "../../shared/routine-tryout.ts";
 import type { RoutineManager, WantedWatch } from "../routines.ts";
 import { WatchProblem, sourceOf, type EventSource, type FoundEvent, type Look, type Watch } from "./source.ts";
-import { isLate, type RoutineEventStore, type WaitingEvent, type WatchRow } from "./store.ts";
+import { clipped, isLate, type RoutineEventStore, type WaitingEvent, type WatchRow } from "./store.ts";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 const TICK_MS = 10_000;
@@ -124,14 +125,9 @@ export class RoutineWatcher {
   /** Why a routine of this version cannot be turned on, or null. */
   problem(version: RoutineVersion): string | null {
     for (const start of appStarts(version)) {
-      if (!start.connection) return `Choose the connection to ${this.appName(start)} this routine starts from`;
-      const offer = this.offerOf(start);
-      if (!offer) {
-        void this.readOffers();
-        return `Nothing here can watch ${this.appName(start)} for this now. Connect it, or choose another start`;
-      }
-      const missing = offer.settings.find(({ key, required }) => required && (start.settings?.[key] === undefined || start.settings[key] === ""));
-      if (missing) return `Fill in "${missing.words}" for ${offer.appName}`;
+      const wrong = this.startProblem(start);
+      if (wrong) return wrong;
+      const offer = this.offerOf(start)!;
       for (const { field, kind, start: only } of version.onlyIf ?? []) {
         if (only !== undefined && only !== start.id) continue;
         if (!offer.fields.some((one) => one.key === field && one.kind === kind)) return `${offer.appName} does not give "${field}" for this start, so a condition cannot use it`;
@@ -139,6 +135,38 @@ export class RoutineWatcher {
     }
     if (appStarts(version).length && !this.options.store()) return "Hattera cannot keep what it sees in an app now, so this routine cannot be turned on";
     return null;
+  }
+  private startProblem(start: AppStart): string | null {
+    if (!start.connection) return `Choose the connection to ${this.appName(start)} this routine starts from`;
+    const offer = this.offerOf(start);
+    if (!offer) {
+      void this.readOffers();
+      return `Nothing here can watch ${this.appName(start)} for this now. Connect it, or choose another start`;
+    }
+    const missing = offer.settings.find(({ key, required }) => required && (start.settings?.[key] === undefined || start.settings[key] === ""));
+    return missing ? `Fill in "${missing.words}" for ${offer.appName}` : null;
+  }
+
+  /** What this start would have seen lately, for a person who is choosing it.
+   * Nothing is kept from it, and nothing starts. */
+  async past(start: AppStart): Promise<StartPast> {
+    if (!this.offerOf(start)) await this.readOffers();
+    const wrong = this.startProblem(start);
+    if (wrong) throw Object.assign(new Error(wrong), { status: 400 });
+    const source = sourceOf(this.options.sources, start)!;
+    if (!source.past) return { events: [], unknown: true };
+    try {
+      const { events, more } = checked(await inTime((signal) => source.past!(start, signal)), MOST_PAST);
+      return {
+        events: events.map(({ key, at, fields, own }) => {
+          const kept = clipped(fields);
+          return { key, at, fields: kept.fields, ...(kept.cut.length ? { cut: kept.cut } : {}), ...(own ? { own } : {}) };
+        }).sort((a, b) => b.at - a.at),
+        ...(more ? { more } : {}),
+      };
+    } catch (error) {
+      return { events: [], trouble: { why: troubleOf(error).why, app: this.appName(start) } };
+    }
   }
   /** The app's own name, once it has said it. */
   private appName(start: AppStart): string {
