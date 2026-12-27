@@ -69,8 +69,9 @@ export interface EventSource {
   /** Begins to watch, and gives everything that is there already: none of it
    * starts anything, except at its time what is still ahead. Asked twice for the same watch, it does nothing new. */
   begin(watch: Watch, signal: AbortSignal): Promise<Look>;
-  /** Asked for a watch it does not have, it does nothing. */
-  stop(watch: Watch, signal: AbortSignal): Promise<void>;
+  /** Asked for a watch it does not have, it does nothing. With the bookmark
+   * it gave, when there is one: Hattera may have been started again since. */
+  stop(watch: Watch & { bookmark?: string }, signal: AbortSignal): Promise<void>;
   /** What is new since the bookmark. It may tell again what it told before. */
   catchUp(watch: Watch, bookmark: string | undefined, signal: AbortSignal): Promise<Look>;
   /** What is wrong with a watch whose events arrive by themselves, or null. */
@@ -84,6 +85,8 @@ export interface EventSource {
   again?(watch: Watch, event: { key: string; at: number }, signal: AbortSignal): Promise<FoundEvent | null>;
   /** Called once, before anything else. */
   listen?(listener: SourceListener): void;
+  /** Hattera stands still or stops: no more lines. The next catchUp opens them. */
+  close?(): void;
 }
 
 export const sourceOf = <T extends Pick<EventSource, "id">>(sources: readonly T[], start: Pick<AppStart, "connection">): T | undefined =>

@@ -95,6 +95,7 @@ export class RoutineWatcher {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.halted = true;
+    for (const source of this.options.sources) source.close?.();
   }
   /** Runs that were saved just before a stop are noted before anything else,
    * and so before an old run can leave the routines' file. */
