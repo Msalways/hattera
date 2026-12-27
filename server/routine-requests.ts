@@ -30,6 +30,7 @@ import type {
   RoutineRequestSnapshot,
   RoutineRequestUndo,
 } from "../shared/routine-request.ts";
+import { LEVELS } from "../shared/routing.ts";
 
 const WEEKDAY_NUMBER = {
   sunday: 0,
@@ -246,6 +247,7 @@ const storedSnapshotSchema = storedDefinitionSchema.extend({
   enabled: z.boolean(),
   target: z.literal("room-goal").optional(),
   groupId: z.string().min(1).max(128).optional(),
+  level: z.enum(LEVELS).optional(),
   resultsThreadId: z.string().min(1).max(128).optional(),
 }).strict();
 const storedUndoSchema = z.object({
@@ -1132,6 +1134,7 @@ function routineSnapshot(routine: Routine): RoutineRequestSnapshot | undefined {
     enabled: routine.enabled,
     ...(routine.target === "room-goal" ? { target: "room-goal" as const } : {}),
     ...(routine.groupId ? { groupId: routine.groupId } : {}),
+    ...(routine.level ? { level: routine.level } : {}),
     ...(routine.resultsThreadId ? { resultsThreadId: routine.resultsThreadId } : {}),
   };
   return storedSnapshotSchema.safeParse(snapshot).success ? snapshot : undefined;
@@ -1387,7 +1390,7 @@ export class RoutineRequestService {
           const patch = operation.action === "update"
             ? restorePatch(undo.before!, now)
             : { enabled: operation.action === "pause" };
-          if (!this.routines.update(routineId, patch)) return stale;
+          if (!this.routines.update(routineId, patch, { by: "person" })) return stale;
           break;
         }
         case "delete": {
@@ -1399,6 +1402,7 @@ export class RoutineRequestService {
             prompt: before.instructions,
             botId: owner,
             ...(before.target ? { target: before.target, groupId: before.groupId } : {}),
+            ...(before.level ? { level: before.level } : {}),
             runOn: before.runOn,
             enabled: before.enabled,
             schedule: asSchedule(before.schedule, now),
@@ -1407,7 +1411,7 @@ export class RoutineRequestService {
             ...(before.continuity ? { continuity: true } : {}),
             ...(before.overlap === "queue" ? { overlap: "queue" as const } : {}),
             ...(before.resultsThreadId ? { resultsThreadId: before.resultsThreadId } : {}),
-          }).id;
+          }, { by: "person" }).id;
           break;
         }
         default:
@@ -1660,7 +1664,7 @@ export class RoutineRequestService {
           operation.routine,
           operation.forBot?.botId ?? payload.botId,
           confirmationAt,
-        ), {
+        ), { by: "bot", request: {
           requestId: payload.requestId,
           messageId,
           botId: payload.botId,
@@ -1668,13 +1672,13 @@ export class RoutineRequestService {
           action: "create",
           fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
           fingerprint,
-        }).id;
+        } }).id;
       case "update": {
         const current = verifyManageSnapshot(operation, this.routines, operation.forBot?.botId ?? payload.botId);
         const updated = this.routines.update(
           operation.routineId,
           updateFromChanges(operation.changes, confirmationAt, current.schedule),
-          {
+          { by: "bot", request: {
             requestId: payload.requestId,
             messageId,
             botId: payload.botId,
@@ -1682,7 +1686,7 @@ export class RoutineRequestService {
             action: "update",
             fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
             fingerprint,
-          },
+          } },
         );
         if (!updated) throw new RoutineRequestError("That routine no longer exists", 404);
         return updated.id;
@@ -1690,7 +1694,7 @@ export class RoutineRequestService {
       case "pause":
       case "resume": {
         verifyManageSnapshot(operation, this.routines, operation.forBot?.botId ?? payload.botId);
-        const updated = this.routines.update(operation.routineId, { enabled: operation.action === "resume" }, {
+        const updated = this.routines.update(operation.routineId, { enabled: operation.action === "resume" }, { by: "bot", request: {
           requestId: payload.requestId,
           messageId,
           botId: payload.botId,
@@ -1698,7 +1702,7 @@ export class RoutineRequestService {
           action: operation.action,
           fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
           fingerprint,
-        });
+        } });
         if (!updated) throw new RoutineRequestError("That routine no longer exists", 404);
         return updated.id;
       }

@@ -23,7 +23,8 @@
 // - The lead is not routed here: it keeps its constant selection (lead.ts).
 import type { DatabaseSync } from "node:sqlite";
 
-import type { LeadSelection, RolePolicy } from "../../shared/routing.ts";
+import type { ApprovalMode } from "../../shared/approval-mode.ts";
+import type { LeadSelection, Level, RolePolicy } from "../../shared/routing.ts";
 import { threadScopeId, type ModelChangeLedger } from "./model-changes.ts";
 import { GENERAL_ROLE } from "./roles.ts";
 import type { RouteDecisionStore } from "./route-decisions.ts";
@@ -94,6 +95,19 @@ export function routeSession(world: RouterWorld, roles: readonly RolePolicy[], b
   // An entry the owner removed is not in the pool: only the others count as
   // models the router had and could not use now.
   return decided.ok ? decided : { ok: false, error: decided.error, code: decided.code, roleId: role.value.roleId,
+    excluded: decided.excluded.filter((excluded) => excluded.code !== "removed").length };
+}
+
+/** The router's choice for a routine's work at the level its owner chose: a
+ * model of that level that can run this bot now, or the reason there is none.
+ * Pure. */
+export function routeAtLevel(world: RouterWorld, roles: readonly RolePolicy[], botId: string, level: Level, approvalMode: ApprovalMode): Extract<Decided, { ok: true }> | SessionRefusal {
+  const role = sessionRoleFor(botId, roles);
+  if (!role.ok) return { ok: false, error: role.error, code: "no-role", roleId: null, excluded: 0 };
+  const decided = decide(world, { role: { ...role.value, level: null }, profile: { level, levelBy: "owner", only: true }, constraints: { approvalMode },
+    requestedBy: { kind: "system", component: "routine-level" }, requesterVendor: null });
+  if (decided.ok) return decided;
+  return { ok: false, error: decided.error, code: decided.excluded.some((excluded) => excluded.code === "needs-yes") ? "needs-yes" : decided.code, roleId: role.value.roleId,
     excluded: decided.excluded.filter((excluded) => excluded.code !== "removed").length };
 }
 

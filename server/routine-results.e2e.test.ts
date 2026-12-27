@@ -316,7 +316,7 @@ it("after the upgrade, reports into and opens the conversation the person last w
     // the routine as if chosen, and no askedAt yet.
     await f.restart((file) => {
       delete file.frozenResultsCleared;
-      file.routines.find((candidate: any) => candidate.id === routine).resultsThreadId = oldest;
+      file.routines.find((candidate: any) => candidate.id === routine).proposed.after.resultsThreadId = oldest;
     }, (dataDir) => {
       const bots = JSON.parse(readFileSync(join(dataDir, "bots.json"), "utf8")) as any[];
       for (const saved of bots) for (const each of saved.tasks ?? []) delete each.askedAt;
@@ -343,7 +343,7 @@ it("clears the oldest thread v0.1.98 to v0.1.104 saved as a routine's destinatio
     // What those versions left: the oldest thread saved as if chosen.
     await f.restart((file) => {
       delete file.frozenResultsCleared;
-      file.routines.find((candidate: any) => candidate.id === routine).resultsThreadId = oldest;
+      file.routines.find((candidate: any) => candidate.id === routine).proposed.after.resultsThreadId = oldest;
     });
     expect(await f.destination(routine)).toBeUndefined();
     expect(await f.report(routine)).toBe(task.threadId);

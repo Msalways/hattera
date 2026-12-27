@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
-import { RoutineManager, type RoutineRun } from "./routines.ts";
+import type { RoutineRun } from "./routines.ts";
+import { PersonRoutines } from "./testing/person-routines.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { sealedNodePath } from "./testing/sealed-path.ts";
 
@@ -59,7 +60,7 @@ it("recovers queued/due work without resurrecting an interrupted routine after r
 
     // The original child is gone; only its owned temporary store is edited.
     const file = join(dataDir, "routines.json");
-    const scheduler = new RoutineManager({
+    const scheduler = new PersonRoutines({
       file, botState: () => "busy", createTask: () => null, startTurn: async () => {},
     });
     const queued = scheduler.runNow(manual.id)!;

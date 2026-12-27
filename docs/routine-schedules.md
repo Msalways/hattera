@@ -71,10 +71,50 @@ use an appropriate event/webhook workflow instead of a fake weekly schedule.
   advances without replaying every missed minute. Queued/running/waiting work
   for the same cron routine does not accumulate overlapping copies.
 - Existing one-time, daily/weekday and interval schedules are not migrated or
-  reinterpreted. Team exports retain cron expressions and zones; imports remain
-  paused until enabled. Older phone apps safely treat cron as a newer schedule;
+  reinterpreted. Packages, team backups and bot templates carry every kind
+  of schedule and the level; imports stay off until you turn them on. Older phone apps safely treat cron as a newer schedule;
   use chat or the desktop/web editor for it, rather than converting it to daily.
 
 Cron series are edited through the routine editor rather than calendar dragging,
 which could otherwise ambiguously change an entire expression. Dense calendar
 projections are bounded per day; Run logs remain the source of actual outcomes.
+
+## Turning on, versions, and "On hold"
+
+A routine is on because you turned it on, or because a bot you asked did so in
+your conversation. One that comes with a package, a team backup or a copy of a
+workspace arrives off. Routines that were on before routines had versions stay
+on, and say so.
+
+What you turned on is what runs. Hattera keeps the version that is in use, a
+change that is not in use yet, and the last ten versions that ran, so you can
+go back to an earlier one. Going back makes a new version with the old content.
+
+A routine can name a **level** (very easy to extra hard) instead of using its
+bot's own model. Each run then takes a model from your own group for that
+level, and every bot in the run keeps the one it was given. A run never moves
+to another level by itself.
+
+A routine goes **On hold** instead of running when:
+
+- it is no longer what was turned on, for example because its file was edited;
+- no model of its level can run now, or every one of them charges for each use
+  and waits for your yes;
+- it has a level and model routing is off.
+
+It says which, and you are told once. The first needs you to look at it and
+turn it on again. The others end by themselves once a model can run. A routine
+on hold keeps no backlog. One that runs a single time keeps that time, and
+counts as missed after twelve hours.
+
+### The file
+
+Routines are kept in `routines.json`. The first time this version changes a
+file from before, it leaves a copy beside it: `routines.before-versions.json`.
+An earlier Hattera that opens the new file shows none of these routines and
+starts none, and leaves them in the file as they are. To go back to an earlier
+Hattera for good, quit it and put the copy in place of `routines.json`.
+
+One reader, `readRoutineVersion` in `shared/routine-version.ts`, reads a
+routine from the form, a bot's request, a package, a team backup, a template
+and a saved file. Its table `ROUTINE_FIELDS` has one line for each field.

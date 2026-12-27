@@ -28,6 +28,20 @@ pnpm exec vitest run shared/routine-schedule.test.ts server/routine-cron.e2e.tes
 OMB_UI_E2E=1 pnpm exec vitest run scripts/testing/cron-routines-ui.e2e.test.ts
 ```
 
+## Versions, turning on and holds
+
+These need no server. `server/fixtures/routines.v1.json` is a file written by
+the last version without routine versions; keep it as it is.
+
+```sh
+pnpm exec vitest run shared/routine-version.test.ts server/routine-versions.test.ts server/routine-formats.test.ts server/routing/session-models.test.ts
+```
+
+A new field gets its line in `ROUTINE_FIELDS`, which does not compile without
+one. `routine-formats.test.ts` then fails until the field comes back unchanged
+from a package, a team backup and a template, and `routine-version.test.ts`
+until its line says what leaving it out, emptying it and a wrong value mean.
+
 ## Launch the isolated renderer
 
 Run the launcher directly so Ctrl-C reaches the fixture owner:

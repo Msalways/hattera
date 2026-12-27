@@ -15,7 +15,8 @@ import {
   type RoutineRequestStore,
   type RoutineToolDefinitionInput,
 } from "./routine-requests.ts";
-import { RoutineManager, type RoutineInput } from "./routines.ts";
+import type { RoutineInput } from "./routines.ts";
+import { PersonRoutines } from "./testing/person-routines.ts";
 import type { JsonValue } from "./schema.ts";
 import { directApply, type DirectApplyCheck } from "./direct-apply.ts";
 
@@ -68,7 +69,7 @@ function harness(
   const clock = { now: start };
   const dir = mkdtempSync(join(tmpdir(), "omb-routine-request-"));
   tempDirs.push(dir);
-  const routines = new RoutineManager({
+  const routines = new PersonRoutines({
     file: join(dir, "routines.json"),
     now: () => clock.now,
     botState: (botId) => (botId === "missing" ? "missing" : "busy"),
@@ -1062,7 +1063,7 @@ describe("RoutineRequestService", () => {
       schedule: { type: "daily", time: "09:00", weekdays: [1, 3] },
       durationMinutes: 5,
       timeoutMinutes: 15,
-    }, {
+    }, { by: "bot", request: {
       requestId: proposal.requestId,
       messageId: message.id,
       botId: "bot-a",
@@ -1070,7 +1071,7 @@ describe("RoutineRequestService", () => {
       action: "create",
       fingerprintVersion: 1,
       fingerprint: cardFingerprint(card, message.id),
-    });
+    } });
     const receipt = routines.routineRequestReceipt(proposal.requestId);
     expect(receipt?.resultId).toBe(committed.id);
     clock.now += 60_000;
@@ -1315,7 +1316,7 @@ describe("RoutineRequestService", () => {
     // transcript card was settled. A retry recognizes the exact end state.
     const updateMessage = store.messagesFor("thread-a")[0]!;
     const updateCard = updateMessage.card!;
-    const committed = routines.update(routine.id, { name: "After" }, {
+    const committed = routines.update(routine.id, { name: "After" }, { by: "bot", request: {
       requestId: update.requestId,
       messageId: updateMessage.id,
       botId: "bot-a",
@@ -1323,7 +1324,7 @@ describe("RoutineRequestService", () => {
       action: "update",
       fingerprintVersion: 1,
       fingerprint: cardFingerprint(updateCard, updateMessage.id),
-    })!;
+    } })!;
     expect(service.resolve({
       botId: "bot-a",
       threadId: "thread-a",
@@ -1434,7 +1435,7 @@ describe("RoutineRequestService", () => {
     });
     const message = store.messagesFor("thread-a")[0]!;
     const card = message.card!;
-    routines.update(routine.id, { name: "After" }, {
+    routines.update(routine.id, { name: "After" }, { by: "bot", request: {
       requestId: proposed.requestId,
       messageId: message.id,
       botId: "bot-a",
@@ -1442,7 +1443,7 @@ describe("RoutineRequestService", () => {
       action: "update",
       fingerprintVersion: 1,
       fingerprint: cardFingerprint(card, message.id),
-    });
+    } });
     Object.assign(card.routineRequest!.operation, { action: "future_schema_action" });
 
     expect(service.resolve({
@@ -1643,7 +1644,7 @@ describe("cross-bot routine targeting", () => {
     const clock = { now: Date.parse("2026-08-28T10:00:00Z") };
     const dir = mkdtempSync(join(tmpdir(), "omb-routine-target-"));
     tempDirs.push(dir);
-    const routines = new RoutineManager({
+    const routines = new PersonRoutines({
       file: join(dir, "routines.json"),
       now: () => clock.now,
       botState: () => "busy",

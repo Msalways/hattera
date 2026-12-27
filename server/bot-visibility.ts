@@ -295,7 +295,7 @@ export function pathSubject(path: string): PathSubject | null {
   m = /^\/api\/groups\/([\w-]+)(?:\/|$)/.exec(path);
   if (m) return { kind: "group", id: m[1]! };
   m = /^\/api\/routines\/([\w-]+)(?:\/|$)/.exec(path);
-  if (m && m[1] !== "wake") return { kind: "routine", id: m[1]! };
+  if (m && !["wake", "looked", "preview"].includes(m[1]!)) return { kind: "routine", id: m[1]! };
   m = /^\/api\/routine-runs\/([\w-]+)\//.exec(path);
   if (m && m[1] !== "seen-all") return { kind: "routine-run", id: m[1]! };
   m = /^\/api\/attachments\/([\w.-]+)$/.exec(path);
