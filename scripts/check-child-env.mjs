@@ -156,6 +156,7 @@ export const EXCEPTIONS = [
   { file: "server/workspaces/sandbox.ts", in: "open", starts: 1, found: "it comes from elsewhere (owners)", why: "what the sandbox was opened with, which HANDED checks, and PATH and the tools' homes as the login shell says them (shellVariables, by exact name)" },
   { file: "server/runtime.ts", in: "spawn", starts: 1, found: "it comes from elsewhere (shell.env)", why: `${CALLER}: the Terminal tab's shell, from terminalShell (terminal/env.ts), the list childEnv is built on` },
   { file: "server/terminal/sessions.ts", in: "open", starts: 1, found: "no env is seen: its options come from elsewhere", why: `${CALLER}: the same shell, on its way to runtime.ts` },
+  { file: "server/connections/supervisor.ts", in: "start", starts: 1, why: "no start of its own: forkConnectionChild, above it, with childEnv" },
   { file: "server/knowledge/embedder/client.ts", in: "start", starts: 1, why: "no start of its own: forkEmbedder, above it, with embedderEnv" },
   { file: "server/browser-engine.ts", in: "run", starts: 1, why: "its own exact list, HOST_ENV, from browserRuntimeEnv in runtime.ts and browser-live.ts, less the names that would launch a browser" },
   { file: "server/claude-update.ts", in: "updateClaudeCli", starts: 2, found: "the start function is handed on, and what env it is called with is not seen here", why: "to run in the same file, which the check follows, with the env updateClaudeCli was handed" },

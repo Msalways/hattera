@@ -12,7 +12,6 @@
 // same setting carries the bot's tool selection, so search, describe and
 // call_tool only ever see the tools the bot may use.
 import { createInterface } from "node:readline";
-import { redactSecretsInText } from "../shared/redact.ts";
 import { allowsTool, parseToolScope, type ToolScope } from "../shared/tool-scope.ts";
 
 import type { ValidateFunction } from "ajv";
@@ -33,10 +32,12 @@ import {
   McpHttpError,
   McpRpcError,
   REMOTE_MCP_CONFIG_ENV,
+  REMOTE_MCP_STARTUP_MS,
   RemoteMcpClient,
   plainHttpProxyFetch,
   remoteMcpSpec,
 } from "./mcp-http.ts";
+import { CREDENTIALS_REFUSED, addressProblem, remoteErrorCleaner } from "./mcp-remote-errors.ts";
 import { NEGOTIATED_TOOL_CALL_FIELDS, idValue, mcpLine, misspellsToolMethod, readMcpMessage, type McpRequest } from "./mcp-frame.ts";
 import { lenientToolValidator, schemaProblems } from "./mcp-schema-validator.ts";
 
@@ -55,16 +56,6 @@ function fail(message: string): never {
   process.stderr.write(`mcp-remote-proxy: ${message}\n`);
   process.exit(1);
 }
-
-/** What the engine is told when the server refuses its credentials (HTTP
- * 401). This proxy cannot tell an Hattera sign-in from a header the
- * person typed (both arrive as headers), so the words cover both: a sign-in
- * token that ran out during a long turn is refreshed when the next message
- * starts, while a revoked sign-in or a wrong key needs the person. Our own
- * words, nothing remote. */
-const CREDENTIALS_REFUSED = "This MCP server refused its credentials (HTTP 401). If it uses a sign-in, send the message again: "
-  + "Hattera refreshes sign-ins when a message starts. If it still fails, open Plugins → MCP servers and sign in to it again, "
-  + "or check its header values.";
 
 /** A refusal of our own: its words carry nothing remote, so they are relayed. */
 class Refusal extends Error {
@@ -120,37 +111,7 @@ function directorySettings(raw: string | undefined): { server: string; scope: To
 }
 const directory = directorySettings(settings.OMB_REMOTE_MCP_DIRECTORY);
 
-/** Characters of a server's own error message the engine may read. */
-const REMOTE_ERROR_CHARS = 1_000;
-/** Everything configured for this server that a remote error must not
- * echo: the address (whole, without its query, its path, long path
- * segments, query values) and every header value (whole and word by word). */
-const configured: string[] = (() => {
-  const values = new Set<string>([spec.url]);
-  try {
-    const url = new URL(spec.url);
-    values.add(url.href);
-    values.add(`${url.origin}${url.pathname}`);
-    if (url.pathname.length > 1) values.add(url.pathname);
-    for (const segment of url.pathname.split("/")) if (segment.length >= 16) values.add(segment);
-    for (const value of url.searchParams.values()) if (value.length >= 4) values.add(value);
-  } catch { /* checked by remoteMcpSpec */ }
-  for (const value of Object.values(spec.headers)) {
-    if (value.trim().length >= 4) values.add(value.trim());
-    for (const word of value.split(/\s+/)) if (word.length >= 8) values.add(word);
-  }
-  return [...values].filter((value) => value.length >= 4).sort((a, b) => b.length - a.length);
-})();
-/** A server's own error text, for the engine: what the model needs to fix
- * a call (a missing argument, an unknown id), with nothing configured and
- * nothing secret-shaped left in it, and bounded. */
-function remoteErrorText(detail: string): string {
-  let text = detail.slice(0, REMOTE_ERROR_CHARS * 8);
-  for (const value of configured) text = text.split(value).join("«redacted»");
-  text = redactSecretsInText(text).trim();
-  if (text.length > REMOTE_ERROR_CHARS) text = `${text.slice(0, REMOTE_ERROR_CHARS - 1)}…`;
-  return text || "Remote MCP request failed";
-}
+const remoteErrorText = remoteErrorCleaner(spec);
 const allowed = (name: string) => !directory?.scope || allowsTool(directory.scope, { kind: "mcp", server: directory.server, name });
 
 // ── the directory (only with OMB_REMOTE_MCP_DIRECTORY) ──
@@ -170,7 +131,7 @@ const context: DirectoryContext = { server: directory?.server ?? "" };
 const closed = new AbortController();
 /** An http:// server behind the person's HTTP proxy is reached through it. */
 const viaProxy = plainHttpProxyFetch(process.env);
-const client = new RemoteMcpClient(spec, {
+const connect = () => new RemoteMcpClient(spec, {
   maxBytes: MAX_REMOTE_MCP_BYTES,
   ...(viaProxy ? { fetch: viaProxy } : {}),
   onNotification: (message) => {
@@ -183,6 +144,28 @@ const client = new RemoteMcpClient(spec, {
     send(message);
   },
 });
+const NAME = "Hattera tool proxy";
+let client = connect();
+let opened: Promise<unknown> = Promise.resolve();
+/** The server's session as it is now. The older transport carries every answer
+ * on one stream; when that has ended, the session went with it, and the next
+ * request opens another, as an engine's own client would. */
+async function session(): Promise<RemoteMcpClient> {
+  if (client.streamEnded) {
+    void client.close();
+    const next = client = connect();
+    opened = next.initialize(NAME, AbortSignal.timeout(REMOTE_MCP_STARTUP_MS));
+    // One that could not be opened is closed, which ends its stream as well.
+    opened.catch(() => next.close());
+  }
+  await opened;
+  return client;
+}
+/** The engine's own handshake. */
+function initialize(signal: AbortSignal): Promise<unknown> {
+  if (client.streamEnded) client = connect();
+  return client.initialize(NAME, signal);
+}
 const pending = new Map<string, AbortController>();
 const tasks = new Set<Promise<void>>();
 let initialized = false;
@@ -196,7 +179,7 @@ async function readCatalog(): Promise<CatalogTool[]> {
   const cursors = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < CATALOG_PAGES; page += 1) {
-    const result = await client.request("tools/list", cursor === undefined ? {} : { cursor }, signal);
+    const result = await (await session()).request("tools/list", cursor === undefined ? {} : { cursor }, signal);
     if (!isRecord(result) || !Array.isArray(result.tools)) throw new Error("invalid tool catalog");
     for (const tool of result.tools) {
       if (isRecord(tool) && typeof tool.name === "string" && tool.name.trim()) tools.push(tool as CatalogTool);
@@ -270,11 +253,11 @@ async function callTool(params: unknown, exact: unknown, signal: AbortSignal): P
     if ("answer" in call) return call.answer;
     // The catalog holds only selected tools; checked again all the same.
     if (!allowed(call.name)) return { content: [{ type: "text", text: SELECTION_EXCLUDES }], isError: true };
-    return client.request("tools/call", { ...(isRecord(params._meta) ? { _meta: params._meta } : {}), name: call.name, arguments: exactArguments(exact) }, signal);
+    return (await session()).request("tools/call", { ...(isRecord(params._meta) ? { _meta: params._meta } : {}), name: call.name, arguments: exactArguments(exact) }, signal);
   }
   // A tool listed while the catalog was small stays callable by its name.
   if (!allowed(params.name)) throw new Refusal(-32602, SELECTION_EXCLUDES);
-  return client.request("tools/call", exact, signal);
+  return (await session()).request("tools/call", exact, signal);
 }
 
 /** The arguments inside call_tool's own, with every number as written. */
@@ -285,7 +268,7 @@ function exactArguments(params: unknown): Json {
 
 async function directed(message: Json, exact: Json, signal: AbortSignal): Promise<unknown> {
   if (message.method === "initialize") {
-    const result = await client.initialize("Hattera tool proxy", signal);
+    const result = await initialize(signal);
     if (!isRecord(result)) return result;
     const info = isRecord(result.serverInfo) ? result.serverInfo : {};
     const title = typeof info.title === "string" ? info.title : typeof info.name === "string" ? info.name : undefined;
@@ -301,7 +284,7 @@ async function directed(message: Json, exact: Json, signal: AbortSignal): Promis
     return { tools: searched ? tools.listed(context) : tools.tools };
   }
   if (message.method === "tools/call") return callTool(message.params, exact.params, signal);
-  return client.request(message.method as string, exact.params, signal);
+  return (await session()).request(message.method as string, exact.params, signal);
 }
 
 async function handle(message: McpRequest, exact: Json): Promise<void> {
@@ -316,9 +299,11 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
     return;
   }
   if (!id) {
+    // No notification, and nobody would hear what came of it (mcp-gate.ts).
+    if (message.method === "tools/call") { error(exact.id, -32602, "Invalid tool call"); return; }
     // initialize() has already sent this once with its negotiated version.
     if (message.method === "notifications/initialized" && initialized) return;
-    try { await client.notify(message.method, exact.params, AbortSignal.timeout(30_000)); }
+    try { await (await session()).notify(message.method, exact.params, AbortSignal.timeout(30_000)); }
     catch { /* notifications have no reply and must not print remote details */ }
     return;
   }
@@ -335,16 +320,18 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
     const result = directory
       ? await directed(message, exact, signal)
       : message.method === "initialize"
-        ? await client.initialize("Hattera tool proxy", signal)
-        : await client.request(message.method, exact.params, signal);
+        ? await initialize(signal)
+        : await (await session()).request(message.method, exact.params, signal);
     if (message.method === "initialize") initialized = true;
     send({ jsonrpc: "2.0", id: exact.id, result });
   } catch (failure) {
     // Transport failures may carry URLs or header values: never relayed. A
     // server's own JSON-RPC error is its answer (a bad argument, an unknown
     // id), relayed with its code once nothing configured or secret is left.
+    const elsewhere = addressProblem(failure);
     if (failure instanceof Refusal) error(exact.id, failure.code, failure.message);
     else if (failure instanceof McpRpcError) error(exact.id, failure.code ?? -32603, remoteErrorText(failure.detail));
+    else if (elsewhere) error(exact.id, -32603, elsewhere);
     else if (failure instanceof McpHttpError && failure.status === 401) error(exact.id, -32603, CREDENTIALS_REFUSED);
     else error(exact.id, signal.aborted ? -32800 : -32603, signal.aborted ? "MCP request cancelled" : "Remote MCP request failed");
   } finally { pending.delete(id); }

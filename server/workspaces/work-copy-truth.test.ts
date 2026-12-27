@@ -257,7 +257,7 @@ describe.skipIf(process.platform === "win32")("the index only Hattera writes is 
     writeFileSync(kept, honest);
     await uncommitted();
     read();
-    const again = createGitKind({ projects, workspaces, root, manifestDir, ownGitFolder, instanceId: "again", hooksFolder: temp("omb-hooks-") });
+    const again = createGitKind({ projects, workspaces, root, manifestDir, ownGitFolder, instanceId: "again", hooksFolder: temp("omb-hooks-"), sandboxedSetup: null, ownerSetup: null });
     expect((await again.uncommitted(id)).tracked).toEqual([]);
     expect(read()).toEqual(expect.arrayContaining(["a.txt", "b.txt", "c.txt"]));
     expect(await gitKind.head(id)).toBe(head);

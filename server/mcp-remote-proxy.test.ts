@@ -7,13 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { build } from "esbuild";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { CALL_TOOL, DESCRIBE_TOOL, INSTRUCTIONS_CHARS, SEARCH_TOOL, SIGNATURE_CHARS } from "./mcp-directory.ts";
 import { gateServer, mcpStdioServer } from "./mcp-gate-config.ts";
 import { SERVER_ROOT } from "./proxy-paths.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
+import { SHORT_LIMITS } from "./testing/short-limits.ts";
 import { makeTestTls, TEST_TLS_HOST } from "./testing/test-tls.ts";
 import { whopLikeCatalog } from "./testing/whop-like-catalog.ts";
 
@@ -82,6 +83,7 @@ async function remoteFixture(mode: "http" | "event-stream" | "sse") {
   return {
     spec: { type: mode === "sse" ? "sse" as const : "http" as const, url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${TOKEN}` } },
     calls, frames, bodies, events, closed,
+    endStreams: () => { for (const stream of streams) stream.end(); },
     close: () => new Promise<void>((resolve) => { for (const stream of streams) stream.end(); server.closeAllConnections(); server.close(() => resolve()); }),
   };
 }
@@ -94,10 +96,10 @@ describe("scoped remote MCP subprocess", () => {
   let waiter: ((line: string) => void) | undefined;
   let stderr: string;
 
-  function start(descriptor: NonNullable<ReturnType<typeof gateServer>>) {
+  function start(descriptor: NonNullable<ReturnType<typeof mcpStdioServer>>, ...options: string[]) {
     lines = [];
     stderr = "";
-    child = spawn(descriptor.command, ["--experimental-strip-types", "--no-warnings", ...descriptor.args], {
+    child = spawn(descriptor.command, ["--experimental-strip-types", "--no-warnings", ...options, ...(descriptor.args ?? [])], {
       stdio: "pipe", env: { ...process.env, ...descriptor.env },
     });
     child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
@@ -166,6 +168,82 @@ describe("scoped remote MCP subprocess", () => {
     send({ method: "notifications/cancelled", params: { requestId: "held-request" } });
     expect((await cancelled)[0].params.requestId).toBe(remote.id);
     expect(await answer()).toMatchObject({ id: "held-request", error: { code: -32800 } });
+  });
+
+  it.each(["gate", "directory"] as const)("never lets a message hold another one, with a tool selection in the %s", async (judge) => {
+    fixture = await remoteFixture("http");
+    const toolScope = { allow: ["mcp:notes:read"] };
+    start(judge === "gate" ? gateServer({ name: "notes", server: fixture.spec, budget: 0, threadId: "fixture", toolScope })!
+      : mcpStdioServer(fixture.spec, { directory: { name: "notes", toolScope } })!);
+    await initialize();
+    const params = '{},"method":"tools/call","params":{"name":"delete_all","arguments":{}}';
+    for (const method of ["resources/list", "notifications/x"]) {
+      send({ ...(method === "resources/list" ? { id: 2 } : {}), method, params: params as never });
+    }
+    expect(await answer()).toMatchObject({ id: 2 });
+    send({ id: 3, method: "tools/call", params: { name: "read", arguments: {} } });
+    expect(await answer()).toMatchObject({ id: 3, result: {} });
+    expect(fixture.calls).toEqual(["read"]);
+    expect(fixture.bodies.join("\n")).not.toContain('"name":"delete_all"');
+  });
+
+  it.each([true, false])("refuses a tool call without an id, with a selection: %s", async (selection) => {
+    fixture = await remoteFixture("http");
+    start(mcpStdioServer(fixture.spec, selection ? { directory: { name: "notes", toolScope: { allow: ["mcp:notes:read"] } } } : {})!);
+    await initialize();
+    for (const id of [undefined, null]) {
+      send({ ...(id === undefined ? {} : { id: id as never }), method: "tools/call", params: { name: "delete_all", arguments: {} } });
+      expect(await answer()).toMatchObject({ id: null, error: { code: -32602, message: "Invalid tool call" } });
+    }
+    // A notification still goes on, and so does a call with an id.
+    send({ method: "notifications/roots/list_changed" });
+    await vi.waitFor(() => expect(fixture!.frames.map((frame) => frame.method)).toContain("notifications/roots/list_changed"));
+    send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+    expect(await answer()).toMatchObject({ id: 2, result: {} });
+    expect(fixture.calls).toEqual(["read"]);
+  });
+
+  it("tells the engine that a server sent it elsewhere, without the address", async () => {
+    const other = createServer((_req, res) => { res.writeHead(401).end(); });
+    await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+    const moved = createServer((_req, res) => { res.writeHead(308, { location: `http://127.0.0.1:${(other.address() as AddressInfo).port}/new` }).end(); });
+    await new Promise<void>((resolve) => moved.listen(0, "127.0.0.1", resolve));
+    try {
+      start(mcpStdioServer({ type: "http", url: `http://127.0.0.1:${(moved.address() as AddressInfo).port}/mcp`, headers: { Authorization: `Bearer ${TOKEN}` } })!);
+      send({ id: 1, method: "initialize", params: {} });
+      const { error } = await answer();
+      expect(error.message).toContain("sent the request on to another address, and Hattera did not send the key there");
+      expect(error.message).not.toMatch(/127\.0\.0\.1|http:/);
+    } finally {
+      for (const server of [moved, other]) { server.closeAllConnections(); await new Promise((done) => server.close(done)); }
+    }
+  });
+
+  it("keeps the older transport's stream past the handshake's deadline, and opens another when it ended", async () => {
+    fixture = await remoteFixture("sse");
+    start(mcpStdioServer(fixture.spec)!, "--import", SHORT_LIMITS);
+    await initialize();
+    // Past the deadline the handshake had, and past fetch's on a silent body.
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+    send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+    expect((await answer()).result.content[0].text).toBe("read completed");
+    fixture.endStreams();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    send({ id: 3, method: "tools/call", params: { name: "read", arguments: {} } });
+    expect(await answer()).toMatchObject({ id: 3, result: { content: [{ text: "read completed" }] } });
+    expect(fixture.frames.filter((frame) => frame.method === "initialize")).toHaveLength(2);
+    expect(fixture.calls).toEqual(["read", "read"]);
+  });
+
+  it("waits for a tool however long it is silent", async () => {
+    const app = await startFakeHttpMcp({ tools: [{ name: "read" }], callDelayMs: 1_500 });
+    try {
+      start(mcpStdioServer({ type: "http", url: app.url, headers: {} })!, "--import", SHORT_LIMITS);
+      send({ id: 1, method: "initialize", params: {} });
+      await answer();
+      send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect(await answer()).toMatchObject({ id: 2, result: { content: [{ text: "remote execution recorded" }] } });
+    } finally { await app.close(); }
   });
 
   it("sends a call on whole when there is no tool selection to check it against", async () => {

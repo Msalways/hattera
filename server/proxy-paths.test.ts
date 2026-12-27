@@ -58,3 +58,12 @@ describe("harness MCP proxy runtime path", () => {
     expect(entryPoints).not.toMatch(/["']browser-proxy\.ts["']/);
   });
 });
+
+describe("app connection helper runtime path", () => {
+  it("resolves in development and is one of the bundled programs", () => {
+    expect(SPAWNED_PROXIES.connection).toBe(join(SERVER_ROOT, "connections", "child.ts"));
+    expect(existsSync(SPAWNED_PROXIES.connection)).toBe(true);
+    const script = readFileSync(join(SERVER_ROOT, "../scripts/bundle-server.mjs"), "utf8");
+    expect(script.match(/const ENTRY_POINTS = \[([\s\S]*?)\];/)?.[1]).toMatch(/["']connections\/child\.ts["']/);
+  });
+});

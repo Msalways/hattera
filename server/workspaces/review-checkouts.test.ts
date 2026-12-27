@@ -316,7 +316,7 @@ describe("the reviewed commit is pinned while the review lasts (A4)", () => {
 describe("discarding a review checkout (A4)", () => {
   it("goes from the root and its pathRel when its project no longer resolves, and says the pin was left", async () => {
     const { workspaces, review, reviewPath, root } = await setUp();
-    const unresolved = createGitKind({ projects: { get: () => undefined, resolve: () => null } as never, workspaces, root, manifestDir: temp("omb-a4-manifests-"), instanceId: FIXTURE_INSTANCE, ownGitFolder: temp("omb-a4-git-"), hooksFolder: temp("omb-a4-hooks-") });
+    const unresolved = createGitKind({ projects: { get: () => undefined, resolve: () => null } as never, workspaces, root, manifestDir: temp("omb-a4-manifests-"), instanceId: FIXTURE_INSTANCE, ownGitFolder: temp("omb-a4-git-"), hooksFolder: temp("omb-a4-hooks-"), sandboxedSetup: null, ownerSetup: null });
     const after = await unresolved.remove(review.id);
     expect(after).toMatchObject({ state: "removed", stateReason: expect.stringContaining(`refs/hattera/review/${FIXTURE_INSTANCE}/${review.id} was left: the repository is not registered here`) });
     expect(existsSync(reviewPath)).toBe(false);

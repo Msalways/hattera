@@ -1,0 +1,264 @@
+// The helper process of one connection reached by address (HTTP, or the older
+// SSE transport): the only process that holds the app's address and sign-in,
+// and the only one that talks to it. Forked by supervisor.ts, which starts it
+// when it is needed and starts it again after a crash. The settings arrive
+// over the private channel, never by argument or environment, and nothing
+// here writes them anywhere.
+//
+// Each conversation has a session of its own with the app. The handshake is
+// Hattera's own (RemoteMcpClient), never the engine's: an engine's client adds
+// fields a strict server refuses. It is made before the first request of a
+// conversation, whichever that is, so a conversation goes on after this
+// process was stopped for being idle, or crashed.
+import type { RemoteMcpSpec } from "../contracts.ts";
+import { AnswerRoom, McpHttpError, McpRpcError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch } from "../mcp-http.ts";
+import { JsonText } from "../mcp-message-text.ts";
+import { CREDENTIALS_REFUSED, addressProblem, remoteErrorCleaner } from "../mcp-remote-errors.ts";
+import { jsonFields } from "./json-text.ts";
+import type { ConnectionCall, FromConnectionChild, ToConnectionChild } from "./protocol.ts";
+import type { ConnectionFailure } from "./types.ts";
+
+/** How long the app may take over anything but a tool call. A tool call has
+ * no deadline here: whoever waits for it cancels it. */
+const ANSWER_MS = 30_000;
+/** What the large answers and calls held at once may add up to: three of the
+ * largest there may be (32 MB). The helper was measured at 800 MB with three,
+ * and at 930 MB with ten asked for at once, of which three were answered. */
+const ANSWERS_BYTES = 96 * 1024 * 1024;
+
+interface AppSession {
+  client: RemoteMcpClient;
+  /** The app's answer to the handshake, as JSON text. */
+  opened: Promise<string>;
+  /** Calls that are using it. */
+  uses: number;
+  /** No new call uses it: it is closed when the last one is done. */
+  left: boolean;
+}
+
+interface Running {
+  controller: AbortController;
+  /** Lets the call out, while it waits for that. */
+  go: (() => void) | undefined;
+}
+
+/** One object for every session: a refreshed sign-in replaces its headers,
+ * and each request reads them as it goes out. */
+let spec: RemoteMcpSpec;
+let clean: (text: string) => string;
+const sessions = new Map<string, AppSession>();
+const running = new Map<number, Running>();
+const room = new AnswerRoom(ANSWERS_BYTES);
+/** An http:// app behind the person's HTTP proxy is reached through it. */
+const viaProxy = plainHttpProxyFetch(process.env);
+
+function send(message: FromConnectionChild, written: () => void = () => {}): void {
+  // A channel that is gone ends this process ("disconnect", below).
+  process.send!(message, undefined, undefined, written);
+}
+
+function use(next: RemoteMcpSpec): void {
+  if (spec) spec.headers = next.headers;
+  else spec = next;
+  const configured = remoteErrorCleaner(spec);
+  const { host } = new URL(spec.url);
+  clean = (text) => configured(text).split(host).join("«redacted»");
+}
+
+function sessionOf(key: string): AppSession {
+  const current = sessions.get(key);
+  if (current && !current.client.streamEnded) return current;
+  if (current) leave(key, current);
+  const client = new RemoteMcpClient(spec, {
+    keptOpen: true,
+    room,
+    ...(viaProxy ? { fetch: viaProxy } : {}),
+    onNotification: (message) => send({ type: "notification", session: key, line: message.line! }),
+  });
+  // Under a deadline of its own: several requests may wait for it, and one
+  // that is cancelled does not cancel it for the others.
+  const opened = client.initialize("Hattera", AbortSignal.timeout(REMOTE_MCP_STARTUP_MS)).then((result) => served(String(result ?? "{}")));
+  const session: AppSession = { client, opened, uses: 0, left: false };
+  sessions.set(key, session);
+  opened.catch(() => leave(key, session));
+  return session;
+}
+
+/** No new call uses this session. Those that do keep it until they are done. */
+function leave(key: string, session: AppSession): void {
+  if (sessions.get(key) === session) sessions.delete(key);
+  session.left = true;
+  if (!session.uses) void session.client.close();
+}
+
+/** What an app may offer that reaches the engine through here: requests the
+ * engine makes, and notices of the app's. Anything else would need the app to
+ * ask the engine something, or a protocol newer than the one spoken here. */
+const SERVED = ["tools", "resources", "prompts", "completions", "logging"];
+
+/** The app's answer to the handshake, with only what is served offered. */
+function served(answer: string): string {
+  const offered = jsonFields(answer, { capabilities: {} })?.get("capabilities");
+  if (!offered?.fields) return answer;
+  const kept = SERVED.flatMap((name) => {
+    const field = offered.fields!.get(name);
+    return field ? [`"${name}":${answer.slice(field.start, field.end)}`] : [];
+  });
+  return `${answer.slice(0, offered.start)}{${kept.join(",")}}${answer.slice(offered.end)}`;
+}
+
+/** Methods that only read, by MCP's own names for them. */
+const READS = /\/(?:list|read|get)$/;
+
+/** A failure before the request itself went out. */
+class NotSent extends Error {
+  readonly failure: unknown;
+  constructor(failure: unknown) {
+    super("not sent");
+    this.failure = failure;
+  }
+}
+
+/** Hattera decides at the last moment whether a call goes out, and counts it
+ * as sent from then on. Rejects when the call was given up on instead. */
+function leaving(id: number, call: Running): Promise<void> {
+  const { signal } = call.controller;
+  return new Promise<void>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) return stop();
+    signal.addEventListener("abort", stop, { once: true });
+    call.go = () => {
+      call.go = undefined;
+      signal.removeEventListener("abort", stop);
+      resolve();
+    };
+    send({ type: "leaving", id });
+  });
+}
+
+async function perform(call: ConnectionCall, params: JsonText | undefined, one: Running): Promise<string> {
+  const { signal } = one.controller;
+  for (let again = false; ;) {
+    const session = sessionOf(call.session);
+    let opened: string;
+    try { opened = await session.opened; } catch (error) { throw new NotSent(error); }
+    // The app's own notices come on a stream beside the calls. One that was
+    // refused with an old sign-in is asked for again.
+    session.client.listen();
+    // One session per conversation: an engine that starts again in it gets
+    // the answer the app gave when the session was opened.
+    if (call.method === "initialize") return opened;
+    signal.throwIfAborted();
+    // Another call may have found meanwhile that the app ended this session.
+    if (session.left) continue;
+    const deadline = call.method === "tools/call" ? undefined : AbortSignal.timeout(ANSWER_MS);
+    const limit = deadline ? AbortSignal.any([signal, deadline]) : signal;
+    const before = () => leaving(call.id, one);
+    session.uses += 1;
+    try {
+      if (call.type === "request") return String(await session.client.request(call.method, params, limit, before) ?? "{}");
+      await session.client.notify(call.method, params, limit, before);
+      return "";
+    } catch (error) {
+      if (deadline?.aborted) throw new McpHttpError("network", `none in ${ANSWER_MS / 1_000} seconds`);
+      // 404 is how an app says it ended this session, and asks for a new one.
+      // An app may also answer it for another reason, after doing something,
+      // so only a request that changes nothing is sent a second time.
+      if (!(error instanceof McpHttpError) || error.status !== 404) throw error;
+      leave(call.session, session);
+      if (again || !READS.test(call.method)) throw error;
+      again = true;
+    } finally {
+      session.uses -= 1;
+      if (session.left && !session.uses) void session.client.close();
+    }
+  }
+}
+
+const UNREACHABLE = "No session with this app could be opened, so nothing was sent to it. Try again later.";
+const UNKNOWN = "The call may or may not have been carried out: check before making it again.";
+
+/** What the caller is told. Only McpRpcError carries the app's words, and
+ * those are cleaned; every other text is ours. A failure that may hold an
+ * address or a header value (a network error's own message) is never quoted. */
+function describe(error: unknown, method: string, words: (text: string) => string): { kind: ConnectionFailure; code: number; message: string } {
+  const notSent = error instanceof NotSent;
+  const failure = notSent ? error.failure : error;
+  if (failure instanceof McpRpcError) return { kind: "rpc", code: failure.code ?? -32603, message: words(failure.detail) };
+  const status = failure instanceof McpHttpError ? failure.status : undefined;
+  const elsewhere = addressProblem(failure);
+  if (status === 401 && !elsewhere) return { kind: "credentials", code: -32603, message: CREDENTIALS_REFUSED };
+  const unavailable = (message: string) => ({ kind: "unavailable" as const, code: -32603, message });
+  // The 4xx answers refuse a request. Not all of them: 408 says only that the
+  // app gave up, and 404 that a session ended, perhaps while it was working.
+  const refused = status !== undefined && status >= 400 && status < 500 && status !== 408 && (status !== 404 || READS.test(method));
+  if (elsewhere && (notSent || refused || (failure as McpHttpError).neverSent)) return unavailable(elsewhere);
+  if (elsewhere) return { kind: "outcome-unknown", code: -32603, message: `${elsewhere} ${UNKNOWN}` };
+  if (status !== undefined && (notSent || refused)) return unavailable(`The app refused the request (HTTP ${status}).`);
+  if (notSent || (failure instanceof McpHttpError && failure.neverSent)) return unavailable(UNREACHABLE);
+  // An McpHttpError's own message is one of a few fixed texts (mcp-http.ts).
+  const why = failure instanceof McpHttpError ? failure.message : "the connection broke";
+  return { kind: "outcome-unknown", code: -32603, message: `The app gave no usable answer (${why}). ${UNKNOWN}` };
+}
+
+const NOT_JSON = "The params are not JSON this connection can pass on, so nothing was sent.";
+const TOO_MUCH = "This app's calls and answers already hold as much as Hattera takes at once, so nothing was sent. Try again when one of them has ended.";
+
+async function answer(call: ConnectionCall): Promise<void> {
+  const one: Running = { controller: new AbortController(), go: undefined };
+  running.set(call.id, one);
+  const before = clean;
+  const share = room.share();
+  try {
+    const length = call.params?.length ?? 0;
+    let params: JsonText | undefined;
+    if (call.params !== undefined) {
+      try { share.set(length); } catch { return send({ type: "failed", id: call.id, kind: "unavailable", code: -32603, message: TOO_MUCH }); }
+      // Passed on as the text it is: built, it could take all of the memory.
+      params = JsonText.of(call.params);
+      if (!params) return send({ type: "failed", id: call.id, kind: "rpc", code: -32602, message: NOT_JSON });
+    }
+    const result = await perform(call, params, one);
+    share.set(length + result.length, true);
+    await new Promise<void>((written) => send({ type: "result", id: call.id, result }, written));
+  } catch (error) {
+    // The supervisor answered a cancelled call when it was cancelled. A
+    // sign-in replaced during the call is cleaned out as well as the new one.
+    if (!one.controller.signal.aborted) send({ type: "failed", id: call.id, ...describe(error, call.method, (text) => clean(before(text))) });
+  } finally {
+    share.set(0);
+    running.delete(call.id);
+  }
+}
+
+async function shutdown(): Promise<void> {
+  for (const { controller } of running.values()) controller.abort();
+  await Promise.allSettled([...sessions.values()].map((session) => session.client.close()));
+  process.exit(0);
+}
+
+if (!process.send) throw new Error("A connection's helper is forked by Hattera, with a private channel.");
+// Node prints an uncaught error with its message, which may hold the address
+// or a header value: print where it happened, and nothing else.
+process.on("uncaughtException", (error: unknown) => {
+  const frames = error instanceof Error ? (error.stack ?? "").split("\n").filter((line) => /^\s+at /.test(line)) : [];
+  process.stderr.write(`A connection's helper stopped: ${error instanceof Error ? error.name : "unknown error"}\n${frames.join("\n")}\n`, () => process.exit(1));
+});
+// Hattera is gone, by a crash too: an open stream must not keep this process.
+process.on("disconnect", () => process.exit(0));
+process.on("message", (message: ToConnectionChild) => {
+  switch (message.type) {
+    case "settings": return use(message.spec);
+    case "request": case "notify": return void answer(message);
+    case "go": return running.get(message.id)?.go?.();
+    case "cancel": return running.get(message.id)?.controller.abort();
+    case "close": {
+      const session = sessions.get(message.session);
+      if (session) leave(message.session, session);
+      return;
+    }
+    case "ping": return send({ type: "pong" });
+    case "shutdown": return void shutdown();
+  }
+});
+send({ type: "ready" });

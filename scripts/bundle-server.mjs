@@ -83,6 +83,8 @@ const ENTRY_POINTS = [
   // K-18: the embedder child. Hattera's own code only: the runtime it loads
   // is downloaded on demand and never bundled.
   "knowledge/embedder/process.ts",
+  // the helper process of one connection to an app
+  "connections/child.ts",
 ];
 
 await build({
