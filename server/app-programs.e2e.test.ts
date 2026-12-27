@@ -105,6 +105,12 @@ beforeAll(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "omb-app-programs-")));
   writeFileSync(join(dir, "desk.mjs"), APP);
 });
+// Also after a test that failed: no app is given to a bot while another works.
+afterEach(async () => {
+  const working = async () => (await api("GET", "/api/bots?messages=0")).bots.filter((bot: { busy?: boolean }) => bot.busy) as { id: string }[];
+  for (const bot of await working()) await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+  await expect.poll(async () => (await working()).length, { timeout: hostTimeout(30_000) }).toBe(0);
+}, hostTimeout(60_000));
 afterAll(async () => { await removeTempDir(dir); });
 
 describe("with the process table and work copies", () => {
@@ -292,12 +298,6 @@ describe("a call that takes longer than two minutes, with every limit thirty tim
     }
   }
   const tool = (name: string, args: unknown = {}) => ({ method: "tools/call", params: { name, arguments: args } });
-  // Also after a test that failed: no app is given to a bot while another works.
-  afterEach(async () => {
-    const working = async () => (await api("GET", "/api/bots?messages=0")).bots.filter((bot: { busy?: boolean }) => bot.busy) as { id: string }[];
-    for (const bot of await working()) await api("POST", `/api/bots/${bot.id}/interrupt`, {});
-    await expect.poll(async () => (await working()).length, { timeout: hostTimeout(30_000) }).toBe(0);
-  }, hostTimeout(60_000));
   const turnOf = async (id: "codex" | "pi", model: string, more: Record<string, unknown> = {}) => {
     rmSync(dumps[id](), { force: true });
     await connect();

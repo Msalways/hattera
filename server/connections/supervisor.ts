@@ -229,7 +229,7 @@ class Helper {
   /** No program starts in this folder for a call it has already. Settles when
    * the helper has told of every one it had started. */
   leaveFolder(folder: string): Promise<void> {
-    for (const { call, sent } of [...this.calls.values()]) if (!sent && call.folder && folderHolds(folder, call.folder)) this.cancel(call.id, folderGoes());
+    for (const { call, sent } of this.calls.values()) if (!sent && call.folder && folderHolds(folder, call.folder)) this.cancel(call.id, folderGoes());
     return this.ready ? new Promise((resolve) => this.ping(resolve)) : Promise.resolve();
   }
 
