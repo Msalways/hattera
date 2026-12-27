@@ -3,28 +3,34 @@
 // refuses only what cannot be named: a list of messages, or a call that does
 // not say what it calls. A method nobody here knows is passed on, and says so
 // by its kind.
-import type { JsonObject, JsonValue } from "../../shared/json.ts";
-import { NEGOTIATED_TOOL_CALL_FIELDS, readMcpMessage } from "../mcp-frame.ts";
+//
+// Nothing is parsed but the few short values read here (json-text.ts says
+// why), so what is sent on is the engine's own text, every number as written.
+import { NEGOTIATED_TOOL_CALL_FIELDS } from "../mcp-frame.ts";
+import { jsonFields, jsonValue, opensObject, type JsonField } from "./json-text.ts";
 
 export type ConnectionAct =
   /** `name` is the tool, the resource's address or the prompt, as the engine wrote it. */
   | { kind: "tool" | "resource" | "prompt"; name: string }
   | { kind: "listing" | "handshake" | "notification" | "other" };
 
+export interface AcceptedMessage {
+  ok: true;
+  act: ConnectionAct;
+  method: string;
+  /** JSON text, to answer with. Undefined for a notification, which nobody answers. */
+  id: string | undefined;
+  /** JSON text, to send on. */
+  params: string | undefined;
+  /** For "notifications/cancelled": the id of the request it is about, to compare by. */
+  cancels: string | undefined;
+  /** The client's own progress token as JSON text, and the params with another in its place. */
+  progress: { token: string; paramsWith(token: string): string } | undefined;
+}
 export type ConnectionMessage =
-  | {
-      ok: true;
-      act: ConnectionAct;
-      method: string;
-      /** Undefined for a notification, which nobody answers. */
-      id: JsonValue | undefined;
-      /** To read. */
-      params: JsonValue | undefined;
-      /** To send on: the same, with every number as it was written. */
-      exactParams: JsonValue | undefined;
-    }
-  /** `id` is null when there is no request to answer. */
-  | { ok: false; id: JsonValue; code: number; message: string };
+  | AcceptedMessage
+  /** `id` is JSON text, "null" when there is no request to answer. */
+  | { ok: false; id: string; code: number; message: string };
 
 /** The methods that name what they use, and the field that names it. Their
  * params keep only the fields the protocol gives them, so a server that also
@@ -40,36 +46,87 @@ const LISTINGS: ReadonlySet<string> = new Set(["tools/list", "resources/list", "
 /** Opening a connection and keeping it: nothing of the app is read or changed. */
 const HANDSHAKE: ReadonlySet<string> = new Set(["initialize", "server/discover", "ping"]);
 
-export const isObject = (value: unknown): value is JsonObject => !!value && typeof value === "object" && !Array.isArray(value);
+/** A request id to compare by: 1 and "1" are two ids. */
+export function requestKey(id: string): string {
+  const value = jsonValue(id);
+  return `${typeof value}:${String(value)}`;
+}
 
-const only = (params: JsonObject, fields: readonly string[]): JsonObject =>
-  Object.fromEntries(Object.entries(params).filter(([field]) => fields.includes(field)));
+const refused = (id: string, code: number, message: string): ConnectionMessage => ({ ok: false, id, code, message });
 
 export function readConnectionMessage(text: string): ConnectionMessage {
-  const read = readMcpMessage(text);
-  if (read.kind === "unreadable") return { ok: false, id: null, code: -32700, message: "This is not JSON. Nothing was performed." };
-  if (read.kind !== "request") {
-    return { ok: false, id: null, code: -32600, message: "Not one JSON-RPC request. Hattera takes one request at a time, so nothing in this message was performed. Send each request on its own." };
+  const whole = jsonFields(text, { params: { _meta: {} } });
+  if (!whole && opensObject(text)) return refused("null", -32700, "This is not a message Hattera can read. Nothing was performed.");
+  const raw = (field: JsonField | undefined) => field && text.slice(field.start, field.end);
+  const string = (field: JsonField | undefined) => {
+    if (!field || text[field.start] !== '"') return undefined;
+    const value = jsonValue(raw(field)!);
+    return typeof value === "string" ? value : undefined;
+  };
+  const method = string(whole?.get("method"));
+  const given = raw(whole?.get("id")) ?? "null";
+  const id = given === "null" ? undefined : given;
+  if (!whole || method === undefined || string(whole.get("jsonrpc")) !== "2.0" || (id !== undefined && !(/^["\d-]/.test(id) && jsonValue(id) !== undefined))) {
+    return refused("null", -32600, "Not one JSON-RPC request. Hattera takes one request at a time, so nothing in this message was performed. Send each request on its own.");
   }
-  const { method } = read.judged;
-  let { params } = read.judged;
-  let exactParams = read.exact.params;
-  const id = read.exact.id ?? undefined;
+  const params = whole.get("params");
+  const accept = (act: ConnectionAct, sent: string | undefined): AcceptedMessage => ({ ok: true, act, method, id, params: sent, cancels: undefined, progress: undefined });
   if (id === undefined) {
-    if (method.startsWith("notifications/")) return { ok: true, act: { kind: "notification" }, method, id, params, exactParams };
     // Without an id nobody hears that a call failed or was refused.
-    return { ok: false, id: null, code: -32600, message: "This request has no id, so it was not performed. Send it again with one." };
+    if (!method.startsWith("notifications/")) return refused("null", -32600, "This request has no id, so it was not performed. Send it again with one.");
+    const about = method === "notifications/cancelled" ? raw(params?.fields?.get("requestId")) : undefined;
+    return { ...accept({ kind: "notification" }, raw(params)), cancels: about && /^["\d-]/.test(about) ? requestKey(about) : undefined };
   }
+
+  const token = params?.fields?.get("_meta")?.fields?.get("progressToken");
+  /** The params to send on, with another progress token when one is given. */
+  let paramsWith: (token?: string) => string | undefined;
+  let act: ConnectionAct;
   const naming = Object.hasOwn(NAMING, method) ? NAMING[method] : undefined;
-  if (!naming) {
-    const kind = LISTINGS.has(method) ? "listing" : HANDSHAKE.has(method) ? "handshake" : "other";
-    return { ok: true, act: { kind }, method, id, params, exactParams };
+  const spliced = (field: JsonField, other: string | undefined) =>
+    other !== undefined && token && field.start <= token.start && token.end <= field.end
+      ? text.slice(field.start, token.start) + other + text.slice(token.end, field.end) : raw(field)!;
+  if (naming) {
+    const name = string(params?.fields?.get(naming.field));
+    if (!name?.trim()) return refused(id, -32602, `This request does not say which ${naming.kind} it is for, so it was not performed.`);
+    act = { kind: naming.kind, name };
+    paramsWith = (other) => `{${naming.keeps.flatMap((field) => {
+      const value = params!.fields!.get(field);
+      return value ? [`"${field}":${spliced(value, other)}`] : [];
+    }).join(",")}}`;
+  } else {
+    act = { kind: LISTINGS.has(method) ? "listing" : HANDSHAKE.has(method) ? "handshake" : "other" };
+    paramsWith = (other) => params && spliced(params, other);
   }
-  const name = isObject(params) ? params[naming.field] : undefined;
-  if (typeof name !== "string" || !name.trim()) {
-    return { ok: false, id, code: -32602, message: `This request does not say which ${naming.kind} it is for, so it was not performed.` };
-  }
-  params = only(params as JsonObject, naming.keeps);
-  exactParams = only(exactParams as JsonObject, naming.keeps);
-  return { ok: true, act: { kind: naming.kind, name }, method, id, params, exactParams };
+  return {
+    ...accept(act, paramsWith()),
+    progress: token && { token: raw(token)!, paramsWith: (other) => paramsWith(JSON.stringify(other))! },
+  };
+}
+
+/** A notification from the app: its method, and for progress the token it is
+ * about with the line that has the client's own token in its place. */
+export function readNotification(line: string): { method: string; progress?: { token: unknown; lineWith(token: string): string } } | undefined {
+  const whole = jsonFields(line, { params: {} });
+  const field = whole?.get("method");
+  const method = field && jsonValue(line.slice(field.start, field.end));
+  if (typeof method !== "string") return undefined;
+  if (method !== "notifications/progress") return { method };
+  const token = whole!.get("params")?.fields?.get("progressToken");
+  if (!token) return { method };
+  return {
+    method,
+    progress: {
+      token: line[token.start] === '"' ? jsonValue(line.slice(token.start, token.end)) : undefined,
+      lineWith: (own) => line.slice(0, token.start) + own + line.slice(token.end),
+    },
+  };
+}
+
+/** Whether a tool's answer, as JSON text, says that the tool failed. */
+export function toolFailed(result: string): boolean {
+  // An answer that never mentions it is not read at all.
+  if (!result.includes('"isError"')) return false;
+  const said = jsonFields(result)?.get("isError");
+  return said !== undefined && result.slice(said.start, said.end) === "true";
 }

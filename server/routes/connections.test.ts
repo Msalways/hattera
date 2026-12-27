@@ -6,21 +6,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConnectionCallEntry, ConnectionCallLog } from "../connections/call-log.ts";
 import { ConnectionCallError, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
-import { answerFailure, json, readBody } from "../harness/http.ts";
+import { answerFailure, json, readBody, readText } from "../harness/http.ts";
 import { McpRpcError, RemoteMcpClient } from "../mcp-http.ts";
 import type { BotRecord } from "../store.ts";
-import { MAX_CALL_BYTES, createConnectionRoutes, type ConnectionRoutesDeps } from "./connections.ts";
+import { FORGET_MS, MAX_CALL_BYTES, MAX_CLIENTS, createConnectionRoutes, type ConnectionRoutesDeps } from "./connections.ts";
 import { PASS } from "./table.ts";
 
 type Request = Parameters<ConnectionSession["request"]>;
 
-/** The helper's side: what each session was asked, answered by `answer`. */
+/** The helper's side: what each session was asked, answered by `answer`. As
+ * with the real one, a session is given at once, and a request is what waits
+ * for the helper to start (`opening`); then it asks whether it may leave. */
 class FakeHelpers implements ConnectionHelpers {
   answer: (method: string, params: string | undefined, signal: AbortSignal, session: FakeSession) => Promise<string> | string = () => "{}";
   opening: () => Promise<void> = async () => {};
   readonly sessions = new Map<string, FakeSession>();
   async session(connection: string, { botId, threadId }: ConnectionCaller): Promise<ConnectionSession> {
-    await this.opening();
     const key = `${connection} ${botId} ${threadId}`;
     let session = this.sessions.get(key);
     if (!session) this.sessions.set(key, session = new FakeSession(this, () => this.sessions.delete(key)));
@@ -37,10 +38,16 @@ class FakeSession implements ConnectionSession {
   private readonly gone: () => void;
   constructor(helpers: FakeHelpers, gone: () => void) { this.helpers = helpers; this.gone = gone; }
   async request(...request: Request) {
+    const [method, params, signal, allowed] = request;
+    await this.helpers.opening();
+    if (signal.aborted || (allowed && !allowed())) throw new ConnectionCallError("cancelled", -32800, "MCP request cancelled");
     this.requests.push(request);
-    return this.helpers.answer(...request, this);
+    return this.helpers.answer(method, params, signal, this);
   }
-  async notify(method: string, params: string | undefined) { this.notes.push([method, params]); }
+  async notify(method: string, params: string | undefined, allowed?: () => boolean) {
+    await this.helpers.opening();
+    if (!allowed || allowed()) this.notes.push([method, params]);
+  }
   onNotification(listener: (line: string) => void) {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -79,8 +86,7 @@ async function serve(options: Partial<ConnectionRoutesDeps> = {}): Promise<void>
         sender: { id: turn.botId } as BotRecord, threadId: turn.threadId, requireActive,
         readBody: () => readBody(req),
         async readText(limit) {
-          let text = "";
-          await readBody(req, limit, (whole) => { text = whole; });
+          const text = await readText(req, limit);
           requireActive();
           return text;
         },
@@ -191,7 +197,7 @@ describe("a client of an engine", () => {
     const client = await connect();
     let cancelled = false;
     helpers.answer = (_method, _params, signal) => new Promise((_resolve, reject) => {
-      signal.addEventListener("abort", () => { cancelled = true; reject(new ConnectionCallError("cancelled", -32800, "cancelled")); });
+      signal.addEventListener("abort", () => { cancelled = true; reject(new ConnectionCallError("cancelled-after-sending", -32800, "cancelled")); });
     });
     const stop = new AbortController();
     const call = client.request("tools/call", { name: "slow" }, stop.signal).catch(() => "cancelled");
@@ -199,7 +205,7 @@ describe("a client of an engine", () => {
     stop.abort();
     expect(await call).toBe("cancelled");
     await vi.waitFor(() => expect(cancelled).toBe(true));
-    await vi.waitFor(() => expect(logged.at(-1)?.outcome).toBe("cancelled"));
+    await vi.waitFor(() => expect(logged.at(-1)?.outcome).toBe("cancelled-after-sending"));
   });
 
   it("hears the progress of its own call under its own token, and that the tools changed", async () => {
@@ -251,9 +257,14 @@ describe("who a call is for", () => {
   it("does not reach another conversation's session by its id", async () => {
     await serve();
     const session = await sessionOf();
-    expect((await post(request("tools/list"), { "mcp-session-id": session }, "two")).status).toBe(404);
-    expect((await post(request("tools/list"), { "mcp-session-id": session })).status).toBe(200);
-    expect([...helpers.sessions.keys()]).toEqual(["mail bot-a thread-a"]);
+    const seen = reading(await get(session));
+    const theirs = await fetch(`${base}/mail`, { headers: { authorization: "Bearer two", "mcp-session-id": session } });
+    expect((await fetch(`${base}/mail`, { method: "DELETE", headers: { authorization: "Bearer two", "mcp-session-id": session } })).status).toBe(204);
+    await theirs.text();
+    only().say({ method: "notifications/tools/list_changed" });
+    await vi.waitFor(() => expect(messages(seen.text)).toHaveLength(1));
+    await (await post(request("tools/list"), { "mcp-session-id": session }, "two")).text();
+    expect([...helpers.sessions].map(([key, { requests }]) => [key, requests.length])).toEqual([["mail bot-a thread-a", 1], ["mail bot-b thread-b", 1]]);
   });
 
   it("is refused for a connection the bot does not have, also when it was taken away while the helper started", async () => {
@@ -268,12 +279,14 @@ describe("who a call is for", () => {
     expect(logged.map((row) => row.outcome)).toEqual(["cancelled"]);
   });
 
-  it("is not sent once its turn is over", async () => {
+  it("is not sent once its turn is over, and neither is a notification", async () => {
     await serve();
     helpers.opening = async () => { turns.one.active = false; };
     const [answer] = messages(await (await post(request("tools/call", { name: "send" }))).text());
     expect(answer.error.message).toContain("was not sent");
-    expect(only().requests).toEqual([]);
+    turns.one = { ...turns.one, active: true };
+    expect((await post({ jsonrpc: "2.0", method: "notifications/roots/list_changed" })).status).toBe(202);
+    expect(only()).toMatchObject({ requests: [], notes: [] });
   });
 });
 
@@ -335,13 +348,13 @@ describe("one message over HTTP", () => {
   it("is cancelled when its client goes away, and one that was not sent yet never is", async () => {
     await serve();
     helpers.answer = (_method, _params, signal) => new Promise((_resolve, reject) => {
-      signal.addEventListener("abort", () => reject(new ConnectionCallError("cancelled", -32800, "cancelled")));
+      signal.addEventListener("abort", () => reject(new ConnectionCallError("cancelled-after-sending", -32800, "cancelled")));
     });
     const gone = new AbortController();
     await post(request("tools/call", { name: "slow" }), {}, "one", gone.signal);
     await vi.waitFor(() => expect(only().requests).toHaveLength(1));
     gone.abort();
-    await vi.waitFor(() => expect(logged[0].outcome).toBe("cancelled"));
+    await vi.waitFor(() => expect(logged[0].outcome).toBe("cancelled-after-sending"));
 
     let opened: () => void = () => {};
     helpers.opening = () => new Promise((resolve) => { opened = resolve; });
@@ -360,7 +373,7 @@ describe("one message over HTTP", () => {
     const [mine, other] = [await sessionOf(), await sessionOf()];
     helpers.answer = (_method, _params, signal) => new Promise((_resolve, reject) => {
       signals.push(signal);
-      signal.addEventListener("abort", () => reject(new ConnectionCallError("cancelled", -32800, "cancelled")));
+      signal.addEventListener("abort", () => reject(new ConnectionCallError("cancelled-after-sending", -32800, "cancelled")));
     });
     const calls = [];
     for (const [session, id] of [[mine, 5], [mine, "5"], [other, 5]] as const) calls.push(await post(request("tools/call", { name: "slow" }, id), { "mcp-session-id": session }));
@@ -410,20 +423,70 @@ describe("a client's own stream", () => {
     expect((await end()).status).toBe(204);
     await vi.waitFor(() => expect(seen.ended).toBe(true));
     expect((await end()).status).toBe(404);
-    expect((await get(session)).status).toBe(404);
-    expect((await post(request("tools/list"), { "mcp-session-id": session })).status).toBe(404);
   });
 });
 
-it("forgets the client unused for longest once there are very many, never one that listens", async () => {
+describe("many clients", () => {
+  const theirSession = async () => { await (await post(request("initialize", {}), {}, "two")).text(); };
+
+  it("of one conversation never touch another's, nor its session with the app", async () => {
+    await serve();
+    const client = await connect();
+    const session = only();
+    for (let batch = 0; batch < 20; batch += 1) await Promise.all(Array.from({ length: 50 }, theirSession));
+    helpers.answer = () => '{"tools":[]}';
+    expect(await client.request("tools/list", undefined, soon())).toEqual({ tools: [] });
+    expect(session.closed).toBe(false);
+  });
+
+  it("of one conversation push out its own unused ones, which are known again when they come back", async () => {
+    await serve();
+    const [listening, idle] = [await sessionOf(), await sessionOf()];
+    const seen = reading(await get(listening));
+    for (let count = 0; count < MAX_CLIENTS; count += 1) await sessionOf();
+    expect(seen.ended).toBe(false);
+    expect(await (await post(request("tools/list"), { "mcp-session-id": idle })).text()).toContain('"result"');
+    expect(only().closed).toBe(false);
+  });
+
+  it("are refused, not pushed out, while every one is in use", async () => {
+    await serve();
+    const streams = [];
+    for (let count = 0; count < MAX_CLIENTS; count += 1) streams.push(reading(await get(`client-${count}`)));
+    expect((await get("one-more")).status).toBe(503);
+    const refused = await (await post(request("tools/list"), { "mcp-session-id": "one-more" })).json();
+    expect(refused).toMatchObject({ id: 1, error: { message: expect.stringContaining("not performed") } });
+    expect(streams.every((stream) => !stream.ended)).toBe(true);
+    expect(await (await post(request("tools/list"), {}, "two")).text()).toContain('"result"');
+  });
+
+  it("are forgotten after an hour unused, and the app's session with them, but not one that listens", async () => {
+    let at = 0;
+    await serve({ now: () => at });
+    await theirSession();
+    const listening = reading(await get(await sessionOf()));
+    const [mine, theirs] = ["mail bot-a thread-a", "mail bot-b thread-b"].map((key) => helpers.sessions.get(key)!);
+    at = FORGET_MS + 1;
+    await (await fetch(`${base}/notes`, { method: "POST", headers: { authorization: "Bearer two" }, body: JSON.stringify(request("initialize", {})) })).text();
+    expect([mine.closed, theirs.closed, listening.ended]).toEqual([false, true, false]);
+  });
+});
+
+it("takes no more of one conversation's large calls at once than it can hold, and none of another's away", async () => {
   await serve();
-  const [listening, idle] = [await sessionOf(), await sessionOf()];
-  const seen = reading(await get(listening));
-  for (let batch = 0; batch < 20; batch += 1) await Promise.all(Array.from({ length: 50 }, sessionOf));
-  expect((await post(request("tools/list"), { "mcp-session-id": idle })).status).toBe(404);
-  expect((await post(request("tools/list"), { "mcp-session-id": listening })).status).toBe(200);
-  expect(seen.ended).toBe(false);
-  expect(only().closed).toBe(false);
+  const ends: (() => void)[] = [];
+  helpers.answer = () => new Promise((resolve) => { ends.push(() => resolve("{}")); });
+  const large = request("tools/call", { name: "upload", arguments: { text: "x".repeat(MAX_CALL_BYTES - 1_000) } });
+  const under = [await post(large), await post(large)];
+  await vi.waitFor(() => expect(ends).toHaveLength(2));
+  expect((await post(large)).status).toBe(503);
+  expect((await post(large, {}, "two")).status).toBe(200);
+  await vi.waitFor(() => expect(ends).toHaveLength(3));
+  for (const end of ends) end();
+  await Promise.all(under.map((response) => response.text()));
+  expect((await post(large)).status).toBe(200);
+  await vi.waitFor(() => expect(ends).toHaveLength(4));
+  ends[3]();
 });
 
 it("leaves other paths and methods alone", async () => {
