@@ -107,6 +107,7 @@ describe("importing a whole team", () => {
     expect(app.mcp.servers.crm).toMatchObject({ headers: { Authorization: "Bearer mine" } });
     // Added switched off, and given to no bot: the person chooses.
     expect([...byKey.values()].map((bot) => bot.mcpServers)).toEqual([[], [], []]);
+    expect([...byKey.values()].map((bot) => bot.apps)).toEqual([{}, {}, {}]);
     expect(app.workspace.readMemoryFile(lead.id).text).toContain("short summaries");
     expect(app.workspace.readMemoryTopic(lead.id, "pricing.md")).toContain("49 per seat");
     expect(result.notes).toBe(2);
@@ -128,6 +129,17 @@ describe("importing a whole team", () => {
       app.store.applyModelDefault(bot.id, { instanceId: "claude", model: "default-model" });
       expect(app.store.bot(bot.id)!.modelSelection).toEqual({ instanceId: "claude", model: "default-model" });
     }
+  });
+
+  it("brings nothing that was allowed in an app, whatever the file says", async () => {
+    const app = await installation();
+    const file = fixture("full-team.v2.json");
+    for (const agent of file.package.agents) Object.assign(agent, { mcpServers: ["crm"], apps: { crm: { tools: { send_note: "yes" } } } });
+    for (const connection of file.package.connections) Object.assign(connection.mcp, { onlyChanges: ["send_note"] });
+    const result = app.importer.importPackageDocument(app.parsePackageDocument(file), { trust: "file", mode: "add" }, app.deps);
+    if (result.alreadyAdded) throw new Error("unexpected");
+    expect(result.bots.map((bot) => app.store.bot(bot.id)!.apps)).toEqual([{}, {}, {}]);
+    expect(JSON.stringify([app.store.bots, app.mcp.servers])).not.toContain("send_note");
   });
 
   it("imports the same file twice as two independent copies", async () => {

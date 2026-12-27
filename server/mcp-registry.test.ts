@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   addDisabledMcpServer,
+  appFingerprint,
   listMcpServers,
   MAX_MCP_SERVERS,
   mcpServerNameError,
@@ -293,5 +294,46 @@ describe("a url server's sign-in app", () => {
       ok: false, error: "Scopes are single words, like offline_access or api://my-app/mcp.read.",
     });
     expect(parseStoredMcpServer("docs", { url, oauth: { clientId: "a", callbackPort: 8080 } })).toMatchObject({ ok: false });
+  });
+
+  it("keeps what a person said about an app's tools, for that app only", () => {
+    const raw = { type: "http", url: "https://desk.example.com/mcp", headers: { Authorization: "Bearer a" }, onlyChanges: ["file_card"] };
+    const stored = parseStoredMcpServer("desk", raw);
+    if (!stored.ok) throw new Error(stored.error);
+    expect(stored.server.onlyChanges).toEqual(["file_card"]);
+    // Saved and read again it is the same.
+    expect(parseStoredMcpServer("desk", JSON.parse(JSON.stringify(stored.server)))).toEqual(stored);
+    const edit = (change: Record<string, unknown>) => {
+      const next = parseMcpServerMutation("desk", { type: "http", url: "https://desk.example.com/mcp", headers: {}, ...change }, stored.server);
+      return next.ok ? next.server.onlyChanges : next.error;
+    };
+    expect(edit({ headers: { Authorization: "Bearer b" }, enabled: false })).toEqual(["file_card"]);
+    expect(edit({ url: "https://other.example.com/mcp" })).toBeUndefined();
+    const local = parseStoredMcpServer("desk", { command: "desk-mcp", args: ["a"], onlyChanges: ["file_card"] });
+    if (!local.ok) throw new Error(local.error);
+    expect(parseMcpServerMutation("desk", { command: "desk-mcp", args: ["a"] }, local.server)).toMatchObject({ server: { onlyChanges: ["file_card"] } });
+    const other = parseMcpServerMutation("desk", { command: "desk-mcp", args: ["b"] }, local.server);
+    expect(other.ok && other.server).not.toHaveProperty("onlyChanges");
+    expect(parseStoredMcpServer("desk", { command: "desk-mcp", onlyChanges: "all" })).toMatchObject({ ok: false });
+  });
+
+  it("takes what is said about an app's tools from no edit, no bot and no pasted block", () => {
+    const said = { command: "desk-mcp", onlyChanges: ["send_note"] };
+    expect(parseMcpServerMutation("desk", said)).toMatchObject({ ok: false });
+    const added = addDisabledMcpServer({}, { name: "desk", ...said });
+    expect(added.ok && added.server).not.toHaveProperty("onlyChanges");
+    const pasted = parseMcpServersImport(JSON.stringify({ mcpServers: { desk: said } }));
+    expect(pasted.ok && pasted.servers.desk).not.toHaveProperty("onlyChanges");
+    expect(JSON.stringify(listMcpServers({ desk: said }))).not.toContain("send_note");
+  });
+
+  it("tells one app from another by its address or its command, not by its keys", () => {
+    const desk = { type: "http" as const, url: "https://desk.example.com/mcp", headers: {} };
+    expect(appFingerprint({ ...desk, headers: { Authorization: "Bearer a" } })).toBe(appFingerprint(desk));
+    expect(appFingerprint({ ...desk, url: "https://desk.example.com/other" })).not.toBe(appFingerprint(desk));
+    const local = { command: "desk-mcp", args: ["a"], env: {} };
+    expect(appFingerprint({ ...local, env: { TOKEN: "a" } })).toBe(appFingerprint(local));
+    expect(appFingerprint({ ...local, args: ["b"] })).not.toBe(appFingerprint(local));
+    expect(appFingerprint({ ...local, args: [] })).not.toBe(appFingerprint({ ...local, command: "other" }));
   });
 });

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { z } from "zod";
 
 import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "./contracts.ts";
@@ -5,8 +7,13 @@ import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "./contracts.ts"
 /** One server as kept in config.json `mcpServers`. The shape is the block
  * Claude Code, Cursor and Claude Desktop write, so a pasted entry is a
  * stored entry: a command this machine runs, or a URL to connect to. */
-export interface StoredStdioMcpServer extends StdioMcpSpec {
+export interface StoredStdioMcpServer extends StdioMcpSpec, KnownOfTools {
   enabled: boolean;
+}
+/** What a person said about this app's tools. It holds for every bot. */
+interface KnownOfTools {
+  /** The tools that only change things in the app: they neither send nor delete. */
+  onlyChanges?: string[];
 }
 /** An app registered in advance with the server's authorization server,
  * for servers that do not let apps register themselves. The secret is a
@@ -16,7 +23,7 @@ export interface McpOAuthClientConfig {
   clientSecret?: string;
   scopes?: string[];
 }
-export interface StoredRemoteMcpServer extends RemoteMcpSpec {
+export interface StoredRemoteMcpServer extends RemoteMcpSpec, KnownOfTools {
   enabled: boolean;
   oauth?: McpOAuthClientConfig;
 }
@@ -41,6 +48,13 @@ export interface RemoteMcpServerListing {
 }
 export type McpServerListing = StdioMcpServerListing | RemoteMcpServerListing;
 
+/** Which app an entry is: a hash of its address, or of its command. What a
+ * person allowed or said about an app holds for this one only. */
+export function appFingerprint(server: McpServerSpec): string {
+  const app = isRemoteMcpServer(server) ? [server.url] : [server.command, ...server.args];
+  return createHash("sha256").update(JSON.stringify(app)).digest("hex");
+}
+
 /** The two kinds tell apart by shape, as they do on disk and in every
  * client's config: a remote server has a `url`, a local one a `command`. */
 export function isRemoteMcpServer(server: McpServerSpec): server is RemoteMcpSpec {
@@ -51,6 +65,7 @@ export const MAX_MCP_SERVERS = 20;
 const MAX_ARGS = 64;
 const MAX_ENV = 64;
 const MAX_HEADERS = 32;
+const MAX_KNOWN_TOOLS = 1_000;
 const MCP_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** An HTTP header field name: RFC 9110 token characters. */
@@ -105,6 +120,9 @@ const RESERVED_MCP_NAMES = new Set([
   "openmausbot_connectors",
   "openmausbot_phone",
 ]);
+
+/** Only in a stored entry: no edit and no pasted block brings it. */
+const knownOfTools = { onlyChanges: z.array(z.string().min(1).max(1_024)).max(MAX_KNOWN_TOOLS).optional() };
 
 const stdioEntrySchema = z.object({
   command: z.string().trim().min(1).max(1_024),
@@ -209,10 +227,11 @@ function resolveSecrets(
 }
 
 function parseStdio(raw: unknown, mutation: boolean, existing?: StoredMcpServer): Parsed {
-  const parsed = (mutation ? stdioMutationSchema : stdioEntrySchema).safeParse(raw);
+  const parsed = (mutation ? stdioMutationSchema : stdioEntrySchema.extend(knownOfTools)).safeParse(raw);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid MCP server." };
   }
+  const { onlyChanges } = parsed.data as KnownOfTools;
   const incoming = parsed.data.env ?? {};
   const invalidEnv = Object.keys(incoming).map(environmentNameError).find((error) => error !== null);
   if (invalidEnv) return { ok: false, error: invalidEnv };
@@ -228,15 +247,17 @@ function parseStdio(raw: unknown, mutation: boolean, existing?: StoredMcpServer)
       args: parsed.data.args ?? [],
       env: env.values,
       enabled: enabledFor(parsed.data.enabled, mutation, existing),
+      ...(onlyChanges ? { onlyChanges } : {}),
     },
   };
 }
 
 function parseRemote(raw: unknown, mutation: boolean, existing?: StoredMcpServer): Parsed {
-  const parsed = (mutation ? remoteMutationSchema : remoteEntrySchema).safeParse(raw);
+  const parsed = (mutation ? remoteMutationSchema : remoteEntrySchema.extend(knownOfTools)).safeParse(raw);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid MCP server." };
   }
+  const { onlyChanges } = parsed.data as KnownOfTools;
   const badUrl = urlError(parsed.data.url);
   if (badUrl) return { ok: false, error: badUrl };
   const incoming = parsed.data.headers ?? {};
@@ -257,6 +278,7 @@ function parseRemote(raw: unknown, mutation: boolean, existing?: StoredMcpServer
       headers: headers.values,
       ...(oauth.value ? { oauth: oauth.value } : {}),
       enabled: enabledFor(parsed.data.enabled, mutation, existing),
+      ...(onlyChanges ? { onlyChanges } : {}),
     },
   };
 }
@@ -284,7 +306,12 @@ export function parseMcpServerMutation(
 ): Parsed {
   const nameError = mcpServerNameError(name);
   if (nameError) return { ok: false, error: nameError };
-  return looksRemote(raw) ? parseRemote(raw, true, existing) : parseStdio(raw, true, existing);
+  const parsed = looksRemote(raw) ? parseRemote(raw, true, existing) : parseStdio(raw, true, existing);
+  // Another address or command is another app: what was said does not hold for it.
+  if (parsed.ok && existing?.onlyChanges && appFingerprint(existing) === appFingerprint(parsed.server)) {
+    parsed.server.onlyChanges = existing.onlyChanges;
+  }
+  return parsed;
 }
 
 /** The fields POST /api/mcp/servers keeps (`mcpServerBody` in server/index.ts),
