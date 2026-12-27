@@ -7,8 +7,8 @@
 // nothing of it, and leaves every value as the text it came in.
 //
 // It does not check what lies inside a value: a bracket closed by the wrong
-// kind passes here. Whoever parses the text afterwards (the connection's
-// helper, before it sends anything) refuses that. In valid JSON this finds the
+// kind passes here. The connection's helper checks the whole text by the grammar
+// of JSON (mcp-message-text.ts) before anything is sent. In valid JSON this finds the
 // fields JSON.parse does: a name written with escapes is the name it spells,
 // and of a name given twice the last one counts.
 
