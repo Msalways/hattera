@@ -187,7 +187,7 @@ lists 425. Claude Code, and Codex signed in with its own account, look tools
 up as they need them, so they get every server whole, as before. Other
 engines would read every tool's description on every message, and the
 API-model engines stop at 128 tools. So for bots on API models, on Pi, and on
-Codex with a ChatGPT plan, a big URL server shows up as three tools: one that
+Codex with a ChatGPT plan, a big server shows up as three tools: one that
 searches its tools, one that reads a tool's exact inputs, and one that runs a
 tool by name. The search tool says what the server covers, area by area.
 
@@ -196,18 +196,27 @@ A server counts as big when it has more than 40 tools, or more than about
 searching on its own). Smaller servers are listed as they always were. There
 is nothing to configure. A bot's tool selection still holds: it can find and
 run only the tools you chose for it, and an approval card names the tool
-being run, never the search. A big URL server also gets 30 seconds to start
-on a bot's turn, like the Test button gives it; command servers keep eight.
+being run, never the search.
 
-Known limits:
+Known limit:
 
 - **Codex with a ChatGPT plan, on Approve for me, asks about every call.**
   Codex lets a server's read-only tools run without asking, but here every
   tool runs through the one tool that runs them all, which cannot carry each
   tool's own read-only hint. Each Whop call shows a card, naming the tool.
-- **Command servers are not searched yet.** Only URL servers are. A command
-  server with hundreds of tools is still listed whole, and API-model bots
-  refuse more than 128 tools in one turn.
+
+### When a server cannot be used
+
+Hattera opens a bot's servers before its turn starts, and gives each up to 30
+seconds. One that does not start, cannot be reached or needs a new sign-in
+never stops the turn, on any engine: the turn goes on without it. The bot reads
+which server is missing and that it must not act as if it had used it. The chat
+says once which server it was and what to do, and says it again only after
+something changed. A server that was missing in the last turn gets five
+seconds in the next.
+
+A bot on an API model also goes on without a server whose tools its model
+cannot take, for one because all of them together would be more than 128.
 
 ### Which engines reach which servers
 
@@ -228,8 +237,7 @@ Through the connector, a server's own error for a call (a missing argument,
 an unknown id) reaches the bot with its code and words, so it can fix the
 call; the server's address and header values are removed from it first, and
 connection failures stay generic. A tool call may take as long as the
-engine allows (the connector adds no deadline of its own, except for the
-tool search used by bots that cannot search tools themselves, two minutes).
+engine allows (the connector adds no deadline of its own).
 An HTTP 401 tells the bot to send the message again (a sign-in is refreshed
 when a message starts) and, if that fails, to sign in again or check the
 server's header values in Plugins → MCP servers.
