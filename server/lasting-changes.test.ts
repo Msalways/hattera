@@ -47,7 +47,7 @@ describe("the table", () => {
     expect(asked("propose_routine")).toEqual(["yes", "kept-off", "no", "no"]);
     expect(asked("propose_routine_action")).toEqual(["yes", "no", "no", "no"]);
     for (const tool of ["skill_manage", "propose_profile", "propose_model", "add_mcp_server", "create_bot", "propose_team_setup",
-      "propose_bot_deletion", "create_room", "manage_room"]) expect(asked(tool), tool).toEqual(["yes", "yes", "yes", "no"]);
+      "propose_bot_deletion", "create_room", "manage_room"]) expect(asked(tool), tool).toEqual(tool === "add_mcp_server" ? ["yes", "yes", "yes", "no"] : ["yes", "checked", "checked", "no"]);
   });
 
   it("names what bounds a tool that every turn may use", () => {

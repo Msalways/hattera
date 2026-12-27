@@ -11,6 +11,8 @@ import { harnessCapabilityLines, type DriverCapabilities } from "./harness-capab
 import { newId } from "./contracts.ts";
 import { UNDO_STALE, type DirectApply, type DirectApplyCheck } from "./direct-apply.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { quotedWords, takenUp, visibleText, type ChangeAside } from "../shared/change-aside.ts";
+import type { AsideProposal } from "./checked-changes.ts";
 import type { BotRecord } from "./store.ts";
 
 const MAX_REASON = 500;
@@ -28,6 +30,8 @@ export interface OptionCardLike {
   held?: string;
   autoApplied?: boolean;
   undone?: boolean;
+  aside?: ChangeAside;
+  modelCameBack?: boolean;
   modelRequest?: ModelRequestCardData;
 }
 
@@ -57,11 +61,15 @@ export interface ModelRequestServiceOptions {
    * (server/direct-apply.ts). Server-owned, never request input. */
   autoApply?: DirectApplyCheck;
   /** `opensCard` is false for a change that applies directly (no open card). */
+  /** Whether the target runs more without asking than the asking bot. */
+  widerLevel?: (botId: string, targetBotId: string, threadId: string) => boolean;
   canPersist?: (botId: string, threadId: string, opensCard: boolean) => { ok: true } | { ok: false; status: number; error: string };
   /** Chief targeting another bot: returns a refusal sentence or null. Checked at propose AND confirm. */
   validateTarget?: (proposerBotId: string, targetBotId: string) => string | null;
   /** Full model validation (structure, catalog, approval compatibility): a refusal sentence or null. Re-run at confirm. */
   validateModel?: (selection: ModelSelection, current: BotRecord) => string | null;
+  /** Whether the new model charges for each use where the old one did not. */
+  startsCharging?: (selection: ModelSelection, before: ModelSelection) => boolean;
   /** Per-driver capability resolver backing the card's engine-switch warnings. */
   driverCapabilities?: (instanceId: string) => DriverCapabilities | undefined;
 }
@@ -153,18 +161,22 @@ export class ModelRequestService {
   private readonly store: ModelRequestStore;
   private readonly now: () => number;
   private readonly canPersist?: ModelRequestServiceOptions["canPersist"];
+  private readonly widerLevel?: ModelRequestServiceOptions["widerLevel"];
   private readonly autoApply?: ModelRequestServiceOptions["autoApply"];
   private readonly validateTarget?: ModelRequestServiceOptions["validateTarget"];
   private readonly validateModel?: ModelRequestServiceOptions["validateModel"];
+  private readonly startsCharging?: ModelRequestServiceOptions["startsCharging"];
   private readonly driverCapabilities?: ModelRequestServiceOptions["driverCapabilities"];
 
   constructor(options: ModelRequestServiceOptions) {
     this.store = options.store;
     this.now = options.now ?? Date.now;
     this.canPersist = options.canPersist;
+    this.widerLevel = options.widerLevel;
     this.autoApply = options.autoApply;
     this.validateTarget = options.validateTarget;
     this.validateModel = options.validateModel;
+    this.startsCharging = options.startsCharging;
     this.driverCapabilities = options.driverCapabilities;
   }
 
@@ -176,19 +188,46 @@ export class ModelRequestService {
     reason: unknown;
     from?: { botId: string; name: string; color: string };
   }): { requestId: string; messageId: string; title: string; summary: string; detail: string } {
-    return this.prepare(args);
+    const { before: _before, selection: _selection, ...proposal } = this.prepare(args);
+    return proposal;
   }
 
   submit(args: Parameters<ModelRequestService["propose"]>[0]) {
-    const proposal = this.prepare(args, true);
+    const { before: _before, selection: _selection, ...proposal } = this.prepare(args, "submit");
     return { ...proposal, state: proposal.result ? "applied" as const : "pending" as const };
   }
 
-  private prepare(args: Parameters<ModelRequestService["propose"]>[0], submitted = false): {
+  /** Saves the change without using it, for the check (checked-changes.ts).
+   * `use` refuses once the bot's default is no longer the one compared. */
+  layAside(args: Parameters<ModelRequestService["propose"]>[0]): AsideProposal {
+    const { requestId, messageId, title, summary, detail, before, selection } = this.prepare(args, "aside");
+    const targetBotId = args.targetBotId?.trim() || args.botId;
+    const targetName = redactSecretsInText(this.store.bot(targetBotId)?.name ?? "");
+    return {
+      requestId, messageId, title, summary, detail,
+      personOnly: this.startsCharging?.(selection, before) ? "pays-per-use" : this.widerLevel?.(args.botId, targetBotId, args.threadId) ? "wider-level" : null,
+      change: { what: `the default model of the bot @${targetName}`, before: JSON.stringify(before), after: JSON.stringify(selection) },
+      use: () => {
+        const result = this.resolve({ botId: args.botId, threadId: args.threadId, requestId, behavior: "allow" });
+        // The same model arrived another way meanwhile: nothing was applied
+        // here, so there is nothing of this change to undo.
+        if (result.state === "already_settled") return { result };
+        if (result.state !== "applied") {
+          throw new ModelRequestError(result.state === "invalid" ? result.error : "The model change could not be applied", result.state === "invalid" ? result.status : 409);
+        }
+        if (!result.settlementPending) this.recordAutoApplied(args.threadId, messageId);
+        return { result, models: [{ botId: targetBotId, from: before, to: selection }] };
+      },
+    };
+  }
+
+  private prepare(args: Parameters<ModelRequestService["propose"]>[0], how: "card" | "submit" | "aside" = "card"): {
+    before: ModelSelection; selection: ModelSelection;
     requestId: string; messageId: string; title: string; summary: string; detail: string;
     result?: Extract<ResolveModelRequestResult, { state: "applied" }>;
     appliedBy?: DirectApply;
   } {
+    const aside = how === "aside";
     const reason = reasonText(args.reason);
     const selection = parseSelection(args.selection);
 
@@ -224,10 +263,11 @@ export class ModelRequestService {
       selection,
       before,
     };
-    const copy = modelCardCopy({ targetName, crossBot, before, selection, reason, capabilityLines });
-    const grant = submitted ? this.autoApply?.(args.botId, args.threadId, targetBotId) ?? null : null;
+    const copy = modelCardCopy({ targetName, crossBot, before, selection, reason: aside ? quotedWords(reason) : reason, capabilityLines });
+    if (aside) copy.detail = visibleText(copy.detail);
+    const grant = how === "submit" ? this.autoApply?.(args.botId, args.threadId, targetBotId) ?? null : null;
     const automatic = grant !== null;
-    const persistence = this.canPersist?.(args.botId, args.threadId, !automatic);
+    const persistence = this.canPersist?.(args.botId, args.threadId, !automatic && !aside);
     if (persistence && !persistence.ok) throw new ModelRequestError(persistence.error, persistence.status);
     const messageInput: Parameters<ModelRequestStore["appendMessage"]>[1] = {
       role: "bot",
@@ -236,7 +276,8 @@ export class ModelRequestService {
         title: copy.title,
         subtitle: copy.detail,
         options: automatic ? [] : ["Confirm", "Cancel"],
-        ...(automatic ? { dismissed: true } : {}),
+        ...(automatic || aside ? { dismissed: true } : {}),
+        ...(aside ? { aside: { reason: "unfinished" as const } } : {}),
         requestId,
         tool: "update_model",
         modelRequest: payload,
@@ -244,7 +285,7 @@ export class ModelRequestService {
     };
     if (args.from) messageInput.from = args.from;
     const message = this.store.appendMessage(args.threadId, messageInput);
-    const proposal = { requestId, messageId: message.id, title: copy.title, summary: copy.summary, detail: copy.detail };
+    const proposal = { requestId, messageId: message.id, title: copy.title, summary: copy.summary, detail: copy.detail, before, selection };
     if (!automatic) return proposal;
     const result = this.resolve({ botId: args.botId, threadId: args.threadId, requestId, behavior: "allow" });
     if (result.state === "applied") {
@@ -259,7 +300,7 @@ export class ModelRequestService {
   private recordAutoApplied(threadId: string, messageId: string): void {
     try {
       const card = this.store.messagesFor(threadId).find((candidate) => candidate.id === messageId)?.card;
-      if (card?.modelRequest) this.store.patchMessage(threadId, messageId, { card: { ...card, autoApplied: true } });
+      if (card?.modelRequest) this.store.patchMessage(threadId, messageId, { card: { ...card, autoApplied: true, dismissed: true } });
     } catch {
       // The model change itself is durable; only its Undo is lost.
     }
@@ -333,7 +374,7 @@ export class ModelRequestService {
       const target = this.store.bot(payload.targetBotId);
       if (!target) throw new ModelRequestError(NO_SUCH_BOT, 404);
       if (args.behavior === "deny") {
-        this.store.patchMessage(args.threadId, message.id, { card: { ...card, answered: "deny", held: undefined } });
+        this.store.patchMessage(args.threadId, message.id, { card: { ...card, ...takenUp(card), answered: "deny", held: undefined } });
         return { claimed: true, state: "denied" };
       }
       // Idempotent close: if the exact requested selection is already the
@@ -341,7 +382,7 @@ export class ModelRequestService {
       // settle the card without mutating anything again.
       if (sameSelection(payload.selection, target.modelSelection)) {
         const settled = this.store.patchMessage(args.threadId, message.id, {
-          card: { ...card, answered: "allow", held: undefined, modelRequest: { ...payload, appliedAt: payload.appliedAt ?? this.now() } },
+          card: { ...card, ...takenUp(card), answered: "allow", held: undefined, modelRequest: { ...payload, appliedAt: payload.appliedAt ?? this.now() } },
         });
         if (!settled) throw new ModelRequestError("This model confirmation card is no longer available", 409);
         return { claimed: true, state: "already_settled", behavior: "allow" };
@@ -357,7 +398,7 @@ export class ModelRequestService {
 
       const appliedAt = this.now();
       const settled = this.store.patchMessage(args.threadId, message.id, {
-        card: { ...card, answered: "allow", held: undefined, modelRequest: { ...payload, appliedAt } },
+        card: { ...card, ...takenUp(card), answered: "allow", held: undefined, modelRequest: { ...payload, appliedAt } },
       });
       if (!settled) throw new ModelRequestError("This model confirmation card is no longer available", 409);
       return { claimed: true, state: "applied", targetBotId: target.id };
@@ -365,7 +406,7 @@ export class ModelRequestService {
       const status = error instanceof ModelRequestError ? error.status : 400;
       const detail = error instanceof Error ? error.message : String(error);
       const applied = sameSelection(payload.selection, this.store.bot(payload.targetBotId)?.modelSelection ?? payload.before);
-      const notice = card.dismissed && card.options.length === 0
+      const notice = card.dismissed
         ? "Default model saved. Recording the operation receipt could not finish; the change will not be applied again."
         : "Default model saved. Confirm again to finish recording this decision; the change will not be applied again.";
       try {

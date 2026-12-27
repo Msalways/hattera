@@ -146,7 +146,8 @@ const holdLead = async (lead: { id: string; threadId: string }, text: string) =>
   }
   rmSync(join(gates, `${lead.threadId}.gate`), { force: true });
   rmSync(join(gates, `${lead.threadId}.json`), { force: true });
-  const sent = await api("POST", `/api/bots/${lead.id}/messages`, { text, threadId: lead.threadId });
+  // Typed in the app: a change asked for by a script is checked first.
+  const sent = await api("POST", `/api/bots/${lead.id}/messages`, { text, threadId: lead.threadId }, { origin: base });
   expect(sent.status).toBe(202);
   await liveToken(lead.threadId);
 };

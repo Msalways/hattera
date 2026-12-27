@@ -7,6 +7,9 @@ import { profileSnapshot } from "./profile-revision.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import { harnessCapabilityLines, type DriverCapabilities } from "./harness-capabilities.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { quotedWords, takenUp, visibleText, type AsideReason } from "../shared/change-aside.ts";
+import type { AsideProposal } from "./checked-changes.ts";
+import { UNDO_STALE } from "./direct-apply.ts";
 import type { BotRecord, OptionCardData } from "./store.ts";
 import type { TeamSetupFields, TeamSetupOperation, TeamSetupRequest, TeamSetupResult } from "../shared/team-setup.ts";
 
@@ -87,13 +90,19 @@ interface Options {
   store: SetupStore;
   teams(): string[];
   canAccessTeam(from: BotRecord, target?: string): boolean;
-  canPersist(botId: string, threadId: string): { ok: true } | { ok: false; status: number; error: string };
+  canPersist(botId: string, threadId: string, opensCard: boolean): { ok: true } | { ok: false; status: number; error: string };
   validateModel(selection: ModelSelection, current?: BotRecord): string | null;
   targetBusy(botId: string, sourceThreadId?: string): boolean;
   /** The caller resolves the effective mode of this exact conversation. */
   autoApply?(botId: string, threadId: string): boolean;
   /** Per-driver capability resolver for engine-switch warnings on the card. */
   driverCapabilities?(instanceId: string): DriverCapabilities | undefined;
+  /** Archives a bot, which can be taken back. */
+  archiveBot?(botId: string): void;
+  /** Whether the target runs more without asking than the asking bot. */
+  widerLevel?(botId: string, targetBotId: string, threadId: string): boolean;
+  /** Whether the new model charges for each use where the other one does not. */
+  startsCharging?(selection: ModelSelection, before: ModelSelection): boolean;
   validateChange?(before: BotRecord, fields: TeamSetupFields): void;
   maxBots: number;
   ownsThread(botId: string, threadId: string): boolean;
@@ -105,6 +114,13 @@ type SetupArgs = { botId: string; threadId: string; plan: unknown; from?: Reques
 type DeletionArgs = { botId: string; threadId: string; targetBotId: string; reason: string; from?: RequestFrom };
 /** Server-only invocation lease. Never saved on a request or approval card. */
 type SubmitAuthority = { canCommit?: () => boolean };
+/** Who puts a setup in use: the person on its card, Full access, or the
+ * check that takes the card's place (checked-changes.ts). */
+type AppliedBy = "person" | "full-access" | "check";
+
+/** Setup values as a card may keep them. */
+const redactedFields = (fields: TeamSetupFields): TeamSetupFields =>
+  Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, typeof value === "string" ? redactSecretsInText(value) : value]));
 
 export class TeamSetupRequestService {
   private readonly resolving = new Set<string>();
@@ -156,11 +172,11 @@ export class TeamSetupRequestService {
     return result;
   }
 
-  private validate(request: TeamSetupRequest, confirming: boolean, immediate = false): void {
+  private validate(request: TeamSetupRequest, confirming: boolean, by: AppliedBy = "person"): void {
     const chief = this.chief(request.botId);
     if (!this.options.ownsThread(request.botId, request.threadId)) throw new TeamSetupError("The requesting conversation no longer exists", 409);
-    if (immediate && !this.options.autoApply?.(request.botId, request.threadId)) throw new TeamSetupError("Full Access is no longer enabled for this conversation", 409);
-    if (confirming && !immediate && !this.options.store.messagesFor(request.threadId).some((message) => message.card?.requestId === request.requestId && !message.card.answered && !message.card.dismissed)) throw new TeamSetupError("This setup card is no longer pending", 409);
+    if (by === "full-access" && !this.options.autoApply?.(request.botId, request.threadId)) throw new TeamSetupError("Full Access is no longer enabled for this conversation", 409);
+    if (confirming && by !== "full-access" && !this.options.store.messagesFor(request.threadId).some((message) => message.card?.requestId === request.requestId && !message.card.answered && (!message.card.dismissed || message.card.aside))) throw new TeamSetupError("This setup card is no longer pending", 409);
     if (confirming && teamSetupRevision(chief, this.requesterScope(request)) !== request.requesterRevision) throw new TeamSetupError("The Chief's settings changed. This setup was cancelled; review a new proposal.", 409);
     const existingTeams = new Set(this.options.teams().map(section));
     if (new Set([...(chief.managedSections ?? []), ...request.newTeams]).size > 100) throw new TeamSetupError("A Chief may coordinate at most 100 additional teams", 409);
@@ -178,7 +194,7 @@ export class TeamSetupRequestService {
       } else {
         if (!target || target.hidden || !this.options.canAccessTeam(chief, target.section) || (target.id !== chief.id && Array.isArray(chief.peers) && !chief.peers.includes(target.id))) throw new TeamSetupError("A target bot is outside this Chief's authorized team and peer scope", 403);
         if (teamSetupRevision(target, operation.fields) !== operation.expectedRevision) throw new TeamSetupError(`@${target.name} changed. This setup was cancelled; review a new proposal.`, 409);
-        const sourceThreadId = immediate && target.id === chief.id ? request.threadId : undefined;
+        const sourceThreadId = by !== "person" && target.id === chief.id ? request.threadId : undefined;
         if (this.options.targetBusy(target.id, sourceThreadId) && (confirming || target.id !== chief.id)) throw new TeamSetupError(`Stop @${target.name}'s work before changing its setup`, 409);
       }
       const fields = this.fields(operation.fields, target ?? undefined);
@@ -257,9 +273,14 @@ export class TeamSetupRequestService {
    * always waits on the card, even at Full Access. One suggestion is open
    * per conversation, and after a "Not now" the conversation gets no more. */
   suggest(args: SetupArgs) {
-    for (const message of this.options.store.messagesFor(args.threadId)) {
+    this.oneSuggestion(args.threadId);
+    return { ...this.propose({ ...args, suggestion: true }), applied: false, state: "pending" as const };
+  }
+
+  private oneSuggestion(threadId: string): void {
+    for (const message of this.options.store.messagesFor(threadId)) {
       const card = message.card;
-      if (!card?.teamSetupRequest?.suggestion || card.teamSetupRequest.threadId !== args.threadId) continue;
+      if (!card?.teamSetupRequest?.suggestion || card.teamSetupRequest.threadId !== threadId) continue;
       if (card.answered === "deny" || card.teamSetupRequest.result?.state === "denied") {
         throw new TeamSetupError("The user said not now to a suggested specialist in this conversation. Do not suggest another here unless they ask for one.", 409);
       }
@@ -267,7 +288,6 @@ export class TeamSetupRequestService {
         throw new TeamSetupError("A suggested specialist is already waiting for the user's answer in this conversation. Wait for it.", 409);
       }
     }
-    return { ...this.propose({ ...args, suggestion: true }), applied: false, state: "pending" as const };
   }
 
   async submitDeletion(args: DeletionArgs & SubmitAuthority) {
@@ -275,11 +295,139 @@ export class TeamSetupRequestService {
     return { ...this.proposeDeletion(args), applied: false, state: "pending" as const };
   }
 
-  private cardData(request: TeamSetupRequest, immediate = false): OptionCardData {
-    const permission = this.options.canPersist(request.botId, request.threadId);
+  /** Saves a setup or a deletion without using it, for the check. `use`
+   * refuses when the bots it was made from have changed since. */
+  layAside(args: (SetupArgs | DeletionArgs) & SubmitAuthority): AsideProposal {
+    if ("plan" in args && args.suggestion) this.oneSuggestion(args.threadId);
+    // `resumed`: taking it up later wakes no bot.
+    const request: TeamSetupRequest = { ...("targetBotId" in args ? this.prepareDeletion(args) : this.prepare(args)), resumed: true };
+    const olds = request.operations.map((operation) => ({ operation, before: this.oldFields(operation) }));
+    const shown = (bots: Array<{ operation: TeamSetupOperation; fields: TeamSetupFields | null }>) => JSON.stringify(bots.map(({ operation, fields }) =>
+      ({ bot: `@${this.options.store.bot(operation.botId)?.name ?? operation.fields.name}`, ...(fields ?? { notThereYet: true }) })), null, 1);
+    const card = this.cardData(request, "check");
+    const { title, subtitle: detail } = card;
+    const { id: messageId } = this.options.store.appendMessage(request.threadId, { role: "bot", kind: "options", ...(args.from ? { from: args.from } : {}),
+      card: { ...card, dismissed: true, aside: { reason: "unfinished" } } });
+    return {
+      requestId: request.requestId, messageId, title, summary: title, detail,
+      personOnly: this.personOnly(request),
+      change: {
+        what: "the setup of bots in a team",
+        before: shown(olds.map(({ operation, before }) => ({ operation, fields: before && redactedFields(before) }))),
+        after: shown(request.operations.map((operation) => ({ operation, fields: operation.fields }))),
+      },
+      showsInstructionsOf: olds.filter(({ operation, before }) => before?.soul && operation.botId !== request.botId).map(({ operation }) => operation.botId),
+      use: async () => {
+        const result = await this.apply(request, "check", args.canCommit);
+        if (result.state !== "applied") throw new TeamSetupError(result.error ?? "The setup could not be applied", 409);
+        this.recordChecked(request, messageId, result, olds);
+        const models = olds.flatMap(({ operation: { botId, fields }, before }) => before?.modelSelection && fields.modelSelection &&
+          JSON.stringify(before.modelSelection) !== JSON.stringify(fields.modelSelection) ? [{ botId, from: before.modelSelection, to: fields.modelSelection }] : []);
+        return { result, models };
+      },
+    };
+  }
+
+  /** What only the person decides: who leads, which teams there are and who
+   * is in them, where a new bot works, a model that starts to cost money,
+   * and what cannot be taken back. */
+  private personOnly(request: TeamSetupRequest): AsideReason | null {
+    if (request.suggestion) return "suggestion";
+    if (request.deletion) return "deletion";
+    if (request.newTeams.length) return "team";
+    const chief = this.chief(request.botId);
+    for (const { botId, fields } of request.operations) {
+      const current = this.options.store.bot(botId);
+      const like = current ?? chief;
+      if (fields.chiefOfStaff !== undefined && fields.chiefOfStaff !== Boolean(current?.chiefOfStaff)) return "lead";
+      if (fields.section !== undefined && section(fields.section) !== section(like.section)) return "team";
+      if (fields.cwd) return "folder";
+      if (current && this.options.widerLevel?.(request.botId, botId, request.threadId)) return "wider-level";
+      if (fields.modelSelection && this.options.startsCharging?.(fields.modelSelection, like.modelSelection)) return "pays-per-use";
+    }
+    return null;
+  }
+
+  /** The values an update replaces, or null for a new bot. */
+  private oldFields(operation: TeamSetupOperation): TeamSetupFields | null {
+    const bot = operation.action === "update" ? this.options.store.bot(operation.botId) : undefined;
+    if (!bot) return null;
+    const { fields } = operation;
+    const { name, title, description, soul } = profileSnapshot(bot);
+    const now: TeamSetupFields = { name, title, description, soul, section: section(bot.section), modelSelection: structuredClone(bot.modelSelection), chiefOfStaff: Boolean(bot.chiefOfStaff) };
+    return Object.fromEntries(Object.entries(now).filter(([key]) => fields[key as keyof TeamSetupFields] !== undefined));
+  }
+
+  /** The notice of a setup the check let through, with what Undo needs. The
+   * setup is durable by now, so a failure here only loses the Undo. */
+  private recordChecked(request: TeamSetupRequest, messageId: string, result: TeamSetupResult, olds: Array<{ operation: TeamSetupOperation; before: TeamSetupFields | null }>): void {
+    try {
+      const card = this.options.store.messagesFor(request.threadId).find((message) => message.id === messageId)?.card;
+      if (!card) return;
+      const exact = olds.every(({ before }) => !before || JSON.stringify(redactedFields(before)) === JSON.stringify(before));
+      const undo = exact ? { bots: olds.map(({ operation, before }) => ({ botId: operation.botId, before,
+        appliedRevision: teamSetupRevision(this.options.store.bot(operation.botId)!, before ?? operation.fields) })) } : undefined;
+      this.options.store.patchMessage(request.threadId, messageId, { card: { ...card, aside: undefined, answered: "allow", autoApplied: true, dismissed: true, held: result.error,
+        teamSetupRequest: { ...request, result, ...(undo ? { undo } : {}) } } });
+    } catch (error) {
+      console.warn(`[team-setup] applied, but its notice could not be written: ${redactSecretsInText(error instanceof Error ? error.message : String(error))}`);
+    }
+  }
+
+  /** Puts a setup the check let through back: the old values of the bots it
+   * changed, and the bots it made into the archive. All of it or nothing. */
+  undo(args: { botId: string; threadId: string; requestId: string }):
+    | { claimed: false }
+    | { claimed: true; state: "already_undone" | "undone" }
+    | { claimed: true; state: "invalid"; error: string; status: number; stale?: true } {
+    const message = this.options.store.messagesFor(args.threadId).find((item) => item.card?.requestId === args.requestId && item.card.teamSetupRequest);
+    const card = message?.card, request = card?.teamSetupRequest;
+    if (!message || !card || !request) return { claimed: false };
+    if (card.undone) return { claimed: true, state: "already_undone" };
+    const cannot = (error: string, status = 409) => ({ claimed: true as const, state: "invalid" as const, error, status });
+    if (!card.autoApplied || card.answered !== "allow") return cannot("Only a change that applied on its own can be undone here.");
+    if (request.botId !== args.botId || request.threadId !== args.threadId) return cannot("This setup belongs to another conversation", 403);
+    if (!request.undo) return cannot("This change can't be undone here.");
+    const operations: TeamSetupOperation[] = [];
+    for (const { botId, before, appliedRevision } of request.undo.bots) {
+      const bot = this.options.store.bot(botId);
+      const fields = before ?? request.operations.find((operation) => operation.botId === botId)?.fields;
+      if (!bot || bot.hidden || !fields || teamSetupRevision(bot, fields) !== appliedRevision) return { ...cannot(UNDO_STALE), stale: true };
+      if (this.options.targetBusy(botId)) return cannot(`Stop @${bot.name}'s work first.`);
+      if (!before) continue;
+      const refused = before.modelSelection && JSON.stringify(before.modelSelection) !== JSON.stringify(bot.modelSelection)
+        ? this.options.validateModel(before.modelSelection, bot) : null;
+      if (refused) return cannot(refused);
+      if (before.name && this.options.store.bots.some((other) => other.id !== botId && !other.hidden && section(other.section) === section(bot.section)
+        && other.name.trim().toLowerCase() === before.name!.trim().toLowerCase())) return cannot(`Another bot is called @${before.name} now.`);
+      operations.push({ action: "update", botId, fields: before });
+    }
+    if (operations.length) this.options.store.applyTeamSetup({ ...request, requestId: newId(), operations, newTeams: [], result: undefined, undo: undefined });
+    for (const { botId, before } of request.undo.bots) if (!before) this.options.archiveBot?.(botId);
+    this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true } });
+    return { claimed: true, state: "undone" };
+  }
+
+  /** Notes on the setup's notice that a bot has its old model back. Undo
+   * then puts back what is left of the change. */
+  modelCameBack(args: { threadId: string; requestId: string; targetBotId: string }): void {
+    const message = this.options.store.messagesFor(args.threadId).find((item) => item.card?.requestId === args.requestId && item.card.teamSetupRequest);
+    const card = message?.card, request = card?.teamSetupRequest;
+    if (!message || !card || !request) return;
+    const bot = this.options.store.bot(args.targetBotId);
+    const undo = request.undo && bot ? { bots: request.undo.bots.map((entry) => {
+      if (entry.botId !== args.targetBotId || !entry.before) return entry;
+      const { modelSelection: _back, ...before } = entry.before;
+      return { ...entry, before, appliedRevision: teamSetupRevision(bot, before) };
+    }) } : request.undo;
+    this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, modelCameBack: true, teamSetupRequest: { ...request, ...(undo ? { undo } : {}) } } });
+  }
+
+  private cardData(request: TeamSetupRequest, by: AppliedBy = "person"): OptionCardData {
+    const permission = this.options.canPersist(request.botId, request.threadId, by !== "check");
     if (!permission.ok) throw new TeamSetupError(permission.error, permission.status);
     const chief = this.chief(request.botId);
-    const lines = [`Why: ${request.reason}`];
+    const lines = [`Why: ${by === "check" ? quotedWords(request.reason) : request.reason}`];
     if (request.suggestion) lines.push(`@${chief.name} is suggesting this. You did not ask for it.`);
     if (request.deletion) lines.push(`Delete @${request.deletion.name} (${request.deletion.botId}).`, "Permanently removes this bot, all its conversations, memory, instructions, skills, and any computer owned only by it. Generated project files and shared team computers remain. Active work or an unavailable provider can block deletion safely.");
     if (request.newTeams.length) {
@@ -329,11 +477,12 @@ export class TeamSetupRequestService {
       }
       lines.push("Existing execution permissions are unchanged.");
     }
-    lines.push(immediate ? "Full Access applies this request in the current turn without another confirmation." : "After this decision the Chief continues once with the result.");
+    if (by === "full-access") lines.push("Full Access applies this request in the current turn without another confirmation.");
+    else if (by === "person") lines.push("After this decision the Chief continues once with the result.");
     const title = request.deletion ? `Delete @${request.deletion.name}?`
       : request.suggestion ? `Add @${request.operations[0]?.fields.name} to the team?`
         : `Apply setup for ${request.operations.length} ${request.operations.length === 1 ? "bot" : "bots"}?`;
-    const detail = lines.join("\n");
+    const detail = by === "check" ? visibleText(lines.join("\n")) : lines.join("\n");
     return {
       title, subtitle: detail, options: request.deletion ? ["Delete bot", "Cancel"] : request.suggestion ? ["Add bot", "Not now"] : ["Apply setup", "Cancel"], requestId: request.requestId,
       tool: request.deletion ? "delete_bot" : "set_up_team", teamSetupRequest: request,
@@ -347,15 +496,15 @@ export class TeamSetupRequestService {
     return { requestId: request.requestId, messageId: message.id, title, summary: title, detail };
   }
 
-  private async apply(request: TeamSetupRequest, immediate = false, canCommit?: () => boolean): Promise<TeamSetupResult> {
+  private async apply(request: TeamSetupRequest, by: AppliedBy = "person", canCommit?: () => boolean): Promise<TeamSetupResult> {
     const receipt = this.options.store.bot(request.botId)?.lastTeamSetupReceipt;
     if (receipt?.requestId === request.requestId) return receipt.result;
     try {
       const revalidate = () => {
         // Deletion awaits inventory and teardown. A still-Full conversation
         // is not authority for an invocation that Stop/replacement revoked.
-        if (immediate && canCommit && !canCommit()) throw new TeamSetupError("The requesting turn has expired; this setup was cancelled", 409);
-        this.validate(request, true, immediate);
+        if (by !== "person" && canCommit && !canCommit()) throw new TeamSetupError("The requesting turn has expired; this setup was cancelled", 409);
+        this.validate(request, true, by);
       };
       revalidate();
       if (!request.deletion) return this.options.store.applyTeamSetup(request);
@@ -373,8 +522,8 @@ export class TeamSetupRequestService {
   private async applyImmediately(request: TeamSetupRequest, from?: RequestFrom, canCommit?: () => boolean) {
     // Capture the before/after description before applying. Only a settled
     // receipt is published, so no interactive card or second turn can start.
-    const card = this.cardData(request, true);
-    let result = await this.apply(request, true, canCommit);
+    const card = this.cardData(request, "full-access");
+    let result = await this.apply(request, "full-access", canCommit);
     const title = result.state === "applied" ? (request.deletion ? `Deleted @${request.deletion.name}` : "Team setup applied") : "Team setup not applied";
     let messageId: string | undefined;
     try {
@@ -398,11 +547,17 @@ export class TeamSetupRequestService {
     if (args.behavior !== "allow" && args.behavior !== "deny") throw new TeamSetupError("Confirm or cancel this setup", 400);
     // Stop/dismiss can close a card without a setup decision. It must never
     // resurrect that review or wake the stopped conversation.
-    if (card.answered || card.dismissed || card.expired) {
+    if (card.answered || (card.dismissed && !card.aside) || card.expired) {
       const result = request.result ?? { state: "cancelled" as const, bots: [], newTeams: [], error: "This setup card was closed" };
       return { result, request: { ...request, result }, messageId: message.id, duplicate: true };
     }
     if (this.resolving.has(request.requestId)) throw new TeamSetupError("This setup is already being applied", 409);
+    // One that lies aside waits for nobody, so a bot at work only means
+    // "later": the card stays as it is.
+    if (card.aside && args.behavior === "allow") {
+      const working = request.operations.find((operation) => operation.action === "update" && this.options.targetBusy(operation.botId));
+      if (working) throw new TeamSetupError(`Stop @${this.options.store.bot(working.botId)?.name}'s work before changing its setup`, 409);
+    }
     this.resolving.add(request.requestId);
     try {
       const receipt = this.options.store.bot(request.botId)?.lastTeamSetupReceipt;
@@ -414,7 +569,7 @@ export class TeamSetupRequestService {
       // expired with its options removed, so it stops looking actionable and
       // the one-line held note says to review a fresh proposal.
       const dead = result.state !== "applied" && result.state !== "denied";
-      this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, ...(dead ? { expired: true, options: [] } : { answered: result.state === "applied" ? "allow" : "deny" }), held: result.error, teamSetupRequest: { ...request, result } } });
+      this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, ...takenUp(card), ...(dead ? { expired: true, options: [] } : { answered: result.state === "applied" ? "allow" : "deny" }), held: result.error, teamSetupRequest: { ...request, result } } });
       return { result, request: { ...request, result }, messageId: message.id, duplicate: false };
     } finally { this.resolving.delete(request.requestId); }
   }

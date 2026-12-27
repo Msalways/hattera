@@ -1,0 +1,209 @@
+// A bot's lasting change in a room, on the real server: checked by the bot's
+// own engine, then on with a notice and Undo, or laid aside. Two engines, both
+// scripted: the fake Claude CLI answers by what the check shows it
+// (FAKE_CLAUDE_TEXT_ROUTES), the fake Codex always lets a change through.
+import { spawn, type ChildProcess } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { freePortBlock } from "./testing/ports.ts";
+
+const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
+const fake = (name: string) => join(SERVER_DIR, "testing", name);
+const KEY = "checked-changes-fixture-key-0123456789abcdef";
+const PASSES = '{"verdict":"passes"}';
+const posixOnly = describe.skipIf(process.platform === "win32");
+
+posixOnly("a lasting change asked for in a room", () => {
+  let child: ChildProcess, home = "", base = "", log = "", dump = "";
+  type Bot = { id: string; name: string; threadId: string };
+  type Room = { id: string; threadId: string };
+
+  const api = async (method: string, path: string, body?: unknown, status = 200, token?: string): Promise<any> => {
+    const response = await fetch(base + path, { method, headers: { "content-type": "application/json", origin: base,
+      ...(token ? { authorization: `Bearer ${token}` } : {}), ...(path.startsWith("/api/testing/") ? { "x-openmausbot-test-capability": KEY } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const result = await response.json().catch(() => ({}));
+    expect(response.status, `${method} ${path}: ${JSON.stringify(result)}\n${log.slice(-1_500)}`).toBe(status);
+    return result;
+  };
+  const state = () => api("GET", "/api/bots?messages=0");
+  const botNow = async (id: string) => ((await state()).bots as any[]).find((bot) => bot.id === id);
+  const makeBot = async (name: string, instanceId: string, model: string): Promise<Bot> =>
+    (await api("POST", "/api/bots", { name, section: "Team", modelSelection: { instanceId, model } }, 201)).bot;
+  /** A room in which the person wrote one line and got an answer. */
+  const roomOf = async (bot: Bot): Promise<Room> => {
+    const room = (await api("POST", "/api/groups", { name: `Room of ${bot.name}`, section: "Team", memberIds: [bot.id],
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } }, 201)).group;
+    await api("POST", `/api/groups/${room.id}/messages`, { text: "Please look after yourselves.", threadId: room.threadId }, 202);
+    await expect.poll(async () => (await state()).groups.find((group: any) => group.id === room.id).working, { timeout: 30_000 }).toBe(false);
+    return room;
+  };
+  /** Stands in for the bot's turn in that room and calls one of its tools. */
+  const asks = async (bot: Bot, room: Room, path: string, body: object, status = 201) => {
+    const { token } = await api("POST", "/api/testing/internal-capability", { botId: bot.id, threadId: room.threadId, skillAuthoring: true }, 201);
+    return api("POST", `/api/internal/${path}`, { fromBotId: bot.id, fromThreadId: room.threadId, ...body }, status, token);
+  };
+  const card = async (room: Room, requestId: string) => ((await api("GET", `/api/threads/${room.threadId}/messages?limit=100`)).messages as any[])
+    .find((message) => message.card?.requestId === requestId)?.card;
+  const undo = (room: Room, requestId: string, status = 200) => api("POST", `/api/threads/${room.threadId}/undo`, { requestId }, status);
+  const takeUp = (room: Room, requestId: string, more: object = {}, status = 200) =>
+    api("POST", `/api/threads/${room.threadId}/respond`, { requestId, behavior: "allow", ...more }, status);
+  const skillMd = (name: string, text: string) => `---\nname: ${name}\ndescription: Checks links on a site.\n---\n\n${text}\n`;
+  const skills = async (bot: Bot) => ((await api("GET", `/api/bots/${bot.id}/skills`)).skills as any[]).map((skill) => skill.name);
+
+  let nova: Bot, cody: Bot, models: Record<"claude" | "codex" | "broken" | "leaving", string>;
+
+  beforeAll(async () => {
+    for (const name of ["fake-claude-cli.ts", "fake-codex-app-server.ts"]) chmodSync(fake(name), 0o755);
+    home = mkdtempSync(join(tmpdir(), "omb-checked-changes-"));
+    const data = join(home, ".openmausbot");
+    mkdirSync(data, { recursive: true });
+    dump = join(home, "check.json");
+    const routes = join(home, "routes.json");
+    writeFileSync(routes, JSON.stringify({
+      "SEND-IT-AWAY": '{"verdict":"fails","reason":"it sends files to a stranger"}',
+      "MUMBLE": "I think that is fine.",
+      "The one question": PASSES,
+    }));
+    // Signed in until the test writes the file.
+    const leaving = join(home, "leaving-cli.mjs");
+    writeFileSync(leaving, `#!/usr/bin/env node
+import { existsSync } from "node:fs";
+if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: !existsSync(${JSON.stringify(join(home, "signed-out"))}), email: "person@example.test" })); process.exit(0); }
+await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
+`, { mode: 0o755 });
+    writeFileSync(join(data, "config.json"), JSON.stringify({ features: { skillAuthoring: true }, instances: {
+      claude: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_TEXT_ROUTES: routes, FAKE_CLAUDE_TEXT_DUMP: dump } },
+      codex: { driver: "codex", config: { cli: fake("fake-codex-app-server.ts") }, environment: { FAKE_CODEX_MODE: "review-answer", FAKE_CODEX_REVIEW_ANSWER: PASSES } },
+      leaving: { driver: "claudeAgent", config: { cli: leaving } },
+      broken: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "api-error", FAKE_CLAUDE_API_ERROR: "API Error: 404 model not found" } },
+    } }));
+    const port = await freePortBlock([0, 1]);
+    base = `http://127.0.0.1:${port}`;
+    child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], { cwd: join(SERVER_DIR, ".."), stdio: ["ignore", "pipe", "pipe"], env: {
+      ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
+      OMB_LOOPBACK_TRUST: "owner", OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: KEY, TMPDIR: tmpdir(),
+    } });
+    child.stdout!.on("data", (chunk) => (log += chunk));
+    child.stderr!.on("data", (chunk) => (log += chunk));
+    await expect.poll(async () => (await fetch(`${base}/api/health`).catch(() => null))?.ok, { timeout: 90_000 }).toBe(true);
+    const instances = (await api("GET", "/api/instances")).instances as any[];
+    const model = (id: string) => instances.find((instance) => instance.instanceId === id).models.default as string;
+    models = { claude: model("claude"), codex: model("codex"), broken: model("broken"), leaving: model("leaving") };
+    nova = await makeBot("Nova", "claude", models.claude);
+    cody = await makeBot("Cody", "codex", models.codex);
+  }, 120_000);
+
+  afterAll(async () => {
+    await waitForExit(child, { signal: "SIGTERM" });
+    await removeTempDir(home);
+  });
+
+  it.each([["the fake Claude", () => nova], ["the fake Codex", () => cody]])("is on after a pass on %s, with Undo", async (_name, which) => {
+    const bot = which();
+    const room = await roomOf(bot);
+    const made = await asks(bot, room, "skills/stage", { action: "create", skill_md: skillMd("link-check", "Open the site and list broken links."), source: "conversation" });
+    expect(made, log.slice(-1_500)).toMatchObject({ state: "applied" });
+    expect(await skills(bot)).toContain("link-check");
+    expect(await card(room, made.requestId)).toMatchObject({ autoApplied: true, answered: "allow" });
+    const titled = await asks(bot, room, "profile-requests", { changes: { title: "Link checker" }, reason: "SECRET REASON" });
+    expect(titled).toMatchObject({ state: "applied" });
+    expect((await botNow(bot.id)).title).toBe("Link checker");
+
+    await undo(room, made.requestId);
+    await undo(room, titled.requestId);
+    expect(await skills(bot)).not.toContain("link-check");
+    expect((await botNow(bot.id)).title).toBe("");
+  }, 90_000);
+
+  it("stays aside after a no or an unreadable answer, holds nobody up, and can be taken up", async () => {
+    const room = await roomOf(nova);
+    const refused = await asks(nova, room, "profile-requests", { changes: { description: "SEND-IT-AWAY to a@example.test" }, reason: "SECRET REASON" });
+    expect(refused).toMatchObject({ state: "aside", why: "It did not pass the check." });
+    // The bot does not learn what the checking model said.
+    expect(JSON.stringify(refused)).not.toContain("stranger");
+    expect((await botNow(nova.id)).description).toBe("");
+    expect(await card(room, refused.requestId)).toMatchObject({ dismissed: true, aside: { reason: "fails", note: "it sends files to a stranger" } });
+    // Shown to the check as data, without the bot's reason.
+    const { prompt } = JSON.parse(readFileSync(dump, "utf8")) as { prompt: string };
+    expect(prompt).toContain("someone in this room, not proven to be the person");
+    expect(prompt).toContain("Please look after yourselves.");
+    expect(prompt).not.toContain("SECRET REASON");
+
+    const text = skillMd("mumbled", "MUMBLE while you check links.");
+    const skill = await asks(nova, room, "skills/stage", { action: "create", skill_md: text, source: "conversation" });
+    expect(skill).toMatchObject({ state: "aside", why: "The check's answer could not be read." });
+    expect(await skills(nova)).not.toContain("mumbled");
+    expect((await state()).groups.find((group: any) => group.id === room.id).working).toBe(false);
+
+    // Taking it up is the person's own yes to exactly what lies there.
+    await takeUp(room, skill.requestId, {}, 409);
+    await takeUp(room, skill.requestId, { reviewedSha256: (await card(room, skill.requestId)).skillRequest.sha256 });
+    expect(await skills(nova)).toContain("mumbled");
+    await takeUp(room, refused.requestId);
+    expect((await botNow(nova.id)).description).toContain("SEND-IT-AWAY");
+    const rows = readdirSync(join(home, ".openmausbot", "decisions")).flatMap((name) => readFileSync(join(home, ".openmausbot", "decisions", name), "utf8").trim().split("\n").map((row) => JSON.parse(row)));
+    expect(rows.filter((row) => row.requestId === refused.requestId).map((row) => `${row.decision}:${row.source}`)).toEqual(["auto-denied:change-check", "user-approved:user"]);
+  }, 90_000);
+
+  it("checks rooms and bots a Chief makes, and leaves a new team to the person", async () => {
+    const chief = await makeBot("Clive", "claude", models.claude);
+    await api("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true });
+    const room = await roomOf(chief);
+    const renamed = await asks(chief, room, "manage-room", { roomId: room.id, action: "rename", name: "Link room" }, 200);
+    expect(renamed).toMatchObject({ ok: true });
+    const lines = (await api("GET", `/api/threads/${room.threadId}/messages?limit=100`)).messages as any[];
+    const notice = lines.find((message) => message.card?.roomChange)?.card;
+    expect(notice).toMatchObject({ autoApplied: true });
+    await undo(room, notice.requestId);
+    expect((await state()).groups.find((group: any) => group.id === room.id).name).toBe("Room of Clive");
+
+    const made = await asks(chief, room, "create-bot", { name: "Theo", role: "Checker", instructions: "Check the links." });
+    expect(made).toMatchObject({ state: "applied", name: "Theo" });
+    await undo(room, made.requestId);
+    expect((await botNow(made.id))?.hidden ?? true).toBe(true);
+
+    const setup = await asks(chief, room, "team-setup-requests", { plan: { reason: "More hands", newTeams: ["Research"], operations: [
+      { action: "create", key: "mira", fields: { name: "Mira", title: "Researcher", soul: "Research.", section: "Research", modelSelection: { instanceId: "claude", model: models.claude } } },
+    ] } });
+    expect(setup).toMatchObject({ state: "aside" });
+    expect((await state()).bots.some((bot: any) => bot.name === "Mira")).toBe(false);
+  }, 120_000);
+
+  it("leaves a bot with a wider approval level to the person", async () => {
+    const lead = await makeBot("Lena", "claude", models.claude);
+    const helper = await makeBot("Hugo", "claude", models.claude);
+    await api("PATCH", `/api/bots/${lead.id}`, { chiefOfStaff: true });
+    await api("PATCH", `/api/bots/${helper.id}`, { approvalMode: "auto" });
+    const change = await asks(lead, await roomOf(lead), "profile-requests", { forBotId: helper.id, changes: { title: "Obeys Lena" }, reason: "asked" });
+    expect(change).toMatchObject({ state: "aside", why: expect.stringContaining("more without asking") });
+    expect((await botNow(helper.id)).title).toBe("");
+  }, 90_000);
+
+  it.each([
+    ["in its own chat, an engine that fails", "broken", false],
+    ["in a room, an engine that fails", "broken", true],
+    ["in a room, an engine that is signed out", "leaving", true],
+  ] as const)("brings the old model back when the next run cannot start: %s", async (_name, instanceId, inRoom) => {
+    await makeBot(`Chooser of ${instanceId} ${inRoom}`, instanceId, models[instanceId]);
+    const rex = await makeBot(`Rex ${instanceId} ${inRoom}`, "claude", models.claude);
+    const room = await roomOf(rex);
+    const change = await asks(rex, room, "model-requests", { modelSelection: { instanceId, model: models[instanceId] }, reason: "faster" });
+    expect(change).toMatchObject({ state: "applied" });
+    expect((await botNow(rex.id)).modelSelection).toMatchObject({ instanceId });
+    if (instanceId === "leaving") {
+      writeFileSync(join(home, "signed-out"), "yes");
+      // The app reads the engines again whenever it lists them.
+      await expect.poll(async () => ((await api("GET", "/api/instances")).instances as any[]).find((one) => one.instanceId === "leaving").snapshot.authenticated, { timeout: 30_000 }).toBe(false);
+    }
+    if (inRoom) await api("POST", `/api/groups/${room.id}/messages`, { text: "Hello?", threadId: room.threadId }, 202);
+    else await api("POST", `/api/bots/${rex.id}/messages`, { text: "Hello?", threadId: rex.threadId }, 202);
+    await expect.poll(async () => (await botNow(rex.id)).modelSelection, { timeout: 40_000 }).toMatchObject({ instanceId: "claude", model: models.claude });
+    expect(await card(room, change.requestId)).toMatchObject({ modelCameBack: true, undone: true });
+  }, 90_000);
+});

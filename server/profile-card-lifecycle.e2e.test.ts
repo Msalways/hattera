@@ -28,7 +28,8 @@ it("applies the bot's own alert and voice changes at once, refuses a stale Undo,
   };
   try {
     const bot = (await api("POST", "/api/bots", { name: "Profile fixture" }, 201)).bot;
-    await control("send", "--bot", bot.id, "--task", bot.threadId, "--text", "Review my profile preferences.");
+    // Typed in the app, so these are the person's own turns.
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Review my profile preferences." }, 202);
     let token = "";
     await expect.poll(() => {
       try { token = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN; }
@@ -53,7 +54,7 @@ it("applies the bot's own alert and voice changes at once, refuses a stale Undo,
     expect((await control("wait", "--bot", bot.id, "--task", bot.threadId, "--timeout", "20")).status).toBe("settled");
     const previousPid = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid;
     unlinkSync(gate);
-    await control("send", "--bot", bot.id, "--task", bot.threadId, "--text", "Propose fresh preferences after the old cards expired.");
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Propose fresh preferences after the old cards expired." }, 202);
     await expect.poll(() => JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid,
       { timeout: 15_000 }).not.toBe(previousPid);
     token = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;

@@ -1388,6 +1388,19 @@ describe("Store", () => {
     expect(reloaded.bot(bot.id)!.modelSelection).toEqual(selection());
   });
 
+  it("ends the watch on a new model when anyone chooses another", () => {
+    const store = new Store(selection);
+    const bot = store.createBot({ name: "Watched" });
+    const chosen = { instanceId: "codex", model: "gpt-fixture" };
+    const modelOnTrial = { from: bot.modelSelection, to: chosen, byBotId: bot.id, threadId: bot.threadId, requestId: "r" };
+    for (const choose of [() => store.patchBot(bot.id, { modelSelection: chosen }), () => store.applyModelDefault(bot.id, chosen)]) {
+      store.patchBot(bot.id, { modelOnTrial });
+      expect(store.patchBot(bot.id, { title: "Still watched" })?.modelOnTrial).toEqual(modelOnTrial);
+      choose();
+      expect(store.bot(bot.id)?.modelOnTrial).toBeUndefined();
+    }
+  });
+
   it("applies one reviewed default-model change with applyTeamSetup's task stamping", () => {
     const store = new Store(selection);
     const bot = store.createBot();

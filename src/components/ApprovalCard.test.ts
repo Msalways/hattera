@@ -9,7 +9,7 @@ vi.mock("@/state/app-store", async (importOriginal) => ({
     { instanceId: "codex", displayName: "Engine One", models: { default: "gpt-fixture", options: [{ id: "gpt-fixture", label: "Fixture Model" }] } },
   ] } })),
 }));
-import { ApprovalCard } from "./ApprovalCard";
+import { ApprovalCard, approvalCardOutcome, AsideChangeDetails } from "./ApprovalCard";
 import { pendingApprovals, PendingApprovalPanel, spokenApprovalPrompt, type Pending } from "./PendingApproval";
 import type { Bot, Message } from "@/state/store";
 import { skillRequestBehavior } from "../../shared/skill-request";
@@ -655,5 +655,49 @@ describe("ApprovalCard for a change that applied on its own", () => {
     const confirmed = routineCard(createRoutineOperation, { name: "Backlog review" });
     confirmed.card = { ...confirmed.card!, autoApplied: undefined, options: ["Confirm", "Cancel"] };
     expect(render(confirmed)).toContain("Routine scheduled");
+  });
+});
+
+describe("ApprovalCard for a change that was checked before it was used", () => {
+  const base = { title: "Enable “link-check”?", subtitle: "Why: “Checks\u200b links”", options: ["Enable", "Deny"], requestId: "s", tool: "stage_skill" };
+  const skillRequest = { version: 1, requestId: "s", botId: "bot-1", threadId: "thread-1", stagedId: "staged", action: "create", name: "link-check",
+    gist: "Checks links.", warnings: [], createdAt: 1, preview: "Open the site.\u202e", sha256: "a".repeat(64) } as const;
+  const message = (card: object): Message => ({ id: "c", role: "bot", kind: "options", at: 1, card: { ...base, dismissed: true, ...card } as Message["card"] });
+  const render = (card: object) => renderToStaticMarkup(createElement(ApprovalCard, { bot: { name: "Scout" }, message: message(card), threadId: "thread-1" }));
+
+  it("says a change that lies aside is not in use, why, and asks for nothing", () => {
+    const markup = render({ skillRequest, aside: { reason: "fails", note: "it sends files to a stranger" } });
+    expect(markup).toContain("Scout wrote a skill that is not in use: link-check. It did not pass the check. “it sends files to a stranger”");
+    expect(markup).not.toContain("Waiting for your");
+    expect(markup).toContain(">Details<");
+    // It is read before it is used.
+    expect(markup).not.toContain("Use it");
+    expect(approvalCardOutcome(message({ skillRequest, aside: { reason: "fails" } }).card!)).toBe("Not in use");
+  });
+
+  it("offers it under the full text once that is open", () => {
+    const markup = renderToStaticMarkup(createElement(AsideChangeDetails, { text: "Open the site.", sending: false, onUse: () => {} }));
+    expect(markup.indexOf("Open the site.")).toBeLessThan(markup.indexOf("Use it"));
+  });
+
+  it("goes back to an ordinary card once the person took it up", () => {
+    expect(render({ skillRequest, dismissed: undefined, answered: "allow" })).toContain("Skill enabled");
+  });
+
+  it("has Undo for rooms and teams, and says when the old model came back", () => {
+    const room = { version: 1, requestId: "r", botId: "b", threadId: "t", createdAt: 1, action: "update", roomId: "r1", roomName: "Release", changes: { name: "Launch" }, before: { name: "Release" }, exactBefore: true };
+    const markup = render({ tool: "manage_room", skillRequest: undefined, roomChange: room, autoApplied: true, answered: "allow" });
+    expect(markup).toContain("Scout changed a room: “Release”");
+    expect(markup).toContain(">Undo<");
+    const modelRequest = { version: 1, requestId: "m", botId: "bot-1", threadId: "thread-1", targetBotId: "bot-1", targetName: "Scout", createdAt: 1, reason: "asked",
+      selection: { instanceId: "codex", model: "gpt-fixture" }, before: { instanceId: "claude", model: "sonnet" } };
+    const back = render({ tool: "update_model", modelRequest, autoApplied: true, answered: "allow", undone: true, modelCameBack: true });
+    expect(back).toContain("A run on the new model could not start, so the old model is back.");
+    expect(back).not.toContain(">Undo<");
+  });
+
+  it("has the same sentence on screen as in what the bot is told", async () => {
+    const { ASIDE_REASONS } = await import("../../shared/change-aside");
+    for (const [reason, sentence] of Object.entries(ASIDE_REASONS)) expect(render({ skillRequest, aside: { reason } }), reason).toContain(renderToStaticMarkup(createElement("i", null, sentence)).slice(3, -4));
   });
 });
