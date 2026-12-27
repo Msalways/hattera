@@ -153,6 +153,15 @@ describe("a call", () => {
     await expect(command.initialize("engine", soon())).rejects.toThrow(/403/);
   });
 
+  it("goes to the app that is configured now, also when nobody told of the change", async () => {
+    const [mail, other] = [await app(), await app()];
+    configured = { mail: { type: "http", url: mail.url, headers: {} } };
+    await call(await engine());
+    configured = { mail: { type: "http", url: other.url, headers: {} } };
+    await call(await engine());
+    expect([mail.calls.length, other.calls.length]).toEqual([1, 1]);
+  });
+
   it("under way when its connection is removed ends, and says that it may have been carried out", async () => {
     const mail = await app({ callDelayMs: 1_500 });
     configured = { mail: { type: "http", url: mail.url, headers: {} } };

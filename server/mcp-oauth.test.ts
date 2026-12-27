@@ -186,6 +186,13 @@ describe("McpOAuthManager tokens", () => {
     expect(oauth.counts.refresh).toBe(1);
   });
 
+  it("a refused token is not given back by the refresh it joined, when that one failed", async () => {
+    await signedIn({ expiresIn: 60, refreshStatus: 503 });
+    const old = (await manager.accessToken("docs", mcp.url))!;
+    // Whoever only found it old may go on with it for the time it has left.
+    expect(await Promise.all([manager.accessToken("docs", mcp.url), manager.accessToken("docs", mcp.url, old)])).toEqual([old, null]);
+  });
+
   it("asks for a new sign-in when a refused token cannot be renewed for good, and not when that may pass", async () => {
     await signedIn({ rejectRefresh: true });
     expect(await manager.accessToken("docs", mcp.url, (await manager.accessToken("docs", mcp.url))!)).toBeNull();

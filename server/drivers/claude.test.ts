@@ -29,6 +29,7 @@ import {
   claudeHookSettings,
   claudeLimitMessage,
   ClaudeDriver,
+  claudeEnvironment,
   createPermissionBroker,
   hookTokenFile,
   parseClaudeCliVersion,
@@ -107,6 +108,12 @@ const CONTROL_PLANE_FIXTURE = {
   OMB_CLOUD_READY_TOKEN: "ready-should-not-leak", OMB_CLOUD_BOOTSTRAP: "bootstrap-should-not-leak",
   OMB_LICENSE_KEY: "license-should-not-leak", OMB_INSTALLATION_CREDENTIAL: "fleet-should-not-leak",
 };
+
+it("behind a network proxy, still reaches what runs on this computer directly", () => {
+  const direct = (env: NodeJS.ProcessEnv) => (claudeEnvironment(null, env).NO_PROXY ?? "").split(",");
+  expect(direct({ HTTPS_PROXY: "http://proxy.example.test:3128", NO_PROXY: "intranet.example.test" })).toEqual(expect.arrayContaining(["intranet.example.test", "127.0.0.1", "localhost"]));
+  expect(claudeEnvironment(null, {})).not.toHaveProperty("NO_PROXY");
+});
 
 describe("ClaudeDriver.decodeConfig", () => {
   it("quotes hook paths as shell data rather than JSON strings", () => {
