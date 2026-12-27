@@ -635,8 +635,8 @@ describe("a helper process", () => {
 
   it("waits longer after each crash, and after three is tried again by itself after a while", async () => {
     let clock = 1_000;
-    const mail = await app(() => {});
-    const { helpers, started } = gateway({ mail: mail.spec }, { now: () => clock, backoffMs: [60, 300] });
+    const mail = await app((seen, res) => { if (seen.params?.name === "quick") reply(res, seen, text("ok")); });
+    const { helpers, started } = gateway({ mail: mail.spec }, { now: () => clock, backoffMs: [60, 300], lookMs: 1_000 });
     const session = await helpers.session("mail", ATLAS);
     const waits: number[] = [];
     for (let crash = 1; crash <= 3; crash += 1) {
@@ -687,6 +687,13 @@ describe("a helper process", () => {
     clock += 300;
     await crash();
     expect(helpers.state("mail")).toBe("failed");
+    // Nor is it held against one that stopped in between for being idle.
+    clock += 60_000;
+    await helpers.session("mail", NOVA).then((nova) => call(nova, "quick"));
+    clock += 10 * 60_000;
+    await until("it stopped", () => exited(started.at(-1)!));
+    await crash();
+    expect(helpers.state("mail")).toBe("stopped");
     await helpers.reset("mail");
     await crash();
     expect(helpers.state("mail")).toBe("stopped");

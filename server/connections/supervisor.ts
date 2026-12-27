@@ -128,7 +128,6 @@ class Helper {
   private crashes: number[] = [];
   /** Crashes since the connection failed, that one included; 0 while it works. */
   private failures = 0;
-  private startedAt = 0;
   private startAt = 0;
   private lastUse = 0;
   private nextId = 1;
@@ -265,7 +264,6 @@ class Helper {
     // Node throws some failures to start a process, and emits the others.
     try { child = this.options.spawn(this.spec.url); } catch { return this.crashed(); }
     this.child = child;
-    this.startedAt = this.options.now();
     this.silent = 0;
     this.looking = setInterval(() => this.look(), this.options.lookMs);
     this.looking.unref();
@@ -277,8 +275,10 @@ class Helper {
 
   private crashed(): void {
     const now = this.options.now();
-    // One that ran for as long as crashes are counted works again.
-    if (this.child && now - this.startedAt >= CRASH_WINDOW_MS) this.failures = 0;
+    // It worked again, whether its helper ran on or stopped for being idle,
+    // when there was no crash for as long as crashes are counted. The wait
+    // does not count: nothing could crash during it.
+    if (now - this.startAt >= CRASH_WINDOW_MS) this.failures = 0;
     this.gone();
     this.crashes = [...this.crashes.filter((at) => now - at < CRASH_WINDOW_MS), now];
     if (this.failures || this.crashes.length >= MAX_CRASHES) this.failures += 1;
