@@ -234,14 +234,18 @@ export class McpOAuthManager {
   private readonly starting = new Map<string, StartingFlow>();
   private readonly refreshing = new Map<string, Promise<string | null>>();
   private readonly clients: (name: string, url: string) => McpOAuthClientConfig | undefined;
+  private readonly onChange: (name: string) => void;
 
   /** `clients` reads the app registered for a server from its config, at
-   * the moment it is needed: its secret is never copied into this store. */
-  constructor(options: { file: string; lifetimeMs?: number; clients?: (name: string, url: string) => McpOAuthClientConfig | undefined; isOwnerLive?: (owner: string) => boolean }) {
+   * the moment it is needed: its secret is never copied into this store.
+   * `onChange` hears of a server someone has signed in to, whichever way the
+   * browser came back, or out of. A refreshed token is not such a change. */
+  constructor(options: { file: string; lifetimeMs?: number; clients?: (name: string, url: string) => McpOAuthClientConfig | undefined; isOwnerLive?: (owner: string) => boolean; onChange?: (name: string) => void }) {
     this.store = new McpOAuthStore(options.file);
     this.isOwnerLive = options.isOwnerLive ?? (() => true);
     this.lifetimeMs = options.lifetimeMs ?? DEFAULT_LIFETIME_MS;
     this.clients = options.clients ?? (() => undefined);
+    this.onChange = options.onChange ?? (() => {});
   }
 
   /** How to authenticate as the client a record was signed in with; null
@@ -351,15 +355,17 @@ export class McpOAuthManager {
     return this.answer(match, new URL(`${new URL(match.redirectUri).origin}${CALLBACK_PATH}${search.startsWith("?") ? search : ""}`));
   }
 
-  /** Revoke with the server when it offers that (best effort), then forget. */
+  /** Forget, then revoke with the server when it offers that (best effort).
+   * In this order nothing uses the sign-in while the server takes its time. */
   async signOut(name: string, url: string): Promise<void> {
     this.cancel(name);
     const record = this.store.get(name, url);
+    this.store.delete(name);
+    this.onChange(name);
     const token = record?.tokens?.refresh ?? record?.tokens?.access;
     if (record?.revocationEndpoint && token) {
       await postForm(record.revocationEndpoint, { token }, this.recordClient(name, record) ?? undefined).catch(() => undefined);
     }
-    this.store.delete(name);
   }
 
   /** Drop everything for a server that was removed or pointed elsewhere. */
@@ -367,18 +373,24 @@ export class McpOAuthManager {
     this.cancel(name);
     this.flows.delete(name);
     this.store.delete(name);
+    this.onChange(name);
   }
 
   /** A usable access token for this server at this URL, refreshed when it
-   * is close to expiry; null when the server needs a (new) sign-in. */
-  accessToken(name: string, url: string): Promise<string | null> {
+   * is close to expiry; null when there is none, for now (the server that
+   * renews it cannot be reached) or until a new sign-in (`authState` says).
+   * `refused` is a token the server has just answered 401 to: it is renewed
+   * however long it still had, unless a newer one is there already. */
+  accessToken(name: string, url: string, refused?: string): Promise<string | null> {
     const record = this.store.get(name, url);
     if (!record || record.state !== "signed-in" || !record.tokens) return Promise.resolve(null);
     const { tokens } = record;
-    if (!tokens.expiresAt || tokens.expiresAt > Date.now() + REFRESH_MARGIN_MS) return Promise.resolve(tokens.access);
+    if (tokens.access !== refused && (!tokens.expiresAt || tokens.expiresAt > Date.now() + REFRESH_MARGIN_MS)) return Promise.resolve(tokens.access);
     const pending = this.refreshing.get(name);
-    if (pending) return pending;
-    const refreshed = this.refresh(name, record).finally(() => this.refreshing.delete(name));
+    // One that was started for its age may hand back the token it could not
+    // renew, which is no use to a caller it was refused to.
+    if (pending) return pending.then((token) => (token === refused ? null : token));
+    const refreshed = this.refresh(name, record, refused).finally(() => this.refreshing.delete(name));
     this.refreshing.set(name, refreshed);
     return refreshed;
   }
@@ -389,9 +401,9 @@ export class McpOAuthManager {
     this.flows.clear();
   }
 
-  private async refresh(name: string, record: McpOAuthRecord): Promise<string | null> {
+  private async refresh(name: string, record: McpOAuthRecord, refused?: string): Promise<string | null> {
     const tokens = record.tokens!;
-    const stillValid = tokens.expiresAt !== undefined && tokens.expiresAt > Date.now();
+    const stillValid = tokens.access !== refused && tokens.expiresAt !== undefined && tokens.expiresAt > Date.now();
     const client = this.recordClient(name, record);
     if (!tokens.refresh || !record.tokenEndpoint || !client) {
       if (stillValid) return tokens.access;
@@ -409,6 +421,10 @@ export class McpOAuthManager {
       // offline or the server is down: keep what still works, retry next turn
       return stillValid ? tokens.access : null;
     }
+    // Removed, re-pointed or signed in anew while this was in flight: what is
+    // there now is newer than any answer to the old token.
+    const now = this.store.get(name, record.url);
+    if (now?.tokens?.access !== tokens.access) return now?.state === "signed-in" ? now.tokens?.access ?? null : null;
     const next = answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body, tokens) : null;
     if (!next) {
       // Only a refused grant or client means the sign-in is over; a rate
@@ -419,8 +435,6 @@ export class McpOAuthManager {
       this.markNeedsSignIn(name, record.url);
       return null;
     }
-    // the entry may have been removed or re-pointed while this was in flight
-    if (!this.store.get(name, record.url)) return null;
     this.store.put(name, { ...record, state: "signed-in", tokens: next });
     return next.access;
   }
@@ -651,6 +665,7 @@ export class McpOAuthManager {
         ...(flow.meta.revocationEndpoint ? { revocationEndpoint: flow.meta.revocationEndpoint } : {}),
         tokens,
       });
+      this.onChange(flow.name);
       return null;
     } catch {
       return "Could not reach the sign-in server. Start again.";
@@ -680,17 +695,19 @@ export function withoutPendingSignIn(
 
 /** Give each signed-in URL server a fresh bearer token, replacing any
  * Authorization header it was configured with. A server whose token can
- * no longer be had is left out. The input is not modified. */
+ * no longer be had is left out. The input is not modified. `refused`: a token
+ * its server has just answered 401 to (accessToken). */
 export async function withMcpSignIn(
   servers: Record<string, McpServerSpec>,
   manager: McpOAuthManager,
+  refused?: string,
 ): Promise<Record<string, McpServerSpec>> {
   // Each refresh is its own token request with its own timeout: fetch them
   // together so a turn waits for the slowest server, not the sum of all.
   const entries = await Promise.all(Object.entries(withoutPendingSignIn(servers, manager)).map(
     async ([name, server]): Promise<[string, McpServerSpec] | null> => {
       if (!isUrlServer(server) || manager.authState(name, server.url) !== "signed-in") return [name, server];
-      const token = await manager.accessToken(name, server.url);
+      const token = await manager.accessToken(name, server.url, refused);
       if (!token) return null;
       const headers = Object.fromEntries(Object.entries(server.headers).filter(([key]) => key.toLowerCase() !== "authorization"));
       return [name, { ...server, headers: { ...headers, Authorization: `Bearer ${token}` } }];

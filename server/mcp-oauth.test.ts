@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -163,6 +163,78 @@ describe("McpOAuthManager tokens", () => {
     await signedIn({ expiresIn: 3600 });
     await manager.accessToken("docs", mcp.url);
     expect(oauth.counts.refresh).toBe(0);
+  });
+
+  it("renews a token the server refused although it had time left, once for all who were refused", async () => {
+    await signedIn({ expiresIn: 3600 });
+    const refused = (await manager.accessToken("docs", mcp.url))!;
+    const [a, b] = await Promise.all([manager.accessToken("docs", mcp.url, refused), manager.accessToken("docs", mcp.url, refused)]);
+    expect(a).not.toBe(refused);
+    expect(b).toBe(a);
+    expect(oauth.isValid(`Bearer ${a}`)).toBe(true);
+    // One who hears of the refusal late gets the newer token; it is not renewed again.
+    expect(await manager.accessToken("docs", mcp.url, refused)).toBe(a);
+    expect(oauth.counts.refresh).toBe(1);
+  });
+
+  it("a refused token joins the refresh its age has started", async () => {
+    await signedIn({ expiresIn: 60 });
+    const old = (JSON.parse(readFileSync(join(dir, "mcp-oauth.json"), "utf8")) as { servers: { docs: { tokens: { access: string } } } }).servers.docs.tokens.access;
+    const [aged, refused] = await Promise.all([manager.accessToken("docs", mcp.url), manager.accessToken("docs", mcp.url, old)]);
+    expect(refused).toBe(aged);
+    expect(refused).not.toBe(old);
+    expect(oauth.counts.refresh).toBe(1);
+  });
+
+  it("asks for a new sign-in when a refused token cannot be renewed for good, and not when that may pass", async () => {
+    await signedIn({ rejectRefresh: true });
+    expect(await manager.accessToken("docs", mcp.url, (await manager.accessToken("docs", mcp.url))!)).toBeNull();
+    expect(manager.authState("docs", mcp.url)).toBe("needs-sign-in");
+    manager.dispose();
+    await Promise.all([mcp.close(), oauth.close()]);
+
+    await signedIn({ refreshStatus: 503 });
+    const token = (await manager.accessToken("docs", mcp.url))!;
+    // Never the refused token again, also for one who joined.
+    expect(await Promise.all([manager.accessToken("docs", mcp.url, token), manager.accessToken("docs", mcp.url, token)])).toEqual([null, null]);
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
+  });
+
+  it("a sign-in finished during a refresh stays, whatever the refresh answers", async () => {
+    for (const options of [{}, { rejectRefresh: true }]) {
+      let hold: Promise<void> | undefined;
+      await signedIn({ expiresIn: 3600, ...options, beforeToken: () => hold ?? Promise.resolve() });
+      const refused = (await manager.accessToken("docs", mcp.url))!;
+      let release!: () => void;
+      hold = new Promise((resolve) => { release = resolve; });
+      const refreshing = manager.accessToken("docs", mcp.url, refused);
+      const file = join(dir, "mcp-oauth.json");
+      const data = JSON.parse(readFileSync(file, "utf8")) as { servers: { docs: { tokens: { access: string } } } };
+      data.servers.docs.tokens.access = "from-a-new-sign-in";
+      writeFileSync(file, JSON.stringify(data));
+      release();
+      expect(await refreshing).toBe("from-a-new-sign-in");
+      expect(await manager.accessToken("docs", mcp.url)).toBe("from-a-new-sign-in");
+      manager.dispose();
+      await Promise.all([mcp.close(), oauth.close()]);
+    }
+  });
+
+  it("says when someone has signed in or out, and is signed out before the server has answered", async () => {
+    const changed: string[] = [];
+    const states: string[] = [];
+    await signedIn();
+    manager.dispose();
+    manager = new McpOAuthManager({ file: join(dir, "mcp-oauth.json"), onChange: (name) => { changed.push(name); states.push(manager.authState(name, mcp.url)); } });
+    const started = await manager.start("docs", mcp.url);
+    await approve(started);
+    await settled("docs", started.flowId);
+    const leaving = manager.signOut("docs", mcp.url);
+    expect(await manager.accessToken("docs", mcp.url)).toBeNull();
+    await leaving;
+    manager.forget("docs");
+    expect(changed).toEqual(["docs", "docs", "docs"]);
+    expect(states).toEqual(["signed-in", "none", "none"]);
   });
 
   it("marks the server as needing sign-in when refresh is refused", async () => {
