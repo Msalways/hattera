@@ -133,7 +133,10 @@ export class ComposioLine {
     try { socket?.terminate(); } catch { /* it is gone already */ }
   }
   private settle(problem?: WatchProblem): void {
-    for (const { done, failed } of this.waiting.splice(0)) problem ? failed(problem) : done();
+    for (const { done, failed } of this.waiting.splice(0)) {
+      if (problem) failed(problem);
+      else done();
+    }
   }
   private later(ms: number, work: () => void): void {
     if (this.timer) clearTimeout(this.timer);
