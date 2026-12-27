@@ -19,6 +19,7 @@ import { removeTempDir } from "../testing/cleanup.ts";
 import { startFakeHttpMcp, type FakeHttpMcp, type FakeHttpMcpOptions } from "../testing/fake-http-mcp-server.ts";
 import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "../testing/fake-oauth-server.ts";
 import { betweenTurns, createConnectionGateway, type ConnectionGateway } from "./gateway.ts";
+import type { MissingApp } from "./missing.ts";
 import { forkConnectionChild } from "./supervisor.ts";
 import { BUDGET_HEADER, connectionIdentity, EDITION_HEADER } from "./types.ts";
 
@@ -179,16 +180,18 @@ describe("the apps a turn goes on without", () => {
     expect((await open()).news).toEqual([{ name: "docs", why: "unreachable" }]);
   });
 
-  /** An app that answers its handshake after `state.after`, or never. */
+  /** An app that answers after `state.after`, or never, and refuses to list its
+   * tools with the error `state.refuses`. */
   async function slowApp(after: number | undefined) {
-    const state = { after, asked: 0 };
+    const state = { after, asked: 0, refuses: undefined as number | undefined };
     const slow = createServer((req, res) => {
       if (req.method !== "POST") return void res.writeHead(405).end();
-      void readBody(req).then((frame: { id?: number }) => {
+      void readBody(req).then((frame: { id?: number; method?: string }) => {
         if (frame.id === undefined) return void res.writeHead(202).end();
         state.asked += 1;
         const result = { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "slow", version: "1" } };
-        if (state.after !== undefined) setTimeout(() => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result })), state.after);
+        const answer = frame.method === "tools/list" && state.refuses ? { error: { code: state.refuses, message: "No list" } } : { result };
+        if (state.after !== undefined) setTimeout(() => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, ...answer })), state.after);
       });
     });
     await new Promise<void>((ready) => slow.listen(0, "127.0.0.1", ready));
@@ -242,6 +245,51 @@ describe("the apps a turn goes on without", () => {
     await new Promise((resolve) => setTimeout(resolve, 800));
     expect((await turn()).missing).toBe(0);
   }, 30_000);
+
+  it("are also those that open and do not list their tools: told when the engine asks, once, and to the bot from its next turn on", async () => {
+    const mail = await slowApp(0);
+    const said: MissingApp[] = [];
+    const open = async () => gateway.open(ada, ["mail"], await mount(), { unlisted: (app) => said.push(app) });
+    const list = async () => (await engine()).request("tools/list", {}, soon());
+    const none = { missing: [], news: [] };
+    expect(await open()).toEqual(none);
+    await list();
+    // It knows no such request: an app without tools.
+    mail.refuses = -32601;
+    await expect(list()).rejects.toThrow();
+    expect([said, await open()]).toEqual([[], none]);
+    mail.refuses = -32000;
+    for (let time = 0; time < 2; time += 1) await expect(list()).rejects.toThrow();
+    expect(said).toEqual([{ name: "mail", why: "tools" }]);
+    expect(await open()).toEqual({ missing: said, news: [] });
+    expect(await open()).toEqual({ missing: said, news: [] });
+    // It is asked again in each turn, and is there once it answers.
+    mail.refuses = undefined;
+    expect(await open()).toEqual(none);
+    mail.refuses = -32000;
+    await expect(list()).rejects.toThrow();
+    expect(said).toHaveLength(2);
+    // It did open: no turn waits less for it.
+    await open();
+    mail.after = undefined;
+    expect((await turn()).ms).toBeGreaterThan(1_400);
+  }, 30_000);
+
+  it("are not those whose tools the engine no longer waited for", async () => {
+    const mail = await slowApp(0);
+    const said: MissingApp[] = [];
+    await gateway.open(ada, ["mail"], await mount(), { unlisted: (app) => said.push(app) });
+    const client = await engine();
+    mail.after = undefined;
+    const asked = mail.asked;
+    const stop = new AbortController();
+    const listing = client.request("tools/list", {}, stop.signal).catch(() => undefined);
+    await expect.poll(() => mail.asked).toBeGreaterThan(asked);
+    stop.abort();
+    await listing;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(said).toEqual([]);
+  });
 
   it("are named while a turn waits for them, when that takes a while", async () => {
     const slow = await slowApp(0);

@@ -34,6 +34,8 @@ export interface ConnectionRoutesDeps {
   hasConnection(connection: string, caller: ConnectionCaller): boolean;
   /** The connection's edition now (EDITION_HEADER). */
   edition(connection: string): string;
+  /** An engine asked the app for its tools and got none. */
+  unlisted?(connection: string, caller: ConnectionCaller): void;
   keepAliveMs?: number;
   now?: () => number;
 }
@@ -280,6 +282,9 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
       const code = why ? why[0] : CODES[failure.kind] ?? (GATEWAY_CODES.includes(failure.code) ? -32603 : failure.code);
       // A cancelled request gets no answer (the protocol's rule).
       if (!abort.signal.aborted) send(res, errorText(id, code, words));
+      // An app that knows no such request has no tools, and is well.
+      const answered = failure.kind !== "cancelled" && failure.kind !== "cancelled-after-sending";
+      if (message.method === "tools/list" && answered && failure.code !== -32601) deps.unlisted?.(connection, caller);
       if (opening) forget(conversation, client);
     } finally {
       client.calls.delete(entry);

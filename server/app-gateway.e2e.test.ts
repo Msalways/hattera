@@ -280,6 +280,39 @@ it("the chat says which app a turn waits for, and that the wait is over", async 
   }
 }, hostTimeout(90_000));
 
+it("an app that does not list its tools is named to the person once, and to the bot in its next turn", async () => {
+  const broken = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (part) => { raw += part; }).on("end", () => {
+      const { id, method } = JSON.parse(raw || "{}") as { id?: number; method?: string };
+      if (id === undefined) return void res.writeHead(req.method === "POST" ? 202 : 405).end();
+      const answer = method === "initialize"
+        ? { result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "mail", version: "1" } } }
+        : { error: { code: -32000, message: "No list" } };
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, ...answer }));
+    });
+  });
+  await new Promise<void>((ready) => broken.listen(0, "127.0.0.1", ready));
+  try {
+    const bot = await botOn("claude", "fake-model");
+    await connect(bot, `http://127.0.0.1:${(broken.address() as AddressInfo).port}/mcp`);
+    const client = new RemoteMcpClient(await turnOf(bot));
+    await client.initialize("engine", soon());
+    const unlisted = [expect.stringMatching(/^notice: .*"mail"/)];
+    for (let time = 0; time < 2; time += 1) await expect(client.request("tools/list", {}, soon())).rejects.toThrow();
+    expect(await noticesOf(await threadOf(bot))).toEqual(unlisted);
+    await stop(bot);
+    rmSync(dumpOf("claude"), { force: true });
+    await control("send", "--bot", bot, "--text", "What is two and two?");
+    await expect.poll(() => (existsSync(dumpOf("claude")) ? readFileSync(dumpOf("claude"), "utf8") : ""), { timeout: hostTimeout(30_000) }).toMatch(/Missing apps: \\*"mail/);
+    expect(await noticesOf(await threadOf(bot))).toEqual(unlisted);
+    await stop(bot);
+  } finally {
+    broken.closeAllConnections();
+    await new Promise((done) => broken.close(done));
+  }
+}, hostTimeout(90_000));
+
 it("a room member goes on without an app that does not start as well", async () => {
   rmSync(release(), { force: true });
   rmSync(dumpOf("claude"), { force: true });

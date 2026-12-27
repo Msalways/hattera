@@ -45,6 +45,8 @@ export interface ConnectionGatewayOptions {
 export interface OpeningNews {
   /** It has waited for a while, and still waits for these. */
   waits?(connections: string[]): void;
+  /** Later in the turn: the engine asked this one for its tools and got none. */
+  unlisted?(app: MissingApp): void;
 }
 
 export interface ConnectionGateway {
@@ -131,6 +133,8 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
   /** The connections that could not be opened the last time, by anybody, and
    * their edition then. */
   const down = new Map<string, string>();
+  /** Who hears of each conversation's apps in its turn. */
+  const news = new Map<string, OpeningNews>();
   /** What waits for apps to open, by thread. */
   const openings = new Map<string, Set<AbortController>>();
 
@@ -143,17 +147,31 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     working: (caller) => options.working?.(caller) ?? false,
   });
   const hasConnection = (connection: string, { botId }: { botId: string }) => Object.hasOwn(options.serversOf(botId), connection);
-  const route = createConnectionRoutes({ helpers, log: createConnectionCallLog(options.log), hasConnection, edition });
+  const route = createConnectionRoutes({ helpers, log: createConnectionCallLog(options.log), hasConnection, edition, unlisted });
 
   const keyOf = ({ botId, threadId }: ConnectionCaller) => JSON.stringify([botId, threadId]);
 
+  /** The person is told now, and the bot in its next turn, if it is so then. */
+  function unlisted(name: string, caller: ConnectionCaller): void {
+    const key = keyOf(caller);
+    const last = without.get(key)?.get(name);
+    const now: Without = { edition: edition(name), why: "tools" };
+    without.set(key, new Map(without.get(key)).set(name, now));
+    if (last?.edition !== now.edition || last.why !== now.why) news.get(key)?.unlisted?.({ name, why: now.why });
+  }
+
   /** Opens the session that the engine gets. Why the app cannot be used, if so. */
   async function openedFor(connection: string, caller: ConnectionCaller, signal: AbortSignal): Promise<MissingApp["why"] | undefined> {
+    const last = without.get(keyOf(caller))?.get(connection);
+    let open = false;
     try {
       const session = await helpers.session(connection, caller);
       await session.request("initialize", undefined, signal);
+      open = true;
+      if (last?.why === "tools" && last.edition === edition(connection)) await session.request("tools/list", undefined, signal);
       return undefined;
     } catch (error) {
+      if (open) return "tools";
       return error instanceof ConnectionCallError && error.kind === "credentials" ? "sign-in" : "unreachable";
     }
   }
@@ -198,6 +216,7 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     async open(caller, wanted, given, tell = {}) {
       const key = keyOf(caller);
       const told = without.get(key) ?? new Map<string, Without>();
+      news.set(key, tell);
       const stop = new AbortController();
       const stops = openings.get(caller.threadId) ?? new Set();
       openings.set(caller.threadId, stops.add(stop));
@@ -210,7 +229,7 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
         const opening = openedFor(name, caller, stop.signal).then((why) => {
           // Also when the turn no longer waits for it.
           if (stop.signal.aborted || edition(name) !== id) return why;
-          if (why) down.set(name, id);
+          if (why && why !== "tools") down.set(name, id);
           else down.delete(name);
           return why;
         });

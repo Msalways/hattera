@@ -298,7 +298,7 @@ import {
 } from "./mcp-registry.ts";
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
 import { notPerformed } from "./routes/connections.ts";
-import { missingAppsNotice, missingAppsPrompt, openingApps } from "./connections/missing.ts";
+import { type MissingApp, missingAppsNotice, missingAppsPrompt, openingApps } from "./connections/missing.ts";
 import { MCP_OAUTH_CALLBACK_PATH, McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
 import {
@@ -3175,23 +3175,26 @@ function connectionsWanted(bot: BotRecord, scope: ToolScope | undefined): string
  * taken out of `integrations`, the person is told once in this conversation,
  * and what is returned tells the bot. */
 async function openConnections(bot: BotRecord, threadId: string, wanted: readonly string[], integrations: Pick<NonNullable<SendTurnInput["integrations"]>, "custom">,
-  place: { cwd: string | undefined; confined: boolean }, current: () => boolean): Promise<string> {
+  place: { cwd: string | undefined; confined: boolean; engine: { builtInTools?: boolean } }, current: () => boolean): Promise<string> {
   connections.worksIn({ botId: bot.id, threadId }, place.cwd, place.confined);
   if (!wanted.length) return "";
   const from = { botId: bot.id, name: bot.name, color: bot.color };
+  const tellMissing = (apps: MissingApp[]) => {
+    store.appendMessage(threadId, { role: "bot", kind: "activity", from, tool: { name: `notice: ${missingAppsNotice(apps)}`, ok: true } });
+  };
   let waits: Message | undefined;
   const { missing, news } = await connections.open({ botId: bot.id, threadId }, wanted, integrations.custom ?? {}, {
     // `ok` stays undefined while it waits, so the live label says it.
     waits: (names) => { waits = store.appendMessage(threadId, { role: "bot", kind: "activity", from, tool: openingApps(names) }); },
+    // An engine whose every tool is mounted by Hattera says it itself (openai-chat.ts).
+    ...(place.engine.builtInTools === false ? {} : { unlisted: (app: MissingApp) => tellMissing([app]) }),
   });
   if (waits?.tool) store.patchMessage(threadId, waits.id, { tool: { ...waits.tool, ok: true } });
   if (!missing.length || !current()) return "";
   const custom = Object.fromEntries(Object.entries(integrations.custom ?? {}).filter(([name]) => !missing.some((app) => app.name === name)));
   if (Object.keys(custom).length) integrations.custom = custom;
   else delete integrations.custom;
-  if (news.length) {
-    store.appendMessage(threadId, { role: "bot", kind: "activity", from, tool: { name: `notice: ${missingAppsNotice(news)}`, ok: true } });
-  }
+  if (news.length) tellMissing(news);
   return missingAppsPrompt(missing);
 }
 
@@ -14743,7 +14746,7 @@ async function startTurn(
       if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
         throw new DirectTurnSetupCancelled("turn stopped before dispatch");
       }
-      const missingApps = await openConnections(bot, threadId, wantedApps, integrations, { cwd, confined: guestConfined },
+      const missingApps = await openConnections(bot, threadId, wantedApps, integrations, { cwd, confined: guestConfined, engine: instance.adapter.capabilities },
         () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId));
       if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
         throw new DirectTurnSetupCancelled("turn stopped while its apps were opened");
@@ -17524,7 +17527,7 @@ async function runGroupMemberTurn(
     ? ensureTaskWorkspace(bot.id, threadId)
     : groupTurnCwd(workspace, () => store.pinGroupCwd(readyGroup.id, threadId));
   const missingApps = await openConnections(readyBot, threadId, wantedApps, integrations,
-    { cwd, confined: roomGuestConfined || confinedTurn(threadId) }, roomSetupIsCurrent);
+    { cwd, confined: roomGuestConfined || confinedTurn(threadId), engine: instance.adapter.capabilities }, roomSetupIsCurrent);
   if (!roomSetupIsCurrent()) return false;
   {
     const drift = checkSoulDrift(bot.id, bot.soul ?? "", bot.soulHash ?? "");
