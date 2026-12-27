@@ -202,17 +202,13 @@ describe("McpOAuthManager tokens", () => {
 
   it("a sign-in finished during a refresh stays, whatever the refresh answers", async () => {
     for (const options of [{}, { rejectRefresh: true }]) {
-      let hold: Promise<void> | undefined;
-      await signedIn({ expiresIn: 3600, ...options, beforeToken: () => hold ?? Promise.resolve() });
+      await signedIn(options);
       const refused = (await manager.accessToken("docs", mcp.url))!;
-      let release!: () => void;
-      hold = new Promise((resolve) => { release = resolve; });
       const refreshing = manager.accessToken("docs", mcp.url, refused);
       const file = join(dir, "mcp-oauth.json");
       const data = JSON.parse(readFileSync(file, "utf8")) as { servers: { docs: { tokens: { access: string } } } };
       data.servers.docs.tokens.access = "from-a-new-sign-in";
       writeFileSync(file, JSON.stringify(data));
-      release();
       expect(await refreshing).toBe("from-a-new-sign-in");
       expect(await manager.accessToken("docs", mcp.url)).toBe("from-a-new-sign-in");
       manager.dispose();
