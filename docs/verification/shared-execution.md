@@ -23,8 +23,7 @@ provider accounts on different computers cannot collide.
    task and native approvals**. Granting a bot does not bypass its tool permissions.
 5. Both sides see request state, bounded response text and provider-reported token
    usage. **Open shared conversation** opens that execution's group conversation.
-   The owner can revoke access; the requester can cancel or retry an unconfirmed
-   delivery with its original request ID.
+   The owner can revoke access; the requester can cancel at any time.
 
 Sharing is bidirectional only when each owner grants access. Bob can grant Alice
 access without Alice granting Bob access. Multiple other people may be selected
@@ -54,8 +53,19 @@ be recalled. Native cancellation is best effort: uncertain cancellation or
 restarting during execution requires owner review and is never replayed.
 
 Durable request IDs prevent concurrent retries of an acknowledged or unacknowledged
-submission from launching a second task. A sender interrupted during submission
-retains that same retryable ID after restart. Owner records and grants stay in the nonportable
+submission from launching a second task. A request is therefore sent again, with the
+same ID, until the owner's computer answers: after a lost request, a lost answer, a
+busy connection or a restart of either side. The wait between tries grows to a minute.
+After a day without an answer Hattera stops and leaves **Retry** and **Cancel** to the
+requester, so work nobody waits for any more does not start.
+
+The owner's computer answers a request it does not take with the reason. Without a
+grant the request ends as denied. When the account needs setup or the queue is full it
+stays with the requester as sending, with that reason, and is sent again. A
+cancellation is written down first and repeated until the owner's computer answers. If
+the request had not arrived, a late copy of it is refused.
+An owner on an older version gives no reason, so there a refusal still shows as
+unconfirmed delivery. Owner records and grants stay in the nonportable
 `collaboration/` directory. Missing/corrupt execution state fails closed. Peer RPC
 cannot call arbitrary app routes, supply native filesystem handles, select another
 local account, or approve tools. Each browser administrator controls its own

@@ -18,20 +18,23 @@ async function fixture() {
   const create=(name:string,index:number)=>{
     const directory=mkdtempSync(join(tmpdir(),'hattera-execution-test-'));
     const address=`http://100.65.2.${index}`;
-    let fingerprint='original', lost=false, busy=0, online=true, hang=false, ready=true, checkGate:Promise<void>|undefined;
+    let fingerprint='original', lost=false, dropped=0, busy=0, online=true, hang=false, ready=true, account=true, checkGate:Promise<void>|undefined, admissionGate:Promise<void>|undefined;
+    const sent:string[]=[];
     const calls: Array<ExecutionJob & { threadId?: string }>=[], stops:string[]=[];
     const tasks=new Map<string,{busy:boolean;succeeded:boolean;result:string}>();
     const network={async status():Promise<PrivateNetworkState>{return {available:true,enabled:online,state:online?'connected':'disconnected',origin:address,authorizationUrl:null,message:null,peers:[],peerTransport:true};},
       async peer(endpoint:string,body:unknown){
         if(!online)throw new Error('offline');
         if(busy>0){busy--;throw new PrivateNetworkBusyError();}
+        if(dropped>0){dropped--;throw new Error('lost request');}
         const peer=peers.get(endpoint);if(!peer)throw new Error('missing peer');
         try{const result=await peer.handlePeer(body);if(lost){lost=false;throw new Error('lost receipt');}return {status:200,body:result};}catch{return {status:403,body:{error:'refused'}};}
       }};
     const service=new CollaborationService({dataDir:directory,network});peers.set(address,service);
+    const call=service.callExecution.bind(service);service.callExecution=(groupId,owner,command)=>{if(command.op!=='catalog')sent.push(command.op);return call(groupId,owner,command);};
     const runtime:ExecutionRuntime={
       fingerprint:()=>fingerprint,
-      describe:async(_botId,cached)=>{if(!cached)await checkGate;return {botName:`${name} bot`,account:`${name} account`,driver:index===1?'claudeAgent':'codex',model:'native-model',effort:'high',ready:cached||ready,fingerprint};},
+      describe:async(_botId,cached)=>{await(cached?admissionGate:checkGate);return {botName:`${name} bot`,account:`${name} account`,driver:index===1?'claudeAgent':'codex',model:'native-model',effort:'high',ready:account&&(cached||ready),fingerprint};},
       prepare:()=>({threadId:randomUUID(),roomThreadId:randomUUID()}),
       start:async job=>{calls.push(job);tasks.set(job.threadId!,{busy:hang,succeeded:!hang,result:`From ${name}`});},
       inspect:job=>({...tasks.get(job.threadId!)??{busy:false,succeeded:false,result:''},waiting:false,usage:{input:10,output:5,tokensReported:true,costUsd:null}}),
@@ -40,8 +43,9 @@ async function fixture() {
     };
     let execution=new CollaborationExecution({dataDir:directory,service,runtime});
     cleanup.push(async()=>{execution.close();service.close();await removeTempDir(directory);});
-    return {name,service,get execution(){return execution;},directory,calls,stops,tasks,
-      changeConfig(){fingerprint='changed';},loseReply(){lost=true;},busyFor(count:number){busy=count;},hang(){hang=true;},offline(){online=false;},unavailable(){ready=false;},
+    return {name,service,get execution(){return execution;},directory,calls,stops,tasks,sent,
+      changeConfig(){fingerprint='changed';},loseReply(){lost=true;},busyFor(count:number){busy=count;},hang(){hang=true;},offline(){online=false;},online(){online=true;},loseRequests(count:number){dropped=count;},accountReady(value:boolean){account=value;},
+      holdAdmission(){let release!:()=>void;admissionGate=new Promise<void>(resolve=>{release=()=>{admissionGate=undefined;resolve();};});return release;},unavailable(){ready=false;},
       holdDispatchCheck(){let release!:()=>void;checkGate=new Promise<void>(resolve=>{release=resolve;});return release;},
       restart(){execution.close();execution=new CollaborationExecution({dataDir:directory,service,runtime});}};
   };
@@ -51,12 +55,6 @@ async function fixture() {
   await b.service.synchronize(group,group);
   const alice=a.service.localMember(group).publicKey,bob=b.service.localMember(group).publicKey,chris=c.service.localMember(group).publicKey;
   return {a,b,c,group,alice,bob,chris,create};
-}
-// Background status polls share the fake transport; hold their intervals so a
-// test's simulated busy refusal lands on the exchange it is aimed at.
-const holdBackgroundPolls=()=>vi.useFakeTimers({toFake:['setInterval','clearInterval']});
-async function knownTargets(execution:CollaborationExecution,group:string,owner:string){
-  await vi.waitFor(async()=>expect((await execution.status(group)).peers.find(peer=>peer.publicKey===owner)?.targets.length).toBeGreaterThan(0),{timeout:10000,interval:50});
 }
 async function settle(execution:CollaborationExecution){await execution.reconcile();await Promise.resolve();await execution.reconcile();}
 
@@ -172,30 +170,150 @@ it('refuses local attachment authority and extra dispatch options at the peer bo
   expect(executionCommand.safeParse({op:'submit',id:randomUUID(),targetId:randomUUID(),text:'hello',cwd:'C:/private',fullAuto:true}).success).toBe(false);
 });
 
-it('records a request refused by a busy transport as not sent, never as delivery-unknown, and sends it on retry',async()=>{
-  holdBackgroundPolls();const {a,b,group,alice,bob}=await fixture();
-  const targetId=await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice],approval:false});
-  await knownTargets(a.execution,group,bob);
-  const input={groupId:group,ownerKey:bob,targetId,text:'Send me when there is room',id:randomUUID()};
-  a.busyFor(1);
-  await expect(a.execution.request(input)).rejects.toBeInstanceOf(PrivateNetworkBusyError);
-  expect((await a.execution.status(group)).outgoing.find(job=>job.id===input.id)).toBeUndefined();
-  await expect(b.execution.receive(group,b.service.member(group,alice),{op:'read',id:input.id})).rejects.toThrow(/not received/);
-  const sent=await a.execution.request(input);
-  expect(sent.state).toBe('queued');
-  await settle(b.execution);expect(b.calls.map(job=>job.id)).toEqual([input.id]);
+// Time stands still between steps, so each test decides when the next try is due.
+const holdClock=()=>vi.useFakeTimers({toFake:['setInterval','clearInterval','Date']});
+const later=(ms:number)=>vi.setSystemTime(Date.now()+ms);
+async function until(check:()=>void){
+  const deadline=performance.now()+5000;
+  for(;;){try{return check();}catch(error){if(performance.now()>deadline)throw error;}await new Promise(resolve=>setTimeout(resolve,10));}
+}
+type Peer=Awaited<ReturnType<typeof fixture>>['a'];
+async function shared(approval=false){
+  holdClock();const all=await fixture(),{a,b,group,alice,bob}=all;
+  const targetId=await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice],approval});
+  let targets=0;
+  for(let i=0;i<200&&!targets;i++){targets=(await a.execution.status(group)).peers.find(peer=>peer.publicKey===bob)?.targets.length??0;await new Promise(resolve=>setTimeout(resolve,10));}
+  expect(targets).toBe(1);
+  const input={groupId:group,ownerKey:bob,targetId,text:'Do this once',id:randomUUID()};
+  const saved=(peer:Peer,box:'incoming'|'outgoing')=>JSON.parse(readFileSync(join(peer.directory,'collaboration/execution.json'),'utf8'))[box].find((job:ExecutionJob)=>job.id===input.id) as ExecutionJob|undefined;
+  const sender=()=>saved(a,'outgoing'),owner=()=>saved(b,'incoming');
+  /** One background round of the sender, after its wait between tries. */
+  const round=async()=>{
+    later(61_000);const before=a.sent.length,deadline=performance.now()+5000;
+    // A tick passes over a request whose last exchange has not ended yet.
+    while(a.sent.length===before&&performance.now()<deadline){await a.execution.reconcile();await new Promise(resolve=>setTimeout(resolve,10));}
+    expect(a.sent).toHaveLength(before+1);
+  };
+  const finish=async()=>{await settle(b.execution);await until(()=>expect(owner()?.state).toBe('succeeded'));await round();await until(()=>expect(sender()?.state).toBe('succeeded'));};
+  return {...all,targetId,input,sender,owner,round,finish};
+}
+
+it('delivers a request that never arrived without a person, and runs it once',async()=>{
+  const {a,b,input,sender,owner,round,finish}=await shared();
+  a.loseRequests(2);
+  expect((await a.execution.request(input)).state).toBe('delivery-unknown');
+  await round();expect(sender()?.state).toBe('delivery-unknown');expect(owner()).toBeUndefined();
+  await round();await until(()=>expect(sender()?.state).toBe('queued'));
+  expect(sender()?.error).toBeUndefined();
+  await finish();expect(b.calls.map(job=>job.id)).toEqual([input.id]);
 },20000);
 
-it('still records an exchange whose receipt was lost as delivery-unknown, and a busy retry keeps that state',async()=>{
-  holdBackgroundPolls();const {a,b,group,alice,bob}=await fixture();
-  const targetId=await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice],approval:false});
-  await knownTargets(a.execution,group,bob);
-  const input={groupId:group,ownerKey:bob,targetId,text:'The owner admits this but the answer is lost',id:randomUUID()};
+it('learns of a request whose answer was lost without a person, and runs it once',async()=>{
+  const {a,b,input,sender,owner,round,finish}=await shared();
   a.loseReply();
-  expect((await a.execution.request(input)).state).toBe('delivery-unknown');
-  const admitted=await b.execution.receive(group,b.service.member(group,alice),{op:'read',id:input.id});
-  expect(admitted.kind==='job'&&admitted.job.state).toBe('queued');
+  expect((await a.execution.request(input)).state).toBe('delivery-unknown');expect(owner()?.state).toBe('queued');
+  await round();await until(()=>expect(sender()?.state).toBe('queued'));
+  await finish();expect(b.calls).toHaveLength(1);
+},20000);
+
+it('waits between tries while the owner cannot be reached',async()=>{
+  const {a,input}=await shared();a.loseRequests(100);
+  await a.execution.request(input);expect(a.sent).toEqual(['submit']);
+  await a.execution.reconcile();await new Promise(resolve=>setTimeout(resolve,50));expect(a.sent).toEqual(['submit']);
+  later(2_100);await a.execution.reconcile();await until(()=>expect(a.sent).toEqual(['submit','submit']));
+  await new Promise(resolve=>setTimeout(resolve,50));
+  later(2_100);await a.execution.reconcile();await new Promise(resolve=>setTimeout(resolve,50));expect(a.sent).toHaveLength(2);
+},20000);
+
+it('keeps a request no free slot could send, and sends it by itself',async()=>{
+  const {a,b,input,owner,sender,round,finish}=await shared();
   a.busyFor(1);
-  await expect(a.execution.request(input)).rejects.toBeInstanceOf(PrivateNetworkBusyError);
-  expect((await a.execution.status(group)).outgoing.find(job=>job.id===input.id)?.state).toBe('delivery-unknown');
+  expect((await a.execution.request(input)).state).toBe('sending');expect(owner()).toBeUndefined();
+  await round();await until(()=>expect(sender()?.state).toBe('queued'));
+  await finish();expect(b.calls).toHaveLength(1);
+},20000);
+
+it('does not call an unknown delivery unsent because a later try found no free slot',async()=>{
+  const {a,input,owner}=await shared();
+  a.loseReply();await a.execution.request(input);expect(owner()?.state).toBe('queued');
+  a.busyFor(1);expect((await a.execution.request(input)).state).toBe('delivery-unknown');
+},20000);
+
+it('shows the owner\'s refusal as one, with its reason, and never sends it again',async()=>{
+  const {a,b,group,alice,targetId,input,owner}=await shared();
+  b.execution.revoke(group,targetId);
+  const job=await a.execution.request(input);
+  expect(job).toMatchObject({state:'denied',error:expect.stringContaining('has not granted')});
+  later(61_000);await a.execution.reconcile();await a.execution.request(input);
+  expect(a.sent).toEqual(['submit']);
+  // A copy still on its way gets the same no, also after new access was given.
+  const again=await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice],approval:false});
+  await expect(b.execution.receive(group,b.service.member(group,alice),{op:'submit',id:input.id,targetId:again,text:input.text})).rejects.toThrow(/has not granted/);
+  expect(owner()).toBeUndefined();
+},20000);
+
+it('says why the owner cannot take a request now, and delivers it once they can',async()=>{
+  const {a,b,input,sender,owner,round,finish}=await shared();
+  b.accountReady(false);
+  expect(await a.execution.request(input)).toMatchObject({state:'sending',error:expect.stringContaining('needs setup')});
+  await round();await until(()=>expect(a.sent).toHaveLength(2));expect(owner()).toBeUndefined();
+  b.accountReady(true);
+  await round();await until(()=>expect(sender()?.state).toBe('queued'));expect(sender()?.error).toBeUndefined();
+  await finish();expect(b.calls).toHaveLength(1);
+},20000);
+
+it('delivers after the sender restarted in between, and runs once when the owner restarted too',async()=>{
+  const {a,b,input,sender,owner,round,finish}=await shared();
+  a.loseRequests(1);await a.execution.request(input);
+  a.restart();expect(sender()?.state).toBe('delivery-unknown');
+  a.loseReply();await round();await until(()=>expect(owner()?.state).toBe('queued'));
+  await new Promise(resolve=>setTimeout(resolve,50));expect(sender()?.state).toBe('delivery-unknown');
+  b.restart();await round();await until(()=>expect(sender()?.state).toBe('queued'));
+  await finish();expect(b.calls).toHaveLength(1);
+},20000);
+
+it('cancels a request that never arrived, and a late copy of it never starts',async()=>{
+  const {a,b,group,alice,input,sender,owner}=await shared();
+  a.loseRequests(1);await a.execution.request(input);
+  await a.execution.cancel(group,input.id,false);
+  expect(sender()?.state).toBe('cancelled');
+  await expect(b.execution.receive(group,b.service.member(group,alice),{op:'submit',id:input.id,targetId:input.targetId,text:input.text})).rejects.toThrow(/cancelled/);
+  later(61_000);await a.execution.reconcile();await settle(b.execution);
+  expect(a.sent).toEqual(['submit','cancel']);expect(owner()).toBeUndefined();expect(b.calls).toHaveLength(0);
+},20000);
+
+it('keeps a cancellation the owner could not be told yet, over a restart, and sends the request no more',async()=>{
+  const {a,b,group,input,sender,owner,round}=await shared(true);
+  a.loseReply();await a.execution.request(input);expect(owner()?.state).toBe('pending-approval');
+  a.offline();await a.execution.cancel(group,input.id,false);expect(sender()?.state).toBe('cancel-requested');
+  a.restart();a.online();
+  await round();await until(()=>expect(sender()?.state).toBe('cancelled'));
+  expect(owner()?.state).toBe('cancelled');expect(a.sent.filter(op=>op==='submit')).toHaveLength(1);
+  await settle(b.execution);expect(b.calls).toHaveLength(0);
+},20000);
+
+it('does not admit a request cancelled while the owner was still checking it',async()=>{
+  const {a,b,group,input,sender,owner}=await shared();
+  const release=b.holdAdmission(),sending=a.execution.request(input);
+  await until(()=>expect(a.sent).toEqual(['submit']));await new Promise(resolve=>setTimeout(resolve,50));
+  await a.execution.cancel(group,input.id,false);release();await sending;
+  expect(sender()?.state).toBe('cancelled');expect(owner()).toBeUndefined();
+  await settle(b.execution);expect(b.calls).toHaveLength(0);
+},20000);
+
+it('lets no other member close a request that is not theirs',async()=>{
+  const {b,c,group,bob,input,a,owner}=await shared();
+  await expect(c.service.callExecution(group,bob,{op:'cancel',id:input.id})).rejects.toThrow();
+  expect((await a.execution.request(input)).state).toBe('queued');expect(owner()?.state).toBe('queued');
+  await settle(b.execution);expect(b.calls).toHaveLength(1);
+},20000);
+
+it('stops sending by itself after a day, says so, and sends again when a person asks',async()=>{
+  const {a,b,input,sender,owner}=await shared();
+  a.loseRequests(1);await a.execution.request(input);
+  later(24*60*60_000+1000);await a.execution.reconcile();await new Promise(resolve=>setTimeout(resolve,50));
+  expect(a.sent).toEqual(['submit']);expect(owner()).toBeUndefined();
+  expect(sender()).toMatchObject({state:'delivery-unknown',error:expect.stringContaining('a day')});
+  expect((await a.execution.request(input)).state).toBe('queued');
+  await settle(b.execution);expect(b.calls).toHaveLength(1);
 },20000);
