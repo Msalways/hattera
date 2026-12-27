@@ -216,6 +216,10 @@ something changed. A server that could not be opened the last time, in any
 chat, gets five seconds until it was opened or changed. When a turn waits longer
 than two seconds, the chat says for which server.
 
+A server that opens but does not list its tools is named in the chat as well,
+when the engine asks for them, and to the bot from its next turn on. Hattera asks
+it again before each turn, and the bot has its tools once it lists them.
+
 A bot on an API model also goes on without a server whose tools its model
 cannot take, for one because all of them together would be more than 128.
 
