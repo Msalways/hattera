@@ -28,7 +28,7 @@ import { inTransaction } from "./transaction.ts";
 // tries to start its review again (review-chain.ts, 0082).
 // review_wait_deadline: a sampled chain's wait for the owner reaches its
 // end (review-chain.ts SAMPLE_OWNER_WAIT_MS, 0086). old_records: the daily
-// clearing of what is too old to keep; the ref says which (old-records.ts, 0107).
+// clearing of what is too old to keep; the ref says which (old-records.ts, 0108).
 export const TIMER_KINDS = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "outbox_retry", "backup", "workspace_janitor", "evidence_prune", "review_recheck", "review_wait_deadline", "old_records"] as const;
 export type TimerKind = (typeof TIMER_KINDS)[number];
 export type TimerState = "pending" | "fired" | "cancelled";
