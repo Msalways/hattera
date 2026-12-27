@@ -1,5 +1,6 @@
 import type { WireBot } from "./wire.ts";
 import type { RoutineInput } from "./routines.ts";
+import type { Level } from "./routing.ts";
 import type { ToolScope } from "./tool-scope.ts";
 import type { MascotBodyId } from "./mascot-bodies.ts";
 
@@ -24,7 +25,7 @@ export type BotDefaultsProfile = Partial<Pick<WireBot,
   parkDirectMessages?: boolean;
 };
 
-export type BotRoutineTemplate = Omit<RoutineInput, "botId" | "target" | "groupId" | "resultsThreadId">;
+export type BotRoutineTemplate = Omit<RoutineInput, "botId" | "target" | "groupId" | "resultsThreadId" | "level"> & { level?: Level };
 export interface BotSkillTemplate {
   name: string;
   description: string;

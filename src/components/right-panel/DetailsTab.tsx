@@ -14,6 +14,7 @@ import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { PHONE_SCREEN, useMediaQuery } from "@/lib/use-media-query";
 import { requestNotificationPermission } from "@/lib/notify";
 import { api, request } from "@/lib/api";
+import { routineState } from "@/lib/routine-words";
 import { scheduleLabel } from "@/lib/schedule-label";
 import { botUsage, formatTokens, formatUsd, hasFiniteCost } from "@/lib/usage";
 import { t } from "@/lib/i18n";
@@ -345,7 +346,7 @@ export function DetailsTab({ bot: profile }: { bot: Bot }) {
             <ul className="flex flex-col gap-1">
               {routines.slice(0, 5).map((routine) => (
                 <li key={routine.id} className="flex min-w-0 items-center gap-2 text-[12.5px]">
-                  <span className={cn("size-1.5 shrink-0 rounded-full", routine.enabled ? "bg-success" : "bg-hairline")} aria-hidden />
+                  <span className={cn("size-1.5 shrink-0 rounded-full", routineState(routine) === "on" ? "bg-success" : "bg-hairline")} aria-hidden />
                   <span className="min-w-0 flex-1 truncate text-ink">{routine.name}</span>
                   <span className="shrink-0 text-ink-tertiary">{scheduleLabel(routine.schedule)}</span>
                 </li>

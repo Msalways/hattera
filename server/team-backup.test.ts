@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { Store, UNTITLED_TASK } from "./store.ts";
-import { RoutineManager } from "./routines.ts";
+import { PersonRoutines } from "./testing/person-routines.ts";
 import { createTeamBackup, importTeamBackup } from "./team-backup.ts";
 import { parseTeamBackup } from "../shared/team-backup.ts";
 import { soulFile, soulHash } from "./bot-folder.ts";
@@ -13,7 +13,7 @@ const selection = () => ({ instanceId: "fixture", model: "fixture-model" });
 
 function fixture() {
   const store = new Store(selection);
-  const routines = new RoutineManager({
+  const routines = new PersonRoutines({
     botState: (id) => store.bot(id) ? "ready" : "missing",
     goalState: (id, botId) => store.group(id)?.memberIds.includes(botId) ? "ready" : "missing",
     createTask: (id, title) => store.createTask(id, title),

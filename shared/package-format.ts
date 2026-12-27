@@ -23,6 +23,7 @@ import { z } from "zod";
 import { BOT_PROFILE_LIMITS, fitsOnOneLine } from "./bot-profile.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { normalizeCronSchedule } from "./routine-schedule.ts";
+import { LEVELS } from "./routing.ts";
 import { isSkillName, parseSkillMd, scanSkillText, SKILL_FILE_MAX_BYTES } from "./skill-md.ts";
 
 export const PACKAGE_FORMAT = "openmaus.package";
@@ -259,6 +260,9 @@ const packageDocumentV1Schema = z.object({
       durationMinutes: z.number().int().min(5).max(240),
       timeoutMinutes: z.number().int().min(5).max(240).optional(),
       overlap: z.enum(["skip", "queue"]).optional(),
+      /** These two came later: an older Hattera reads past them. */
+      continuity: z.boolean().optional(),
+      level: z.enum(LEVELS).optional(),
       enabledAfterInstall: z.literal(false),
     })).max(50).optional(),
     playbooks: z.array(playbookSchema).max(80).optional(),
@@ -406,6 +410,8 @@ const routineSchema = z.object({
   timeoutMinutes: z.number().int().min(1).max(1_440).optional(),
   overlap: z.enum(["skip", "queue"]).optional(),
   continuity: z.boolean().optional(),
+  /** Picks the model from the receiving person's own groups. */
+  level: z.enum(LEVELS).optional(),
   /** The publisher's intent. File imports always arrive paused. */
   enabledAfterInstall: z.boolean(),
 });
@@ -863,8 +869,9 @@ export function downgradeToV1(document: PackageDocument):
       dropped.push(`routines[${routine.key}]`);
       return [];
     }
-    const { room: _room, continuity, ...kept } = routine;
+    const { room: _room, continuity, level, ...kept } = routine;
     if (continuity !== undefined) dropped.push(`routines[${routine.key}].continuity`);
+    if (level !== undefined) dropped.push(`routines[${routine.key}].level`);
     return [{ ...kept, enabledAfterInstall: false as const }];
   });
   const {

@@ -3,13 +3,15 @@ import { useEffect, useRef, useState } from "react";
 import { CalendarClock, CalendarDays, ImageOff, Loader2, Monitor, Plus } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { t } from "@/lib/i18n";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { usePageVisible } from "@/lib/page-visible";
 import { isRemoteScreenshotContention, remoteScreenshotSource } from "@/lib/remote-desktop";
 import type { Routine } from "@/lib/routines";
+import { routineState, STATE_NAMES } from "@/lib/routine-words";
 import { scheduleLabel } from "@/lib/schedule-label";
 import { api, ApiError, useStore, type Bot } from "@/state/store";
-import { RoutineEditor } from "./RoutinesPage";
+import { RoutineForm } from "./routines/RoutineForm";
 
 function viewerAddress(raw: unknown): string {
   if (typeof raw !== "string" || !raw) throw new Error("The host did not return a live desktop link");
@@ -17,40 +19,11 @@ function viewerAddress(raw: unknown): string {
   return raw;
 }
 
-function routineScheduleLabel(routine: Routine) {
-  if (routine.schedule.type === "cron") return scheduleLabel(routine.schedule);
-  if (routine.schedule.type === "once") {
-    return new Date(routine.schedule.at).toLocaleString([], {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  }
-  if (routine.schedule.type === "interval") {
-    const cadence = routine.schedule.everyMinutes % 60 === 0
-      ? `Every ${routine.schedule.everyMinutes / 60} hr`
-      : `Every ${routine.schedule.everyMinutes} min`;
-    return `${cadence} · starting ${new Date(routine.schedule.anchorAt).toLocaleString([], {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    })}`;
-  }
-  const days = routine.schedule.weekdays;
-  const cadence =
-    days.length === 7
-      ? "Every day"
-      : days.join(",") === "1,2,3,4,5"
-        ? "Weekdays"
-        : days.map((day) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][day]).join(", ");
-  const [hour, minute] = routine.schedule.time.split(":").map(Number);
-  return `${cadence} · ${new Date(2000, 0, 1, hour, minute).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
-}
-
-function nextRunLabel(at: number | null) {
-  if (at == null) return "Paused";
+/** When it runs next, or why it does not. */
+function nextRunLabel(routine: Routine) {
+  const state = routineState(routine);
+  const at = routine.nextRunAt;
+  if (state !== "on" || at == null) return t(STATE_NAMES[state]);
   const date = new Date(at);
   const today = new Date();
   const sameDay = date.toDateString() === today.toDateString();
@@ -287,14 +260,14 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
                   onClick={() => dispatch({ type: "showRoutines" })}
                   className="flex w-full items-center gap-2 rounded-lg bg-inset px-3 py-2 text-left hover:bg-control/60"
                 >
-                  <span className={cn("size-1.5 shrink-0 rounded-full", routine.enabled ? "bg-success" : "bg-ink-secondary/40")} />
+                  <span className={cn("size-1.5 shrink-0 rounded-full", routineState(routine) === "on" ? "bg-success" : "bg-ink-secondary/40")} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12.5px] font-medium text-ink">{routine.name}</span>
                     <span className="block truncate text-[10.5px] text-ink-secondary">
-                      {routineScheduleLabel(routine)}{routine.runOn === "cloud" ? " · runs on VM" : ""}
+                      {scheduleLabel(routine.schedule)}{routine.runOn === "cloud" ? " · runs on VM" : ""}
                     </span>
                   </span>
-                  <span className="shrink-0 text-[10px] text-ink-secondary">{nextRunLabel(routine.nextRunAt)}</span>
+                  <span className="shrink-0 text-[10px] text-ink-secondary">{nextRunLabel(routine)}</span>
                 </button>
               ))}
             </div>
@@ -321,7 +294,7 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
         </div>
       </div>
       {creatingRoutine && (
-        <RoutineEditor
+        <RoutineForm
           bots={[bot]}
           lockedBotId={bot.id}
           defaultRunOn={cloudRoutineReady ? "cloud" : "maus"}

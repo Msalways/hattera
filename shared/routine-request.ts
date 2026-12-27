@@ -8,6 +8,7 @@
  * app restart without asking the model to interpret the request again.
  */
 
+import type { Level } from "./routing.ts";
 import type { RoutineCronSchedule } from "./routine-schedule.ts";
 
 export type RoutineRequestRunOn = "maus" | "cloud";
@@ -96,6 +97,7 @@ export interface RoutineRequestSnapshot extends RoutineRequestDefinition {
   enabled: boolean;
   target?: "room-goal";
   groupId?: string;
+  level?: Level;
   resultsThreadId?: string;
 }
 

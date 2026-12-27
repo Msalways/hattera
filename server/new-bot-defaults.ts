@@ -3,6 +3,7 @@ import { profilePatchSchema, fitsOnOneLine } from "./bot-profile.ts";
 import { EFFORT_LEVELS } from "../shared/wire.ts";
 import { isModelVariant } from "./contracts.ts";
 import { normalizeCronSchedule } from "../shared/routine-schedule.ts";
+import { LEVELS } from "../shared/routing.ts";
 import { parseToolScope, type ToolScope } from "../shared/tool-scope.ts";
 import { APPROVAL_MODES } from "../shared/approval-mode.ts";
 
@@ -78,6 +79,8 @@ export const botRoutineTemplateSchema = z.object({
   durationMinutes: z.number().int().min(5).max(240).optional(),
   timeoutMinutes: z.number().min(1).max(1440).nullable().optional(),
   overlap: z.enum(["skip", "queue"]).optional(),
+  continuity: z.boolean().optional(),
+  level: z.enum(LEVELS).optional(),
   attachments: z.array(z.object({
     id: z.string().min(1).max(200), kind: z.enum(["file", "image"]),
     name: z.string().min(1).max(255), path: z.string().min(1).max(4096), size: z.number().nonnegative(),

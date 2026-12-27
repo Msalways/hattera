@@ -13,7 +13,7 @@ import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes
 import { createRoleStore, GENERAL_ROLE } from "./roles.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
-import { createSessionModels, RouteRefusedError, routeSession, sessionRoleFor, SESSION_MODEL_ACTOR, type SessionModels } from "./session-models.ts";
+import { createSessionModels, RouteRefusedError, routeAtLevel, routeSession, sessionRoleFor, SESSION_MODEL_ACTOR, type SessionModels } from "./session-models.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
 
 const opened: Hdb[] = [];
@@ -156,5 +156,29 @@ describe("the frozen per-thread selection", () => {
     expect(ledger.list({ scope: "thread", scopeId: "bot-1/thread-1" }).map((row) => [row.source, row.from?.instanceId ?? null, row.to?.instanceId ?? null])).toEqual([
       ["router", null, "acct-a"], ["person", "acct-a", "acct-b"], ["person", "acct-b", null], ["router", null, "acct-a"],
     ]);
+  });
+});
+
+describe("a level the owner chose for a routine", () => {
+  const roles = [role("builder", ["bot-b"]), role(GENERAL_ROLE)];
+  const pool = [entry("acct-a", "model-hard", "premium"), entry("acct-b", "model-normal", "standard"), entry("acct-c", "model-easy", "economy")];
+  const at = (entries: FixtureEntry[], level: Parameters<typeof routeAtLevel>[3], botId = "bot-none") => routeAtLevel(world(entries), roles, botId, level, "ask");
+
+  it("gives a model of that level, whichever provider has it, and never moves easy work up", () => {
+    for (const level of ["easy", "normal", "hard"] as const) {
+      const placed = routeAtLevel(world(pool), roles, "bot-none", level, "ask");
+      const same = pool.filter((candidate) => at([candidate], level).ok).map(({ model }) => model);
+      expect(same).toHaveLength(1);
+      expect(placed).toMatchObject({ ok: true, decision: { level, chosen: { model: same[0], level } } });
+    }
+    expect(at(pool, "hard", "bot-b")).toMatchObject({ ok: true, decision: { roleId: "builder", level: "hard" } });
+  });
+
+  it("takes another model of the level when the first cannot run, and no other level", () => {
+    const off = { available: false, unavailableReason: "signed out" } as Partial<FixtureEntry>;
+    const two = [entry("acct-a", "model-hard", "premium", off), entry("acct-d", "model-hard-too", "premium"), ...pool.slice(1)];
+    expect(at(two, "hard")).toMatchObject({ ok: true, decision: { chosen: { model: "model-hard-too" } } });
+    expect(at([entry("acct-a", "model-hard", "premium", off), ...pool.slice(1)], "hard")).toMatchObject({ ok: false });
+    expect(at([], "hard")).toMatchObject({ ok: false });
   });
 });

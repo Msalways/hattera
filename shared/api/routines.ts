@@ -1,7 +1,7 @@
 // Contracts for routines: GET /api/routines (with their runs in a window)
 // and PATCH /api/routines/:id.
 import { z } from "zod";
-import type { Routine, RoutineInput, RoutineRun } from "../routines.ts";
+import type { Routine, RoutineInput, RoutinePastVersion, RoutineRun, RoutineScheduleInput } from "../routines.ts";
 import { recordWith, route } from "./contract.ts";
 
 export interface RoutinesResponse {
@@ -13,8 +13,30 @@ const routine = recordWith<Routine>("a routine", ["id", "name", "botId", "schedu
 const run = recordWith<RoutineRun>("a routine run", ["id", "routineId", "status", "scheduledFor"]);
 const routines: z.ZodType<RoutinesResponse> = z.object({ routines: z.array(routine), runs: z.array(run) });
 
+/** A change to a routine: any of its fields, or one of the two below alone. */
+export type RoutinePatch = Partial<RoutineInput> & {
+  /** The `updatedAt` of the routine the person was looking at. With it, a
+   * change is refused when the routine has changed since. */
+  seen?: number;
+  /** Back to the earlier version whose `until` this is. */
+  goBackTo?: number;
+  /** The change that waits beside a routine that is on. */
+  proposed?: "use" | "drop";
+};
+export interface RoutineTimesPreview {
+  next: number[];
+  /** Whose clock the times are read on: the computer Hattera runs on. */
+  timeZone: string;
+  problem?: string;
+}
+
 export const routineRoutes = {
   /** `from` and `to` bound the runs, in epoch milliseconds. */
   list: route<undefined, { from?: number; to?: number }>()("GET", "/api/routines", routines),
-  patch: route<Partial<RoutineInput>>()("PATCH", "/api/routines/:id", z.object({ routine })),
+  patch: route<RoutinePatch>()("PATCH", "/api/routines/:id", z.object({ routine })),
+  versions: route()("GET", "/api/routines/:id/versions", z.object({ versions: z.array(recordWith<RoutinePastVersion>("an earlier version", ["version", "until"])) })),
+  preview: route<{ schedule: RoutineScheduleInput }>()("POST", "/api/routines/preview",
+    z.object({ next: z.array(z.number()), timeZone: z.string(), problem: z.string().optional() }) satisfies z.ZodType<RoutineTimesPreview>),
+  /** The routines a person was shown, by id. */
+  looked: route<{ ids: string[] }>()("POST", "/api/routines/looked", z.object({ ok: z.literal(true) })),
 } as const;

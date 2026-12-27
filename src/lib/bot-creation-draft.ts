@@ -3,15 +3,13 @@ import { api, type Bot, type ModelSelection } from "@/state/store";
 import type { BotUpdatePatch } from "@/state/bot-patch-queue";
 import type { Routine, RoutineInput } from "./routines";
 import type { ChosenPreset } from "./bot-presets";
+import { travellingRoutine } from "../../shared/routine-version";
 import type { MascotBodyId } from "../../shared/mascot-bodies";
 
 export const EMPTY_BOT_DEFAULTS: NewBotDefaults = { profile: {}, memory: {}, skills: [], routines: [] };
 
 const routineTemplate = (routine: Routine): BotRoutineTemplate => ({
-  name: routine.name, prompt: routine.prompt, schedule: routine.schedule,
-  enabled: routine.enabled, runOn: routine.runOn, durationMinutes: routine.durationMinutes,
-  timeoutMinutes: routine.timeoutMinutes, overlap: routine.overlap,
-  attachments: routine.attachments,
+  ...travellingRoutine(routine), enabled: routine.enabled, attachments: routine.attachments,
 });
 
 /** One dialog owns one draft. No workspace writes or synthetic bots in the
@@ -111,7 +109,7 @@ export class BotCreationDraft {
       id: previous?.id ?? `draft-${crypto.randomUUID()}`, createdAt: previous?.createdAt ?? Date.now(),
       updatedAt: Date.now(), nextRunAt: null, runOn: "maus", ...previous, ...fields,
       enabled: input.enabled ?? previous?.enabled ?? true, target: "bot", botId: this.id,
-      timeoutMinutes: input.timeoutMinutes ?? undefined,
+      timeoutMinutes: input.timeoutMinutes ?? undefined, level: input.level ?? undefined,
       durationMinutes: input.durationMinutes ?? previous?.durationMinutes ?? 30,
       schedule: normalizedSchedule,
     };

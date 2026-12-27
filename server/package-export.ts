@@ -3,6 +3,7 @@ import type { DefaultsPreset, PublishedLibrary } from "./presets.ts";
 import type { PublishedTeam } from "./published-teams.ts";
 import { nextPatchRelease } from "./published-teams.ts";
 import type { Routine } from "./routines.ts";
+import { travellingRoutine } from "../shared/routine-version.ts";
 import type { BotRecord, GroupRecord, InstalledPlaybook } from "./store.ts";
 import {
   AGENT_MAX_SKILLS,
@@ -27,7 +28,6 @@ import {
   type PackagePreset,
   type PackageRoom,
   type PackageRoutine,
-  type PackageRoutineSchedule,
 } from "../shared/package-format.ts";
 
 function portableKey(value: string, fallback: string, used: Set<string>): string {
@@ -137,22 +137,6 @@ function requiredApps(bots: readonly BotRecord[]) {
   return requirements;
 }
 
-function portableSchedule(schedule: Routine["schedule"]): PackageRoutineSchedule {
-  if (schedule.type === "once") return { type: "once", at: schedule.at };
-  if (schedule.type === "cron") return { ...schedule };
-  if (schedule.type === "interval") {
-    return {
-      type: "interval",
-      everyMinutes: schedule.everyMinutes,
-      anchorAt: schedule.anchorAt,
-      ...(schedule.weekdays === undefined ? {} : { weekdays: [...schedule.weekdays] }),
-      ...(schedule.window === undefined ? {} : { window: { ...schedule.window } }),
-      ...(schedule.endsAt === undefined ? {} : { endsAt: schedule.endsAt }),
-    };
-  }
-  return { type: "daily", time: schedule.time, weekdays: [...schedule.weekdays] };
-}
-
 /** Export a workspace definition, never its runtime state. Connected-app
  * labels are retained as setup intent, but grants, credentials, approvals,
  * transcripts, memory, paths, engines, and schedules' active state are not.
@@ -204,14 +188,8 @@ export function createBotPackageExport(input: {
     if (!agent) return [];
     return [{
       key: portableKey(routine.name, `routine-${index + 1}`, routineKeys),
-      name: routine.name,
       agent,
-      prompt: routine.prompt,
-      runOn: routine.runOn,
-      schedule: portableSchedule(routine.schedule),
-      durationMinutes: routine.durationMinutes,
-      ...(routine.timeoutMinutes === undefined ? {} : { timeoutMinutes: routine.timeoutMinutes }),
-      ...(routine.overlap === "queue" ? { overlap: "queue" as const } : {}),
+      ...travellingRoutine(routine),
       enabledAfterInstall: false as const,
     }];
   });
@@ -709,16 +687,9 @@ export function createTeamPackageExport(input: TeamExportInput): TeamExportResul
     if (routine.attachments?.length) skipped.push({ part: `routines[${key}].attachments`, reason: "files_not_shared" });
     return [{
       key,
-      name: routine.name,
       agent,
       ...(goal ? { room: roomKeys.get(routine.groupId!)! } : {}),
-      prompt: routine.prompt,
-      runOn: goal ? "maus" as const : routine.runOn,
-      schedule: portableSchedule(routine.schedule),
-      durationMinutes: routine.durationMinutes,
-      ...(routine.timeoutMinutes === undefined ? {} : { timeoutMinutes: routine.timeoutMinutes }),
-      ...(routine.overlap === "queue" ? { overlap: "queue" as const } : {}),
-      ...(!goal && routine.continuity ? { continuity: true } : {}),
+      ...travellingRoutine(routine),
       enabledAfterInstall: routine.enabled,
     }];
   });
