@@ -69,7 +69,7 @@ export function parseNetworkStatus(raw: unknown, enabled: boolean): PrivateNetwo
     const state = !enabled ? "disconnected" : backend === "Running" && value.serving === true ? "connected" : backend === "NeedsLogin" ? "sign-in-required" : backend === "NeedsMachineAuth" ? "approval-required" : "starting";
   return { available: true, enabled, state, authorizationUrl: state === "connected" || state === "disconnected" ? null : authorizationUrl, origin: state === "connected" ? origin : null,
     message: state === "approval-required" ? "A tailnet administrator must approve this Hattera device. Open the Tailscale admin console to approve it, then refresh here." : null,
-    ...(value.peerTransport === true ? { peerTransport: true } : {}), peers: (Array.isArray(value.peers) ? value.peers : []).slice(0, 500).map(rawPeer => {
+    ...(value.peerTransport === true ? { peerTransport: true } : {}), ...(typeof value.online === "boolean" ? { online: value.online } : {}), peers: (Array.isArray(value.peers) ? value.peers : []).slice(0, 500).map(rawPeer => {
       const peer = record(rawPeer);
       return { id: safeText(peer.id), name: safeText(peer.name), online: peer.online === true,
         addresses: (Array.isArray(peer.addresses) ? peer.addresses : []).filter((ip): ip is string => typeof ip === "string" && /^[\da-f:.]{3,64}$/i.test(ip)) };

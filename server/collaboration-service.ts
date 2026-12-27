@@ -46,7 +46,10 @@ export class ExecutionRefusal extends Error {
 /** Membership authenticates transport. Execution is delegated only to the
  * separate owner-grant handler; membership alone never starts a provider. */
 export class CollaborationService {
-  private readonly options: { dataDir: string; network: Pick<PrivateNetwork, "status" | "peer">; changed?: (groupId: string) => void; allowed?: () => string | null };
+  /** Cancellations this computer turned away, by group and sender. */
+  private readonly lostCancels = new Map<string, number>();
+  private lost = 0;
+  private readonly options: { dataDir: string; network: Pick<PrivateNetwork, "status" | "peer">; changed?: (groupId: string) => void; allowed?: () => string | null; suspended?: () => boolean };
   private readonly directory: string;
   private identity?: CollaborationIdentity;
   private bindings: Binding[] = [];
@@ -88,7 +91,7 @@ export class CollaborationService {
     return data.result;
   }
 
-  constructor(options: { dataDir: string; network: Pick<PrivateNetwork, "status" | "peer">; changed?: (groupId: string) => void; allowed?: () => string | null }) {
+  constructor(options: { dataDir: string; network: Pick<PrivateNetwork, "status" | "peer">; changed?: (groupId: string) => void; allowed?: () => string | null; suspended?: () => boolean }) {
     this.options = options;
     this.directory = join(options.dataDir, "collaboration");
     const path = join(this.directory, "index.json");
@@ -195,6 +198,28 @@ export class CollaborationService {
     return invitation.groupId;
   }
   setEnabled(groupId: string, enabled: boolean) { const binding = this.binding(groupId); binding.enabled = enabled; this.save(); }
+  /** Notes a cancellation that came in and was not taken: during a pause or
+   * maintenance, while others were served, or after a failed status check. Its
+   * sender may be gone before they can repeat it. Other messages do not count. */
+  async turnedAway(raw: unknown) {
+    try {
+      const opened = await openCollaboration(this.getIdentity(), raw), input = requestSchema.parse(opened.value);
+      if (input.groupId !== opened.groupId || Math.abs(Date.now() - input.at) > 5 * 60_000) return;
+      if (input.request.action !== "execution" || input.request.command.op !== "cancel") return;
+      if (!this.ledger(input.groupId).members().some(member => member.active && member.publicKey === opened.sender)) return;
+      const key = `${input.groupId}/${opened.sender}`;
+      this.lostCancels.set(key, (this.lostCancels.get(key) ?? 0) + 1); this.lost++;
+    } catch { /* Not a message from a member of a group here. */ }
+  }
+  /** Changes with every cancellation of this member that was turned away. */
+  missed(groupId: string, publicKey: string) { return this.lostCancels.get(`${groupId}/${publicKey}`) ?? 0; }
+  /** Maintenance holds sharing up for a moment. A pause or a policy ends it. */
+  suspended() { return this.options.suspended?.() ?? false; }
+  /** Whether other computers can reach this one now, as far as it knows. */
+  async reachable() {
+    const network = await this.options.network.status();
+    return network.state === "connected" && network.online !== false;
+  }
   exportsSince(groupId: string) { return this.binding(groupId).exportsSince; }
   append(groupId: string, payload: CollaborationPayload) {
     const binding = this.binding(groupId); this.ready(binding);
@@ -219,6 +244,11 @@ export class CollaborationService {
     }
   }
   async handlePeer(raw: unknown): Promise<unknown> {
+    try { return await this.takePeer(raw, this.lost); }
+    catch (error) { await this.turnedAway(raw); throw error; }
+  }
+  /** `lost`: how many cancellations had been turned away when this came in. */
+  private async takePeer(raw: unknown, lost: number): Promise<unknown> {
     if (this.inbound >= 4) throw new Error("The peer is busy. Retry later.");
     const groupId = z.object({ groupId: id }).parse(raw).groupId;
     const binding = this.binding(groupId); this.ready(binding);
@@ -265,6 +295,8 @@ export class CollaborationService {
         this.contacts.set(`${groupId}/${member.publicKey}`, Date.now());
         if (request.action === "execution") {
           if (!this.execution) throw new Error("This Hattera installation does not support shared execution.");
+          // This message is older than that cancellation. Its sender repeats it.
+          if (this.lost !== lost) throw new Error("A cancellation came in meanwhile. Retry later.");
           const result = executionReply.parse(await this.execution(groupId, member, request.command).catch((error: unknown): ExecutionReply => {
             if (error instanceof ExecutionRefusal) return { kind: "refused", reason: error.message.slice(0, 200), final: error.final };
             throw error;

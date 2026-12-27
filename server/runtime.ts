@@ -20515,7 +20515,7 @@ const collaborationAllowed = () => PG_RUNTIME || HOSTED_WORKSPACE || CLOUD_HOME
   : workspaceMaintenance.active ? "Workspace maintenance is in progress. Sharing will resume afterwards."
   : managedPolicy.remoteAccessRefusal() ?? null;
 let collaborationGroups: CollaborationGroups;
-const collaboration = new CollaborationService({ dataDir: DATA_DIR, network: privateNetwork, allowed: collaborationAllowed,
+const collaboration = new CollaborationService({ dataDir: DATA_DIR, network: privateNetwork, allowed: collaborationAllowed, suspended: () => workspaceMaintenance.active,
   changed: groupId => collaborationGroups?.project(groupId) });
 collaborationGroups = new CollaborationGroups(store, collaboration);
 function sharedBotFingerprint(botId: string): string {
@@ -21879,7 +21879,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (path === "/api/collaboration/peer") {
       res.setHeader("cache-control", "no-store");
       if (method !== "POST") return json(res, 405, { error: "POST required." });
-      if (collaborationAllowed()) return json(res, 403, { error: "Peer exchange is unavailable." });
+      if (collaborationAllowed()) {
+        // Not taken, but a cancellation must not go unnoticed.
+        if (workspaceMaintenance.active) await collaboration.turnedAway(await readBody(req, 768 * 1024).catch(() => undefined));
+        return json(res, 403, { error: "Peer exchange is unavailable." });
+      }
       if (!/^application\/json\b/i.test(String(req.headers["content-type"] ?? ""))) return json(res, 415, { error: "JSON required." });
       releaseWorkspaceRequest = workspaceMaintenance.request();
       try { return json(res, 200, await collaboration.handlePeer(await readBody(req, 768 * 1024))); }

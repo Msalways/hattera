@@ -48,6 +48,14 @@ describe("private network", () => {
     expect(parseNetworkStatus({ state: "NeedsMachineAuth" }, true).state).toBe("approval-required");
   });
 
+  it("says whether this computer reaches Tailscale only when its helper does", () => {
+    const running = { state: "Running", serving: true, origin: "http://100.100.20.10" };
+    expect(parseNetworkStatus({ ...running, online: false }, true)).toMatchObject({ state: "connected", online: false });
+    expect(parseNetworkStatus({ ...running, online: true }, true).online).toBe(true);
+    // An older helper.
+    expect(parseNetworkStatus(running, true)).not.toHaveProperty("online");
+  });
+
   it("stays disabled without starting a process and reports a missing package component", async () => {
     const network = new PrivateNetwork({ dataDir: directory(), port: 8799, helper: () => null });
     expect(await network.status()).toMatchObject({ enabled: false, available: false, state: "disconnected" });

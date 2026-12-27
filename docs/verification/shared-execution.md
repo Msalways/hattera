@@ -67,8 +67,35 @@ that is only being checked is no reason to refuse. If it then needs setup, the r
 waits on the owner's computer with that reason, for a day at most. A change to the
 bot's own configuration meanwhile, such as a new key, ends it, and says so. A pause in
 sharing ends what waits or runs too, because no cancellation can arrive meanwhile. A
-cancellation is written down first and repeated until the owner's computer answers. If
-the request had not arrived, a late copy of it is refused, also after a restart.
+cancellation is written down first and repeated until the owner's computer answers, and
+the requester sees that it was not heard until then. If the request had not arrived, a
+late copy of it is refused, also after a restart.
+
+A waiting request starts only if the requester's computer was heard about it since the
+owner's computer was last cut off. Cut off means: it restarted, slept, had its private
+network off or did not reach Tailscale for more than 30 seconds. The same holds after it
+turned away a cancellation from that person, because it was in maintenance, paused for a
+moment, busy or could not check its network. The request then waits and both sides see
+why; the next message about it lets it start. Messages in the first 30 seconds after
+sleep or a lost connection do not count, they may be older. It waits a day at most, and
+the day an owner has to sign in starts anew once the requester was heard. If nothing was
+interrupted, a request runs although the requester's computer is off. Maintenance itself
+neither starts nor ends requests. Shorter interruptions, the up to two minutes Tailscale needs to notice a silent loss, and a
+requester who is offline themselves cannot be told apart from silence: work can then
+start before a cancellation arrives, and is stopped when it does.
+
+Each side keeps 2,000 records. When a new request needs a place, up to 100 finished ones
+leave: those that ended at least a day ago, first those the requester has read, then
+those the list no longer shows, then the oldest. Open requests and answers that are not
+in the shared conversation yet never leave; if nothing else is left, new requests are
+refused with that reason. The answer in the shared conversation and the owner's task
+stay. Of an owned request that left, `execution-finished.json` keeps the ID and the
+outcome for good, so a late copy is answered with that outcome and never runs. If that
+file cannot be read, no request is taken or started and the panel says how to go on; only
+the owner's old tasks of such requests are then not recognized as shared any more. An older version does not
+know the file: after going back to one, a request whose record left and that never got
+an answer can run once more if its requester presses **Retry**. A requester on an older
+version keeps such a request open.
 An owner on an older version gives no reason, so there a refusal still shows as
 unconfirmed delivery. Owner records and grants stay in the nonportable
 `collaboration/` directory. Missing/corrupt execution state fails closed. Peer RPC
