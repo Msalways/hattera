@@ -306,6 +306,24 @@ describe("how long a server may be silent", () => {
   // The limits are fetch's own, 300 seconds each, here made short.
   const CONNECTIONS = Symbol.for("undici.globalDispatcher.1");
   const global = globalThis as unknown as Record<symbol, { constructor: new (options: object) => { close(): Promise<void> } }>;
+  // When this fails, Node has changed what patientFetch relies on, and long
+  // calls would end at fetch's own limits again.
+  it("is asked of the connections Node's own fetch uses", async () => {
+    void new Headers();
+    const real = global[CONNECTIONS] as unknown as { dispatch(options: object, handler: unknown): boolean };
+    expect(real?.dispatch).toBeTypeOf("function");
+    const asked: object[] = [];
+    global[CONNECTIONS] = { dispatch: (options: object, handler: unknown) => { asked.push(options); return real.dispatch(options, handler); } } as never;
+    try {
+      const { origin } = await serve((_asked, res) => res.writeHead(200).end("ok"));
+      expect(await (await fetch(origin)).text()).toBe("ok");
+      expect(await (await patientFetch(origin)).text()).toBe("ok");
+    } finally { global[CONNECTIONS] = real as never; }
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).not.toMatchObject({ headersTimeout: 0 });
+    expect(asked[1]).toMatchObject({ headersTimeout: 0, bodyTimeout: 0 });
+  });
+
   it("is up to who waits, before the answer, inside it and on an open stream", async () => {
     void new Headers();
     const real = global[CONNECTIONS]!;
