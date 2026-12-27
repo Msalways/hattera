@@ -39,11 +39,23 @@ export class McpMovedError extends McpHttpError {
   /** The new address, without its path. For the person who configures the
    * server, never for a bot. */
   readonly origin: string;
+  /** Whether the way there left https, which nobody is told to enter. */
+  readonly unencrypted: boolean;
 
-  constructor(origin: string, status?: number, neverSent = false) {
+  constructor({ origin, unencrypted }: Elsewhere, status?: number, neverSent = false) {
     super(status === undefined ? "network" : "status", "it sent the request on to another address", status, undefined, neverSent);
     this.name = "McpMovedError";
     this.origin = origin;
+    this.unencrypted = unencrypted;
+  }
+}
+
+/** The older transport's stream named an address for the messages that is not
+ * its own. Nothing was sent there. */
+export class McpEndpointError extends McpHttpError {
+  constructor() {
+    super("protocol", "it named another address for its messages", undefined, undefined, true);
+    this.name = "McpEndpointError";
   }
 }
 
@@ -316,6 +328,19 @@ function isAtHome(url: URL, home: URL): boolean {
     || (home.protocol === "http:" && url.protocol === "https:" && home.hostname === url.hostname && !home.port && !url.port);
 }
 
+/** Where the messages go that belong to the older transport's stream at
+ * `stream`: to its own origin only, so that no server can point Hattera's
+ * requests at another one. A server behind a proxy that ends TLS may know
+ * itself by http; its messages then go by https, as the stream came. */
+function messageAddress(named: string, stream: URL): string {
+  const endpoint = addressFrom(named, stream);
+  if (!endpoint) throw new McpHttpError("protocol", "invalid endpoint event");
+  if (isAtHome(endpoint, stream)) return endpoint.href;
+  if (!isAtHome(stream, endpoint)) throw new McpEndpointError();
+  endpoint.protocol = "https:";
+  return endpoint.href;
+}
+
 /** Whether a redirect is followed. 307 and 308 say that the server did not
  * take the request, and to send the same one there. Any other is an answer to
  * a POST, which then has arrived; a GET follows them all. */
@@ -333,12 +358,18 @@ function sentOnTo(response: Response, from: URL): URL | undefined {
  * when the request is not to go. */
 export type BeforeSending = () => Promise<void>;
 
+/** An address the configured headers did not go to. */
+interface Elsewhere {
+  origin: string;
+  /** Whether a request that was to go by https was sent on to http. */
+  unencrypted: boolean;
+}
+
 interface Reached {
   response: Response;
   /** Who gave it: another address than the one asked for after a redirect. */
   url: URL;
-  /** The origin of an address the configured headers did not go to. */
-  elsewhere: string | undefined;
+  elsewhere: Elsewhere | undefined;
 }
 
 /** How long to wait before the stream for a server's own messages is opened
@@ -446,6 +477,7 @@ export class RemoteMcpClient {
     // A request that was sent away from the configured origin once goes without
     // its headers from there on.
     let own = isAtHome(url, home);
+    let unencrypted = false;
     for (let redirects = 0; ; redirects += 1) {
       const headers = new Headers(own ? this.target.headers : {});
       headers.set("accept", accept);
@@ -458,18 +490,19 @@ export class RemoteMcpClient {
         response = await this.fetchImpl(url, { method, headers, signal, redirect: "manual", ...(body === undefined ? {} : { body }) });
       } catch (error) {
         if (signal.aborted) throw error;
-        if (configured && !own) throw new McpMovedError(url.origin);
+        if (configured && !own) throw new McpMovedError({ origin: url.origin, unencrypted });
         throw new McpHttpError("network", "request failed", undefined, undefined, redirects === 0 && notConnected(error));
       }
       const next = sentOnTo(response, url);
+      unencrypted ||= home.protocol === "https:" && next?.protocol === "http:";
       if (!next || redirects === MAX_REDIRECTS || !isFollowed(response.status, method)) {
         const session = response.ok ? response.headers.get("mcp-session-id") : null;
         if (session) {
           this.sessionId = session;
           this.sessionOrigin = url.origin;
         }
-        const elsewhere = next && next.origin !== url.origin ? next.origin : configured && !own ? url.origin : undefined;
-        return { response, url, elsewhere };
+        const origin = next && next.origin !== url.origin ? next.origin : configured && !own ? url.origin : undefined;
+        return { response, url, elsewhere: origin === undefined ? undefined : { origin, unencrypted } };
       }
       drain(response);
       url = next;
@@ -597,15 +630,13 @@ export class RemoteMcpClient {
             if (event.event === "endpoint") {
               if (named) return undefined;
               opened();
-              // Messages go to the server whose stream this is, as the
-              // protocol's own clients have it, never where it points them.
-              const endpoint = addressFrom(event.data, url);
-              if (endpoint && isAtHome(endpoint, url)) {
-                resolveEndpoint(endpoint.href);
+              try {
+                resolveEndpoint(messageAddress(event.data, url));
                 return undefined;
+              } catch (error) {
+                fail(error as Error);
+                return "stop";
               }
-              fail(endpoint ? new McpMovedError(endpoint.origin, undefined, true) : new McpHttpError("protocol", "invalid endpoint event"));
-              return "stop";
             }
             if (event.event !== "message") return undefined;
             const messages = parseMessages(event.data, this.keptOpen);

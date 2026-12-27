@@ -504,7 +504,9 @@ describe("what a failed call says", () => {
     expect(sent).toMatchObject({ kind: "outcome-unknown", ...told });
     expect(sent.message).toContain("check before making it again");
     // Refused before anything was sent.
-    expect(await failed("old")).toMatchObject({ kind: "unavailable", ...told });
+    const named = await failed("old");
+    expect(named).toMatchObject({ kind: "unavailable", message: expect.stringContaining("wants its messages sent to another address than the one entered for it") });
+    expect(named.message).not.toContain("change");
     expect(moved).toBe(false);
     expect(elsewhere.seen).toEqual([]);
   });

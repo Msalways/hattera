@@ -3,8 +3,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { McpMovedError, McpRpcError, RemoteMcpClient, bypassesProxy, patientFetch, plainHttpProxyFetch } from "./mcp-http.ts";
+import { McpEndpointError, McpMovedError, McpRpcError, RemoteMcpClient, bypassesProxy, patientFetch, plainHttpProxyFetch } from "./mcp-http.ts";
 import { JsonText } from "./mcp-message-text.ts";
+import { addressProblem } from "./mcp-remote-errors.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 
 let fake: FakeHttpMcp | undefined;
@@ -293,12 +294,80 @@ describe("a redirect", () => {
     });
     client = new RemoteMcpClient({ type: "sse", url: `${app.origin}/sse`, headers: HEADERS });
     const failure = await tool().catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(McpMovedError);
-    expect(failure).toMatchObject({ origin: other.origin, neverSent: true });
+    expect(failure).toBeInstanceOf(McpEndpointError);
+    expect(failure).toMatchObject({ neverSent: true });
     expect(app.seen.map((asked) => asked.url)).toEqual(["/sse", "/stream"]);
     expect(app.seen[1]!.headers["x-api-key"]).toBe("fixture");
+    // Nor without a configured header: where requests go is not the app's to say.
+    client = new RemoteMcpClient({ type: "sse", url: `${app.origin}/sse`, headers: {} });
+    expect(await tool().catch((error: unknown) => error)).toBeInstanceOf(McpEndpointError);
     expect(other.seen).toEqual([]);
     expect(client.streamEnded).toBe(true);
+  });
+
+  it("does not take the older transport's messages from https to http", async () => {
+    // As above, no https server and no usual ports in a test.
+    const sent = async (stream: string, named: string, headers: Record<string, string> = HEADERS) => {
+      const posts: [string, string | null][] = [];
+      let say!: (text: string) => void;
+      const fetched = (async (input: URL, init: RequestInit) => {
+        if (init.method === "GET") {
+          return new Response(new ReadableStream({ start(events) {
+            say = (text) => events.enqueue(new TextEncoder().encode(text));
+            say(`event: endpoint\ndata: ${named}\n\n`);
+          } }), { headers: { "content-type": "text/event-stream" } });
+        }
+        posts.push([input.href, new Headers(init.headers).get("x-api-key")]);
+        say(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: "answered" })}\n\n`);
+        return new Response(null, { status: 202 });
+      }) as unknown as typeof fetch;
+      const one = new RemoteMcpClient({ type: "sse", url: stream, headers }, { fetch: fetched });
+      const outcome = await one.request("tools/call", {}, soon()).catch((error: unknown) => error);
+      await one.close();
+      return { outcome, posts };
+    };
+    for (const named of ["http://app.test/m?s=1", "http://app.test:80/m?s=1", "/m?s=1", "https://app.test/m?s=1"]) {
+      expect(await sent("https://app.test/sse", named)).toEqual({ outcome: "answered", posts: [["https://app.test/m?s=1", "fixture"]] });
+    }
+    expect(await sent("http://app.test/sse", "http://app.test/m")).toEqual({ outcome: "answered", posts: [["http://app.test/m", "fixture"]] });
+    for (const headers of [HEADERS, {}]) {
+      for (const [stream, named] of [
+        ["https://app.test/sse", "http://other.test/m"], ["https://app.test/sse", "http://127.0.0.1/m"], ["https://app.test/sse", "http://app.test:8080/m"],
+        ["https://app.test:8443/sse", "http://app.test/m"], ["https://app.test/sse", "https://sub.app.test/m"], ["https://app.test/sse", "file:///m"],
+      ] as const) {
+        const { outcome, posts } = await sent(stream, named, headers);
+        expect(outcome).toBeInstanceOf(McpEndpointError);
+        expect(posts).toEqual([]);
+        const words = addressProblem(outcome, () => "enter the new one")!;
+        expect(words).toContain("to another address than the one entered");
+        expect(words).not.toMatch(/change|new one|:\/\//);
+      }
+    }
+  });
+
+  it("from https to http is never what a person is advised to enter", async () => {
+    const failed = async (from: string, moves: Record<string, string>, answer: () => Response) => {
+      const fetched = (async (input: URL) => (moves[input.href] ? new Response(null, { status: 307, headers: { location: moves[input.href]! } }) : answer())) as unknown as typeof fetch;
+      return new RemoteMcpClient({ type: "http", url: from, headers: HEADERS }, { fetch: fetched }).request("tools/call", {}, soon()).catch((error: unknown) => error);
+    };
+    const refused = () => new Response(null, { status: 401 });
+    const broken = () => { throw new Error("no connection"); };
+    const page = () => new Response("<p>", { headers: { "content-type": "text/html" } });
+    const named = (origin: string) => `enter ${origin}`;
+    const loop = { "https://app.test/a": "http://app.test/a", "http://app.test/a": "http://app.test/a" };
+    for (const answer of [refused, broken, page]) {
+      for (const moves of [{ "https://app.test/a": "http://app.test/a" }, { "https://app.test/a": "http://other.test/" }, loop,
+        // Back to where it began, after a stretch without encryption.
+        { "https://app.test/a": "http://app.test/b", "http://app.test/b": "https://app.test/b" }]) {
+        const failure = await failed("https://app.test/a", moves as Record<string, string>, answer);
+        for (const words of [addressProblem(failure), addressProblem(failure, named)]) {
+          expect(words).toContain("without encryption (http)");
+          expect(words).not.toMatch(/change|enter |:\/\//);
+        }
+      }
+      expect(addressProblem(await failed("https://app.test/a", { "https://app.test/a": "https://new.test/" }, answer), named)).toBe("enter https://new.test");
+      expect(addressProblem(await failed("http://app.test/a", { "http://app.test/a": "http://new.test/" }, answer), named)).toBe("enter http://new.test");
+    }
   });
 });
 

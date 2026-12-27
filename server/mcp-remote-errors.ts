@@ -3,6 +3,7 @@
 // that was configured for that server or looks like a secret.
 import { redactSecretsInText } from "../shared/redact.ts";
 import type { RemoteMcpSpec } from "./contracts.ts";
+import { McpEndpointError, McpMovedError } from "./mcp-http.ts";
 
 /** What the engine is told when the server refuses its credentials (HTTP
  * 401). The process that reaches the server cannot tell an Hattera sign-in
@@ -17,8 +18,24 @@ export const CREDENTIALS_REFUSED = "This MCP server refused its credentials (HTT
 /** What a bot is told when the server sent a request on to an address that the
  * configured headers are not for. It never names that address; Settings' own
  * test does, to the person. */
-export const SENT_ELSEWHERE = "This app sent the request on to another address, and Hattera did not send the key there. "
+const SENT_ELSEWHERE = "This app sent the request on to another address, and Hattera did not send the key there. "
   + "Open Plugins → MCP servers and change this app's address to the new one. Its test there names it.";
+
+/** For a person as well: there is no address here that they should enter. */
+const SENT_UNENCRYPTED = "This app sent the request on to an address without encryption (http), and Hattera did not send the key there. "
+  + "The address in the settings can stay as it is. Whoever runs the app has to correct where it sends requests.";
+const MESSAGES_ELSEWHERE = "This app wants its messages sent to another address than the one entered for it. Hattera does not follow that, so nothing was sent there. "
+  + "Whoever runs the app has to correct the address it names.";
+
+/** What is said when a server pointed to an address Hattera does not use, or
+ * not with the key; undefined for any other failure. `named` puts the new
+ * address into the one text that advises to enter it, for a person only. */
+export function addressProblem(failure: unknown, named?: (origin: string) => string): string | undefined {
+  if (failure instanceof McpEndpointError) return MESSAGES_ELSEWHERE;
+  if (!(failure instanceof McpMovedError)) return undefined;
+  if (failure.unencrypted) return SENT_UNENCRYPTED;
+  return named ? named(failure.origin) : SENT_ELSEWHERE;
+}
 
 /** Characters of a server's own error message the engine may read. */
 const REMOTE_ERROR_CHARS = 1_000;

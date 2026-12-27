@@ -220,6 +220,11 @@ describe("remote MCP probe", () => {
       const other = await serve((_req, res) => res.writeHead(401).end());
       const url = await serve((_req, res) => res.writeHead(308, { location: `${other}/mcp` }).end());
       expect(await probeMcpServer({ type: "http", url, headers: { "X-Key": "fixture" }, enabled: false }, 2_000)).toEqual(words(` (${other})`));
+      // The older transport names another address for its messages: nothing to enter.
+      const stream = await serve((_req, res) => { res.writeHead(200, { "content-type": "text/event-stream" }).write(`event: endpoint\ndata: ${other}/m\n\n`); });
+      const named = await probeMcpServer({ type: "sse", url: stream, headers: {}, enabled: false }, 2_000);
+      expect(named).toEqual({ ok: false, error: expect.stringContaining("Whoever runs the app has to correct the address it names.") });
+      expect(JSON.stringify(named)).not.toMatch(/change|:\/\//);
     } finally {
       for (const server of servers) { server.closeAllConnections(); await new Promise((done) => server.close(done)); }
     }

@@ -1,9 +1,10 @@
 import { childEnv, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
 import { augmentedPath } from "./env-path.ts";
 import { createLineSplitter } from "./mcp-bridge.ts";
-import { MAX_REMOTE_MCP_BYTES, McpHttpError, McpMovedError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient } from "./mcp-http.ts";
+import { MAX_REMOTE_MCP_BYTES, McpHttpError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient } from "./mcp-http.ts";
 import { discoverMcpAuth } from "./mcp-oauth-discovery.ts";
 import { isRemoteMcpServer, type StoredMcpServer, type StoredRemoteMcpServer, type StoredStdioMcpServer } from "./mcp-registry.ts";
+import { addressProblem } from "./mcp-remote-errors.ts";
 import { killCliTree, spawnCli } from "./procs.ts";
 
 export interface McpProbeTool {
@@ -112,7 +113,8 @@ async function probeRemoteMcpServer(
   } catch (error) {
     if (signal?.aborted) return { ok: false, error: publicProbeError("cancelled") };
     if (timeout.signal.aborted) return { ok: false, error: publicProbeError("timeout") };
-    if (error instanceof McpMovedError) return { ok: false, error: movedTo(error.origin, server.headers) };
+    const elsewhere = addressProblem(error, (origin) => movedTo(origin, server.headers));
+    if (elsewhere) return { ok: false, error: elsewhere };
     // A 401 that names an OAuth sign-in is not a wrong address or header:
     // the person has to sign in. Anything else keeps the plain status.
     if (error instanceof McpHttpError && error.status === 401) {
