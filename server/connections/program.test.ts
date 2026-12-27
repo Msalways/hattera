@@ -1,6 +1,6 @@
 // Apps that are a program, through a connection's helper: real helper
 // processes and real programs, no Hattera server, engine or model.
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, fork, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -538,6 +538,37 @@ describe("a program is ended, with all it started,", () => {
       expect(starts()).toHaveLength(after);
     }
   });
+
+  it("alone when that takes too long: the programs of other conversations go on", async () => {
+    // A stand-in helper: it hears that a program is to end, and never gets there.
+    const helper = join(dir, "slow-helper.mjs");
+    writeFileSync(helper, `import { spawn } from "node:child_process";
+const programs = [];
+process.on("message", ({ type, id, pid, folder }) => {
+  if (type === "ping") process.send({ type: "pong" });
+  if (type === "end") process.send({ type: "ending", pid });
+  if (type === "go") process.send({ type: "result", id, result: "{}" });
+  if (type !== "request") return;
+  const program = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+  programs.push(program);
+  process.send({ type: "program", pid: program.pid, folder, now: "running" });
+  program.once("exit", () => process.send({ type: "program", pid: program.pid, folder, now: "gone" }));
+  process.send({ type: "leaving", id });
+});
+process.on("disconnect", () => { for (const program of programs) program.kill("SIGKILL"); process.exit(0); });
+process.send({ type: "ready" });
+`);
+    const { helpers, started } = gateway({ notes: program() }, {
+      place: ({ botId }) => ({ folder: folder(botId === "atlas" ? "work" : "work-2"), spillDir: "" }),
+      spawn: () => fork(helper, [], { execArgv: [], serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"] }),
+    });
+    await call(await helpers.session("notes", ATLAS), "count");
+    await call(await helpers.session("notes", NOVA), "count");
+    expect(await helpers.endProgramsIn(join(dir, "work"))).toEqual({ ended: 1, left: 0 });
+    expect(started).toHaveLength(1);
+    expect([started[0]!.exitCode, started[0]!.signalCode]).toEqual([null, null]);
+    expect(await helpers.endProgramsIn(join(dir, "work-2"))).toEqual({ ended: 1, left: 0 });
+  }, 30_000);
 
   // Windows has no way to hold a process.
   it.skipIf(process.platform === "win32")("when its helper no longer listens and the folder is to go", async () => {

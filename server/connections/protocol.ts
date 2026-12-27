@@ -48,4 +48,6 @@ export type FromConnectionChild =
   | { type: "notification"; session: string; line: string }
   /** A program was started in this folder, or has ended (ProgramState). */
   | { type: "program"; pid: number; folder: string; now: ProgramState }
+  /** The answer to "end": it is being ended, which may take a while. */
+  | { type: "ending"; pid: number }
   | { type: "pong" };

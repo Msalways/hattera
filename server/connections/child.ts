@@ -331,7 +331,11 @@ process.on("message", (message: ToConnectionChild) => {
       if (session) leave(message.session, session);
       return;
     }
-    case "end": return void programs.get(message.pid)?.close();
+    case "end": {
+      const program = programs.get(message.pid);
+      if (program) send({ type: "ending", pid: message.pid });
+      return void program?.close();
+    }
     case "ping": return send({ type: "pong" });
     case "shutdown": return void shutdown();
   }

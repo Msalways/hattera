@@ -121,8 +121,11 @@ interface Program {
   gone: Promise<void>;
   /** `treeKnown` false: what it started may still run. */
   isGone(treeKnown: boolean): void;
-  /** Tells its helper to end it, or ends the helper that does not listen. */
+  /** Tells its helper to end it. */
   end(): void;
+  /** It has not ended in time. A helper that did not even hear of it is ended;
+   * one that did still has the programs of other conversations, so there only
+   * this program is. */
   giveUp(): void;
 }
 
@@ -335,7 +338,14 @@ class Helper {
   private follow(child: ChildProcess): void {
     const { programs } = this.options;
     const own = new Set<number>();
+    /** Those the helper has begun to end. */
+    const stopping = new Set<number>();
+    const kill = (pid: number) => {
+      // Each leads a process group (procs.ts); on Windows there is none.
+      try { process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL"); } catch { /* it is gone */ }
+    };
     child.on("message", (message: FromConnectionChild) => {
+      if (message.type === "ending") return void stopping.add(message.pid);
       if (message.type !== "program") return;
       const { pid, folder } = message;
       if (message.now !== "running") return programs.get(pid)?.isGone(message.now === "gone");
@@ -347,21 +357,22 @@ class Helper {
         folder, gone,
         isGone(treeKnown) {
           own.delete(pid);
+          stopping.delete(pid);
           programs.delete(pid);
           noted(treeKnown);
           settle();
         },
         end: () => { child.send({ type: "end", pid } satisfies ToConnectionChild, () => {}); },
-        giveUp: () => { child.kill("SIGKILL"); },
+        giveUp: () => { if (stopping.has(pid)) kill(pid); else child.kill("SIGKILL"); },
       });
     });
     // It ends its programs itself when it can; one that was killed could not.
-    // Each leads a process group (procs.ts). On Windows, where there is none,
-    // the system ends each with its helper, but not what it had started.
+    // On Windows the system ends each with its helper, but not what it had
+    // started.
     child.on("exit", () => {
       for (const pid of own) {
         const grouped = process.platform !== "win32";
-        if (grouped) try { process.kill(-pid, "SIGKILL"); } catch { /* it is gone */ }
+        if (grouped) kill(pid);
         programs.get(pid)?.isGone(grouped);
       }
     });
