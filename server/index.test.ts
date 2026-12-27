@@ -965,7 +965,7 @@ beforeAll(async () => {
               // A repeat listing must not duplicate the picker entry.
               { name: "GMAIL_SEND_EMAIL", description: "duplicate listing" },
               { name: "GMAIL_FETCH_EMAILS", description: "Fetch emails" },
-              { name: "SLACK_POST_MESSAGE", description: "a".repeat(300) },
+              { name: "SLACK_POST_MESSAGE", description: "n".repeat(300) },
               // Platform meta-tools, connection flows, non-pattern names and
               // names without a service prefix are never per-tool grants.
               { name: "COMPOSIO_SEARCH_TOOLS", description: "meta" },
@@ -11762,7 +11762,7 @@ describe("harness HTTP API", () => {
           { name: "GMAIL_FETCH_EMAILS", description: "Fetch emails" },
           { name: "GMAIL_SEND_EMAIL", description: "Send an email" },
         ],
-        slack: [{ name: "SLACK_POST_MESSAGE", description: "a".repeat(240) }],
+        slack: [{ name: "SLACK_POST_MESSAGE", description: "n".repeat(240) }],
       },
     });
   });
