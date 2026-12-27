@@ -543,12 +543,15 @@ describe("Chat MCP startup budgets", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const f = fixture(`if (message.method === "tools/list") return;`);
+      const began = Date.now();
       const mounting = watch(f.mount());
       const listed = () => { try { return f.read().calls.some((call) => call.method === "tools/list"); } catch { return false; } };
       await untilReal(listed);
-      await vi.advanceTimersByTimeAsync(7_900);
+      // Its start came out of the 8 seconds, and took real time.
+      const spent = Date.now() - began;
+      await vi.advanceTimersByTimeAsync(7_900 - spent);
       expect(mounting.done).toBe(false);
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(200 + spent);
       // stopped at 8 seconds: well short of the 30 a URL server gets
       await settleWithin(1_000, () => mounting.done);
       expect(String(mounting.error)).toMatch(/timed out/);
