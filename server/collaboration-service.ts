@@ -35,6 +35,14 @@ type Binding = z.infer<typeof bindingSchema>;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const sameToken = (value: string, expected: string) => timingSafeEqual(Buffer.from(hash(value), "hex"), Buffer.from(expected, "hex"));
 
+/** The owner read a request and said no. Thrown by the owner's handler, carried
+ * in the sealed answer, and thrown again on the computer that asked. Every
+ * other failure leaves open whether the owner has the request. */
+export class ExecutionRefusal extends Error {
+  readonly final: boolean;
+  constructor(reason: string, final: boolean) { super(reason); this.name = "ExecutionRefusal"; this.final = final; }
+}
+
 /** Membership authenticates transport. Execution is delegated only to the
  * separate owner-grant handler; membership alone never starts a provider. */
 export class CollaborationService {
@@ -76,6 +84,7 @@ export class CollaborationService {
     if (opened.groupId !== groupId || data.groupId !== groupId || data.nonce !== nonce) throw new Error("The execution response belongs to another exchange.");
     this.member(groupId, owner);
     this.contacts.set(`${groupId}/${peer.publicKey}`, Date.now());
+    if (data.result.kind === "refused") throw new ExecutionRefusal(`The owner could not accept this request. ${data.result.reason}`, data.result.final);
     return data.result;
   }
 
@@ -256,7 +265,10 @@ export class CollaborationService {
         this.contacts.set(`${groupId}/${member.publicKey}`, Date.now());
         if (request.action === "execution") {
           if (!this.execution) throw new Error("This Hattera installation does not support shared execution.");
-          const result = executionReply.parse(await this.execution(groupId, member, request.command));
+          const result = executionReply.parse(await this.execution(groupId, member, request.command).catch((error: unknown): ExecutionReply => {
+            if (error instanceof ExecutionRefusal) return { kind: "refused", reason: error.message.slice(0, 200), final: error.final };
+            throw error;
+          }));
           this.member(groupId, member.publicKey);
           return await sealCollaboration(identity, recipient, groupId, { version: 1, groupId, nonce: input.nonce, result });
         }
