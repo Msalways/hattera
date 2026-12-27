@@ -18,6 +18,7 @@ import {
   type ExecFileOptions,
   type SpawnOptions,
 } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { join } from "node:path";
@@ -106,13 +107,21 @@ export interface CliProcessOwner {
  * its orphan sweep at the next boot). Installed while the spine runs. */
 export interface CliProcessRecorder {
   /** `cwd`: the folder it was started in, when the spawn named one. */
-  spawned(child: ChildProcess, spawn: { pid: number; pgid: number | null; owner: CliProcessOwner; cwd: string | null }): void;
+  spawned(child: { once(event: "exit", listener: (code: number | null) => void): unknown }, spawn: { pid: number; pgid: number | null; owner: CliProcessOwner; cwd: string | null }): void;
 }
 
 let recorder: CliProcessRecorder | null = null;
 
 export function setCliProcessRecorder(next: CliProcessRecorder | null): void {
   recorder = next;
+}
+
+/** The same for a child that another process of Hattera's started with
+ * spawnCli and told this one of. Answers what to call when it is gone. */
+export function recordStartedElsewhere(pid: number, cwd: string): () => void {
+  const child = new EventEmitter();
+  recorder?.spawned(child, { pid, pgid: process.platform === "win32" ? null : pid, owner: {}, cwd });
+  return () => { child.emit("exit", null); };
 }
 
 /** The environment of a CLI started in `cwd`, from the one it was given

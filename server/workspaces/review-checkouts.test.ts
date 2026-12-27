@@ -28,7 +28,7 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import type { EngineCapability } from "../../shared/routing.ts";
 import type { BotRecord } from "../store.ts";
 import { checkedOutText, FIXTURE_INSTANCE, fixtureRepo, mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { createGitKind, NO_MANIFEST, REVIEW_IN_USE, setTreeWritable, type ReviewCheck } from "./git-kind.ts";
+import { createGitKind, NO_MANIFEST, REVIEW_IN_USE, setTreeWritable, TRY_KEY, type ReviewCheck } from "./git-kind.ts";
 import { createJanitor } from "./janitor.ts";
 import { createReviewCheckouts, reviewCheckoutUse } from "./review-checkouts.ts";
 import { WorkspaceError } from "./workspaces.ts";
@@ -326,6 +326,39 @@ describe("discarding a review checkout (A4)", () => {
     const use = reviewCheckoutUse({ runs: { list: () => [], ended: () => true }, processes: { liveForRun: () => [], liveUnder: (path: string) => (path === "/root/p/w" ? [{ pid: 42 }] as never : []) } });
     expect(use("w", "/root/p/w")).toBe("process 42 was started there and has not exited");
     expect(use("w", "/root/p/other")).toBeNull();
+    // An app's program is ended before the folder goes, so it is no use of it.
+    const known = reviewCheckoutUse({ runs: { list: () => [], ended: () => true }, isProgram: (pid) => pid === 42,
+      processes: { liveForRun: () => [], liveUnder: (path: string) => (path === "/root/p/w" ? [{ pid: 42 }] : [{ pid: 42 }, { pid: 43 }]) as never } });
+    expect(known("w", "/root/p/w")).toBeNull();
+    expect(known("w", "/root/p/other")).toBe("process 43 was started there and has not exited");
+  });
+
+  it("every folder that is deleted is first left by the apps' programs, and stays when one cannot be ended", async () => {
+    let left = 1;
+    const ended: string[] = [];
+    // Said while the folder is still there: a program in a deleted one is too late.
+    const endProgramsIn = async (path: string) => { if (existsSync(path)) ended.push(path); return { ended: 1 - left, left }; };
+    const { gitKind, projectId, repo, workspaces } = await workspaceFixture(opened, { setup: null, endProgramsIn });
+    const at = { projectId, componentId: "app" };
+    const review = await gitKind.createReview({ ...at, sha: mainGit(repo, "rev-parse", "HEAD").trim() });
+    const tried = await gitKind.create({ ...at, purpose: "scratch", branch: "hattera/try/app", sliceKey: TRY_KEY });
+    const slice = await gitKind.create({ ...at, purpose: "slice", branch: "hattera/work" });
+    const paths = [review, tried, slice].map(({ id }) => gitKind.pathOf(id));
+    const discard = async () => { await gitKind.remove(review.id); await gitKind.discardTry(tried.id); await gitKind.remove(slice.id); };
+    await discard();
+    expect(ended).toEqual(paths);
+    expect(paths.map((path) => existsSync(path))).toEqual([true, true, true]);
+    for (const { id } of [review, tried, slice]) expect(workspaces.get(id)).toMatchObject({ state: "kept", stateReason: expect.stringContaining("a program of an app runs there and could not be ended") });
+    left = 0;
+    await discard();
+    expect(paths.map((path) => existsSync(path))).toEqual([false, false, false]);
+  });
+
+  it("keeps a work folder a program wrote into as it ended", async () => {
+    const { gitKind, projectId } = await workspaceFixture(opened, { setup: null, endProgramsIn: async (path) => { writeFileSync(join(path, "saved.txt"), "at the end\n"); return { ended: 1, left: 0 }; } });
+    const slice = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/work" });
+    expect(await gitKind.remove(slice.id)).toMatchObject({ state: "kept", stateReason: "the worktree was not removed: uncommitted changes" });
+    expect(existsSync(join(gitKind.pathOf(slice.id), "saved.txt"))).toBe(true);
   });
 
   it("says a refusal that is not about use, and stays quiet about one that is", async () => {

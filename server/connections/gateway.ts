@@ -62,6 +62,9 @@ export interface ConnectionGateway {
   /** The conversation was stopped or deleted: ends its programs, which could go
    * on with what they were asked to do. */
   endPrograms(threadId: string): void;
+  /** For a folder that is to be deleted (ConnectionSupervisor). */
+  endProgramsIn(folder: string): Promise<{ ended: number; left: number }>;
+  isProgram(pid: number): boolean;
   stop(): Promise<void>;
 }
 
@@ -160,6 +163,8 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
       places.delete(threadId);
       helpers.closeWhere((connection, caller) => caller.threadId === threadId && !byAddress(options.server(connection)));
     },
+    endProgramsIn: (folder) => helpers.endProgramsIn(folder),
+    isProgram: (pid) => helpers.isProgram(pid),
     stop: () => helpers.stop(),
   };
 }

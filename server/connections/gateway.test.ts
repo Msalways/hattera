@@ -327,6 +327,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   });
 
+  it("is ended before the folder it works in is deleted", async () => {
+    gateway.worksIn(ada, folder("project"), false);
+    await use(await engine("notes"), "add");
+    expect(gateway.isProgram(starts()[0]!.pid)).toBe(true);
+    expect(await gateway.endProgramsIn(folder("project"))).toEqual({ ended: 1, left: 0 });
+    expect(running()).toBe(0);
+  });
+
   it("cuts a large answer for the engine that asks for it", async () => {
     const given = urlOf(await mount(), "notes");
     const ask = async (headers: Record<string, string>) => {

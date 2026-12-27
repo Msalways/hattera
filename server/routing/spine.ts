@@ -240,6 +240,9 @@ export function startRoutingSpine(options: {
    * outside the data folder (root.ts). Workspaces made before 0089 stay
    * where they were made. */
   workspaceRoot?: string;
+  /** The apps' programs (connections/gateway.ts): ended before the folder they
+   * work in is deleted. */
+  programs?: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }>; isProgram(pid: number): boolean };
   /** The ports Hattera itself listens on, which a confined command never
    * reaches. Without them no command can be confined (sandbox.ts). */
   ports?: readonly number[];
@@ -347,7 +350,8 @@ export function startRoutingSpine(options: {
     const launch = checksLaunch();
     const ownerSetup = createOwnerSetup({ env: commandEnv, launch });
     const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, ownerSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
-      reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
+      reviewInUse: reviewCheckoutUse({ runs, processes, ...(options.programs ? { isProgram: options.programs.isProgram } : {}) }),
+      ...(options.programs ? { endProgramsIn: options.programs.endProgramsIn } : {}), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
     activeReviewCheckouts = reviewCheckouts;
     void reviewCheckouts.sweep().then((gone) => {

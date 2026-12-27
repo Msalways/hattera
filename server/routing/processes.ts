@@ -16,12 +16,12 @@
 // pid alone never decides.
 import { execFile, execFileSync } from "node:child_process";
 import { readFileSync, readlinkSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { childEnv, DIRECT } from "../child-env.ts";
 import { ulid } from "../hdb/ulid.ts";
-import { canonicalPath as canonical } from "../workspaces/real-path.ts";
+import { folderHolds } from "../workspaces/real-path.ts";
 
 export type ProcessState = "live" | "exited" | "reaped" | "gone";
 
@@ -169,12 +169,8 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
       return (db.prepare("SELECT * FROM run_processes WHERE run_id = ? AND state = 'live' ORDER BY started_at, id").all(runId) as unknown as Row[]).map(toProcess);
     },
     liveUnder(folder) {
-      const base = canonical(folder);
       return (db.prepare("SELECT * FROM run_processes WHERE state = 'live' AND cwd IS NOT NULL ORDER BY started_at, id").all() as unknown as Row[]).map(toProcess)
-        .filter((row) => {
-          const inside = relative(base, canonical(row.cwd!));
-          return inside === "" || (!inside.startsWith("..") && !isAbsolute(inside));
-        });
+        .filter((row) => folderHolds(folder, row.cwd!));
     },
     isAlive(row) {
       const seen = control.facts([row.pid]).get(row.pid);

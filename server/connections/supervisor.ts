@@ -26,6 +26,8 @@ import type { ChildProcess } from "node:child_process";
 import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "../contracts.ts";
 import { BACKOFF_MS, CRASH_WINDOW_MS, IDLE_MS, MAX_CRASHES } from "../knowledge/embedder/client.ts";
 import { remoteMcpSpec } from "../mcp-http.ts";
+import { recordStartedElsewhere } from "../procs.ts";
+import { folderHolds } from "../workspaces/real-path.ts";
 import { forkConnectionChild } from "./fork.ts";
 import type { ConnectionCall, FromConnectionChild, ToConnectionChild } from "./protocol.ts";
 import { ConnectionCallError, type ConnectionCaller, type ConnectionFailure, type ConnectionHelpers, type ConnectionSession } from "./types.ts";
@@ -70,6 +72,11 @@ export interface ConnectionSupervisor extends ConnectionHelpers {
   reset(connection: string): Promise<void>;
   /** Ends the sessions this holds for, and their calls. Others go on. */
   closeWhere(holds: (connection: string, caller: ConnectionCaller) => boolean): void;
+  /** Ends the programs that work in this folder, with their calls, before it is
+   * deleted: how many are gone, and how many could not be ended. */
+  endProgramsIn(folder: string): Promise<{ ended: number; left: number }>;
+  /** Whether this process is a program that runs for a connection. */
+  isProgram(pid: number): boolean;
 }
 
 const failure = (kind: ConnectionFailure, message: string, code = -32603) => new ConnectionCallError(kind, code, message);
@@ -106,12 +113,15 @@ const sameHeaders = (a: McpServerSpec, b: McpServerSpec) => headersOf(a) === hea
 
 const programSpec = ({ command, args, env }: StdioMcpSpec): StdioMcpSpec => ({ command, args, env });
 
-/** The helper's process is gone. It ends its programs itself when it can; one
- * that was killed could not. Each leads a process group (procs.ts). On Windows
- * the system ends them with the process that started them. */
-function endPrograms(pids: Iterable<number>): void {
-  if (process.platform === "win32") return;
-  for (const pid of pids) try { process.kill(-pid, "SIGKILL"); } catch { /* it is gone */ }
+/** A program that a helper runs. */
+interface Program {
+  folder: string;
+  /** Settled when it is gone. */
+  gone: Promise<void>;
+  isGone(): void;
+  /** Tells its helper to end it, or ends the helper that does not listen. */
+  end(): void;
+  giveUp(): void;
 }
 
 /** How a call is watched while it is under way. */
@@ -137,6 +147,8 @@ type Settings = Required<Omit<ConnectionHelpersOptions, "settings" | "place" | "
   onNotification(session: string, line: string): void;
   /** Helper processes told to stop, until each is gone. */
   ending: Set<Promise<void>>;
+  /** The programs of every helper, by the id of their process. */
+  programs: Map<number, Program>;
 };
 
 /** One connection's helper process, through its stops and restarts. */
@@ -293,16 +305,43 @@ class Helper {
     this.silent = 0;
     this.looking = setInterval(() => this.look(), this.options.lookMs);
     this.looking.unref();
-    // Heard to the end, also when this helper was replaced.
-    const programs = new Set<number>();
-    child.on("message", (message: FromConnectionChild) => {
-      if (message.type === "program") programs[message.running ? "add" : "delete"](message.pid);
-    });
-    child.on("exit", () => endPrograms(programs));
+    this.follow(child);
     child.on("error", () => { if (this.child === child && child.pid === undefined) this.crashed(); });
     // The helper never ends on its own, so an exit nobody asked for is a crash.
     child.on("exit", () => { if (this.child === child) this.crashed(); });
     child.on("message", (message) => { if (this.child === child) this.hear(message as FromConnectionChild); });
+  }
+
+  /** Keeps the list of this helper's programs, to the end also when it was
+   * replaced. Each is recorded like an engine, for the next start of Hattera
+   * to find should both of them be gone without a word. */
+  private follow(child: ChildProcess): void {
+    const { programs } = this.options;
+    const own = new Set<number>();
+    child.on("message", (message: FromConnectionChild) => {
+      if (message.type !== "program") return;
+      const { pid, folder } = message;
+      if (!message.running) return programs.get(pid)?.isGone();
+      const noted = recordStartedElsewhere(pid, folder);
+      let settle!: () => void;
+      const gone = new Promise<void>((resolve) => { settle = resolve; });
+      own.add(pid);
+      programs.set(pid, {
+        folder, gone,
+        isGone() { own.delete(pid); programs.delete(pid); noted(); settle(); },
+        end: () => { child.send({ type: "end", pid } satisfies ToConnectionChild, () => {}); },
+        giveUp: () => { child.kill("SIGKILL"); },
+      });
+    });
+    // It ends its programs itself when it can; one that was killed could not.
+    // Each leads a process group (procs.ts). On Windows the system ends them
+    // with the process that started them.
+    child.on("exit", () => {
+      for (const pid of own) {
+        if (process.platform !== "win32") try { process.kill(-pid, "SIGKILL"); } catch { /* it is gone */ }
+        programs.get(pid)?.isGone();
+      }
+    });
   }
 
   private crashed(): void {
@@ -377,6 +416,7 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
     },
     onNotification: (session, line) => { for (const listener of listeners.get(session) ?? []) listener(line); },
     ending: new Set(),
+    programs: new Map(),
   };
 
   function drop(connection: string): Promise<void> {
@@ -490,6 +530,22 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
     closeWhere(holds) {
       for (const { session, connection, caller } of sessions.values()) if (holds(connection, caller)) void session.close();
     },
+    async endProgramsIn(folder) {
+      const there = [...settings.programs.values()].filter((program) => folderHolds(folder, program.folder));
+      const waiting = new Set(there);
+      const all = Promise.all(there.map((program) => program.gone.then(() => waiting.delete(program))));
+      const within = async (ms: number) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, ms); })]);
+        clearTimeout(timer);
+      };
+      for (const program of there) program.end();
+      await within(STOP_MS);
+      for (const program of waiting) program.giveUp();
+      if (waiting.size) await within(STOP_MS);
+      return { ended: there.length - waiting.size, left: waiting.size };
+    },
+    isProgram: (pid) => settings.programs.has(pid),
     async stop() {
       stopped = true;
       for (const connection of helpers.keys()) void drop(connection);

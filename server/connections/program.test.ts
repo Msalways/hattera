@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { McpServerSpec, StdioMcpSpec } from "../contracts.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { startFakeHttpMcp } from "../testing/fake-http-mcp-server.ts";
+import { setCliProcessRecorder } from "../procs.ts";
 import { type ConnectionHelpersOptions, createConnectionHelpers, forkConnectionChild } from "./supervisor.ts";
 import { ConnectionCallError, type ConnectionCaller, type ConnectionSession } from "./types.ts";
 
@@ -395,6 +396,34 @@ describe("a program is ended, with all it started,", () => {
     await until("both processes ended", () => !pids().some(alive));
   });
 
+  it("when the folder it works in is to go, and no other one", async () => {
+    const places = new Map([["atlas", folder("work/inner")], ["nova", folder("work-2")]]);
+    const { helpers } = gateway({ notes: program("stubborn") }, { place: ({ botId }) => ({ folder: places.get(botId), spillDir: "" }) });
+    const [atlas, nova] = [await helpers.session("notes", ATLAS), await helpers.session("notes", NOVA)];
+    await call(atlas, "count");
+    await call(nova, "count");
+    const waiting = failureOf(call(atlas, "wait"));
+    await until("the call arrived", () => calls("wait").length === 1);
+    const [first, second] = starts().map((entry) => entry.pid);
+    expect([helpers.isProgram(first!), helpers.isProgram(process.pid)]).toEqual([true, false]);
+    // It is settled when they are gone, which a stubborn one takes its time for.
+    expect(await helpers.endProgramsIn(join(dir, "work"))).toEqual({ ended: 1, left: 0 });
+    expect([alive(first!), alive(second!), helpers.isProgram(first!)]).toEqual([false, true, false]);
+    expect((await waiting).kind).toBe("outcome-unknown");
+    expect(await helpers.endProgramsIn(join(dir, "work"))).toEqual({ ended: 0, left: 0 });
+    expect(textOf(await call(nova, "count"))).toBe("2");
+    expect(textOf(await call(atlas, "count"))).toBe("1");
+  });
+
+  // Windows has no way to hold a process.
+  it.skipIf(process.platform === "win32")("when its helper no longer listens and the folder is to go", async () => {
+    const { helpers, started } = gateway({ notes: program("stubborn") }, { place: () => ({ folder: folder("work"), spillDir: "" }), lookMs: 60_000 });
+    await call(await helpers.session("notes", ATLAS), "count");
+    started[0]!.kill("SIGSTOP");
+    expect(await helpers.endProgramsIn(join(dir, "work"))).toEqual({ ended: 1, left: 0 });
+    await until("both processes ended", () => !pids().some(alive));
+  });
+
   it("when Hattera itself is gone", async () => {
     // A process that has the helper, and dies without a word.
     const parent = join(dir, "parent.ts");
@@ -408,6 +437,30 @@ process.kill(process.pid, "SIGKILL");
     await once(child, "exit");
     expect(pids()).toHaveLength(2);
     await until("both processes ended", () => !pids().some(alive));
+  });
+});
+
+describe("the record of what Hattera started", () => {
+  it("has each program from its start to its end, with its folder and nothing of its command", async () => {
+    const seen: { pid: number; pgid: number | null; cwd: string | null; owner: object; ended: boolean }[] = [];
+    setCliProcessRecorder({ spawned(child, spawned) {
+      const entry = { ...spawned, ended: false };
+      seen.push(entry);
+      child.once("exit", () => { entry.ended = true; });
+    } });
+    cleanups.push(async () => setCliProcessRecorder(null));
+    const { helpers, started } = gateway({ notes: program() }, { place: () => ({ folder: folder("work"), spillDir: "" }) });
+    await call(await helpers.session("notes", ATLAS), "count");
+    const [{ pid }] = starts() as [Noted];
+    // Of no run: it stays from turn to turn, so it does not say that one goes on.
+    expect(seen).toEqual([{ pid, pgid: process.platform === "win32" ? null : pid, cwd: join(dir, "work"), owner: {}, ended: false }]);
+    helpers.closeWhere(() => true);
+    await until("its end was noted", () => seen[0]!.ended);
+    expect(alive(pid)).toBe(false);
+    // A helper that is killed cannot say it: its own end does.
+    await call(await helpers.session("notes", ATLAS), "count");
+    started[0]!.kill("SIGKILL");
+    await until("its end was noted as well", () => seen.length === 2 && seen[1]!.ended);
   });
 });
 

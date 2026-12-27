@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { childEnv, DIRECT } from "../child-env.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import { spawnCli } from "../procs.ts";
+import { recordStartedElsewhere, spawnCli } from "../procs.ts";
 import { createProcessStore, parseFacts, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts, type ProcessRow } from "./processes.ts";
 import { startRoutingSpine, stopRoutingSpine } from "./spine.ts";
 
@@ -108,6 +108,24 @@ describe("process table and orphan sweep (P2-09)", () => {
     const row = spine.hdb.db.prepare("SELECT state, ended_at FROM run_processes WHERE pid = ?").get(engine) as { state: string; ended_at: number | null };
     expect(row.state).toBe(outlives ? "reaped" : "gone");
     expect(row.ended_at).not.toBeNull();
+  }, 60_000);
+
+  it("stops an app's program that outlived both Hattera and its helper, and leaves one that ended", async () => {
+    const dataDir = tempDir();
+    const spine = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
+    const [left, ended] = [0, 1].map(() => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }));
+    started.push(left!, ended!);
+    recordStartedElsewhere(left!.pid!, "/somewhere");
+    recordStartedElsewhere(ended!.pid!, "/somewhere")();
+    // What tells it from a later process of the same id is read beside it.
+    await until(() => spine.hdb.db.prepare("SELECT count(*) AS n FROM run_processes WHERE exe IS NOT NULL").get()!.n === 2);
+    expect(spine.processes.liveUnder("/somewhere")).toMatchObject([{ pid: left!.pid, pgid: process.platform === "win32" ? null : left!.pid, runId: null, sessionKey: null }]);
+    stopRoutingSpine();
+    const next = startRoutingSpine({ dataDir, appVersion: "9.9.9", orphanGraceMs: 500 });
+    expect(next.boot.sweep.reaped.map((row) => row.pid)).toEqual([left!.pid]);
+    await next.boot.sweep.done;
+    await until(() => left!.exitCode !== null || left!.signalCode !== null);
+    expect(alive(ended!.pid!)).toBe(true);
   }, 60_000);
 
   it("stops an engine that did outlive its server, with the helper it started, on every system", async () => {

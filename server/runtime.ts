@@ -4741,7 +4741,7 @@ function saveModelSettings({ workspaceDefault, newBots, recoveryBackup }: ModelS
 // next restart tries again.
 if (routingSpineEnabled(cfg)) {
   try {
-    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
+    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), programs: connections, ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
       const engine = threadEngine(instanceId);
       return engine ? signedOut(engine) : false;
     }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
@@ -15892,6 +15892,9 @@ async function deleteBotWithLifecycle(botId: string, revalidate: () => void = ()
           const target = perBotLocalVmTarget(bot.id);
           localVmIdles.get(target.key)?.cancel();
           localVmIdles.delete(target.key);
+          // Its folder goes with it, and a program that works there would keep
+          // that from being deleted on Windows.
+          await connections.endProgramsIn(workspaceDir(bot.id));
           // Provider and local-computer teardown above can await for an
           // arbitrary amount of time. A reviewed Chief deletion is bound to
           // the exact target profile it presented; re-check that receipt at

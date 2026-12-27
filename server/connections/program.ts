@@ -100,6 +100,10 @@ export class ProgramClient implements AppClient {
     child.once("close", () => this.fail(ended(false)));
   }
 
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
+
   get streamEnded(): boolean {
     return this.over;
   }

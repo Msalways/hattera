@@ -30,6 +30,8 @@ export type ToConnectionChild =
   /** The call is given up on. The answer to "leaving" as well: it stays. */
   | { type: "cancel"; id: number }
   | { type: "close"; session: string }
+  /** Ends one program, with its calls. */
+  | { type: "end"; pid: number }
   | { type: "ping" }
   | { type: "shutdown" };
 
@@ -41,6 +43,6 @@ export type FromConnectionChild =
   | { type: "result"; id: number; result: string }
   | { type: "failed"; id: number; kind: ConnectionFailure; code: number; message: string }
   | { type: "notification"; session: string; line: string }
-  /** A program was started, or is gone with all it started. */
-  | { type: "program"; pid: number; running: boolean }
+  /** A program was started in this folder, or is gone with all it started. */
+  | { type: "program"; pid: number; folder: string; running: boolean }
   | { type: "pong" };

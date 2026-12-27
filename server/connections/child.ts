@@ -56,6 +56,8 @@ let spec: McpServerSpec;
 let clean: (text: string) => string;
 const sessions = new Map<string, AppSession>();
 const running = new Map<number, Running>();
+/** The programs that run, by the id of their process. */
+const programs = new Map<number, AppClient>();
 const room = new AnswerRoom(ANSWERS_BYTES);
 /** An http:// app behind the person's HTTP proxy is reached through it. */
 const viaProxy = plainHttpProxyFetch(process.env);
@@ -76,11 +78,18 @@ function use(next: McpServerSpec): void {
 function clientFor({ session: key, folder, screen = false }: ConnectionCall): AppClient {
   const onNotification = (message: { line?: string }) => send({ type: "notification", session: key, line: message.line! });
   if ("url" in spec) return new RemoteMcpClient(spec, { keptOpen: true, room, ...(viaProxy ? { fetch: viaProxy } : {}), onNotification });
-  return new ProgramClient(spec, {
-    // Where an engine works that was given no folder.
-    cwd: folder ?? homedir(), screen, room, onNotification,
-    onProcess: (pid, running) => send({ type: "program", pid, running }),
+  // Where an engine works that was given no folder.
+  const cwd = folder ?? homedir();
+  const client: ProgramClient = new ProgramClient(spec, {
+    cwd, screen, room, onNotification,
+    onProcess: (pid, runs) => {
+      // Told of its start before there is a client to keep.
+      if (!runs) programs.delete(pid);
+      send({ type: "program", pid, folder: cwd, running: runs });
+    },
   });
+  if (client.pid !== undefined) programs.set(client.pid, client);
+  return client;
 }
 
 function sessionOf(call: ConnectionCall): AppSession {
@@ -289,6 +298,7 @@ process.on("message", (message: ToConnectionChild) => {
       if (session) leave(message.session, session);
       return;
     }
+    case "end": return void programs.get(message.pid)?.close();
     case "ping": return send({ type: "pong" });
     case "shutdown": return void shutdown();
   }
