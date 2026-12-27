@@ -18,7 +18,7 @@ async function fixture() {
   const create=(name:string,index:number)=>{
     const directory=mkdtempSync(join(tmpdir(),'hattera-execution-test-'));
     const address=`http://100.65.2.${index}`;
-    let fingerprint='original', lost=false, dropped=0, busy=0, online=true, hang=false, ready=true, submitGate:Promise<void>|undefined, replyGate:Promise<void>|undefined, stopsAtOnce=true, account:'ready'|'needs-setup'|'checking'='ready', prepareFails=0, stopGates:Array<Promise<void>>=[], checkGate:Promise<void>|undefined, admissionGate:Promise<void>|undefined;
+    let fingerprint='original', lost=false, dropped=0, busy=0, online=true, hang=false, ready=true, submitGate:Promise<void>|undefined, replyGate:(()=>Promise<void>)|undefined, stopsAtOnce=true, account:'ready'|'needs-setup'|'checking'='ready', prepareFails=0, stopGates:Array<Promise<void>>=[], checkGate:Promise<void>|undefined, admissionGate:Promise<void>|undefined;
     const sent:string[]=[];let underway=0;
     const calls: Array<ExecutionJob & { threadId?: string }>=[], stops:string[]=[];
     const tasks=new Map<string,{busy:boolean;succeeded:boolean;result:string}>();
@@ -28,7 +28,7 @@ async function fixture() {
         if(busy>0){busy--;throw new PrivateNetworkBusyError();}
         if(dropped>0){dropped--;throw new Error('lost request');}
         const peer=peers.get(endpoint);if(!peer)throw new Error('missing peer');
-        try{const result=await peer.handlePeer(body);const gate=replyGate;replyGate=undefined;await gate;if(lost){lost=false;throw new Error('lost receipt');}return {status:200,body:result};}catch{return {status:403,body:{error:'refused'}};}
+        try{const result=await peer.handlePeer(body);const gate=replyGate;replyGate=undefined;await gate?.();if(lost){lost=false;throw new Error('lost receipt');}return {status:200,body:result};}catch{return {status:403,body:{error:'refused'}};}
       }};
     const service=new CollaborationService({dataDir:directory,network});peers.set(address,service);
     const call=service.callExecution.bind(service);service.callExecution=async(groupId,owner,command)=>{
@@ -51,7 +51,7 @@ async function fixture() {
     cleanup.push(async()=>{execution.close();service.close();await removeTempDir(directory);});
     return {name,service,get execution(){return execution;},directory,calls,stops,tasks,sent,idle,
       changeConfig(){fingerprint='changed';},loseReply(){lost=true;},busyFor(count:number){busy=count;},hang(){hang=true;},offline(){online=false;},online(){online=true;},loseRequests(count:number){dropped=count;},account(value:typeof account){account=value;},prepareFails(count:number){prepareFails=count;},stopWith(...gates:Array<Promise<void>>){stopGates=gates;},
-      holdNextReply(){let release!:()=>void;replyGate=new Promise<void>(resolve=>{release=resolve;});return release;},stopsLater(){stopsAtOnce=false;},
+      holdNextReply(){let release!:()=>void,arrived!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;}),held=new Promise<void>(resolve=>{arrived=resolve;});replyGate=()=>{arrived();return gate;};return {release,held};},stopsLater(){stopsAtOnce=false;},
       holdSubmits(){let release!:()=>void;submitGate=new Promise<void>(resolve=>{release=()=>{submitGate=undefined;resolve();};});return release;},
       holdAdmission(){let release!:()=>void;admissionGate=new Promise<void>(resolve=>{release=()=>{admissionGate=undefined;resolve();};});return release;},unavailable(){ready=false;},
       holdDispatchCheck(){let release!:()=>void;checkGate=new Promise<void>(resolve=>{release=resolve;});return release;},
@@ -102,7 +102,7 @@ it('rechecks actual account readiness before native dispatch even when admission
   expect(reply.kind==='job'&&reply.job.state).toBe('pending-approval');
   await b.execution.decide(group,id,true);await settle(b.execution);
   const current=await b.execution.receive(group,b.service.member(group,alice),{op:'read',id});
-  expect(current.kind==='job'&&current.job).toMatchObject({state:'failed',error:expect.stringContaining('no longer ready')});
+  expect(current.kind==='job'&&current.job).toMatchObject({state:'queued',error:expect.stringContaining('must finish provider setup')});
   expect(a.calls).toHaveLength(0);expect(b.calls).toHaveLength(0);
 },20000);
 
@@ -353,6 +353,7 @@ it('takes a request while the account is being checked, and leaves the answer to
 it('tells an account nobody could ask from one that needs setup',()=>{
   expect(executionReadiness({state:'available'},true)).toEqual({ready:true});
   expect(executionReadiness({state:'unavailable',unconfirmed:'no-answer'},true)).toMatchObject({ready:false,unconfirmed:true,reason:expect.stringContaining('being checked')});
+  expect(executionReadiness({state:'available',authenticated:false,unconfirmed:'last-use-refused'},true)).toEqual({ready:false,unconfirmed:true,reason:expect.stringContaining('must finish')});
   expect(executionReadiness({state:'available',authenticated:false},true)).toEqual({ready:false,reason:expect.stringContaining('must finish')});
   expect(executionReadiness({state:'unavailable',unconfirmed:'no-answer'},false).unconfirmed).toBeUndefined();
 });
@@ -373,16 +374,40 @@ it('repeats a lost cancellation at once, however long the request itself had wai
   expect(owner()?.state).toBe('cancelled');expect(b.calls).toHaveLength(0);
 },20000);
 
-it('asks again about a cancellation while its request is still on its way, also when the owner restarted',async()=>{
-  const {a,b,group,input,sender,owner,round}=await shared(true);
+it('never starts a cancelled request whose copy arrives after the owner restarted',async()=>{
+  const {a,b,group,input,sender,owner}=await shared();
   const release=a.holdSubmits(),sending=a.execution.request(input);
-  await a.execution.cancel(group,input.id,false);
-  // The owner knew nothing of it, but our own copy has not left yet.
-  expect(sender()?.state).toBe('cancel-requested');
-  b.restart();release();await sending;expect(owner()?.state).toBe('pending-approval');
-  expect(sender()?.state).toBe('cancel-requested');
+  await a.execution.cancel(group,input.id,false);expect(sender()?.state).toBe('cancelled');
+  b.restart();release();await sending;await settle(b.execution);
+  expect(owner()).toBeUndefined();expect(b.calls).toHaveLength(0);expect(sender()?.state).toBe('cancelled');
+},20000);
+
+it('keeps a cancellation when an answer sent before it comes in after it',async()=>{
+  const {a,b,group,input,sender,round}=await shared(true);
+  const {release,held}=a.holdNextReply(),sending=a.execution.request(input);await held;
+  a.loseRequests(1);await a.execution.cancel(group,input.id,false);
+  release();await sending;expect(sender()?.state).toBe('cancel-requested');
   await round();await until(()=>expect(sender()?.state).toBe('cancelled'));
-  expect(owner()?.state).toBe('cancelled');await settle(b.execution);expect(b.calls).toHaveLength(0);
+  await settle(b.execution);expect(b.calls).toHaveLength(0);
+},20000);
+
+it('keeps a request it took waiting for the owner to sign in, says so, and then runs it once',async()=>{
+  const {a,b,input,sender,owner,round,finish}=await shared();
+  b.account('checking');expect((await a.execution.request(input)).state).toBe('queued');
+  b.account('needs-setup');await b.execution.reconcile();
+  expect(owner()).toMatchObject({state:'queued',error:expect.stringContaining('must finish provider setup')});
+  // The account is not asked again at every tick.
+  b.account('ready');await b.execution.reconcile();expect(b.calls).toHaveLength(0);
+  await round();await until(()=>expect(sender()).toMatchObject({state:'queued',error:expect.stringContaining('must finish provider setup')}));
+  await finish();expect(b.calls).toHaveLength(1);
+  expect(owner()?.error).toBeUndefined();expect(sender()?.error).toBeUndefined();
+},20000);
+
+it('ends a request whose owner did not sign in for a day',async()=>{
+  const {a,b,input,owner}=await shared();
+  b.account('checking');await a.execution.request(input);b.account('needs-setup');
+  later(24*60*60_000);await b.execution.reconcile();
+  expect(owner()).toMatchObject({state:'failed',error:expect.stringContaining('within a day')});expect(b.calls).toHaveLength(0);
 },20000);
 
 it('asks for a cancellation once it was heard, and then only how it went',async()=>{
@@ -410,7 +435,7 @@ it('only asks how a cancellation went once the owner has heard it',async()=>{
 it('keeps the outcome when an older answer comes in late',async()=>{
   const {a,group,input,sender,round}=await shared(true);
   await a.execution.request(input);
-  const release=a.holdNextReply();await round();await new Promise(resolve=>setTimeout(resolve,50));
+  const {release,held}=a.holdNextReply();await round();await held;
   await a.execution.cancel(group,input.id,false);expect(sender()?.state).toBe('cancelled');
   release();await a.idle();expect(sender()?.state).toBe('cancelled');
 },20000);
@@ -437,7 +462,8 @@ it('keeps one member\'s cancellations apart from another\'s',async()=>{
   const {b,group,alice,chris}=await fixture();
   const target=await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice,chris],approval:false});
   const from=(key:string)=>b.service.member(group,key),id=randomUUID();
-  for(let i=0;i<500;i++)await expect(b.execution.receive(group,from(chris),{op:'cancel',id:randomUUID()})).rejects.toThrow(/before it arrived/);
+  const full=Array.from({length:500},()=>({groupId:group,requesterKey:chris,id:randomUUID(),until:Date.now()+60_000}));
+  writeFileSync(join(b.directory,'collaboration/execution-cancelled.json'),JSON.stringify(full));b.restart();
   await expect(b.execution.receive(group,from(chris),{op:'cancel',id:randomUUID()})).rejects.toThrow(/Too many/);
   await expect(b.execution.receive(group,from(alice),{op:'cancel',id})).rejects.toThrow(/before it arrived/);
   await expect(b.execution.receive(group,from(alice),{op:'submit',id,targetId:target,text:'Too late'})).rejects.toThrow(/before it arrived/);

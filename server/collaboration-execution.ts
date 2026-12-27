@@ -19,6 +19,7 @@ type Grant = z.infer<typeof grantSchema>;
 const ownedSchema = executionJob.extend({ botId: z.string(), fingerprint: z.string(), threadId: z.string().optional(), roomThreadId: z.string().optional(), published: z.boolean().optional() });
 type Owned = z.infer<typeof ownedSchema>;
 const stateSchema = z.object({ version: z.literal(1), grants: z.array(grantSchema).max(128), incoming: z.array(ownedSchema).max(2000), outgoing: z.array(executionJob).max(2000) }).strict();
+const unseenSchema = z.array(z.object({ groupId: uuid, requesterKey: z.string().max(100), id: uuid, until: z.number() }).strict());
 export type BotExecutionDescription = Omit<ExecutionTarget, "id" | "label" | "approval"> & { fingerprint: string; unconfirmed?: boolean };
 /** Whether a shared bot's account can take work. `unconfirmed`: nobody knows
  * right now, which is no reason to refuse; its turn finds out
@@ -26,8 +27,8 @@ export type BotExecutionDescription = Omit<ExecutionTarget, "id" | "label" | "ap
 export function executionReadiness(snapshot: Pick<ProviderSnapshot, "state" | "authenticated" | "unconfirmed">, usable: boolean): Pick<BotExecutionDescription, "ready" | "reason" | "unconfirmed"> {
   const answers = snapshot.state === "available" && snapshot.authenticated !== false;
   if (answers) return { ready: usable };
-  if (usable && snapshot.unconfirmed) return { ready: false, unconfirmed: true, reason: "The account on the owner's computer is being checked." };
-  return { ready: false, reason: "The owner must finish provider setup or sign-in on their computer." };
+  return { ready: false, ...(usable && snapshot.unconfirmed ? { unconfirmed: true } : {}),
+    reason: snapshot.unconfirmed === "no-answer" ? "The account on the owner's computer is being checked." : "The owner must finish provider setup or sign-in on their computer." };
 }
 export interface ExecutionRuntime {
   describe(botId: string, cached?: boolean): Promise<BotExecutionDescription>;
@@ -61,17 +62,16 @@ export class CollaborationExecution {
   private peers = new Map<string, ExecutionStatus["peers"][number]>();
   private checked = new Map<string, number>();
   private working = new Set<string>();
-  /** Tries without an answer to a submit or cancel, and when the next is due. */
+  /** Tries that led nowhere, by sent request or by owned job that waits for
+   * its account (`own:`), and when the next is due. */
   private tries = new Map<string, { failures: number; at: number }>();
   /** Sent requests whose cancellation the owner has answered. */
   private cancelHeard = new Set<string>();
   /** The one submit under way per sent request. */
   private submitting = new Map<string, Promise<void>>();
-  /** Requests each member cancelled before this owner had them, and until when
-   * a copy could still arrive. In memory only: a restart ends the exchanges
-   * this computer was reading, and the sender takes "cancelled" as settled only
-   * when no submit of its own is under way (`unanswered`). */
-  private unseen = new Map<string, Map<string, number>>();
+  /** Requests a member cancelled before this owner had them, until no copy can
+   * arrive any more. Saved before the cancellation is answered. */
+  private unseen: z.infer<typeof unseenSchema> = [];
   /** Owned jobs whose native turn is being stopped. */
   private stopping = new Set<string>();
   private ticking = false;
@@ -80,14 +80,17 @@ export class CollaborationExecution {
   private error?: string;
   private pollRotation = 0;
   private path: string;
+  private unseenPath: string;
   private options: { dataDir: string; service: CollaborationService; runtime: ExecutionRuntime };
   constructor(options: { dataDir: string; service: CollaborationService; runtime: ExecutionRuntime }) {
     this.options = options;
     this.path = join(options.dataDir, "collaboration", "execution.json");
-    if (existsSync(this.path)) {
-      try { this.data = stateSchema.parse(JSON.parse(readFileSync(this.path, "utf8"))); }
-      catch { this.error = "Shared execution records need repair. Execution is disabled; no job was replayed."; }
-    }
+    // A file of its own: an older version refuses a state with a field it does not know.
+    this.unseenPath = join(options.dataDir, "collaboration", "execution-cancelled.json");
+    try {
+      if (existsSync(this.path)) this.data = stateSchema.parse(JSON.parse(readFileSync(this.path, "utf8")));
+      if (existsSync(this.unseenPath)) this.unseen = unseenSchema.parse(JSON.parse(readFileSync(this.unseenPath, "utf8")));
+    } catch { this.error = "Shared execution records need repair. Execution is disabled; no job was replayed."; }
     if (!this.error) {
       let changed = false;
       for (const job of this.data.incoming) if (["starting", "running", "awaiting-tool-approval", "cancel-requested"].includes(job.state)) {
@@ -102,10 +105,10 @@ export class CollaborationExecution {
     this.timer = setInterval(() => { void this.reconcile(); }, 1500); this.timer.unref();
   }
   private available() { if (this.error || this.closed) throw new Error(this.error ?? "Shared execution is stopping."); }
-  private save() {
+  private save(path = this.path, value: unknown = this.data) {
     if (this.error) throw new Error(this.error);
     mkdirSync(join(this.options.dataDir, "collaboration"), { recursive: true, mode: 0o700 });
-    try { writeFileAtomic(this.path, JSON.stringify(this.data) + "\n", { mode: 0o600 }); }
+    try { writeFileAtomic(path, JSON.stringify(value) + "\n", { mode: 0o600 }); }
     catch { this.error = "Shared execution state has an uncertain write. Restart and review before retrying."; throw new Error(this.error); }
   }
   private grantFor(groupId: string, targetId: string, requester: string) {
@@ -158,14 +161,13 @@ export class CollaborationExecution {
     }
     let job = this.data.incoming.find(value => value.id === command.id);
     if (job && (job.groupId !== groupId || job.requesterKey !== member.publicKey)) throw new Error("This request belongs to another person or group.");
-    const memberKey = `${groupId}/${member.publicKey}`;
     if (command.op === "submit") {
       if (job) {
         if (job.targetId !== command.targetId || digest(job.text) !== digest(command.text)) throw new ExecutionRefusal("This request ID already names different work.", true);
         return { kind: "job", job: this.publicJob(job) };
       }
       const allowed = () => {
-        if ((this.unseen.get(memberKey)?.get(command.id) ?? 0) > Date.now()) throw new ExecutionRefusal(CANCELLED_UNSEEN, true);
+        if (this.unseen.some(value => value.id === command.id && value.groupId === groupId && value.requesterKey === member.publicKey && value.until > Date.now())) throw new ExecutionRefusal(CANCELLED_UNSEEN, true);
         return this.grantFor(groupId, command.targetId, member.publicKey);
       };
       const grant = allowed();
@@ -190,16 +192,17 @@ export class CollaborationExecution {
       this.data.incoming.push(job); this.save();
     }
     // The request itself may still be on its way: it must not start after this.
-    if (!job && command.op === "cancel") { this.closeUnseen(memberKey, command.id); throw new ExecutionRefusal(CANCELLED_UNSEEN, true); }
+    if (!job && command.op === "cancel") { this.closeUnseen(groupId, member.publicKey, command.id); throw new ExecutionRefusal(CANCELLED_UNSEEN, true); }
     if (!job) throw new Error("This request was not received by the owner.");
     if (command.op === "cancel") await this.cancelOwned(job);
     return { kind: "job", job: this.publicJob(job) };
   }
-  private closeUnseen(memberKey: string, id: string) {
-    const now = Date.now(), own = new Map([...this.unseen.get(memberKey) ?? []].filter(([, until]) => until > now));
+  private closeUnseen(groupId: string, requesterKey: string, id: string) {
+    const now = Date.now(), open = this.unseen.filter(value => value.until > now && !(value.id === id && value.groupId === groupId && value.requesterKey === requesterKey));
     // Per member, so one member's requests never leave another's uncancelled.
-    if (own.size >= MAX_UNSEEN_CANCELS && !own.has(id)) throw new Error("Too many requests were cancelled before they arrived. Retry later.");
-    this.unseen.set(memberKey, own.set(id, now + LATE_COPY_MS));
+    if (open.filter(value => value.groupId === groupId && value.requesterKey === requesterKey).length >= MAX_UNSEEN_CANCELS) throw new Error("Too many requests were cancelled before they arrived. Retry later.");
+    this.unseen = [...open, { groupId, requesterKey, id, until: now + LATE_COPY_MS }];
+    this.save(this.unseenPath, this.unseen);
   }
   async decide(groupId: string, id: string, allow: boolean) {
     this.available(); this.options.service.localMember(groupId);
@@ -263,7 +266,7 @@ export class CollaborationExecution {
     const command: ExecutionCommand = undelivered(job.state) && !this.overdue(job) ? { op: "submit", id: job.id, targetId: job.targetId, text: job.text }
       : job.state === "cancel-requested" && !this.cancelHeard.has(job.id) ? { op: "cancel", id: job.id } : { op: "read", id: job.id };
     if (command.op !== "submit") return this.send(job, command);
-    const underway = this.submitting.get(job.id) ?? this.send(job, command);
+    const underway = this.submitting.get(job.id) ?? this.send(job, command).finally(() => this.submitting.delete(job.id));
     this.submitting.set(job.id, underway);
     return underway;
   }
@@ -271,8 +274,7 @@ export class CollaborationExecution {
     const key = `poll:${job.id}`;
     this.working.add(key);
     try {
-      const reply = await this.options.service.callExecution(job.groupId, job.ownerKey, command)
-        .finally(() => { if (command.op === "submit") this.submitting.delete(job.id); });
+      const reply = await this.options.service.callExecution(job.groupId, job.ownerKey, command);
       if (this.closed) return;
       if (reply.kind !== "job") throw new Error("Unexpected execution receipt.");
       this.updateOutgoing(job, reply.job);
@@ -280,13 +282,18 @@ export class CollaborationExecution {
       if (command.op === "cancel") this.cancelHeard.add(job.id);
     } catch (error) {
       if (this.closed || this.error) return;
-      if (command.op !== "read" || undelivered(job.state)) {
-        const failures = (this.tries.get(job.id)?.failures ?? 0) + 1;
-        this.tries.set(job.id, { failures, at: Date.now() + Math.min(LONGEST_WAIT_MS, 2000 * 2 ** Math.min(failures - 1, 5)) });
-      }
+      if (command.op !== "read" || undelivered(job.state)) this.putOff(job.id);
       this.unanswered(job, command.op, error);
       this.warn(job.id, command.op === "read" ? "Status unavailable" : command.op === "cancel" ? "Cancellation unconfirmed" : "Delivery unconfirmed", error);
     } finally { this.working.delete(key); }
+  }
+  private putOff(key: string) {
+    const failures = (this.tries.get(key)?.failures ?? 0) + 1;
+    this.tries.set(key, { failures, at: Date.now() + Math.min(LONGEST_WAIT_MS, 2000 * 2 ** Math.min(failures - 1, 5)) });
+  }
+  private due(key: string) {
+    const wait = (this.tries.get(key)?.at ?? 0) - Date.now();
+    return wait <= 0 || wait > LONGEST_WAIT_MS; // The clock was set back.
   }
   private warn(id: string, what: string, error: unknown) {
     const warning = `warning:${id}`;
@@ -303,9 +310,8 @@ export class CollaborationExecution {
       if (terminalExecution(state)) job.updatedAt = Date.now();
       this.save();
     };
-    // The owner does not have it and takes no copy it was reading. One of ours
-    // still on its way could outlast that owner's memory: ask again after it.
-    if (op !== "read" && job.state === "cancel-requested" && error instanceof ExecutionRefusal && error.final && !this.submitting.has(job.id)) return set("cancelled");
+    // The owner does not have it, and takes no copy that is still on its way.
+    if (op !== "read" && job.state === "cancel-requested" && error instanceof ExecutionRefusal && error.final) return set("cancelled");
     if (op !== "submit" || !undelivered(job.state)) return;
     if (error instanceof ExecutionRefusal) return set(error.final ? "denied" : "sending", error.message.slice(0, 300));
     // Refused on this computer before sending: this try changes nothing.
@@ -373,12 +379,7 @@ export class CollaborationExecution {
     } finally { this.ticking = false; }
   }
   private deliver() {
-    const now = Date.now();
-    const due = this.data.outgoing.filter(job => {
-      if (terminalExecution(job.state) || this.working.has(`poll:${job.id}`)) return false;
-      const wait = (this.tries.get(job.id)?.at ?? 0) - now;
-      return wait <= 0 || wait > LONGEST_WAIT_MS; // The clock was set back.
-    });
+    const due = this.data.outgoing.filter(job => !terminalExecution(job.state) && !this.working.has(`poll:${job.id}`) && this.due(job.id));
     if (!due.length) return;
     const job = due[this.pollRotation++ % due.length]!;
     // From here on it only asks, which starts nothing, in case the owner has it.
@@ -396,12 +397,20 @@ export class CollaborationExecution {
     try { this.valid(job); }
     catch { await this.cancelOwned(job); return; }
     if (job.state === "queued") {
-      if (!this.options.runtime.capacity(job.botId)) return;
+      const waiting = `own:${job.id}`;
+      if (!this.due(waiting) || !this.options.runtime.capacity(job.botId)) return;
       const description = await this.options.runtime.describe(job.botId);
       if (this.closed || job.state !== "queued" || !this.options.runtime.capacity(job.botId)) return;
       this.valid(job);
-      if (!description.ready && !description.unconfirmed) { job.state = "failed"; job.error = "The owner's provider account is no longer ready."; this.save(); return; }
+      if (!description.ready && !description.unconfirmed) {
+        // Nothing has run, so the request waits for the owner, for a day like one on its way.
+        if (Date.now() - job.updatedAt >= DELIVER_FOR_MS) { job.state = "failed"; job.error = "The owner's provider account was not ready within a day."; this.tries.delete(waiting); this.save(); return; }
+        this.putOff(waiting);
+        if (job.error !== description.reason) { job.error = description.reason; this.save(); }
+        return;
+      }
       const prepared = this.options.runtime.prepare(this.publicJob(job), job.botId);
+      this.tries.delete(waiting); delete job.error;
       Object.assign(job, prepared, { state: "starting", updatedAt: Date.now() }); this.save();
       void this.options.runtime.start(job).then(() => {
         if (job.state === "starting") job.state = "running";

@@ -250,8 +250,10 @@ export class ProviderRegistry {
     const generation = this.generations.get(instanceId) ?? 0;
     const previous = this.snapshotReads.get(instanceId);
     const read: SnapshotRead = previous?.instance === instance ? previous : { instance, at: 0, valueSeq: 0, valueGeneration: 0, seq: 0 };
-    if (cached && read.value && read.valueGeneration === generation && Date.now() - read.at < 8000) return read.value;
-    const lastKnown = () => read.value && Date.now() - read.at < 40_000 ? read.value
+    // Either way: after the clock was set back, a kept value is not newer than now.
+    const age = () => Math.abs(Date.now() - read.at);
+    if (cached && read.value && read.valueGeneration === generation && age() < 8000) return read.value;
+    const lastKnown = () => read.value && age() < 40_000 ? read.value
       : { state: "unavailable" as const, unconfirmed: "no-answer" as const, reason: "Checking provider account. Refresh status shortly." };
     // A read started before the engine changed is not reused for an answer
     // asked for after it (an update finished while it ran).

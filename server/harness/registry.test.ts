@@ -77,6 +77,9 @@ describe("ProviderRegistry", () => {
       expect(await registry.snapshot("a", true)).toMatchObject({ state: "unavailable", unconfirmed: "no-answer", reason: expect.stringContaining("Checking") });
       release();
       expect((await registry.snapshot("a")).state).toBe("unavailable");
+      // The clock is set back: the kept answer is not fresh for as long as that.
+      clock.mockReturnValue(1000);
+      expect(await registry.snapshot("a", true)).toMatchObject({ unconfirmed: "no-answer" });
       await registry.disposeAll();
     } finally { clock.mockRestore(); }
   });

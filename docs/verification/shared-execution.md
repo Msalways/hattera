@@ -63,9 +63,10 @@ and **Cancel** to the requester.
 The owner's computer answers a request it does not take with the reason. Without a
 grant the request ends as denied. When the account needs setup or the queue is full it
 stays with the requester as sending, with that reason, and is sent again. An account
-that is only being checked is no reason to refuse; the task itself finds out. A
+that is only being checked is no reason to refuse. If it then needs setup, the request
+waits on the owner's computer with that reason, for a day at most. A
 cancellation is written down first and repeated until the owner's computer answers. If
-the request had not arrived, a late copy of it is refused.
+the request had not arrived, a late copy of it is refused, also after a restart.
 An owner on an older version gives no reason, so there a refusal still shows as
 unconfirmed delivery. Owner records and grants stay in the nonportable
 `collaboration/` directory. Missing/corrupt execution state fails closed. Peer RPC
