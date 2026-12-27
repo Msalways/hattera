@@ -19,6 +19,7 @@ import {
   parseConnectorServiceSlugsEnv,
 } from "./connector-advertisement.ts";
 import { NOT_ONE_REQUEST } from "./connector-verdict.ts";
+import { keyedFetch } from "./keyed-fetch.ts";
 import { TOOL_CALL_FIELDS, mcpLine, readAnswer, readMcpMessage } from "./mcp-frame.ts";
 
 type Json = Record<string, unknown>;
@@ -96,7 +97,7 @@ async function readBounded(response: Response): Promise<string> {
 
 async function relay(message: Json, timeoutMs = RELAY_TIMEOUT_MS): Promise<Json | null> {
   if (!UPSTREAM) throw new Error("connected apps are unavailable");
-  const response = await fetch(UPSTREAM, {
+  const response = await keyedFetch(UPSTREAM, {
     method: "POST",
     headers: {
       "content-type": "application/json",

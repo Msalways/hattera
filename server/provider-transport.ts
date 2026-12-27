@@ -16,6 +16,7 @@ import type { LookupFunction } from "node:net";
 import { Readable } from "node:stream";
 
 import { addressScope, type AddressScope } from "../shared/custom-provider.ts";
+import { keyedFetch } from "./keyed-fetch.ts";
 
 export interface ResolvedAddress { address: string; family: number }
 /** Every address a host name resolves to. Injected in tests: no real DNS. */
@@ -150,5 +151,5 @@ export function plainHttpFetch(reach: PlainHttpReach, resolve: HostResolver = sy
  * fetch without redirects, plain HTTP through plainHttpFetch. */
 export function providerFetch(url: string, reach: PlainHttpReach, resolve: HostResolver = systemResolver): typeof fetch {
   if (new URL(url).protocol === "http:") return plainHttpFetch(reach, resolve);
-  return (input, init) => fetch(input, { ...init, redirect: "error" });
+  return keyedFetch;
 }

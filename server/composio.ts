@@ -15,6 +15,7 @@ import {
   serializeConnectorServiceSlugs,
 } from "./connector-advertisement.ts";
 import { serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
+import { keyedFetch } from "./keyed-fetch.ts";
 import { readAnswer } from "./mcp-frame.ts";
 
 const DEFAULT_BACKEND_ORIGIN = "https://backend.composio.dev";
@@ -313,7 +314,7 @@ async function brokerRequest(path: string, init?: RequestInit): Promise<Response
   const headers = new Headers(init?.headers);
   headers.set("authorization", `Bearer ${broker.token}`);
   if (init?.body) headers.set("content-type", "application/json");
-  return fetch(`${broker.url}${path}`, {
+  return keyedFetch(`${broker.url}${path}`, {
     ...init,
     headers,
     signal: init?.signal ?? AbortSignal.timeout(30_000),
@@ -419,7 +420,7 @@ function validAccountId(value: string | undefined): value is string {
 }
 
 async function getProjectSession(apiKey: string, sessionId: string): Promise<SessionResponse | null> {
-  const res = await fetch(`${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}`, {
+  const res = await keyedFetch(`${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}`, {
     headers: projectHeaders(apiKey),
     signal: AbortSignal.timeout(15_000),
   });
@@ -439,7 +440,7 @@ export async function listCustomAuthConfigs(apiKey: string): Promise<AuthConfigM
   for (let page = 0; page < MAX_AUTH_CONFIG_PAGES; page++) {
     const params = new URLSearchParams({ is_composio_managed: "false", limit: "100" });
     if (cursor) params.set("cursor", cursor);
-    const res = await fetch(`${apiBase()}/auth_configs?${params}`, {
+    const res = await keyedFetch(`${apiBase()}/auth_configs?${params}`, {
       headers: projectHeaders(apiKey),
       signal: AbortSignal.timeout(15_000),
     });
@@ -522,7 +523,7 @@ export async function prepareProjectSession(
     multi_account: MULTI_ACCOUNT_CONFIG,
   };
   if (Object.keys(authConfigs).length) sessionRequest.auth_configs = authConfigs;
-  const res = await fetch(`${apiBase()}/tool_router/session`, {
+  const res = await keyedFetch(`${apiBase()}/tool_router/session`, {
     method: "POST",
     headers: projectHeaders(trimmed, true),
     body: JSON.stringify(sessionRequest),
@@ -681,7 +682,7 @@ export async function relayMcp(
   // Session discovery can await network I/O. Turn authority and mutable
   // permissions must be checked after it, immediately before dispatch.
   beforeSend?.();
-  const response = await fetch(url, {
+  const response = await keyedFetch(url, {
     method: "POST",
     headers,
     body: JSON.stringify(payload),
@@ -722,7 +723,7 @@ async function listConnectedAccounts(
     });
     if (slugs.length) params.set("toolkit_slugs", slugs.join(","));
     if (cursor) params.set("cursor", cursor);
-    const response = await fetch(`${apiBase()}/connected_accounts?${params}`, {
+    const response = await keyedFetch(`${apiBase()}/connected_accounts?${params}`, {
       headers: projectHeaders(apiKey),
       signal: AbortSignal.timeout(15_000),
     });
@@ -750,7 +751,7 @@ async function listSessionToolkits(
     // user's connected toolkits, so avoid scanning hundreds of unrelated apps.
     const params = new URLSearchParams({ limit: "50", is_connected: "true" });
     if (cursor) params.set("cursor", cursor);
-    const response = await fetch(
+    const response = await keyedFetch(
       `${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}/toolkits?${params}`,
       { headers: projectHeaders(apiKey), signal: AbortSignal.timeout(15_000) },
     );
@@ -1119,7 +1120,7 @@ export async function connectionStatus(cfg: AppConfig, slugs: string[]) {
   if (canonicalSlugs.length) params.set("toolkits", canonicalSlugs.join(","));
   const userId = session.config?.user_id ?? cfg.composio?.userId;
   const [res, accounts] = await Promise.all([
-    fetch(`${apiBase()}/tool_router/session/${encodeURIComponent(session.session_id)}/toolkits?${params}`, {
+    keyedFetch(`${apiBase()}/tool_router/session/${encodeURIComponent(session.session_id)}/toolkits?${params}`, {
       headers: projectHeaders(apiKey),
       signal: AbortSignal.timeout(15_000),
     }),
@@ -1176,7 +1177,7 @@ export async function removeService(cfg: AppConfig, slug: string) {
   }
   const session = await ensureProjectSession(cfg);
   const params = new URLSearchParams({ limit: "50", toolkits: toolkit });
-  const list = await fetch(
+  const list = await keyedFetch(
     `${apiBase()}/tool_router/session/${encodeURIComponent(session.session_id)}/toolkits?${params}`,
     { headers: projectHeaders(apiKey), signal: AbortSignal.timeout(15_000) },
   );
@@ -1184,7 +1185,7 @@ export async function removeService(cfg: AppConfig, slug: string) {
   const body = toolkitPageSchema.parse(await list.json());
   const id = body.items?.find((item) => item.slug && canonicalToolkitSlug(item.slug) === toolkit)?.connected_account?.id;
   if (!id) return { removed: 0 };
-  const removed = await fetch(
+  const removed = await keyedFetch(
     `${apiBase()}/connected_accounts/${encodeURIComponent(id)}?revoke_on_delete=true`,
     { method: "DELETE", headers: projectHeaders(apiKey), signal: AbortSignal.timeout(30_000) },
   );
@@ -1215,7 +1216,7 @@ export async function removeAccount(cfg: AppConfig, slug: string, accountId: str
       && canonicalToolkitSlug(account.toolkit.slug) === toolkit
   );
   if (!owned) return { removed: 0 };
-  const removed = await fetch(
+  const removed = await keyedFetch(
     `${apiBase()}/connected_accounts/${encodeURIComponent(accountId)}?revoke_on_delete=true`,
     { method: "DELETE", headers: projectHeaders(apiKey), signal: AbortSignal.timeout(30_000) },
   );
@@ -1268,7 +1269,7 @@ export async function authorizeService(cfg: AppConfig, slug: string, requestedAl
   const linkRequest: AccountLinkRequest = { toolkit };
   if (alias) linkRequest.alias = alias;
   const link = (sessionId: string) =>
-    fetch(`${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}/link`, {
+    keyedFetch(`${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}/link`, {
       method: "POST",
       headers: projectHeaders(apiKey, true),
       body: JSON.stringify(linkRequest),
@@ -1425,7 +1426,7 @@ export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard
         const params = new URLSearchParams({ limit: "500", sort_by: "usage" });
         if (cursor) params.set("cursor", cursor);
         const res = backendKey
-          ? await fetch(`${toolkitBase()}/toolkits?${params}`, {
+          ? await keyedFetch(`${toolkitBase()}/toolkits?${params}`, {
               headers: { "x-api-key": backendKey },
               signal: AbortSignal.timeout(15_000),
             })

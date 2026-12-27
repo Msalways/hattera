@@ -343,6 +343,34 @@ describe("connector MCP bridge", () => {
     }
   });
 
+  it("sends its headers to the configured address only", async () => {
+    let reached = 0;
+    const elsewhere = createServer((request, response) => {
+      reached += 1;
+      request.resume();
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 6, result: { tools: [] } }));
+    });
+    elsewhere.listen(0, "127.0.0.1");
+    await once(elsewhere, "listening");
+    try {
+      const { port } = elsewhere.address() as { port: number };
+      const upstream = await listen((request, response) => {
+        request.resume();
+        response.writeHead(307, { location: `http://127.0.0.1:${port}/` }).end();
+      });
+      const lines = start({
+        OMB_CONNECTOR_UPSTREAM_URL: upstream,
+        OMB_CONNECTOR_UPSTREAM_HEADERS: JSON.stringify({ "x-any-key": "test-key" }),
+      });
+      child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/list", params: {} })}\n`);
+      expect(await nextJson(lines)).toMatchObject({ jsonrpc: "2.0", id: 6, error: { code: -32000 } });
+      expect(reached).toBe(0);
+    } finally {
+      elsewhere.closeAllConnections();
+      await new Promise((resolve) => elsewhere.close(resolve));
+    }
+  });
+
   it("filters a JSON tools/list response down to the bot's grants", async () => {
     const upstream = await listen((request, response) => {
       request.resume();

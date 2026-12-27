@@ -19,6 +19,7 @@
 import { randomUUID } from "node:crypto";
 
 import { killCliTree, spawnCli } from "../procs.ts";
+import { keyedFetch } from "../keyed-fetch.ts";
 
 /** One model as Claude Code or the Models API listed it. */
 export interface ListedClaudeModel {
@@ -197,7 +198,7 @@ export async function listAnthropicApiModels(input: {
   if (!input.fetch && process.env.VITEST === "true" && !LOOPBACK_HOSTS.has(new URL(endpoint).hostname)) {
     throw new Error("Tests call no Models API but their own local one.");
   }
-  const doFetch = input.fetch ?? fetch;
+  const doFetch = input.fetch ?? keyedFetch;
   const listed: ListedClaudeModel[] = [];
   const seen = new Set<string>();
   let after: string | null = null;
