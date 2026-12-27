@@ -85,7 +85,7 @@ function assertWhole(file: string, schema: number): void {
 /** Takes one scheduled backup of this kind; returns its file. */
 export function takeScheduledBackup(db: DatabaseSync, dataDir: string, kind: BackupKind, at: number, freeBytes?: (dir: string) => number): string {
   const { size } = db.prepare("SELECT page_count * page_size AS size FROM pragma_page_count, pragma_page_size").get() as { size: number };
-  assertRoom(dataDir, size, "no copy of hattera.db was taken", "", freeBytes);
+  assertRoom(dataDir, size, "too little room", "", freeBytes);
   const dir = backupsDir(dataDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stem = `${PREFIX}${kind}-${stampOf(at)}`;

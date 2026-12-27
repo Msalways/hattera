@@ -232,7 +232,7 @@ describe("the room on the disk", () => {
     const hdb = openHdb({ dataDir, appVersion });
     try {
       const size = (hdb.db.prepare("SELECT page_count * page_size AS size FROM pragma_page_count, pragma_page_size").get() as { size: number }).size;
-      expect(() => takeScheduledBackup(hdb.db, dataDir, "daily", 1_000, () => size + 8 * MB - 1)).toThrow(/no copy of hattera\.db was taken: .* MB are free, and it needs /);
+      expect(() => takeScheduledBackup(hdb.db, dataDir, "daily", 1_000, () => size + 8 * MB - 1)).toThrow(/too little room: .* MB are free, and it needs /);
       expect(copies(dataDir)).toEqual([]);
       takeScheduledBackup(hdb.db, dataDir, "daily", 1_000, () => size + 8 * MB);
       expect(copies(dataDir)).toHaveLength(1);
