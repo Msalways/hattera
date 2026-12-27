@@ -47,9 +47,9 @@ export function answerFailure(res: ServerResponse, error: unknown, clientCode: (
   });
 }
 
-/** `onText` is given the body as it arrived, for a route that must send a
- * number on exactly as written; parsing rounds an integer above 2^53. */
-export function readBody(req: IncomingMessage, limit = 1_000_000, onText?: (text: string) => void): Promise<any> {
+/** The body as text, not parsed: for a route that must not hold the server up
+ * over a large one. Rejects with 413 above `limit` bytes. */
+export function readText(req: IncomingMessage, limit: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
@@ -67,26 +67,33 @@ export function readBody(req: IncomingMessage, limit = 1_000_000, onText?: (text
         // Keep draining the socket, but stop retaining attacker-controlled
         // bytes. Destroying the request here prevents the caller from
         // receiving the useful 413 response.
+        chunks.length = 0;
         return fail(413, "body too large");
       }
       chunks.push(typeof c === "string" ? Buffer.from(c) : c);
     });
     req.on("end", () => {
       if (done) return;
+      done = true;
       // Decode once, after the last chunk: a character split across two
       // chunks turns into U+FFFD when each chunk is decoded on its own.
-      const data = Buffer.concat(chunks).toString("utf8");
-      let body: any;
-      try {
-        body = data ? JSON.parse(data) : {};
-      } catch {
-        return fail(400, "invalid JSON body");
-      }
-      done = true;
-      onText?.(data);
-      parsedBodies.set(req, body);
-      resolve(body);
+      resolve(Buffer.concat(chunks).toString("utf8"));
     });
     req.on("error", (e) => fail(400, e instanceof Error ? e.message : String(e)));
   });
+}
+
+/** `onText` is given the body as it arrived, for a route that must send a
+ * number on exactly as written; parsing rounds an integer above 2^53. */
+export async function readBody(req: IncomingMessage, limit = 1_000_000, onText?: (text: string) => void): Promise<any> {
+  const data = await readText(req, limit);
+  let body: any;
+  try {
+    body = data ? JSON.parse(data) : {};
+  } catch {
+    throw Object.assign(new Error("invalid JSON body"), { status: 400 });
+  }
+  onText?.(data);
+  parsedBodies.set(req, body);
+  return body;
 }

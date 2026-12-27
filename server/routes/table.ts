@@ -52,9 +52,9 @@ export interface InternalRouteContext {
  * two yet; once it does they belong in InternalRouteContext. */
 export interface InternalProtocolContext extends InternalRouteContext {
   req: IncomingMessage;
-  /** The request body as text, refused like `readBody` if the turn settled
-   * while it arrived. Rejects with `status` 413 over `limit` bytes, and with
-   * 400 when it is not JSON. */
+  /** The request body as text (readText in harness/http.ts), refused like
+   * `readBody` if the turn settled while it arrived. Never parsed on the way:
+   * parsing 32 MB can hold the server for seconds. */
   readText(limit: number): Promise<string>;
 }
 
