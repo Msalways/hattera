@@ -67,9 +67,9 @@ export function createConnectionCallLog(deps: ConnectionCallLogDeps): Connection
   let pruned = -Infinity;
 
   /** Said once, and again only after the log has worked in between. */
-  const guarded = <T>(work: (db: DatabaseSync) => T): T | undefined => {
+  const guarded = <T>(current: () => DatabaseSync | null, work: (db: DatabaseSync) => T): T | undefined => {
     try {
-      const db = deps.db();
+      const db = current();
       if (!db) throw new Error("there is no database");
       const done = work(db);
       failing = false;
@@ -99,16 +99,18 @@ export function createConnectionCallLog(deps: ConnectionCallLogDeps): Connection
       const what = described(entry);
       if (!what) return () => {};
       const at = now();
-      const row = guarded((db) => {
+      const row = guarded(deps.db, (db) => {
         upkeep(db, at);
         const { lastInsertRowid } = db.prepare("INSERT INTO connection_calls (at, bot_id, thread_id, connection, kind, name, sent_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .run(at, entry.caller.botId, entry.caller.threadId, entry.connection, what.kind, what.name, entry.sentBytes);
-        return lastInsertRowid;
+        return { db, id: lastInsertRowid };
       });
       return (outcome, receivedBytes) => {
-        if (row === undefined) return;
-        guarded((db) => db.prepare("UPDATE connection_calls SET outcome = ?, duration_ms = ?, received_bytes = ? WHERE id = ?")
-          .run(outcome, Math.max(0, now() - at), receivedBytes ?? null, row));
+        // Only where it was begun: another database may have a row of the same
+        // number. One that was closed meanwhile marks the row when it is opened.
+        if (!row?.db.isOpen) return;
+        guarded(() => row.db, (db) => db.prepare("UPDATE connection_calls SET outcome = ?, duration_ms = ?, received_bytes = ? WHERE id = ?")
+          .run(outcome, Math.max(0, now() - at), receivedBytes ?? null, row.id));
       };
     },
   };

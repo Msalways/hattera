@@ -75,6 +75,20 @@ describe("the log of connection calls", () => {
     expect(rows().map((row) => row.outcome)).toEqual(["outcome-unknown", "ok", null]);
   });
 
+  it("completes a row only in the database it was begun in", () => {
+    const other = openHdb({ dataDir: join(dataDir, "other"), appVersion: "9.9.9" });
+    let db = other.db;
+    const log = createConnectionCallLog({ db: () => db, keepDays: () => 180 });
+    const [open, closed] = [log.begin(entry()), log.begin(entry())];
+    db = hdb.db;
+    for (let count = 0; count < 2; count += 1) log.begin(entry({ connection: "notes" }));
+    open("ok", 1);
+    expect(other.db.prepare("SELECT outcome FROM connection_calls ORDER BY id").all()).toEqual([{ outcome: "ok" }, { outcome: null }]);
+    other.close();
+    closed("ok", 1);
+    expect(rows().map((row) => row.outcome)).toEqual([null, null]);
+  });
+
   it("deletes rows older than the days they are kept", () => {
     let at = 100 * DAY;
     const log = createConnectionCallLog({ db: () => hdb.db, keepDays: () => 30, now: () => at });
