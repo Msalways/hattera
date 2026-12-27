@@ -7,6 +7,16 @@ a durable filesystem for uploads, agent workspaces, browser profiles, and CLI
 sign-ins. In PostgreSQL mode Compose uses `OMB_POSTGRES_FILES_DIR` under `/data`.
 The server rejects a file directory marked for a different database.
 
+Hattera's own records are kept in `hattera.db` in the data folder, in both
+modes and on every install. It starts at about 1.3 MB. Sound copies of it go to
+`backups/` beside it: the last 7 daily and 4 weekly ones, and hourly ones only
+while model routing has runs at work (the last 24). An update that changes the
+database's layout first keeps a copy there too; those are not removed. If the
+file cannot be opened, Hattera starts without it and says so in Needs you.
+To put a copy back, stop Hattera and run `hattera db restore FILE`. To delete
+these records, stop Hattera and delete `hattera.db`, `hattera.db-wal`,
+`hattera.db-shm` and `backups/`.
+
 ## Choose a filesystem provider
 
 Compose creates a named volume unless configured otherwise. To use a volume

@@ -17,8 +17,8 @@
 // Every call is the owner's: the session must hold the admin scope (the
 // answers carry this machine's folder paths), and a request carrying a bot's
 // turn capability is refused whatever scope its loopback origin gives it.
-// Projects live in hattera.db, so they answer only while the routing spine
-// runs, like the other phase 2 records.
+// Projects belong to the routing spine, so they answer only while it runs,
+// like the other phase 2 records.
 import type { IncomingMessage } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
@@ -40,7 +40,7 @@ import { PASS, type RouteHandler } from "./table.ts";
 export interface ProjectRoutesDeps {
   /** Hattera's data folder, which is never opened to a project's commands. */
   dataDir: string;
-  /** hattera.db, or null while the routing spine is off. */
+  /** The routing spine's hattera.db, or null while the spine is off. */
   hdb(): { db: DatabaseSync } | null;
   /** The request carries a bot's turn capability. */
   fromBot(req: IncomingMessage): boolean;
@@ -56,7 +56,7 @@ export interface ProjectRoutesDeps {
   checksChanged?(): void;
 }
 
-const SPINE_OFF = "Projects live in hattera.db, which opens with the routing spine. Turn on features.routingSpine in config.json and restart Hattera to use them.";
+const SPINE_OFF = "Projects belong to the routing spine, which is off. Turn on features.routingSpine in config.json and restart Hattera to use them.";
 const OWNER_ONLY = "Only the owner can read and change projects, from Settings or with an administrator session.";
 const ROOT = "/api/projects";
 const DETECT = "/api/projects/detect";
