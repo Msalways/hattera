@@ -109,10 +109,10 @@ describe("the copy before an update", () => {
     older().close();
     expect(update).toThrow(/failed/);
     expect(copies(dataDir)).toHaveLength(2);
-    // And a kept copy that broke is not relied on.
+    // And a kept copy that broke is not relied on, though its boots read well.
     const kept = join(backupsDir(dataDir), copies(dataDir).at(-1)!);
     const bytes = readFileSync(kept);
-    writeFileSync(kept, bytes.fill(0xff, bytes.length - 4096));
+    writeFileSync(kept, bytes.fill(0xff, 4096, 8192));
     expect(update).toThrow(/failed/);
     expect(copies(dataDir)).toHaveLength(3);
     broken = false;

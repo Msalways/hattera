@@ -1,5 +1,6 @@
 // What stays of the boot log and of the copies taken before an update.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -127,10 +128,12 @@ describe("the copies taken before an update", () => {
     mkdirSync(backupsDir(dataDir), { recursive: true });
     for (const name of others) writeFileSync(join(backupsDir(dataDir), name), "");
     mkdirSync(join(backupsDir(dataDir), "hattera-0.1.0-s3-2020-01-01T00-00-00-000Z.db"));
+    const error = vi.spyOn(console, "error");
     const versions = ["9.0.0", "10.0.0-beta.1", "10.0.0", "10.0.1", "11.0.0"];
     const copies = versions.map((version, index) => update(dataDir, index + 1, T0 + (index + 1) * DAY, version)!);
     expect(names(dataDir)).toEqual([...others, "hattera-0.1.0-s3-2020-01-01T00-00-00-000Z.db", ...copies.slice(-MIGRATION_COPIES_KEPT).map((file) => file.slice(backupsDir(dataDir).length + 1))].sort());
     expect(MIGRATION_COPIES_KEPT).toBe(3);
+    expect(error).not.toHaveBeenCalled();
   });
 
   it("keeps the last update's own copy when the clock went back", () => {
@@ -142,6 +145,26 @@ describe("the copies taken before an update", () => {
     // The next one no longer needs it.
     const next = update(dataDir, 5, T0 + 9 * DAY)!;
     expect([...copies, last, next].map((file) => existsSync(file))).toEqual([false, true, true, false, true]);
+  });
+
+  it("opens and says so when an old one cannot be removed", () => {
+    const dataDir = tempDir();
+    update(dataDir, 0, T0);
+    const copies = [1, 2, 3].map((step) => update(dataDir, step, T0 + step * DAY)!);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const real = fs.rmSync;
+    fs.rmSync = (path, options) => {
+      if (path === copies[0]) throw new Error("not permitted");
+      real(path, options);
+    };
+    syncBuiltinESMExports();
+    try {
+      expect(existsSync(update(dataDir, 4, T0 + 4 * DAY)!)).toBe(true);
+    } finally {
+      fs.rmSync = real;
+      syncBuiltinESMExports();
+    }
+    expect(error.mock.calls.flat().join()).toContain("old copies of hattera.db could not be removed: not permitted");
   });
 
   it("removes none when the update fails, nor at a start that updates nothing", () => {

@@ -112,14 +112,18 @@ describe("a crash", () => {
     let answer!: () => void;
     const looked = new Promise<Map<number, SeenProcess>>((resolve) => { answer = () => resolve(new Map()); });
     const next = startRoutingSpine({ dataDir, appVersion: "9.9.9", processControl: { facts: () => new Map(), look: () => looked, signal: () => undefined } });
+    // The reading looks the work copy up first, a moment after it was asked.
+    const reads = vi.spyOn(next.workspaces, "get");
     // What the first turn there waits for.
     let begun = false;
     const turn = next.gitKind.settled(workspace.id).then(() => { begun = true; });
-    await seconds(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(reads).not.toHaveBeenCalledWith(workspace.id);
     expect(begun).toBe(false);
     expect(next.workspaces.commits.makersOf(head)).toEqual([]);
     answer();
     await turn;
+    expect(reads).toHaveBeenCalledWith(workspace.id);
     expect(next.workspaces.commits.makersOf(head)).toEqual([`run:${run.id}`]);
   });
 
