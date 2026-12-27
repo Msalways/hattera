@@ -13,6 +13,7 @@ import type { TeamComputers } from "./team-computers.ts";
 import { removeBotFolder, soulFile, soulHash, writeSoulMirror } from "./bot-folder.ts";
 import type { BotProfilePatch } from "./bot-profile.ts";
 import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
+import { appRecords } from "../shared/app-rights.ts";
 import { DATA_DIR, EVENTS_DIR, NATIVE_DIR, loadBrowserProfileIdAliases, mcpServersForUnlistedBots } from "./config.ts";
 import * as mdb from "./message-db.ts";
 import { forgetBotMemoryJournal, journalFile } from "./memory-journal.ts";
@@ -721,6 +722,15 @@ export class Store {
       if (unlisted && b.mcpServers == null) {
         b.mcpServers = [...unlisted];
         botsMigrated = true;
+      }
+      // The list counts, also one an older build saved: what the record says
+      // about an app that is not on it goes.
+      if (Array.isArray(b.mcpServers)) {
+        const apps = appRecords(b.mcpServers, b.apps);
+        if (JSON.stringify(apps) !== JSON.stringify(b.apps)) {
+          b.apps = apps;
+          botsMigrated = true;
+        }
       }
       // transient state never survives a restart — and if a previous
       // process died mid-turn, bots.json still says busy/working; persist
@@ -1914,6 +1924,7 @@ export class Store {
       ...(toolScope.scope ? { toolScope: toolScope.scope } : {}),
       // No MCP server until someone chooses one for this bot.
       mcpServers: [],
+      apps: {},
       unread: false,
       modelSelection: this.newBotSelection(profile.modelSelection),
       resumeCursors: {},
@@ -1977,6 +1988,7 @@ export class Store {
           // would mean every tool once connected apps are turned on.
           connectorTools: {},
           mcpServers: [],
+          apps: {},
           // A Chief's new teammate is seen by exactly the Chief's audience:
           // a restricted Chief never creates a bot everyone sees.
           ...(chief.visibility && chief.visibility !== "everyone" ? { visibility: structuredClone(chief.visibility) } : {}),
@@ -2144,6 +2156,9 @@ export class Store {
       if (!parsed.ok) throw new Error(parsed.error);
       patch = { ...patch, toolScope: parsed.scope };
     }
+    // What a person allowed in an app follows the list. No patch brings it.
+    if (Object.hasOwn(patch, "mcpServers")) patch = { ...patch, apps: appRecords(patch.mcpServers, bot.apps) };
+    else if (Object.hasOwn(patch, "apps")) patch = { ...patch, apps: bot.apps };
     const wideningToolScope = Object.hasOwn(patch, "toolScope") && toolScopeWidens(bot.toolScope, patch.toolScope);
     const nextToolScope = patch.toolScope;
     if (wideningToolScope) {
@@ -2192,9 +2207,10 @@ export class Store {
       if (!bot.mcpServers || list.length !== own.length || list.some((name) => !own.includes(name))) next.set(bot, list);
     }
     if (!next.size) return;
-    this.saveBots(this.bots.map((bot) => next.has(bot) ? { ...bot, mcpServers: next.get(bot)! } : bot));
+    this.saveBots(this.bots.map((bot) => next.has(bot) ? { ...bot, mcpServers: next.get(bot)!, apps: appRecords(next.get(bot), bot.apps) } : bot));
     for (const [bot, list] of next) {
       bot.mcpServers = list;
+      bot.apps = appRecords(list, bot.apps);
       this.emit({ type: "bot", botId: bot.id });
     }
   }
