@@ -171,7 +171,7 @@ describe("turning a routine on", () => {
   it("is done in one place, for a fixed list of callers", () => {
     const sources = readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" })
       .filter((name) => name.endsWith(".ts") && !/\.test\.ts$|^testing[\\/]/.test(name))
-      .map((name) => ({ name: name.replaceAll("\\", "/"), text: readFileSync(join(import.meta.dirname, name), "utf8") }))
+      .map((name) => ({ name: name.replaceAll("\\", "/"), text: readFileSync(join(import.meta.dirname, name), "utf8").replaceAll("\r\n", "\n") }))
       .filter(({ text }) => /routines|RoutineManager/.test(text));
     const routines = sources.find(({ name }) => name === "routines.ts")!.text;
     const begin = routines.indexOf("  private switchOn("), end = routines.indexOf("\n  }\n", begin);

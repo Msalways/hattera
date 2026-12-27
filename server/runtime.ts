@@ -20642,7 +20642,8 @@ function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | u
     // model and backups cannot run (P1-17): it waits, and the thread says
     // until when.
     try {
-      const atLevel = hasRoomOverride(threadId, bot.id) ? null : routineLevelModel(bot.id, threadId);
+      // Only a run at a level has something for the person's own choice to go before.
+      const atLevel = activeRoutineRunForThread(threadId)?.level && !hasRoomOverride(threadId, bot.id) ? routineLevelModel(bot.id, threadId) : null;
       if (atLevel) return { ok: true, plan: { selection: atLevel, source: "router_top" } };
       return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute) };
     } catch (error) {
