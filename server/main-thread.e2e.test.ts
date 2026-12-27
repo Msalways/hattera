@@ -13,7 +13,9 @@ import { launchVerificationServer, runControlOmb } from "../scripts/control-hatt
 
 /** An isolated server on the scripted fake engine, and what these tests read from it. */
 async function launch() {
-  const fixture = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, { scripted: true });
+  const fixture = await launchVerificationServer(
+    // new enough to run a webhook's turn without commands
+    { ...process.env, FAKE_CLAUDE_VERSION: "2.1.284" }, undefined, undefined, undefined, undefined, { scripted: true });
   const { url, dataDir } = fixture.info;
   const api = async (method: string, path: string, body?: unknown, status = 200) => {
     const response = await fetch(`${url}${path}`, {

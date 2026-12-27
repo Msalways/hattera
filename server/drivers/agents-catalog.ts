@@ -13,6 +13,7 @@
 import { CREDENTIAL_TARGETS } from "../../shared/credential-request.ts";
 import { OPTIONS_CARD_LIMITS, WATCHER_OPTIONS_CARD_BOT_ID } from "../../shared/options-card.ts";
 import { agentToolAnnotations } from "../agent-tool-policy.ts";
+import { outsideToolAllowed } from "../outside-text.ts";
 import { roomThreadTools } from "./room-thread-tools.ts";
 import { QUOTE_RULE } from "../routing/brief-quote.ts";
 import { levelInstruction, levelsFromEnv, LEVEL_TEXT, type OfferedLevels } from "../routing/levels.ts";
@@ -87,6 +88,9 @@ export interface CatalogProfile {
   /** The owner switched from v1 memory (knowledge K-13): the three
    * knowledge tools are shown and the v1 memory tools are not. */
   knowledgeTools?: boolean;
+  /** The conversation holds text from outside (server/outside-text.ts): only
+   * the few tools allowed there are shown. */
+  outsideText?: boolean;
 }
 
 /** The profile a spawned proxy was given. Everything is off unless the
@@ -110,6 +114,7 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     delegatedRun: env.OMB_DELEGATED_RUN === "1",
     ...(env.OMB_DELEGATED_RUN === "1" && (env.OMB_CHAIN_STEP === "review" || env.OMB_CHAIN_STEP === "rework") ? { chainStep: env.OMB_CHAIN_STEP } : {}),
     knowledgeTools: env.OMB_KNOWLEDGE_TOOLS === "1",
+    outsideText: env.OMB_OUTSIDE_TEXT === "1",
   };
 }
 
@@ -1291,7 +1296,8 @@ const CLOUD_HOME_SURFACE = {
 
 /** The tools one turn is shown, exactly as tools/list serializes them. */
 export function availableTools(profile: CatalogProfile) {
-  const tools = profile.levels ? withLevels(catalogTools(profile), profile.levels) : catalogTools(profile);
+  const offered = profile.outsideText ? catalogTools(profile).filter((tool) => outsideToolAllowed(tool.name)) : catalogTools(profile);
+  const tools = profile.levels ? withLevels(offered, profile.levels) : offered;
   return profile.cloudHome
     ? tools.filter(tool => !LOCAL_VM_TOOL_NAMES.has(tool.name)).map(tool => tool.name === "select_computer"
       ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { surface: CLOUD_HOME_SURFACE } } }

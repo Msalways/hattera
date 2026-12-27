@@ -33,6 +33,8 @@ const task = z.object({
   closedBy: z.object({ botId: key, name, at: timestamp }).optional(),
   /** Only true travels. Absence is unpinned, including backups from before pins. */
   pinned: z.literal(true).optional(),
+  // It holds text from outside, and stays bounded after an import too.
+  outsideText: z.literal(true).optional(),
   /** A conversation's own turn ceiling. Absence keeps the group default. */
   turnTimeoutMinutes: z.number().int().min(1).max(1_440).optional(),
   activeLeafId: key.nullable(),

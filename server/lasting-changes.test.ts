@@ -20,7 +20,7 @@ const KINDS: TurnKind[] = ["person", "mixed", "unproven", "outside"];
 function everyTool(): Set<string> {
   const switches: Record<Exclude<keyof CatalogProfile, "botId" | "levels" | "chainStep">, true> = {
     externalRuntime: true, coordinating: true, ownThreadCreation: true, skillAuthoring: true, sharedComputers: true, voiceNotes: true,
-    cloudHome: true, memoryEnabled: true, chief: true, routingSpine: true, taskThreads: true, delegatedRun: true, knowledgeTools: true,
+    cloudHome: true, memoryEnabled: true, chief: true, routingSpine: true, taskThreads: true, delegatedRun: true, knowledgeTools: true, outsideText: true,
   };
   const names = Object.keys(switches) as Array<keyof typeof switches>;
   const found = new Set<string>();

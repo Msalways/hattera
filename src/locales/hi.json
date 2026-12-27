@@ -1425,8 +1425,6 @@
   "schedule.nth.4": "चौथे",
   "schedule.nth.5": "पाँचवें",
   "schedule.nth.last": "आख़िरी",
-  "triggers.keepsSetup": "बॉट अपना मॉडल, टूल, अनुमतियाँ और कंप्यूटर सेटअप बनाए रखता है।",
-  "triggers.requestInstruction": "हर अनुरोध के साथ भेजा गया काम या संदेश बॉट का निर्देश बनता है।",
   "computer.tab.android": "Android",
   "computer.tab.browser": "ब्राउज़र",
   "computer.screenOf": "{name} की स्क्रीन",

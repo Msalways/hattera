@@ -1425,8 +1425,6 @@
   "schedule.nth.4": "quatrième",
   "schedule.nth.5": "cinquième",
   "schedule.nth.last": "dernier",
-  "triggers.keepsSetup": "Le bot garde son modèle, ses outils, ses droits et la configuration de son ordinateur.",
-  "triggers.requestInstruction": "La tâche ou le message de chaque requête devient l'instruction du bot.",
   "computer.tab.android": "Android",
   "computer.tab.browser": "Navigateur",
   "computer.screenOf": "Écran de {name}",

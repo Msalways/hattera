@@ -68,7 +68,7 @@ import { loadEnvironmentId } from "../environment.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
 import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } from "../procs.ts";
-import { createSessionModels, RouteRefusedError, routeAtLevel, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
+import { createSessionModels, RouteRefusedError, routeAtLevel, routeSession, type SessionModels, type ThreadSelection, type SessionRefusal } from "./session-models.ts";
 import { failedTurnTool, type FailedTurnTool } from "../../shared/failed-turn.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { createRunCheckStates, type RunCheckStates } from "../workspaces/check-gate.ts";
@@ -1151,10 +1151,31 @@ export interface SessionRoute {
    * account (PoolStore.waitsForYes, on the engine as last read). */
   waitsForYes(spine: RoutingSpine, selection: { instanceId: string; model: string; variant?: string }): boolean;
   chiefBotIds: readonly string[];
+  /** Whether this thread cannot run on that engine, why, and what to say when
+   * that leaves none (fittingRoute). */
+  unfit?(instanceId: string): boolean;
+  unfitWhy?: string;
+  noneFits?: string;
+}
+
+/** The route of a thread that not every engine can work in: the router picks
+ * among those that can. */
+export function fittingRoute(route: SessionRoute, limits: Required<Pick<SessionRoute, "unfit" | "unfitWhy" | "noneFits">>): SessionRoute {
+  return { ...route, ...limits, world: (spine) => {
+    const world = route.world(spine);
+    return { ...world, pool: { ...world.pool, entries: world.pool.entries.map((entry) =>
+      limits.unfit(entry.instanceId) ? { ...entry, available: false, unavailableReason: limits.unfitWhy } : entry) } };
+  } };
+}
+/** A refusal in the thread's own words when no engine in the pool fits it. */
+function told<T extends { ok: true } | SessionRefusal>(route: SessionRoute, world: RouterWorld, decided: T): T | SessionRefusal {
+  const { unfit, noneFits } = route;
+  return !decided.ok && unfit && noneFits && world.pool.entries.every((entry) => entry.status !== "in_pool" || unfit(entry.instanceId))
+    ? { ...decided, error: noneFits } : decided;
 }
 
 type Kept = { instanceId: string; model: string; variant?: string };
-const waitsWhy = (selection: Kept) => `${selection.instanceId} · ${selection.model} cannot be used: ${NEEDS_YES}.`;
+const waitsWhy = (selection: Kept, why = NEEDS_YES) => `${selection.instanceId} · ${selection.model} cannot be used: ${why}.`;
 
 /** A delegated run's turn on the selection its run froze. The yes that
  * selection needs is checked here, at each turn: the owner may have taken it
@@ -1209,10 +1230,17 @@ const servesLead = (spine: RoutingSpine, botId: string, chiefBotIds: readonly st
  * from earlier is checked at each turn for the yes its account needs, whoever
  * chose it; without that yes the router chooses again. */
 function freezeSession(spine: RoutingSpine, threadId: string, botId: string, route: SessionRoute): { thread: ThreadSelection; picked: boolean } {
-  const choose = () => routeSession(route.world(spine), route.roles(spine), botId);
+  const choose = () => {
+    const world = route.world(spine);
+    return told(route, world, routeSession(world, route.roles(spine), botId));
+  };
   const kept = spine.sessionModels.freeze(threadId, botId, choose);
-  if (kept.picked || !route.waitsForYes(spine, kept.thread.selection)) return kept;
-  return { thread: spine.sessionModels.chooseAgain(threadId, botId, choose, waitsWhy(kept.thread.selection)), picked: true };
+  if (kept.picked) return kept;
+  // What a person picked for this thread is theirs: the turn says it cannot run.
+  const why = route.waitsForYes(spine, kept.thread.selection) ? NEEDS_YES
+    : kept.thread.source !== "person" && route.unfit?.(kept.thread.selection.instanceId) ? route.unfitWhy : undefined;
+  if (!why) return kept;
+  return { thread: spine.sessionModels.chooseAgain(threadId, botId, choose, waitsWhy(kept.thread.selection, why)), picked: true };
 }
 
 /** A room turn's plan whose selection waits for the owner's yes: the router
@@ -1283,7 +1311,8 @@ export function chooseSessionModel(threadId: string, botId: string, route: Sessi
 export function chooseLevelModel(botId: string, level: Level, approvalMode: ApprovalMode, route: SessionRoute): LeadSelection {
   if (!current) throw new RouteRefusedError({ ok: false, code: "no-candidates", roleId: null, excluded: 0, error: "model routing is off, so there are no levels" });
   return guarded("must", "level-model", `could not choose a model of level ${level} for bot ${botId}`, null as never, (spine) => {
-    const decided = routeAtLevel(route.world(spine), route.roles(spine), botId, level, approvalMode);
+    const world = route.world(spine);
+    const decided = told(route, world, routeAtLevel(world, route.roles(spine), botId, level, approvalMode));
     if (!decided.ok) throw new RouteRefusedError(decided);
     const { chosen } = spine.routeDecisions.record(decided.decision);
     return { instanceId: chosen.instanceId, model: chosen.model, ...(chosen.variant ? { variant: chosen.variant } : {}) };

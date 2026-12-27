@@ -1441,8 +1441,6 @@
   "schedule.nth.4": "4ª vez no mês",
   "schedule.nth.5": "5ª vez no mês",
   "schedule.nth.last": "última vez no mês",
-  "triggers.keepsSetup": "O bot mantém seu modelo, ferramentas, permissões e configuração de computador.",
-  "triggers.requestInstruction": "A tarefa ou mensagem enviada em cada solicitação vira a instrução do bot.",
   "computer.tab.android": "Android",
   "computer.tab.browser": "Navegador",
   "computer.screenOf": "Tela de {name}",

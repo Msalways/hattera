@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
+import { DEFAULT_INSTRUCTIONS, outsideDataBlock, OWNER_INSTRUCTIONS } from "../shared/outside-data.ts";
 import type { RoutineRunOn } from "./routines.ts";
 import { parseJson, schemaIssue, type JsonValue } from "./schema.ts";
 
@@ -64,16 +65,17 @@ export interface WebhookManagerOptions {
     runOn: RoutineRunOn;
     deliveryId: string;
     receivedAt: number;
+    resultsThreadId?: string;
   }) => { id: string };
   cancelQueued?: (webhookId: string, message: string) => void;
   pendingRuns?: (webhookId: string) => number;
   /** Sink for delivery:"post" webhooks: the payload text lands as the
    *  bot's own message in `threadId` -- the trigger's own stable
-   *  destination from `resolvePostThread`, never a caller-supplied
+   *  destination from `resolveResultsThread`, never a caller-supplied
    *  "current" thread. */
   post?: (botId: string, threadId: string, text: string) => void;
-  /** Resolves the stable thread a delivery:"post" webhook's messages land
-   *  in, creating it on first use. Mirrors RoutineManagerOptions'
+  /** Resolves the webhook's own thread, where its messages land and its runs
+   *  report, creating it on first use. Mirrors RoutineManagerOptions'
    *  resolveResultsThread/isResultsThread pair (routines.ts): called on
    *  every `post` dispatch, exactly like routines.ts's newRun calls
    *  resolveResultsThread on every run, so the resolver itself owns the
@@ -85,7 +87,7 @@ export interface WebhookManagerOptions {
    *  creation support) makes every `post` delivery fail with 503 instead
    *  of silently falling back to a shared/ambient thread -- see
    *  https://github.com/milind-soni/OpenMausBot/issues/2071. */
-  resolvePostThread?: (trigger: WebhookTrigger, forceNew: boolean) => string | undefined;
+  resolveResultsThread?: (trigger: WebhookTrigger, forceNew: boolean) => string | undefined;
   /** The execution store commits this identity together with the queued run. */
   findRun?: (webhookId: string, deliveryId: string) => { id: string } | null;
 }
@@ -143,9 +145,9 @@ const storedWebhookSchema = z.object({
   updatedAt: z.number().finite().nonnegative(),
   lastReceivedAt: z.number().finite().nonnegative().optional(),
   lastRunId: z.string().optional(),
-  /** delivery:"post" only: the stable destination thread, resolved once
-   *  via WebhookManagerOptions.resolvePostThread and reused forever
-   *  after -- see the `post`/`resolvePostThread` doc comments above. */
+  /** The webhook's own thread for its messages or its runs' results,
+   *  resolved once via WebhookManagerOptions.resolveResultsThread and reused forever
+   *  after -- see the `post`/`resolveResultsThread` doc comments above. */
   resultsThreadId: z.string().min(1).optional(),
   deliveryCount: z.number().int().nonnegative(),
   verificationPending: z.boolean().optional(),
@@ -180,7 +182,6 @@ const webhookFileSchema = z.object({
   deliveries: z.array(deliveryReceiptSchema),
   attempts: z.array(webhookAttemptSchema).optional(),
 });
-const taskPayloadSchema = z.object({ task: z.string().optional(), message: z.string().optional() });
 const statusErrorSchema = z.object({ status: z.number().int().optional() });
 
 function fail(status: number, message: string): never {
@@ -238,6 +239,11 @@ function cleanInput(input: WebhookTriggerInput): CleanWebhookInput {
   return clean;
 }
 
+/** A run does what its owner wrote, never what the sender did. */
+function requireInstruction(input: Pick<CleanWebhookInput, "prompt" | "delivery">): void {
+  if (!input.prompt && input.delivery !== "post") fail(400, "Say what the bot should do when something arrives");
+}
+
 function parseTriggerInput(value: JsonValue): WebhookTriggerInput {
   const parsed = triggerInputSchema.safeParse(value);
   if (!parsed.success) invalidInput(parsed.error);
@@ -274,40 +280,25 @@ function previewPayload(payload: JsonValue): string {
   return serializePayload(payload).replace(/\s+/g, " ").trim().slice(0, 2_000);
 }
 
-function taskFromPayload(payload: JsonValue): string {
-  const parsed = taskPayloadSchema.safeParse(payload);
-  if (!parsed.success) return "";
-  const task = parsed.data.task ?? parsed.data.message ?? "";
-  return task.trim().slice(0, 20_000);
-}
-
 function eventPrompt(trigger: StoredWebhookTrigger, event: WebhookEvent, receivedAt: number, deliveryId: string): string {
-  const metadata = [
-    `Received: ${new Date(receivedAt).toISOString()}`,
-    `Delivery ID: ${deliveryId}`,
-    event.eventName && `Event: ${event.eventName.slice(0, 200)}`,
-    event.contentType && `Content-Type: ${event.contentType.slice(0, 200)}`,
-    event.userAgent && `Sender: ${event.userAgent.slice(0, 300)}`,
-  ].filter(Boolean);
   const configured = trigger.prompt.trim();
-  const requestedTask = configured ? "" : taskFromPayload(event.payload);
-  const instructionBlock = configured
-    ? ["[USER-CONFIGURED WEBHOOK INSTRUCTIONS]", configured, "[/USER-CONFIGURED WEBHOOK INSTRUCTIONS]"]
-    : requestedTask
-      ? ["[AUTHENTICATED WEBHOOK TASK]", requestedTask, "[/AUTHENTICATED WEBHOOK TASK]"]
-      : [
-          "[DEFAULT WEBHOOK INSTRUCTIONS]",
-          "Review the incoming event and summarize what happened. Do not take external actions unless the event clearly requires them and existing permissions allow them.",
-          "[/DEFAULT WEBHOOK INSTRUCTIONS]",
-        ];
+  // The instruction is the owner's alone. What a sender writes is data,
+  // whatever it calls itself.
+  const [marker, instruction] = configured
+    ? [OWNER_INSTRUCTIONS, configured]
+    : [DEFAULT_INSTRUCTIONS, "Review what came in and summarize what happened."];
   return [
-    ...instructionBlock,
+    `[${marker}]`,
+    instruction,
+    `[/${marker}]`,
     "",
-    "[UNTRUSTED WEBHOOK EVENT DATA]",
-    ...metadata,
-    "",
-    serializePayload(event.payload),
-    "[/UNTRUSTED WEBHOOK EVENT DATA]",
+    outsideDataBlock(randomBytes(16).toString("hex"), {
+      received: new Date(receivedAt).toISOString(),
+      delivery: deliveryId,
+      ...(event.eventName ? { event: event.eventName.slice(0, 200) } : {}),
+      ...(event.contentType ? { contentType: event.contentType.slice(0, 200) } : {}),
+      ...(event.userAgent ? { sender: event.userAgent.slice(0, 300) } : {}),
+    }, event.payload, MAX_EVENT_CHARS),
   ].join("\n");
 }
 
@@ -367,6 +358,7 @@ export class WebhookManager {
   create(input: JsonValue): CreatedWebhook {
     this.assertWritable();
     const clean = cleanInput(parseTriggerInput(input));
+    requireInstruction(clean);
     if (this.options.botState(clean.botId) === "missing") fail(400, "That MAUS no longer exists");
     const now = this.now();
     const secret = newSecret();
@@ -402,6 +394,8 @@ export class WebhookManager {
       eventTypes: patch.eventTypes ?? trigger.eventTypes,
       maxPendingRuns: patch.maxPendingRuns === undefined ? trigger.maxPendingRuns : patch.maxPendingRuns,
     });
+    // One saved without an instruction can still be paused or renamed.
+    if (patch.prompt !== undefined || patch.delivery !== undefined) requireInstruction(clean);
     if (this.options.botState(clean.botId) === "missing") fail(400, "That MAUS no longer exists");
     Object.assign(trigger, clean, { updatedAt: this.now() });
     if (!clean.eventTypes?.length) delete trigger.eventTypes;
@@ -520,6 +514,25 @@ export class WebhookManager {
     return attempt;
   }
 
+  /** The conversation a webhook's results go to, opened when it has none. */
+  openResults(id: string): string | undefined {
+    const trigger = this.webhooks.find((candidate) => candidate.id === id);
+    if (!trigger) return undefined;
+    const before = trigger.resultsThreadId;
+    const threadId = this.resultsThread(trigger, this.now());
+    if (threadId !== before) this.save();
+    return threadId;
+  }
+
+  private resultsThread(trigger: StoredWebhookTrigger, now: number): string | undefined {
+    const threadId = this.options.resolveResultsThread?.(trigger, false);
+    if (threadId && threadId !== trigger.resultsThreadId) {
+      trigger.resultsThreadId = threadId;
+      trigger.updatedAt = now;
+    }
+    return threadId;
+  }
+
   private dispatch(trigger: StoredWebhookTrigger, event: WebhookEvent): WebhookReceiveResult {
     if (!trigger.enabled) fail(409, "This webhook is paused");
     if (this.options.botState(trigger.botId) === "missing") fail(410, "The assigned MAUS no longer exists");
@@ -583,15 +596,11 @@ export class WebhookManager {
       // Resolved on every dispatch, exactly like routines.ts's newRun calls
       // resolveResultsThread on every run -- the resolver owns the
       // reuse-vs-allocate decision from trigger.resultsThreadId, so a host
-      // without resolvePostThread wired can only fail closed here, never
+      // without resolveResultsThread wired can only fail closed here, never
       // silently fall back to whatever thread the bot happens to have
       // selected right now (the bug this replaces -- issue #2071).
-      const threadId = this.options.resolvePostThread?.(trigger, false);
+      const threadId = this.resultsThread(trigger, now);
       if (!threadId) fail(503, "This server could not resolve a destination thread for this delivery");
-      if (threadId !== trigger.resultsThreadId) {
-        trigger.resultsThreadId = threadId;
-        trigger.updatedAt = now;
-      }
       const raw = event.payload as { text?: unknown } | null;
       const text =
         raw && typeof raw === "object" && typeof raw.text === "string" && raw.text.trim() ? raw.text : serializePayload(event.payload);
@@ -606,14 +615,17 @@ export class WebhookManager {
       this.emit(trigger);
       return { deliveryId, duplicate: false };
     }
+    const resultsThreadId = this.resultsThread(trigger, now);
     const run = this.options.enqueue({
       webhookId: trigger.id,
       webhookName: trigger.name,
       prompt: eventPrompt(trigger, event, now, deliveryId),
       botId: trigger.botId,
-      runOn: trigger.runOn,
+      // its text comes from outside, so no computer of the bot's is used
+      runOn: "maus",
       deliveryId,
       receivedAt: now,
+      ...(resultsThreadId ? { resultsThreadId } : {}),
     });
     this.deliveries.push({ key: `${trigger.endpointId}:${deliveryId}`, runId: run.id, at: now });
     if (this.deliveries.length > MAX_DELIVERIES) {

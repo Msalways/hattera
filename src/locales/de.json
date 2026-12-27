@@ -1432,8 +1432,6 @@
   "schedule.nth.4": "vierten",
   "schedule.nth.5": "fünften",
   "schedule.nth.last": "letzten",
-  "triggers.keepsSetup": "Der Bot behält sein Modell, seine Werkzeuge, Rechte und Computereinstellungen.",
-  "triggers.requestInstruction": "Die Aufgabe oder Nachricht jeder Anfrage wird zur Anweisung für den Bot.",
   "computer.tab.android": "Android",
   "computer.tab.browser": "Browser",
   "computer.screenOf": "Bildschirm von {name}",

@@ -1594,6 +1594,17 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     case "fleet":
       if (options.fleetAction === "agent") {
         const layout = fleetLayout();
+        // A service: stay up until systemd stops it. Heard from before it says
+        // that it listens, because the stop may come right then.
+        const stopped = new Promise<void>((resolveStop) => {
+          const stop = () => {
+            process.off("SIGTERM", stop);
+            process.off("SIGINT", stop);
+            resolveStop();
+          };
+          process.once("SIGTERM", stop);
+          process.once("SIGINT", stop);
+        });
         const agent = await startFleetAgent({
           socketPath: options.socket ?? layout.socketPath,
           group: options.group,
@@ -1601,16 +1612,10 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           script: process.argv[1] ?? "",
           licenseKey: options.licenseKey ?? process.env.OMB_LICENSE_KEY,
         }, { log: (line) => console.log(line) });
-        // A service: stay up until systemd stops it.
-        await new Promise<void>((resolveStop) => {
-          const stop = () => {
-            process.off("SIGTERM", stop);
-            process.off("SIGINT", stop);
-            agent.closeAllConnections();
-            agent.close(() => resolveStop());
-          };
-          process.once("SIGTERM", stop);
-          process.once("SIGINT", stop);
+        await stopped;
+        await new Promise<void>((closed) => {
+          agent.close(() => closed());
+          agent.closeAllConnections();
         });
         return 0;
       }

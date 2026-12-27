@@ -198,6 +198,8 @@ export interface RoutineManagerOptions {
    * a new hidden task. Room goals never use it. */
   joinConversation?: (run: RoutineRun) => string | null;
   createGoalTask?: (groupId: string, title: string) => { threadId: string } | null;
+  /** Whether that conversation holds text from outside (server/outside-text.ts). */
+  holdsOutsideText?: (threadId: string) => boolean;
   isResultsThread?: (botId: string, threadId: string) => boolean;
   /** Reuse a chosen routine.resultsThreadId, else the bot's main thread
    * (`main`: never saved on the routine, since the next run asks again), else
@@ -319,12 +321,14 @@ function loadGroupId(value: unknown, target: RoutineTarget): string | undefined 
 /** A run as it is kept: `check` is what it was asked to do when it was queued. */
 interface StoredRun extends RoutineRun {
   check?: string;
+  /** What it says was written where text from outside stands. */
+  outsideText?: true;
 }
 const runCheck = (run: RoutineRun): string =>
   sha256Hex(canonical([run.prompt ?? null, run.target, run.botId, run.groupId ?? null, run.level ?? null, run.runOn, run.attachments ?? []])).slice(0, 32);
 
 function cloneRun(stored: StoredRun): RoutineRun {
-  const { check: _check, ...run } = stored;
+  const { check: _check, outsideText: _outsideText, ...run } = stored;
   return {
     ...run,
     attachments: cloneAttachments(run.attachments),
@@ -525,6 +529,7 @@ export class RoutineManager {
               sourceThreadId: persistedSourceThreadId.parse(run.sourceThreadId),
               resultsThreadId: persistedSourceThreadId.parse(run.resultsThreadId),
             };
+            if (this.holdsOutsideText(loaded.threadId)) loaded.outsideText = true;
             if (loaded.timeoutMinutes === undefined) delete loaded.timeoutMinutes;
             if (loaded.level === undefined) delete loaded.level;
             // Queued by a Hattera that kept no such mark.
@@ -1241,6 +1246,8 @@ export class RoutineManager {
     runOn: RoutineRunOn;
     deliveryId: string;
     receivedAt: number;
+    /** The webhook's own thread, where its runs report. */
+    resultsThreadId?: string;
   }): { id: string } {
     this.assertWritable();
     const existing = this.webhookRunReceipt(input.webhookId, input.deliveryId);
@@ -1262,6 +1269,7 @@ export class RoutineManager {
       triggerSource: "webhook",
       webhookId: input.webhookId,
       deliveryId: input.deliveryId,
+      ...(input.resultsThreadId ? { resultsThreadId: input.resultsThreadId } : {}),
       attachments: [],
       createdAt: this.now(),
     };
@@ -1289,6 +1297,33 @@ export class RoutineManager {
     return cloneRun(run);
   }
 
+  private holdsOutsideText(threadId: string | undefined): boolean {
+    return threadId !== undefined && this.options.holdsOutsideText?.(threadId) === true;
+  }
+
+  private saysOutsideText(run: StoredRun): boolean {
+    return run.outsideText === true || run.triggerSource === "webhook" || this.holdsOutsideText(run.threadId);
+  }
+
+  /** That conversation holds text from outside from now on, and so does what
+   * a run said in it: kept with the run, which may outlive it. */
+  noteOutsideText(threadId: string): void {
+    const said = this.runs.filter((run) => run.threadId === threadId && !run.outsideText);
+    if (!said.length) return;
+    for (const run of said) run.outsideText = true;
+    this.save();
+  }
+
+  /** What a run said, for the bot that asks about it in a conversation of its
+   * own: never what was written where text from outside stands. */
+  runReport(run: RoutineRun): { attention: string | null; output: string | null; error: string | null; note?: string } {
+    if (this.saysOutsideText(this.runs.find((candidate) => candidate.id === run.id) ?? run)) {
+      return { attention: null, output: null, error: null, note: "This run worked in a conversation that holds text from outside. The person can read its report there." };
+    }
+    const said = (text: string | undefined, most: number) => text ? redactSecretsInText(text).slice(0, most) : null;
+    return { attention: said(run.attention, 500), output: said(run.output, 1_000), error: said(run.error, 500) };
+  }
+
   /** The most recent completed report for a continuity routine, or `null` when
    * continuity is off, the routine is gone, or nothing has finished yet. The
    * text is redacted on the way in: a report can quote anything the run saw,
@@ -1305,6 +1340,7 @@ export class RoutineManager {
       if (candidate.id === run.id) continue;
       if (candidate.status !== "completed") continue;
       if (!candidate.output?.trim()) continue;
+      if (this.saysOutsideText(candidate) && !this.holdsOutsideText(run.threadId)) continue;
       if (!Number.isFinite(finishedOrder(candidate))) continue;
       if (!latest || finishedOrder(candidate) > finishedOrder(latest)) latest = candidate;
     }
@@ -1577,9 +1613,10 @@ export class RoutineManager {
             continue;
           }
         }
-        // A webhook is an incoming message, so make its task the bot's live
-        // chat immediately. Scheduled work stays in its own task unless the
-        // workspace has asked for runs to join the conversation they report to.
+        // A run stays in a task of its own, unless the workspace has asked
+        // for scheduled runs to join the conversation they report to. A
+        // webhook's never becomes the chat the person is in: what stands in
+        // it came from outside.
         const startedAt = this.now();
         const suffix = ` · ${new Date(startedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
         const title = `${run.routineName.slice(0, 80 - suffix.length).trimEnd()}${suffix}`;
@@ -1590,7 +1627,7 @@ export class RoutineManager {
           ? run.groupId
             ? this.options.createGoalTask?.(run.groupId, title) ?? null
             : null
-          : this.options.createTask(run.botId, title, run.triggerSource === "webhook", run);
+          : this.options.createTask(run.botId, title, false, run);
         if (!task) {
           this.failRun(run, run.target === "room-goal"
             ? "Could not create a room task for this goal"
@@ -1645,6 +1682,7 @@ export class RoutineManager {
   handleRuntimeEvent(event: RuntimeEvent): RoutineRun | null {
     const run = this.runs.find((r) => r.threadId === event.threadId && ["running", "waiting"].includes(r.status));
     if (!run) return null;
+    if (this.holdsOutsideText(event.threadId)) run.outsideText = true;
     // A room goal contains several provider turns. Its orchestrator owns the
     // terminal decision and reports it through finishGoalRun; one member's
     // completion and private coordinator envelope are only intermediate
@@ -1746,7 +1784,8 @@ export class RoutineManager {
     return cloneRun(run);
   }
 
-  private failRun(run: RoutineRun, message: string) {
+  private failRun(run: StoredRun, message: string) {
+    if (this.holdsOutsideText(run.threadId)) run.outsideText = true;
     run.status = "failed";
     run.attention = undefined;
     run.error = redactSecretsInText(message).slice(0, 500);
@@ -1946,7 +1985,8 @@ export class RoutineManager {
   private commitMutation(mutate: () => void, rollback?: () => void): void {
     const before = {
       routines: this.routines.map((routine) => structuredClone(routine)),
-      runs: this.runs.map((run): StoredRun => ({ ...cloneRun(run), ...(run.check ? { check: run.check } : {}) })),
+      runs: this.runs.map((run): StoredRun => ({
+        ...cloneRun(run), ...(run.check ? { check: run.check } : {}), ...(run.outsideText ? { outsideText: true } : {}) })),
       receipts: this.routineRequestReceipts.map((receipt) => ({ ...receipt })),
     };
     try {

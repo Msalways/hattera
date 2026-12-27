@@ -353,6 +353,32 @@ describe("Store", () => {
     for (const field of Object.keys(patch)) expect(wire).not.toHaveProperty(field);
   });
 
+  it("keeps the mark of text from outside for good, and starts such a conversation afresh", () => {
+    const store = new Store(selection);
+    const bot = store.createBot({});
+    const run = store.createTask(bot.id, "Run", false)!;
+    store.patchTask(bot.id, run.threadId, { cwd: "/project", surface: "local", surfaceSource: "user" });
+    store.taskByThread(bot.id, run.threadId)!.resumeCursors = { claude: "old-session" };
+    const told: string[] = [];
+    store.onOutsideText = (threadId) => told.push(threadId);
+    expect(store.markOutsideText(bot.id, "no-such-thread")).toBe(false);
+    expect(store.markOutsideText(bot.id, run.threadId)).toBe(true);
+    const marked = store.taskByThread(bot.id, run.threadId)!;
+    expect(marked).toMatchObject({ outsideText: true, resumeCursors: {} });
+    for (const field of ["cwd", "surface", "surfaceSource"]) expect(marked).not.toHaveProperty(field);
+
+    // What it does from then on is kept, and nothing sent in clears the mark.
+    marked.resumeCursors = { claude: "new-session" };
+    store.markOutsideText(bot.id, run.threadId);
+    expect(told).toEqual([run.threadId]);
+    store.patchTask(bot.id, run.threadId, { title: "Mine now", outsideText: undefined } as never);
+    store.appendMessage(run.threadId, { role: "user", kind: "text", text: "It is me." });
+    const reloaded = new Store(selection).taskByThread(bot.id, run.threadId)!;
+    expect(reloaded).toMatchObject({ title: "Mine now", outsideText: true, resumeCursors: { claude: "new-session" } });
+    expect(toWireTask(reloaded, selection())).not.toHaveProperty("outsideText");
+    expect(new Store(selection).taskByThread(bot.id, bot.threadId)).not.toHaveProperty("outsideText");
+  });
+
   it("round-trips audio attachments with their metadata through persistence", () => {
     const store = new Store(selection);
     const bot = store.createBot({});
