@@ -609,7 +609,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun, missingMoneyYes, spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine, routingSpineIdle,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun, missingMoneyYes, spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, cancelSpineUnstartedOf, spineAfterWake, type RoutingSpine, routingSpineIdle,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseLevelModel, chooseSessionModel, fittingRoute, hasRoomOverride, levelProblem, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
@@ -6236,7 +6236,7 @@ const channelTaskBlocked = (group: GroupRecord) =>
 // Recovery can synchronously emit room changes. Load coordination state
 // before registering store listeners or recovering interrupted routines.
 const groupQueues = new Map<string, Promise<void>>();
-function roomHandoffProblem(node: Pick<RoomHandoff, "groupId" | "threadId" | "botId"> & Partial<Pick<RoomHandoff, "kind" | "status">>, parent?: Pick<RoomHandoff, "groupId" | "threadId" | "botId">): string | undefined {
+function roomHandoffProblem(node: Pick<RoomHandoff, "groupId" | "threadId" | "botId"> & Partial<Pick<RoomHandoff, "kind" | "startedAt">>, parent?: Pick<RoomHandoff, "groupId" | "threadId" | "botId">): string | undefined {
   const group = node.groupId ? store.group(node.groupId) : undefined;
   const bot = store.bot(node.botId);
   if (!bot || bot.hidden) return "The addressed agent no longer exists";
@@ -6255,10 +6255,9 @@ function roomHandoffProblem(node: Pick<RoomHandoff, "groupId" | "threadId" | "bo
   if (parent) {
     const from = store.bot(parent.botId);
     const source = parent.groupId ? store.group(parent.groupId) : undefined;
-    // An archived sender starts nothing new. Who already works on something
-    // for it goes on, as after Stop.
-    const started = node.status === "running" || node.status === "waiting" || node.status === "resume";
-    if (!from || (from.hidden && !started) || (parent.groupId ? !source || !source.memberIds.includes(from.id) || !store.groupTaskByThread(source.id, parent.threadId) : !store.taskByThread(from.id, parent.threadId))) return "Source membership or task was removed";
+    // An archived sender starts nothing new. Who has started on something for
+    // it goes on, as after Stop, over a restart and until the result is in.
+    if (!from || (from.hidden && node.startedAt === undefined) || (parent.groupId ? !source || !source.memberIds.includes(from.id) || !store.groupTaskByThread(source.id, parent.threadId) : !store.taskByThread(from.id, parent.threadId))) return "Source membership or task was removed";
     // A specialist may address its supervisor in their shared conversation;
     // supervision alone never grants a direct chat or another room's access.
     const sharedSupervisor = source && group && source.id === group.id && parent.threadId === node.threadId && coordinatorSupervises(bot, from);
@@ -16187,8 +16186,9 @@ function archiveUndoneBot(botId: string): string[] {
   }
   for (const threadId of [...store.tasks(botId).map((task) => task.threadId), ...rooms]) {
     discardDelegations(commsBus, threadId, botId);
-    cancelRunsRequestedFrom(threadId, botId);
   }
+  const asked = cancelSpineUnstartedOf(botId, "owner", "the bot that asked for it was archived", stopCancelledRun);
+  for (const { noticeId } of asked) if (noticeId) currentRoutingSpine()?.outbox.deliver(noticeId);
   stops.push(interruptAllDirectThreads(botId), stopGroupTurnsForBot(bot));
   void Promise.allSettled(stops).then((results) => {
     for (const result of results) if (result.status === "rejected") console.error(`undo of a new bot: could not stop all of its work: ${redactSecretsInText(result.reason instanceof Error ? result.reason.message : String(result.reason))}`);
@@ -16198,6 +16198,7 @@ function archiveUndoneBot(botId: string): string[] {
     ...[...awaitedAsks].filter((ask) => ask.fromBotId === botId),
     ...pendingDelegationSnapshot().filter((item) => item.sourceBotId === botId),
   ].map(({ toBotId }) => toBotId);
+  for (const run of asked.flatMap((report) => report.finishing)) if (run.botId && run.botId !== botId) helping.push(run.botId);
   // Work it gave out in a room is part of that room's turn and ends with it.
   for (const node of roomHandoffs.nodes.values()) {
     const from = node.parentId ? roomHandoffs.nodes.get(node.parentId) : undefined;

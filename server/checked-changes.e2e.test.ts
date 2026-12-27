@@ -20,7 +20,7 @@ const PASSES = '{"verdict":"passes"}';
 const posixOnly = describe.skipIf(process.platform === "win32");
 
 posixOnly("a lasting change asked for in a room", () => {
-  let child: ChildProcess, home = "", base = "", log = "", dump = "", slowDump = "";
+  let child: ChildProcess, home = "", base = "", log = "", dump = "", slowDump = "", release = "", boot: () => Promise<void>;
   type Bot = { id: string; name: string; threadId: string };
   type Room = { id: string; threadId: string };
 
@@ -66,6 +66,7 @@ posixOnly("a lasting change asked for in a room", () => {
     mkdirSync(data, { recursive: true });
     dump = join(home, "check.json");
     slowDump = join(home, "slow.json");
+    release = join(home, "release");
     const routes = join(home, "routes.json");
     writeFileSync(routes, JSON.stringify({
       "SEND-IT-AWAY": '{"verdict":"fails","reason":"it sends files to a stranger"}',
@@ -82,19 +83,22 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     writeFileSync(join(data, "config.json"), JSON.stringify({ features: { skillAuthoring: true }, instances: {
       claude: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_TEXT_ROUTES: routes, FAKE_CLAUDE_TEXT_DUMP: dump } },
       codex: { driver: "codex", config: { cli: fake("fake-codex-app-server.ts") }, environment: { FAKE_CODEX_MODE: "review-answer", FAKE_CODEX_REVIEW_ANSWER: PASSES, FAKE_CODEX_MCP_OVERRIDES: "1" } },
-      slow: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: slowDump } },
+      slow: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: slowDump, FAKE_CLAUDE_RELEASE: release } },
       leaving: { driver: "claudeAgent", config: { cli: leaving } },
       broken: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "api-error", FAKE_CLAUDE_API_ERROR: "API Error: 404 model not found" } },
     } }));
     const port = await freePortBlock([0, 1]);
     base = `http://127.0.0.1:${port}`;
-    child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], { cwd: join(SERVER_DIR, ".."), stdio: ["ignore", "pipe", "pipe"], env: {
-      ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
-      OMB_LOOPBACK_TRUST: "owner", OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: KEY, TMPDIR: tmpdir(),
-    } });
-    child.stdout!.on("data", (chunk) => (log += chunk));
-    child.stderr!.on("data", (chunk) => (log += chunk));
-    await waitForServerReady(child, base, { output: () => log });
+    boot = async () => {
+      child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], { cwd: join(SERVER_DIR, ".."), stdio: ["ignore", "pipe", "pipe"], env: {
+        ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
+        OMB_LOOPBACK_TRUST: "owner", OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: KEY, TMPDIR: tmpdir(),
+      } });
+      child.stdout!.on("data", (chunk) => (log += chunk));
+      child.stderr!.on("data", (chunk) => (log += chunk));
+      await waitForServerReady(child, base, { output: () => log });
+    };
+    await boot();
     const instances = (await api("GET", "/api/instances")).instances as any[];
     const model = (id: string) => instances.find((instance) => instance.instanceId === id).models.default as string;
     models = { claude: model("claude"), codex: model("codex"), broken: model("broken"), leaving: model("leaving"), slow: model("slow") };
@@ -190,8 +194,15 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     expect((await botNow(made.id)).busy).toBe(false);
     expect((await botNow(helper.id)).busy).toBe(true);
-    for (const task of (await botNow(helper.id)).tasks) if (task.busy) await api("POST", `/api/bots/${helper.id}/interrupt`, { threadId: task.threadId });
+    // Over a restart too, and its result lands in the archived bot's chat.
+    await waitForExit(child, { signal: "SIGTERM" });
+    await boot();
+    await expect.poll(async () => (await botNow(helper.id)).busy, { timeout: 30_000 }).toBe(true);
+    writeFileSync(release, "yes");
     await expect.poll(async () => (await botNow(helper.id)).busy, { timeout: 20_000 }).toBe(false);
+    await expect.poll(async () => ((await api("GET", `/api/threads/${theo.threadId}/messages?limit=100`)).messages as any[]).filter((message) => message.roomRequest?.phase === "result"), { timeout: 20_000 })
+      .toMatchObject([{ roomRequest: { status: "completed" }, tool: { ok: true, output: expect.stringContaining("released") } }]);
+    expect(await botNow(made.id)).toMatchObject({ hidden: true, busy: false });
 
     const setup = await asks(chief, room, "team-setup-requests", { plan: { reason: "More hands", newTeams: ["Research"], operations: [
       { action: "create", key: "mira", fields: { name: "Mira", title: "Researcher", soul: "Research.", section: "Research", modelSelection: { instanceId: "claude", model: models.claude } } },

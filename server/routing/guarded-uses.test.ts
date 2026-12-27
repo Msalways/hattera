@@ -59,6 +59,7 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "reconcile-queued": "may",
   "cancel-run": "must",
   "cancel-request": "may",
+  "cancel-unstarted": "may",
   "after-wake": "may",
   "run-lease": "must",
   "run-handover": "must",
