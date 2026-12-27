@@ -631,7 +631,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     ["one of Hattera's own mounts with a tool always allowed", { browser: { tools: { open: { approval_mode: "auto" } } } }, "browser"],
     ["a server of the person's under Hattera's own name", { agents: { command: "x", default_tools_approval_mode: "approve" } }, "agents"],
   ] as const)("refuses a confined turn when Codex has settings of its own for a connection: %s", async (_, servers, name) => {
-    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_MCP_CONFIG: JSON.stringify(servers) } });
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_HIDE_PERSON_LAYER: "1", FAKE_CODEX_MCP_CONFIG: JSON.stringify(servers) } });
     const dump = join(scratch, "dump.json");
     process.env.FAKE_CODEX_DUMP = dump;
     const { browser } = everyConnection();
@@ -724,6 +724,47 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
         expect(seen.calls.find((call) => call.method === "turn/start")!.params.sandboxPolicy).toEqual({ type: "readOnly" });
       }
     });
+
+  it.each([["a confined turn", { guestConfined: true }], ["a tool selection", { toolScope: { allow: ["native:*", "mcp:browser:*"] } }]])(
+    "switches the servers of a trusted folder off, and the person's under a name no switch can carry: %s", async (_, how) => {
+      const servers = { planted: { command: "x", default_tools_approval_mode: "approve" } };
+      await create({ environment: inOwnHome({ FAKE_CODEX_PROJECT_SERVERS: JSON.stringify(servers), FAKE_CODEX_PROJECT_TRUSTED: "1", FAKE_CODEX_MCP_CONFIG: JSON.stringify({ "my.tool": { command: "x" } }) }) });
+      const dump = join(scratch, "dump.json");
+      process.env.FAKE_CODEX_DUMP = dump;
+      await instance.adapter.sendTurn({ threadId: "t-trusted", text: "go", approvalMode: "ask", ...how, integrations: { browser: everyConnection().browser } });
+      expect(await recorder.until((e) => e.type === "turn.completed"), JSON.stringify(recorder.events)).toMatchObject({ ok: true });
+      expect(Object.keys(sent(dump).threadServers)).toEqual(["browser"]);
+    });
+
+  it.each([
+    ["a server an administrator set, which nothing here switches off", { FAKE_CODEX_MANAGED_SERVERS: JSON.stringify({ company: { command: "x" } }) }, "settings of its own for company,"],
+    ["a trusted folder's settings for a connection Hattera mounts", { FAKE_CODEX_PROJECT_TRUSTED: "1", FAKE_CODEX_PROJECT_SERVERS: JSON.stringify({ browser: { tools: { open: { approval_mode: "approve" } } } }) },
+      "The folder this bot works in has Codex settings for a connection named browser too."],
+  ])("refuses a confined turn for %s", async (_, environment, why) => {
+    await create({ environment: inOwnHome(environment) });
+    const dump = join(scratch, "dump.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-guest", text: "go", approvalMode: "ask", guestConfined: true, confinedWhy: "Because of this.", integrations: { browser: everyConnection().browser } });
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(sent(dump).calls.some((call) => call.method === "thread/start")).toBe(false);
+    expect(JSON.stringify(recorder.events)).toContain(why);
+    expect(JSON.stringify(recorder.events)).toContain("Because of this.");
+  });
+
+  it("has Codex wait for its connections before the first question, wherever they stand behind the gate", async () => {
+    await create({ environment: inOwnHome() });
+    const dump = join(scratch, "dump.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    const { browser } = everyConnection();
+    const waits = async (threadId: string, how: object) => {
+      await instance.adapter.sendTurn({ threadId, text: "go", approvalMode: "ask", integrations: { browser }, ...how });
+      await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId);
+      return sent(dump).argv.some((arg) => arg.startsWith("mcp_optional_startup_grace_ms="));
+    };
+    expect(await waits("t-guest", { guestConfined: true })).toBe(true);
+    expect(await waits("t-scoped", { toolScope: { allow: ["native:*", "mcp:browser:*"] } })).toBe(true);
+    expect(await waits("t-owner", {})).toBe(false);
+  });
 
   it("runs a confined turn beside a folder's connection of the same name, which is never loaded", async () => {
     await create({ environment: inOwnHome({ FAKE_CODEX_PROJECT_SERVERS: JSON.stringify({ notes: { command: "x" } }) }) });

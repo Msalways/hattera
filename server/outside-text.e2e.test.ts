@@ -85,7 +85,8 @@ it("gives a webhook's run its few tools, a thread for its results, and no way in
     const own = (await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Own" }, 201)).task.threadId as string;
     const looked = await turn(own, { steps: [step("session_search", { query: "pangolin" }), step("list_threads", {}),
       step("session_read", { thread_id: run.threadId, message_id: line.id }, true)], reply: "Looked." }, typed(own, "What do you know of the pangolin?"));
-    const [found, threads] = answers(looked);
+    // Search puts the word it found in brackets.
+    const [found, threads] = answers(looked).map((answer) => answer.replace(/\[(pangolin)\]/g, "$1"));
     expect(found).toContain("The pangolin list is noted.");
     expect(found).not.toContain("outside pangolin");
     for (const hidden of [run.threadId, run.resultsThreadId]) expect(`${found}${threads}`).not.toContain(hidden);

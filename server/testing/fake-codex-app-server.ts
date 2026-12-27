@@ -38,6 +38,11 @@
 //                     reports under the `-c` overrides
 //   FAKE_CODEX_PROJECT_SERVERS  JSON of the `mcp_servers` in the folder's own
 //                     .codex/config.toml, in a folder nobody has trusted yet
+//                     (FAKE_CODEX_PROJECT_TRUSTED "1": in one that is trusted)
+//   FAKE_CODEX_HIDE_PERSON_LAYER  "1": the layers do not say where the person's servers
+//                     come from
+//   FAKE_CODEX_MANAGED_SERVERS  JSON of the `mcp_servers` an administrator set
+//                     above every `-c`
 //   FAKE_CODEX_IGNORE_FEATURES  "1": config/read reports no `-c features.*` override
 //                     (a Codex that did not take them)
 //   FAKE_CODEX_SHELL_ENVIRONMENT_POLICY  JSON the config/read shell_environment_policy
@@ -138,6 +143,12 @@ for (let index = 0; process.env.FAKE_CODEX_MCP_OVERRIDES === "1" && index < proc
   (mcpOverrides[match[1]!] ??= {})[match[2]!] = tomlValue(match[3]!);
   (cliServers[match[1]!] ??= {})[match[2]!] = tomlValue(match[3]!);
 }
+const projectServers: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_PROJECT_SERVERS ? JSON.parse(process.env.FAKE_CODEX_PROJECT_SERVERS) : {};
+const projectTrusted = process.env.FAKE_CODEX_PROJECT_TRUSTED === "1";
+const managedServers: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_MANAGED_SERVERS ? JSON.parse(process.env.FAKE_CODEX_MANAGED_SERVERS) : {};
+/** Servers as Codex puts them together: each layer lies over the ones before it. */
+const layered = (...layers: Array<Record<string, Record<string, unknown>>>) => Object.fromEntries(
+  [...new Set(layers.flatMap((layer) => Object.keys(layer)))].map((name) => [name, Object.assign({}, ...layers.map((layer) => layer[name]))] as const));
 /** A `-c` value: JSON as far as tests go, except an inline table of strings. */
 function tomlValue(raw: string): unknown {
   return raw.startsWith("{")
@@ -322,15 +333,13 @@ const writeDumpAtomic = (path: string, contents: string): void => {
  * the thread's own config takes the place of every `-c mcp_servers.*`, and
  * the result lies over the person's config.toml. A new thread that may write
  * in its folder trusts it, so the folder's own servers join in between. */
-const projectServers: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_PROJECT_SERVERS ? JSON.parse(process.env.FAKE_CODEX_PROJECT_SERVERS) : {};
 const threadServers = () => {
   const started = calls.findLast((call) => call.method === "thread/start" || call.method === "thread/resume");
   if (!started) return undefined;
   const params = started.params as { sandbox?: string; config?: { mcp_servers?: typeof cliServers } } | undefined;
   const own = params?.config?.mcp_servers ?? cliServers;
-  const project = started.method === "thread/start" && params?.sandbox !== "read-only" ? projectServers : {};
-  return Object.fromEntries([...new Set([...Object.keys(personServers), ...Object.keys(project), ...Object.keys(own)])]
-    .map((name) => [name, { ...personServers[name], ...project[name], ...own[name] }] as const).filter(([, server]) => server.enabled !== false));
+  const trusts = projectTrusted || (started.method === "thread/start" && params?.sandbox !== "read-only");
+  return Object.fromEntries(Object.entries(layered(personServers, trusts ? projectServers : {}, own, managedServers)).filter(([, server]) => server.enabled !== false));
 };
 const dump = () => {
   // Account probes run in a separate process with the same environment.
@@ -531,7 +540,7 @@ process.stdin.on("data", (chunk) => {
                   approval_policy: "never",
                   approvals_reviewer: "auto_review",
                   sandbox_mode: "read-only",
-                  mcp_servers: process.env.FAKE_CODEX_MCP_OVERRIDES === "1" ? mcpOverrides : process.env.FAKE_CODEX_MCP_CONFIG ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {
+                  mcp_servers: process.env.FAKE_CODEX_MCP_OVERRIDES === "1" ? layered(projectTrusted ? projectServers : {}, mcpOverrides, managedServers) : process.env.FAKE_CODEX_MCP_CONFIG ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {
                     harmless_name: { env: { DISPLAY_LABEL: "innocuous-config-secret-7a9c" } },
                   },
                 }),
@@ -547,9 +556,13 @@ process.stdin.on("data", (chunk) => {
               })]),
             },
             origins: {},
-            // Every layer, one that does not count yet included.
-            ...(msg.params?.includeLayers ? { layers: Object.keys(projectServers).length ? [{ name: { type: "project", dotCodexFolder: "/fixture/.codex" }, version: "1",
-              config: { mcp_servers: projectServers }, disabledReason: "not trusted" }] : [] } : {}),
+            // Every layer from the highest down, one that does not count yet included.
+            ...(msg.params?.includeLayers ? { layers: [
+              { name: { type: "legacyManagedConfigTomlFromMdm" }, version: "1", config: { mcp_servers: managedServers } },
+              { name: { type: "sessionFlags" }, version: "1", config: { mcp_servers: cliServers } },
+              { name: { type: "project", dotCodexFolder: "/fixture/.codex" }, version: "1", config: { mcp_servers: projectServers }, ...(projectTrusted ? {} : { disabledReason: "not trusted" }) },
+              ...(process.env.FAKE_CODEX_HIDE_PERSON_LAYER === "1" ? [] : [{ name: { type: "user" }, version: "1", config: { mcp_servers: personServers } }]),
+            ] } : {}),
           },
         });
         break;

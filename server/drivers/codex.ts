@@ -740,15 +740,27 @@ const CONFINED_APPROVAL: CodexApprovalParams = {
   turn: { approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly" } },
 };
 
-/** The servers in settings Codex has read and does not count yet (the
- * .codex/config.toml of a folder nobody has trusted), by name. */
-function waitingMcpServers(layers: unknown): Map<string, Record<string, unknown> | null> {
+/** Where Codex found its `mcp_servers`, from the layers of config/read (the
+ * highest first). `waiting`: in settings it does not count yet, those of a
+ * folder nobody has trusted. `folder`: in any folder's settings. `below`:
+ * only in layers under Hattera's own, so the thread can switch it off. */
+function mcpServerLayers(layers: unknown) {
   const waiting = new Map<string, Record<string, unknown> | null>();
+  const folder = new Set<string>();
+  const below = new Set<string>();
+  const above = new Set<string>();
+  let own = false;
   for (const layer of Array.isArray(layers) ? layers.map(plainRecord) : []) {
-    if (typeof layer?.disabledReason !== "string") continue;
-    for (const [name, entry] of Object.entries(plainRecord(plainRecord(layer.config)?.mcp_servers) ?? {})) waiting.set(name, plainRecord(entry));
+    const type = plainRecord(layer?.name)?.type;
+    if (type === "sessionFlags") { own = true; continue; }
+    for (const [name, entry] of Object.entries(plainRecord(plainRecord(layer?.config)?.mcp_servers) ?? {})) {
+      (own ? below : above).add(name);
+      if (type === "project") folder.add(name);
+      if (typeof layer?.disabledReason === "string") waiting.set(name, plainRecord(entry));
+    }
   }
-  return waiting;
+  for (const name of above) below.delete(name);
+  return { waiting, folder, below };
 }
 
 /** Keep the turn on the complete sandbox resolved by native start/resume. */
@@ -1222,7 +1234,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const appServerArgs = ["app-server", ...(plan ? chatgptPlanCodexArgs() : config.managed ? managedCodexArgs(config.managed) : codexLocalProviderArgs(env, turn.model)), ...codexToolSurfaceArgs(),
           // Native snapshots can restore inherited variables after the shell
           // policy has filtered them. Scoped MCP gate settings must stay private.
-          ...(gated ? ["-c", "features.shell_snapshot=false"] : []),
+          // Codex asks the model after a second, with or without the tools of
+          // its connections, and each one starts slower behind the gate. One
+          // that never answers costs a turn this whole wait.
+          ...(gated ? ["-c", "features.shell_snapshot=false", "-c", "mcp_optional_startup_grace_ms=5000"] : []),
           // A guest-driven turn (SendTurnInput.guestConfined): no shell and
           // no file reads, whatever the person's own config says (-c wins
           // over config files). The turn also starts with no environment.
@@ -1344,8 +1359,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
 
         // After every mount, so none of them is switched off. A name with a
-        // dot cannot be written this way (Codex splits there); that server
-        // is found, and refused, below.
+        // dot cannot be written this way (Codex splits there); the thread's
+        // own table switches that one off.
         if (gated) {
           for (const name of declaredInCodexConfig) if (!selectedMcp.has(name) && !/[.=]/.test(name)) appServerArgs.push("-c", `mcp_servers.${name}.enabled=false`);
         }
@@ -2187,7 +2202,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // config. Read it for every approval mode so existing rules survive.
         // request() already redacts config/read responses from native logs.
         let effectiveConfig: unknown;
-        let waitingServers = new Map<string, Record<string, unknown> | null>();
+        let found = mcpServerLayers(undefined);
         const why = turn.confinedWhy ? ` ${turn.confinedWhy}` : "";
         try {
           const configured = await request("config/read", {
@@ -2195,7 +2210,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             includeLayers: gated,
           });
           effectiveConfig = configured?.config;
-          waitingServers = waitingMcpServers(configured?.layers);
+          found = mcpServerLayers(configured?.layers);
         } catch (error) {
           // Do not expose a possibly secret-bearing native config error or
           // overwrite unknown instructions with an empty fallback. A config
@@ -2236,13 +2251,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           const listed = plainRecord(effectiveConfig)?.mcp_servers;
           const catalog = plainRecord(listed);
           if (!catalog && (listed != null || turn.toolScope !== undefined || selectedMcp.size > 0)) throw new Error(`Codex could not confirm its selected MCP configuration. No prompt was sent.${why}`);
-          const refuse = (name: string) => new Error(turn.guestConfined
+          const refuse = (name: string) => new Error(found.folder.has(name)
+            ? `The folder this bot works in has Codex settings for a connection named ${name} too. Rename one of the two, or give the bot another folder. No prompt was sent.${why}`
+            : turn.guestConfined
             ? `Codex has settings of its own for ${name}, so it can't run this turn. Remove that connection from Codex's own settings, or give this bot another model.${why}`
             : "Codex has an MCP server outside the selected configuration. Disable native MCP entries for this account before using tool selection. No prompt was sent.");
           for (const [name, entry] of Object.entries(catalog ?? {})) {
             const actual = plainRecord(entry);
             const expected = selectedMcp.get(name);
-            if (!expected && actual?.enabled === false) continue;
+            // One that is on is switched off in the thread's own table below.
+            if (!expected && (actual?.enabled === false || found.below.has(name))) continue;
             const empty = (value: unknown) => value == null || Object.keys(plainRecord(value) ?? { malformed: true }).length === 0;
             if (!expected || actual?.command !== expected.command
               || JSON.stringify(actual.args ?? []) !== JSON.stringify(expected.args ?? [])
@@ -2252,7 +2270,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           for (const name of selectedMcp.keys()) {
             // A confined thread writes nowhere, so that folder stays untrusted.
-            if (!turn.guestConfined && waitingServers.has(name)) throw new Error(`The folder this bot works in has Codex settings for a connection named ${name} too. Rename one of the two, or give the bot another folder. No prompt was sent.`);
+            if (!turn.guestConfined && found.waiting.has(name)) throw refuse(name);
             // A mount Codex does not report was not confirmed.
             if (turn.guestConfined && !Object.hasOwn(catalog ?? {}, name)) throw new Error(`Codex did not take up ${name}, so it can't run this turn. Update Codex, or give this bot another model.${why}`);
           }
@@ -2261,7 +2279,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // One that is still waiting keeps its transport, without which
           // Codex refuses the entry.
           const off = new Map<string, Record<string, unknown>>([...declaredInCodexConfig, ...Object.keys(catalog ?? {})].map((name) => [name, { enabled: false }]));
-          for (const [name, server] of waitingServers) {
+          for (const [name, server] of found.waiting) {
             if (!off.has(name)) off.set(name, { ...(typeof server?.command === "string" ? { command: server.command } : typeof server?.url === "string" ? { url: server.url } : {}), enabled: false });
           }
           for (const name of selectedMcp.keys()) off.delete(name);
