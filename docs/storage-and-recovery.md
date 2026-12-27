@@ -34,8 +34,9 @@ what only the damaged file held is lost: model routing's choices, runs,
 projects and knowledge memory. Bots and chats are not in it.
 
 It also records the engines Hattera starts. If Hattera crashes and one goes on
-without it, the next start ends that one, and only that one: its number, start
-time and program must be the recorded ones, and what started it must be gone.
+without it, the next start ends that one with the helpers it started, and only
+those: its number, start time and program must be the recorded ones, and what
+started it must be gone.
 
 To delete these records, stop Hattera and delete `hattera.db`,
 `hattera.db-wal`, `hattera.db-shm` and `backups/`.

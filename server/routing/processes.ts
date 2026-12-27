@@ -16,8 +16,11 @@
 //   data folder every mark matches while the first Hattera is at work with
 //   that very process;
 // - it leads the group spawnCli made for it.
-// Its process group gets SIGTERM, then SIGKILL after a grace period (Windows:
-// taskkill of its tree), and the row is `reaped`. One that still belongs to a
+// Its process group gets SIGTERM, and what is left of it after a grace period
+// SIGKILL (Windows: taskkill of its tree), and the row is `reaped`. The group
+// is still that one while anyone in it was there before the SIGTERM, with or
+// without its leader: a system gives a group's number to nobody else while
+// the group has a member. One that still belongs to a
 // running program, or any when the system does not answer, is left alone with
 // its row `live`, for the next start to look again. Anything else is `gone`
 // and is never signalled. Ending the wrong process is the worst outcome here,
@@ -26,7 +29,7 @@
 // Nothing waits for the look but what would start beside an orphan: a start
 // goes on meanwhile.
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync, readlinkSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -92,6 +95,10 @@ export interface ProcessControl {
   /** The same for the sweep, with who has it, without blocking. Rejects when
    * the system does not answer. */
   look(pids: readonly number[]): Promise<Map<number, SeenProcess>>;
+  /** Who is in the group of each of these leaders, also when the leader is
+   * gone: each member's number with its start time, for comparing only.
+   * Windows has no groups: the process itself. Rejects like `look`. */
+  members(leaders: readonly number[]): Promise<Map<number, string[]>>;
   /** Stops a process tree: POSIX signals its group, Windows ends its tree. */
   signal(row: Pick<ProcessRow, "pid" | "pgid">, signal: "SIGTERM" | "SIGKILL"): void;
 }
@@ -235,10 +242,15 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
       const rows = (db.prepare("SELECT * FROM run_processes WHERE state = 'live' AND boot_id != ? ORDER BY started_at, id").all(bootId) as unknown as Row[]).map(toProcess);
       const report: SweepReport = { reaped: [], gone: [], left: [], looked: null, done: Promise.resolve() };
       if (!rows.length) return report;
+      let before = new Map<number, string[]>();
       const look = async (): Promise<void> => {
         let seen: Map<number, SeenProcess>;
         try {
-          seen = await control.look(rows.map((row) => row.pid));
+          const pids = rows.map((row) => row.pid);
+          // First the group, then its leader: a leader that is ours now was
+          // when its group was read.
+          before = await control.members(pids);
+          seen = await control.look(pids);
         } catch (error) {
           report.left = rows.map((row) => ({ row, why: `the system did not say what runs: ${error instanceof Error ? error.message : String(error)}` }));
           return;
@@ -266,10 +278,17 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
       report.done = report.looked.then(async () => {
         if (!report.reaped.length) return;
         await new Promise<void>((resolve) => { setTimeout(resolve, graceMs).unref?.(); });
-        // Only what still matches gets SIGKILL: a group that went away in
-        // the grace period may have a recycled pid by now.
-        const later = await control.look(report.reaped.map((row) => row.pid)).catch(() => new Map<number, SeenProcess>());
-        for (const row of report.reaped) if (verdictOf(row, later.get(row.pid)).is === "orphan") control.signal(row, "SIGKILL");
+        const later = await control.members(report.reaped.map((row) => row.pid));
+        for (const { pid, pgid } of report.reaped) {
+          const left = later.get(pid) ?? [];
+          if (!left.length) continue;
+          if (left.some((member) => before.get(pid)?.includes(member))) control.signal({ pid, pgid }, "SIGKILL");
+          // The group went away in the grace period, and its number may be
+          // another program's by now.
+          else console.log(`[processes] what runs in the group of process ${pid} now is left alone: it cannot be told from another program`);
+        }
+      }).catch((error: unknown) => {
+        console.error(`[processes] whether every process an earlier start left has ended could not be looked at: ${error instanceof Error ? error.message : String(error)}`);
       });
       return report;
     },
@@ -304,6 +323,7 @@ export function osProcessControl(platform: NodeJS.Platform = process.platform): 
   return {
     facts: (pids) => readProcessFactsSync(pids, platform),
     look: (pids) => readProcessesNow(pids, platform),
+    members: (leaders) => readGroups(leaders, platform),
     signal(row, signal) {
       if (platform === "win32") {
         // No groups: taskkill ends the tree, by force (no TERM on Windows).
@@ -363,6 +383,27 @@ export function readProcessesNow(pids: readonly number[], platform: NodeJS.Platf
   });
 }
 
+/** Who is in the group of each leader (ProcessControl.members). */
+export async function readGroups(leaders: readonly number[], platform: NodeJS.Platform = process.platform): Promise<Map<number, string[]>> {
+  if (platform === "win32") return new Map([...await readProcessesNow(leaders, platform)].map(([pid, seen]) => [pid, [`${pid} ${seen.startTime}`]]));
+  const groups = new Map<number, string[]>(leaders.map((pid) => [pid, []]));
+  if (platform === "linux") {
+    for (const name of readdirSync("/proc")) {
+      const fields = /^\d+$/.test(name) ? linuxStat(Number(name)) : null;
+      if (fields) groups.get(Number(fields[2]))?.push(`${name} ${fields[19]}`);
+    }
+    return groups;
+  }
+  const stdout = await new Promise<string>((resolve, reject) => {
+    execFile("ps", ["-ax", "-o", "pgid=,pid=,lstart="], { env: psEnv(), encoding: "utf8", timeout: LOOK_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 }, (error, out) => (error ? reject(error) : resolve(out)));
+  });
+  for (const line of stdout.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (match) groups.get(Number(match[1]))?.push(`${match[2]} ${match[3]}`);
+  }
+  return groups;
+}
+
 /** Parses factsCommand's output with the parent in it. A parent that is gone
  * shows as 0 on Windows, and as process 1 elsewhere. */
 export function parseLook(stdout: string, platform: NodeJS.Platform): Map<number, SeenProcess> {
@@ -412,8 +453,10 @@ function factsCommand(pids: readonly number[], platform: NodeJS.Platform, parent
   }
   // macOS and other BSDs: the start time to the second, in a fixed locale and
   // zone so two reads compare equal, and the executable path.
-  return { file: "ps", args: ["-o", `pid=,${parent ? "ppid=," : ""}lstart=,comm=`, "-p", pids.join(",")], env: childEnv({ pass: DIRECT, set: { LC_ALL: "C", TZ: "UTC" } }) };
+  return { file: "ps", args: ["-o", `pid=,${parent ? "ppid=," : ""}lstart=,comm=`, "-p", pids.join(",")], env: psEnv() };
 }
+
+const psEnv = () => childEnv({ pass: DIRECT, set: { LC_ALL: "C", TZ: "UTC" } });
 
 /** Parses the output of factsCommand. */
 export function parseFacts(stdout: string, platform: NodeJS.Platform): Map<number, ProcessFacts> {
@@ -431,14 +474,23 @@ export function parseFacts(stdout: string, platform: NodeJS.Platform): Map<numbe
   return out;
 }
 
+/** Linux: /proc/<pid>/stat after the command name, which may hold spaces and
+ * parentheses: state, parent, group, and at 19 the start time. Null when
+ * there is no such process. */
+function linuxStat(pid: number): string[] | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/);
+  } catch {
+    return null;
+  }
+}
+
 /** Linux: the start time in clock ticks after boot (field 22 of
  * /proc/<pid>/stat) with the boot time, and the executable's link. */
 function linuxFacts(pid: number): ProcessFacts | null {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    // Fields after the command name, which may hold spaces and parentheses.
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/);
-    const ticks = fields[19];
+    const ticks = linuxStat(pid)?.[19];
     const bootTime = /^btime\s+(\d+)$/m.exec(readFileSync("/proc/stat", "utf8"))?.[1];
     if (!ticks || !bootTime) return null;
     return { startTime: `linux:${bootTime}:${ticks}`, exe: readlinkSync(`/proc/${pid}/exe`) };
@@ -454,8 +506,9 @@ const LINUX_REAPERS = ["systemd", "init", "tini", "docker-init", "dumb-init", "c
 
 function linuxOrphan(pid: number): boolean {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/)[1]);
+    const fields = linuxStat(pid);
+    if (!fields) return false;
+    const parent = Number(fields[1]);
     // In a container process 1 can be a Hattera itself, so its name counts.
     return parent === 0 || parent === process.pid || LINUX_REAPERS.includes(readFileSync(`/proc/${parent}/comm`, "utf8").trim());
   } catch {

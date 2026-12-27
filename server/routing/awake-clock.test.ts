@@ -107,6 +107,7 @@ async function spineWithProcesses() {
   const alive = new Set<number>();
   const control: ProcessControl = {
     facts: (pids) => new Map(pids.filter((pid) => alive.has(pid)).map((pid) => [pid, { startTime: `start-${pid}`, exe: "/engine" }])),
+    members: async () => new Map(),
     look: async () => new Map(),
     signal: () => {},
   };
