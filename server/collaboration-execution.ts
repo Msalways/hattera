@@ -497,7 +497,10 @@ export class CollaborationExecution {
     this.ticking = true;
     try {
       for (const { groupId, member, id } of this.options.service.takeCancels()) {
-        await this.receive(groupId, member, { op: "cancel", id }).catch(() => { /* Ended, unknown here or not theirs: nothing to stop. */ });
+        // Not awaited: a stop that takes long must not hold up other work.
+        const job = this.data.incoming.find(value => value.id === id);
+        if (!job) void this.receive(groupId, member, { op: "cancel", id }).catch(() => { /* Noted for a late copy, or ended long ago. */ });
+        else if (job.groupId === groupId && job.requesterKey === member.publicKey) void this.cancelOwned(job).catch(() => { /* The sticky write error disables further dispatch. */ });
       }
       for (const job of this.data.incoming) {
         if (this.closed || this.error) return;
@@ -539,7 +542,7 @@ export class CollaborationExecution {
     if (this.options.service.suspended()) return;
     try { this.valid(job); }
     catch (error) {
-      // Also a pause: a cancellation could not arrive meanwhile, so nothing waits through one.
+      // Also a pause: whoever stops sharing stops what was shared, so nothing waits through one.
       const reason = `This request was ended. ${error instanceof Error ? error.message : ""}`.trim(), stopping = `own:${job.id}`;
       if (job.state !== "cancel-requested") return this.cancelOwned(job, reason);
       // Its first stop did not end it: stop it again, less and less often.

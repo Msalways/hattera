@@ -21,11 +21,11 @@ async function fixture() {
   const create=(name:string,index:number)=>{
     const directory=mkdtempSync(join(tmpdir(),'hattera-execution-test-'));
     const address=`http://100.65.2.${index}`;
-    let fingerprint='original', lost=false, dropped=0, busy=0, online=true, reachesTailscale=true, statusFails=0, statusGate:Promise<void>|undefined, hang=false, ready=true, submitGate:Promise<void>|undefined, replyGate:(()=>Promise<void>)|undefined, stopsAtOnce=true, everyAccount:Account='ready', slots=Infinity, prepareFails=0, stopGates:Array<Promise<void>>=[], checkGate:Promise<void>|undefined, admissionGate:Promise<void>|undefined;
+    let fingerprint='original', lost=false, dropped=0, busy=0, online=true, reachesTailscale=true, statusFails=0, hang=false, ready=true, submitGate:Promise<void>|undefined, replyGate:(()=>Promise<void>)|undefined, stopsAtOnce=true, everyAccount:Account='ready', slots=Infinity, prepareFails=0, stopGates:Array<Promise<void>>=[], checkGate:Promise<void>|undefined, admissionGate:Promise<void>|undefined;
     const sent:string[]=[],accounts=new Map<string,Account>();let underway=0,checks=0;
     const calls: Array<ExecutionJob & { threadId?: string; botId?: string }>=[], stops:string[]=[];
     const tasks=new Map<string,{busy:boolean;succeeded:boolean;result:string}>();
-    const network={async status():Promise<PrivateNetworkState>{const gate=statusGate;statusGate=undefined;await gate;if(statusFails>0){statusFails--;throw new Error('no answer');}return {online:reachesTailscale,available:true,enabled:online,state:online?'connected':'disconnected',origin:address,authorizationUrl:null,message:null,peers:[],peerTransport:true};},
+    const network={async status():Promise<PrivateNetworkState>{if(statusFails>0){statusFails--;throw new Error('no answer');}return {online:reachesTailscale,available:true,enabled:online,state:online?'connected':'disconnected',origin:address,authorizationUrl:null,message:null,peers:[],peerTransport:true};},
       async peer(endpoint:string,body:unknown){
         if(!online)throw new Error('offline');
         if(busy>0){busy--;throw new PrivateNetworkBusyError();}
@@ -53,7 +53,7 @@ async function fixture() {
     let execution=new CollaborationExecution({dataDir:directory,service,runtime});computers.set(directory,()=>execution);
     cleanup.push(async()=>{computers.delete(directory);execution.close();service.close();await removeTempDir(directory);});
     return {name,service,get execution(){return execution;},get checks(){return checks;},directory,calls,stops,tasks,sent,idle,
-      changeConfig(){fingerprint='changed';},loseReply(){lost=true;},busyFor(count:number){busy=count;},hang(){hang=true;},offline(){online=false;},online(){online=true;},maintenance(on:boolean){maintained=on;},forbid(){forbidden=true;},losesTailscale(){reachesTailscale=false;},findsTailscale(){reachesTailscale=true;},statusFails(count:number){statusFails=count;},holdNextStatus(){let release!:()=>void;statusGate=new Promise<void>(resolve=>{release=resolve;});return release;},loseRequests(count:number){dropped=count;},account(value:Account,botId?:string){if(botId)accounts.set(botId,value);else everyAccount=value;},slots(count:number){slots=count;},prepareFails(count:number){prepareFails=count;},stopWith(...gates:Array<Promise<void>>){stopGates=gates;},
+      changeConfig(){fingerprint='changed';},loseReply(){lost=true;},busyFor(count:number){busy=count;},hang(){hang=true;},offline(){online=false;},online(){online=true;},maintenance(on:boolean){maintained=on;},forbid(){forbidden=true;},losesTailscale(){reachesTailscale=false;},findsTailscale(){reachesTailscale=true;},statusFails(count:number){statusFails=count;},loseRequests(count:number){dropped=count;},account(value:Account,botId?:string){if(botId)accounts.set(botId,value);else everyAccount=value;},slots(count:number){slots=count;},prepareFails(count:number){prepareFails=count;},stopWith(...gates:Array<Promise<void>>){stopGates=gates;},
       holdNextReply(){let release!:()=>void,arrived!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;}),held=new Promise<void>(resolve=>{arrived=resolve;});replyGate=()=>{arrived();return gate;};return {release,held};},stopsLater(){stopsAtOnce=false;},
       holdSubmits(){let release!:()=>void;submitGate=new Promise<void>(resolve=>{release=()=>{submitGate=undefined;resolve();};});return release;},
       holdAdmission(){let release!:()=>void;admissionGate=new Promise<void>(resolve=>{release=()=>{admissionGate=undefined;resolve();};});return release;},unavailable(){ready=false;},
@@ -860,4 +860,15 @@ it('ends requests when a policy forbids sharing, unlike maintenance',async()=>{
   const {b,submit}=await owner();b.hang();const running=await submit();await settle(b.execution);b.slots(0);await submit();
   b.forbid();await settle(b.execution);
   expect(kept(b,'incoming').map(job=>job.state)).toEqual(['cancelled','cancelled']);expect(b.stops).toEqual([running]);
+},20000);
+
+it('goes on with other work while a kept cancellation still stops its own',async()=>{
+  const {a,b,group,bob,submit}=await owner();b.hang();const first=await submit(),second=await submit();await settle(b.execution);
+  b.stopWith(new Promise(()=>{}));
+  for(const id of [first,second]){b.statusFails(1);await a.service.callExecution(group,bob,{op:'cancel',id}).catch(()=>{});}
+  const third=await submit();void b.execution.reconcile();
+  await until(()=>expect(b.calls.map(job=>job.id)).toEqual([first,second,third]));
+  await until(()=>expect(kept(b,'incoming').map(job=>job.state)).toEqual(['cancel-requested','cancelled','running']));
+  // Its requester has not read yet how it ended.
+  expect(kept(b,'incoming')[1]).not.toHaveProperty('told');
 },20000);
