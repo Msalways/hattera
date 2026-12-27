@@ -25,7 +25,7 @@ function savedBot(change: (bot: Record<string, unknown>) => void): string {
 }
 
 beforeEach(() => {
-  rmSync(DATA_DIR, { recursive: true, force: true });
+  rmSync(DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   mkdirSync(DATA_DIR, { recursive: true });
 });
 
@@ -58,10 +58,9 @@ describe("a bot's record of its apps", () => {
   });
 
   it("takes a record it cannot read for none", () => {
+    const id = savedBot((bot) => { bot.mcpServers = ["notes"]; });
     for (const apps of [null, "all", ["notes"], { notes: "yes" }, { notes: null }]) {
-      rmSync(DATA_DIR, { recursive: true, force: true });
-      mkdirSync(DATA_DIR, { recursive: true });
-      const id = savedBot((bot) => { bot.mcpServers = ["notes"]; bot.apps = apps; });
+      writeFileSync(BOTS, JSON.stringify(saved().map((bot) => ({ ...bot, apps }))));
       expect(start().bot(id)!.apps, JSON.stringify(apps)).toEqual({ notes: { before: true } });
     }
   });
