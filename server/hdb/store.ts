@@ -144,7 +144,6 @@ export function closeStore(): void {
   current = null;
   resetStoreHealth();
   if (!store) return;
-  setCliProcessRecorder(null);
   store.timers.stop();
   closeHdb(store.hdb);
 }
