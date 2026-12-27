@@ -66,6 +66,7 @@ let connectedAccountsStatus: number | null = null;
 let emptyConnectedAccounts = false;
 /** What the Session's list of connected apps answers instead of a list. */
 let sessionToolkitsStatus: number | null = null;
+let sessionToolkitsError = (_key: string) => "toolkit read not granted";
 /** That list in more pages: how many, or "endless" for a service that names a
  * further page for ever and sends the same one. */
 let sessionToolkitPages: number | "endless" | null = null;
@@ -164,7 +165,7 @@ beforeAll(async () => {
     }
 
     const apiKey = String(req.headers["x-api-key"] ?? "");
-    if (!["ak_test", "ak_no_account_list_401", "ak_no_account_list_403", "ak_no_apps_401", "ak_no_apps_403", "ak_no_apps_429", "ak_no_apps_503", "ak_many_apps", "ak_endless_apps", "ak_catalog_a", "ak_catalog_b", "ak_catalog_pages", "ak_catalog_partial", "ak_catalog_stuck",
+    if (!["ak_test", "ak_no_account_list_401", "ak_no_account_list_403", "ak_no_apps_401", "ak_no_apps_403", "ak_no_apps_429", "ak_no_apps_503", "ak_many_apps", "ak_endless_apps", "ak_named_in_the_answer_0123456789", "ak_catalog_a", "ak_catalog_b", "ak_catalog_pages", "ak_catalog_partial", "ak_catalog_stuck",
         "ak_catalog_page_stuck", "ak_catalog_exhausted", "ak_catalog_stalled_total", "ak_catalog_end_short",
         "ak_catalog_http_no_total", "ak_catalog_moved", "ak_catalog_down", "ak_catalog_unreadable", "ak_catalog_page"].includes(apiKey)) {
       res.writeHead(401, { "content-type": "application/json" });
@@ -344,7 +345,7 @@ beforeAll(async () => {
     }
     if (req.method === "GET" && url.pathname.endsWith("/toolkits") && (sessionToolkitsStatus || sessionToolkitPages)) {
       res.writeHead(sessionToolkitsStatus ?? 200, { "content-type": "application/json" });
-      if (sessionToolkitsStatus) return res.end(JSON.stringify({ error: "toolkit read not granted" }));
+      if (sessionToolkitsStatus) return res.end(JSON.stringify({ error: sessionToolkitsError(String(req.headers["x-api-key"])) }));
       const page = Number(url.searchParams.get("cursor") ?? "1");
       const slug = sessionToolkitPages === "endless" ? "app_1" : `app_${page}`;
       return res.end(JSON.stringify({
@@ -1260,7 +1261,7 @@ describe.sequential("Composio Sessions", () => {
       const cfg = withKey(`ak_no_apps_${status}`);
       sessionToolkitsStatus = status;
       await expect(connectedServiceSlugs(cfg)).resolves.toBeNull();
-      expect(appsUnread(cfg)).toEqual({ reason: "toolkit read not granted", lasting });
+      expect(appsUnread(cfg)).toEqual({ reason: "toolkit read not granted", lasting, keyRefused: status < 429 });
       sessionToolkitsStatus = null;
       await connectedServices(cfg);
       expect(appsUnread(cfg)).toBeNull();
@@ -1278,7 +1279,22 @@ describe.sequential("Composio Sessions", () => {
       const cfg = withKey("ak_endless_apps");
       await expect(connectedServiceSlugs(cfg)).resolves.toBeNull();
       expect(calls.slice(before).filter((call) => call.path.endsWith("/toolkits")).length).toBeLessThan(10);
-      expect(appsUnread(cfg)).toEqual({ reason: "The service keeps sending the same page of its list.", lasting: true });
+      expect(appsUnread(cfg)).toEqual({ reason: "The service keeps sending the same page of its list.", lasting: true, keyRefused: false });
+    });
+
+    it("never repeats the key, wherever the service's text is cut", async () => {
+      const key = "ak_named_in_the_answer_0123456789";
+      const said = sessionToolkitsError;
+      sessionToolkitsStatus = 403;
+      sessionToolkitsError = (sent) => `The key ${sent} may not do this. ${"x".repeat(230)} ${sent}`;
+      try {
+        await expect(connectedServiceSlugs(withKey(key))).resolves.toBeNull();
+        const reason = appsUnread(withKey(key))!.reason;
+        expect(reason).toMatch(/^The key «redacted» may not do this\./);
+        expect(reason).not.toContain("ak_named");
+      } finally {
+        sessionToolkitsError = said;
+      }
     });
 
     it("takes a grant by full name under the app's own name", async () => {

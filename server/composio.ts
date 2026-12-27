@@ -15,6 +15,8 @@ import {
   serializeConnectorServiceSlugs,
 } from "./connector-advertisement.ts";
 import { type AppsUnread, grantsThatMayCover, serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
+import { redactSecretsInText } from "../shared/redact.ts";
+import { everyPage } from "./every-page.ts";
 import { keyedFetch, RedirectRefused } from "./keyed-fetch.ts";
 import { readAnswer } from "./mcp-frame.ts";
 
@@ -133,8 +135,6 @@ interface SessionCreateRequest {
   auth_configs?: AuthConfigMap;
 }
 const MAX_CATALOG_PAGES = 100;
-/** A list that names this many further pages without one new entry never ends. */
-const MAX_PAGES_WITHOUT_NEWS = 5;
 const ACCOUNT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const printableAliasSchema = z.string().min(1).max(64).refine((value) => {
   for (const character of value) {
@@ -323,10 +323,18 @@ function inWords(error: unknown): unknown {
   return text === null ? error : Object.assign(new Error(text, { cause: error }), { status: 502 });
 }
 
+/** The key a request went out with, by its answer: the service may repeat it
+ * in what it says went wrong, and people and bots read that. */
+const sentKeys = new WeakMap<Response, string[]>();
+
 /** Every request to the connected-apps service. */
 const serviceFetch: typeof fetch = async (input, init) => {
   try {
-    return await keyedFetch(input, init);
+    const res = await keyedFetch(input, init);
+    const headers = new Headers(init?.headers);
+    const keys = [headers.get("x-api-key"), headers.get("authorization")?.replace(/^Bearer /, "")];
+    sentKeys.set(res, keys.filter((key): key is string => Boolean(key)));
+    return res;
   } catch (error) {
     throw inWords(error);
   }
@@ -359,32 +367,38 @@ function projectHeaders(apiKey: string, json = false) {
   return headers;
 }
 
+function withoutKeys(text: string, keys: readonly string[]): string {
+  return redactSecretsInText(keys.reduce((rest, key) => rest.split(key).join("«redacted»"), text));
+}
+
 /** What the service says went wrong, when it says so in its own form. Any
  * other body (a proxy's error page) is never shown: people and bots read this. */
-function errorMessage(raw: string): string | null {
+function errorMessage(raw: string, keys: readonly string[]): string | null {
   try {
     const body = JSON.parse(raw);
     const said = [body?.message, body?.error?.message, body?.error].find((text) => typeof text === "string" && text.trim());
-    return said ? said.trim().slice(0, 300) : null;
+    // Cleaned before it is cut, or half a key would stay.
+    return said ? withoutKeys(said.trim(), keys).slice(0, 300) : null;
   } catch {
     return null;
   }
 }
 
 async function responseError(res: Response, fallback = `The service answered HTTP ${res.status}.`) {
-  return errorMessage(await res.text().catch(() => "")) ?? fallback;
+  return errorMessage(await res.text().catch(() => ""), sentKeys.get(res) ?? []) ?? fallback;
 }
 
 async function throwBrokerError(res: Response): Promise<never> {
   const status = res.status >= 400 && res.status < 500 ? res.status : 502;
-  throw Object.assign(await refusal(res), { status });
+  // The key of the managed service is not one that a person enters.
+  throw Object.assign(await refusal(res), { status, keyRefused: false });
 }
 
 /** An answer that is an error. `lasting` marks one that the same request gets
- * again until a person changes something, such as a key without the right. */
+ * again until something changes; `keyRefused`, one that another key helps. */
 async function refusal(res: Response, fallback?: string): Promise<Error> {
   const passing = res.status >= 500 || [408, 425, 429].includes(res.status);
-  return Object.assign(new Error(await responseError(res, fallback)), { lasting: !passing });
+  return Object.assign(new Error(await responseError(res, fallback)), { lasting: !passing, keyRefused: res.status === 401 || res.status === 403 });
 }
 
 function isLasting(error: unknown): boolean {
@@ -392,26 +406,12 @@ function isLasting(error: unknown): boolean {
   return (error as { lasting?: boolean }).lasting === true || error instanceof RedirectRefused || isLasting(error.cause);
 }
 
-/** Every entry of a list that comes in pages, however many there are. It ends
- * when the service names no further page, or one that it named before. */
-async function everyPage<T>(read: (cursor: string | undefined) => Promise<{ items?: T[]; next_cursor?: string | null }>): Promise<T[]> {
-  const entries = new Map<string, T>();
-  const seenCursors = new Set<string>();
-  let cursor: string | undefined;
-  let withoutNews = 0;
-  for (;;) {
-    const page = await read(cursor);
-    const before = entries.size;
-    for (const item of page.items ?? []) entries.set(JSON.stringify(item), item);
-    const next = page.next_cursor || undefined;
-    if (!next || seenCursors.has(next)) return [...entries.values()];
-    withoutNews = entries.size === before ? withoutNews + 1 : 0;
-    if (withoutNews >= MAX_PAGES_WITHOUT_NEWS) {
-      throw Object.assign(new Error("The service keeps sending the same page of its list."), { status: 502, lasting: true });
-    }
-    seenCursors.add(next);
-    cursor = next;
-  }
+function whyUnread(error: unknown): AppsUnread {
+  return {
+    reason: error instanceof Error ? error.message : String(error),
+    lasting: isLasting(error),
+    keyRefused: error instanceof Error && (error as { keyRefused?: boolean }).keyRefused === true,
+  };
 }
 
 function trustedAuthUrl(value: string | undefined, slug: string): string {
@@ -806,7 +806,7 @@ async function listConnectedAccounts(
       throw response.status === 401 || response.status === 403 ? new AccountListDenied(failed.message) : failed;
     }
     return readBody(connectedAccountsPageSchema, response);
-  });
+  }, (account) => account.id ?? JSON.stringify(account));
 }
 
 /** The accounts a caller works with. A key that may not list them has none to
@@ -838,7 +838,7 @@ async function listSessionToolkits(
     );
     if (!response.ok) throw await refusal(response);
     return readBody(toolkitPageSchema, response);
-  });
+  }, (toolkit) => `${toolkit.slug} ${toolkit.connected_account?.id ?? ""}`);
 }
 
 function summarizeAccounts(accounts: ConnectedAccountResponse[], slugs: string[]) {
@@ -1098,7 +1098,7 @@ function readServiceNames(cfg: AppConfig, names: ServiceNames): Promise<void> {
     // Someone else's good answer in the meantime is newer than this failure.
     if (serviceNames !== names || names.readAt >= startedAt) return;
     names.failures += 1;
-    names.unread = { reason: error instanceof Error ? error.message : String(error), lasting: isLasting(error) };
+    names.unread = whyUnread(error);
     names.retry = setTimeout(() => {
       names.retry = null;
       if (serviceNames === names && connectorToolsIdentity(cfg) === names.identity) void readServiceNames(cfg, names);
@@ -1157,6 +1157,7 @@ async function collectConnectorTools(cfg: AppConfig): Promise<Record<string, Con
   // unreachable inventory degrades to that split.
   const connected = await connectedServices(cfg).catch(() => null);
   const candidates = connected ? Object.keys(connected) : [];
+  const keys = [projectApiKey(cfg) ?? brokerAccess()?.token].filter((key): key is string => Boolean(key));
   const initialize = await relayMcp(cfg, {
     jsonrpc: "2.0",
     id: "omb-grants-initialize",
@@ -1168,7 +1169,7 @@ async function collectConnectorTools(cfg: AppConfig): Promise<Record<string, Con
     },
   });
   if (initialize.status !== 200) {
-    throw new Error(errorMessage(new TextDecoder().decode(initialize.bytes)) ?? `The service answered HTTP ${initialize.status}.`);
+    throw new Error(errorMessage(new TextDecoder().decode(initialize.bytes), keys) ?? `The service answered HTTP ${initialize.status}.`);
   }
   const transportSessionId = initialize.transportSessionId;
   // Streamable-HTTP servers expect the handshake notification before the
@@ -1187,13 +1188,13 @@ async function collectConnectorTools(cfg: AppConfig): Promise<Record<string, Con
       params: cursor ? { cursor } : {},
     }, transportSessionId);
     if (list.status !== 200) {
-      throw new Error(errorMessage(new TextDecoder().decode(list.bytes)) ?? `The service answered HTTP ${list.status}.`);
+      throw new Error(errorMessage(new TextDecoder().decode(list.bytes), keys) ?? `The service answered HTTP ${list.status}.`);
     }
     const frame = readAnswer(new TextDecoder().decode(list.bytes), "omb-grants-tools");
     const error = frame && typeof frame.error === "object" && frame.error !== null
       ? (frame.error as { message?: unknown }).message
       : undefined;
-    if (typeof error === "string" && error) throw new Error(error);
+    if (typeof error === "string" && error) throw new Error(withoutKeys(error, keys));
     const result = frame && typeof frame.result === "object" && frame.result !== null
       ? (frame.result as { tools?: unknown; nextCursor?: unknown })
       : undefined;

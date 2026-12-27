@@ -109,8 +109,10 @@ export type ConnectorCall =
 /** Why the connected apps were never read. */
 export interface AppsUnread {
   reason: string;
-  /** It will not pass by itself: a person has to change something. */
+  /** It will not pass by itself. */
   lasting: boolean;
+  /** The service refused the key a person entered, so another one helps. */
+  keyRefused: boolean;
 }
 
 export interface ConnectorDenial {
@@ -309,7 +311,7 @@ export function connectorRefusalText(denials: ConnectorDenial[], why: AppsUnread
       unread.map((denial) => '"' + denial.tool + '"').join(", ") + " could not be checked: " + unreadText(why),
       "This call was not performed.",
       why?.lasting
-        ? KEY_ADVICE + ", or to grant " + them + " by full name."
+        ? wayOut(why, "grant " + them + " by full name")
         : "No grant is known to be missing for " + them + ". Try again in a minute.",
       ...(ungranted.length ? [connectorRefusalText(ungranted)] : []),
     ].join(" ");
@@ -323,7 +325,12 @@ export function connectorRefusalText(denials: ConnectorDenial[], why: AppsUnread
   ].join(" ");
 }
 
-const KEY_ADVICE = "Trying again will not help. Ask the person to enter a key that may read the connected apps, in Plugins";
+/** What a person can do about a failure that will not pass. `other` is a second
+ * way, where there is one. */
+function wayOut(why: AppsUnread, other?: string): string {
+  const ways = [...(why.keyRefused ? ["enter a key that may read the connected apps, in Plugins"] : []), ...(other ? [other] : [])];
+  return "Trying again will not help. " + (ways.length ? "Ask the person to " + ways.join(", or to ") + "." : "Tell the person the reason.");
+}
 
 function unreadText(why: AppsUnread | null): string {
   if (!why?.lasting) return "Hattera could not read the connected apps just now.";
@@ -336,7 +343,7 @@ export function scopeUnreadText(label: string, why: AppsUnread | null): string {
   return [
     label + " could not be checked against the apps this bot may use: " + unreadText(why),
     "This call was not performed.",
-    why?.lasting ? KEY_ADVICE + "." : "Try again in a minute.",
+    why?.lasting ? wayOut(why) : "Try again in a minute.",
   ].join(" ");
 }
 
