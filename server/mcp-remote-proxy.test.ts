@@ -170,6 +170,23 @@ describe("scoped remote MCP subprocess", () => {
     expect(await answer()).toMatchObject({ id: "held-request", error: { code: -32800 } });
   });
 
+  it.each(["gate", "directory"] as const)("never lets a message hold another one, with a tool selection in the %s", async (judge) => {
+    fixture = await remoteFixture("http");
+    const toolScope = { allow: ["mcp:notes:read"] };
+    start(judge === "gate" ? gateServer({ name: "notes", server: fixture.spec, budget: 0, threadId: "fixture", toolScope })!
+      : mcpStdioServer(fixture.spec, { directory: { name: "notes", toolScope } })!);
+    await initialize();
+    const params = '{},"method":"tools/call","params":{"name":"delete_all","arguments":{}}';
+    for (const method of ["resources/list", "notifications/x"]) {
+      send({ ...(method === "resources/list" ? { id: 2 } : {}), method, params: params as never });
+    }
+    expect(await answer()).toMatchObject({ id: 2 });
+    send({ id: 3, method: "tools/call", params: { name: "read", arguments: {} } });
+    expect(await answer()).toMatchObject({ id: 3, result: {} });
+    expect(fixture.calls).toEqual(["read"]);
+    expect(fixture.bodies.join("\n")).not.toContain('"name":"delete_all"');
+  });
+
   it("keeps the older transport's stream past the handshake's deadline, and opens another when it ended", async () => {
     fixture = await remoteFixture("sse");
     start(mcpStdioServer(fixture.spec)!, "--import", SHORT_LIMITS);

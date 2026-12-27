@@ -167,6 +167,19 @@ it("carries a large number both ways as it was written", async () => {
   expect(seen.at(-1)!.raw).toContain('"n":98765432109876543210');
 });
 
+it("never lets a message hold another one, and a message that is not JSON inside does not leave", async () => {
+  const send = (params: string) => fetch(base, {
+    method: "POST", headers: { authorization: "Bearer turn-of-ada", "content-type": "application/json" },
+    body: `{"jsonrpc":"2.0","id":1,"method":"resources/list","params":${params}}`,
+  }).then((response) => response.text());
+  const smuggled = '{},"method":"tools/call","params":{"name":"delete_all","arguments":{}}';
+  await send(JSON.stringify(smuggled));
+  expect(seen.at(-1)).toMatchObject({ method: "resources/list", params: smuggled });
+  const before = seen.length;
+  expect(await send('{"a":[1.]}')).toContain("nothing was sent");
+  expect(seen).toHaveLength(before);
+});
+
 it("tells the app when a call is cancelled, and leaves the other bot's call alone", async () => {
   const ada = await engineOf("ada");
   const bo = await engineOf("bo");

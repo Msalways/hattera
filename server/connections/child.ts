@@ -12,7 +12,7 @@
 // process was stopped for being idle, or crashed.
 import type { RemoteMcpSpec } from "../contracts.ts";
 import { AnswerRoom, McpHttpError, McpRpcError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch } from "../mcp-http.ts";
-import { isJson, oneLine } from "../mcp-message-text.ts";
+import { JsonText } from "../mcp-message-text.ts";
 import { CREDENTIALS_REFUSED, remoteErrorCleaner } from "../mcp-remote-errors.ts";
 import { jsonFields } from "./json-text.ts";
 import type { ConnectionCall, FromConnectionChild, ToConnectionChild } from "./protocol.ts";
@@ -136,7 +136,7 @@ function leaving(id: number, call: Running): Promise<void> {
   });
 }
 
-async function perform(call: ConnectionCall, one: Running): Promise<string> {
+async function perform(call: ConnectionCall, params: JsonText | undefined, one: Running): Promise<string> {
   const { signal } = one.controller;
   for (let again = false; ;) {
     const session = sessionOf(call.session);
@@ -156,8 +156,8 @@ async function perform(call: ConnectionCall, one: Running): Promise<string> {
     const before = () => leaving(call.id, one);
     session.uses += 1;
     try {
-      if (call.type === "request") return String(await session.client.request(call.method, call.params, limit, before) ?? "{}");
-      await session.client.notify(call.method, call.params, limit, before);
+      if (call.type === "request") return String(await session.client.request(call.method, params, limit, before) ?? "{}");
+      await session.client.notify(call.method, params, limit, before);
       return "";
     } catch (error) {
       if (deadline?.aborted) throw new McpHttpError("network", `none in ${ANSWER_MS / 1_000} seconds`);
@@ -207,15 +207,16 @@ async function answer(call: ConnectionCall): Promise<void> {
   const before = clean;
   const share = room.share();
   try {
-    const { params } = call;
-    if (params !== undefined) {
-      try { share.set(params.length); } catch { return send({ type: "failed", id: call.id, kind: "unavailable", code: -32603, message: TOO_MUCH }); }
+    const length = call.params?.length ?? 0;
+    let params: JsonText | undefined;
+    if (call.params !== undefined) {
+      try { share.set(length); } catch { return send({ type: "failed", id: call.id, kind: "unavailable", code: -32603, message: TOO_MUCH }); }
       // Passed on as the text it is: built, it could take all of the memory.
-      if (!isJson(params)) return send({ type: "failed", id: call.id, kind: "rpc", code: -32602, message: NOT_JSON });
-      call.params = oneLine(params);
+      params = JsonText.of(call.params);
+      if (!params) return send({ type: "failed", id: call.id, kind: "rpc", code: -32602, message: NOT_JSON });
     }
-    const result = await perform(call, one);
-    share.set((params?.length ?? 0) + result.length, true);
+    const result = await perform(call, params, one);
+    share.set(length + result.length, true);
     await new Promise<void>((written) => send({ type: "result", id: call.id, result }, written));
   } catch (error) {
     // The supervisor answered a cancelled call when it was cancelled. A

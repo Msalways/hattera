@@ -97,6 +97,24 @@ export function oneLine(text: string): string {
   return text.replace(/[\r\n\u2028\u2029]/g, (mark) => (mark === "\u2028" ? "\\u2028" : mark === "\u2029" ? "\\u2029" : " "));
 }
 
+/** Finished JSON text, to be put into a message as it is. A type of its own,
+ * because a string is only a value to be written: nothing that was parsed out
+ * of a message can be one of these, whatever it holds. */
+export class JsonText {
+  readonly #text: string;
+  private constructor(text: string) { this.#text = text; }
+
+  /** Undefined when the text is not one JSON value. */
+  static of(text: string): JsonText | undefined {
+    return isJson(text) ? new JsonText(oneLine(text)) : undefined;
+  }
+
+  /** The text of one of these, undefined for any other value. */
+  static textOf(value: unknown): string | undefined {
+    return typeof value === "object" && value !== null && #text in value ? value.#text : undefined;
+  }
+}
+
 /** The texts of the messages in `text`: itself, or the parts of a list. */
 function apart(text: string): string[] {
   let at = pastSpace(text, 0);

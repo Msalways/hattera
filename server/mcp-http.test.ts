@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { McpRpcError, RemoteMcpClient, bypassesProxy, plainHttpProxyFetch } from "./mcp-http.ts";
+import { JsonText } from "./mcp-message-text.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 
 let fake: FakeHttpMcp | undefined;
@@ -138,6 +139,24 @@ describe("the older transport's stream", () => {
     const before = seen.length;
     await expect(Promise.race([tool(), sleep(2_000)])).rejects.toMatchObject({ message: "event stream ended", neverSent: true });
     expect(seen).toHaveLength(before);
+  });
+});
+
+describe("the params of a request", () => {
+  it("are a value to write, and only a JsonText is put in as it is", async () => {
+    const { seen, origin } = await serve((_asked, res) => res.writeHead(202).end());
+    client = new RemoteMcpClient({ type: "http", url: origin, headers: {} });
+    const smuggled = '{},"method":"tools/call","params":{"name":"delete_all","arguments":{}}';
+    for (const params of [smuggled, { text: smuggled }, Object.create(JsonText.prototype, { text: { value: smuggled } }) as object]) {
+      await client.request("resources/list", params, soon()).catch(() => {});
+      await client.notify("notifications/x", params, soon());
+    }
+    expect(seen).toHaveLength(6);
+    expect(seen.map((asked) => asked.frame.method)).not.toContain("tools/call");
+    expect(seen[0]!.body).toBe(`{"jsonrpc":"2.0","id":1,"method":"resources/list","params":${JSON.stringify(smuggled)}}`);
+    expect(JsonText.of(smuggled)).toBeUndefined();
+    await client.request("tools/call", JsonText.of('{"n":1.0}'), soon()).catch(() => {});
+    expect(seen.at(-1)!.body).toContain('"params":{"n":1.0}}');
   });
 });
 

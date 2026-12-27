@@ -11,7 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { RemoteMcpSpec } from "./contracts.ts";
 import { idValue } from "./mcp-frame.ts";
-import { textField, textMessages } from "./mcp-message-text.ts";
+import { JsonText, textField, textMessages } from "./mcp-message-text.ts";
 
 export type McpHttpFailure = "network" | "status" | "protocol";
 
@@ -362,7 +362,7 @@ export class RemoteMcpClient {
     return result;
   }
 
-  /** `params` given as a string are JSON text already. */
+  /** `params` are a value to write, or a JsonText that is one already. */
   request(method: string, params: unknown, signal: AbortSignal, before?: BeforeSending): Promise<unknown> {
     if (this.closed.signal.aborted) return Promise.reject(new McpHttpError("protocol", "client closed"));
     if (signal.aborted) return Promise.reject(new McpHttpError("network", "aborted"));
@@ -626,7 +626,7 @@ export class RemoteMcpClient {
 function frameText(head: { id?: number; method: string }, params: unknown): string {
   const frame = JSON.stringify({ jsonrpc: "2.0", ...head });
   if (params === undefined) return frame;
-  return `${frame.slice(0, -1)},"params":${typeof params === "string" ? params : JSON.stringify(params)}}`;
+  return `${frame.slice(0, -1)},"params":${JsonText.textOf(params) ?? JSON.stringify(params)}}`;
 }
 
 // ── plain http:// through the person's HTTP_PROXY ──
