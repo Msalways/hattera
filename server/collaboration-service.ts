@@ -32,6 +32,8 @@ const bindingSchema = z.object({ groupId: id, rootKey: key, localGroupId: z.stri
   pendingJoin: pendingJoinSchema.optional(), lastSyncedAt: z.number().optional(), error: z.string().max(300).optional(), blocked: z.boolean().optional() }).strict();
 const indexSchema = z.object({ version: z.literal(1), groups: z.array(bindingSchema).max(64) }).strict();
 type Binding = z.infer<typeof bindingSchema>;
+/** Per member, so nobody fills this computer with them. */
+const MAX_UNTAKEN = 500;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const sameToken = (value: string, expected: string) => timingSafeEqual(Buffer.from(hash(value), "hex"), Buffer.from(expected, "hex"));
 
@@ -46,9 +48,7 @@ export class ExecutionRefusal extends Error {
 /** Membership authenticates transport. Execution is delegated only to the
  * separate owner-grant handler; membership alone never starts a provider. */
 export class CollaborationService {
-  /** Cancellations this computer turned away, by group and sender. */
-  private readonly lostCancels = new Map<string, number>();
-  private lost = 0;
+  private untaken: Array<{ groupId: string; member: CollaborationMember; id: string }> = [];
   private readonly options: { dataDir: string; network: Pick<PrivateNetwork, "status" | "peer">; changed?: (groupId: string) => void; allowed?: () => string | null; suspended?: () => boolean };
   private readonly directory: string;
   private identity?: CollaborationIdentity;
@@ -198,21 +198,33 @@ export class CollaborationService {
     return invitation.groupId;
   }
   setEnabled(groupId: string, enabled: boolean) { const binding = this.binding(groupId); binding.enabled = enabled; this.save(); }
-  /** Notes a cancellation that came in and was not taken: during a pause or
+  /** Keeps a cancellation that came in and was not taken: during a pause or
    * maintenance, while others were served, or after a failed status check. Its
-   * sender may be gone before they can repeat it. Other messages do not count. */
+   * sender may be gone before they can repeat it, so it is carried out here as
+   * soon as that is possible. Every other message is left to its sender. */
   async turnedAway(raw: unknown) {
     try {
-      const opened = await openCollaboration(this.getIdentity(), raw), input = requestSchema.parse(opened.value);
-      if (input.groupId !== opened.groupId || Math.abs(Date.now() - input.at) > 5 * 60_000) return;
+      const claimed = z.object({ groupId: id, from: key }).parse(raw);
+      this.binding(claimed.groupId);
+      const member = this.ledger(claimed.groupId).members().find(value => value.active && value.publicKey === claimed.from);
+      if (!member) return;
+      const opened = await openCollaboration(this.getIdentity(), raw, member.publicKey), input = requestSchema.parse(opened.value);
+      if (opened.groupId !== claimed.groupId || input.groupId !== claimed.groupId || Math.abs(Date.now() - input.at) > 5 * 60_000) return;
       if (input.request.action !== "execution" || input.request.command.op !== "cancel") return;
-      if (!this.ledger(input.groupId).members().some(member => member.active && member.publicKey === opened.sender)) return;
-      const key = `${input.groupId}/${opened.sender}`;
-      this.lostCancels.set(key, (this.lostCancels.get(key) ?? 0) + 1); this.lost++;
+      const entry = { groupId: claimed.groupId, member, id: input.request.command.id };
+      const others = this.untaken.filter(value => value.groupId !== entry.groupId || value.member.publicKey !== member.publicKey || value.id !== entry.id);
+      if (others.filter(value => value.member.publicKey === member.publicKey).length < MAX_UNTAKEN) this.untaken = [...others, entry];
     } catch { /* Not a message from a member of a group here. */ }
   }
-  /** Changes with every cancellation of this member that was turned away. */
-  missed(groupId: string, publicKey: string) { return this.lostCancels.get(`${groupId}/${publicKey}`) ?? 0; }
+  /** Cancellations of this group that are still to be carried out. */
+  waitingCancels(groupId: string) { return this.untaken.filter(value => value.groupId === groupId); }
+  /** Those that can be carried out now; they are handed over once. */
+  takeCancels() {
+    if (this.suspended()) return [];
+    const now = this.untaken.filter(value => { try { this.localMember(value.groupId); return true; } catch { return false; } });
+    this.untaken = this.untaken.filter(value => !now.includes(value));
+    return now;
+  }
   /** Maintenance holds sharing up for a moment. A pause or a policy ends it. */
   suspended() { return this.options.suspended?.() ?? false; }
   /** Whether other computers can reach this one now, as far as it knows. */
@@ -244,11 +256,10 @@ export class CollaborationService {
     }
   }
   async handlePeer(raw: unknown): Promise<unknown> {
-    try { return await this.takePeer(raw, this.lost); }
+    try { return await this.takePeer(raw); }
     catch (error) { await this.turnedAway(raw); throw error; }
   }
-  /** `lost`: how many cancellations had been turned away when this came in. */
-  private async takePeer(raw: unknown, lost: number): Promise<unknown> {
+  private async takePeer(raw: unknown): Promise<unknown> {
     if (this.inbound >= 4) throw new Error("The peer is busy. Retry later.");
     const groupId = z.object({ groupId: id }).parse(raw).groupId;
     const binding = this.binding(groupId); this.ready(binding);
@@ -295,8 +306,6 @@ export class CollaborationService {
         this.contacts.set(`${groupId}/${member.publicKey}`, Date.now());
         if (request.action === "execution") {
           if (!this.execution) throw new Error("This Hattera installation does not support shared execution.");
-          // This message is older than that cancellation. Its sender repeats it.
-          if (this.lost !== lost) throw new Error("A cancellation came in meanwhile. Retry later.");
           const result = executionReply.parse(await this.execution(groupId, member, request.command).catch((error: unknown): ExecutionReply => {
             if (error instanceof ExecutionRefusal) return { kind: "refused", reason: error.message.slice(0, 200), final: error.final };
             throw error;

@@ -111,9 +111,9 @@ export class CollaborationExecution {
   /** The native tasks of those requests, which stay closed. */
   private finishedThreads = new Set<string>();
   /** Owned requests their requester's computer was heard about, and in which
-   * uninterrupted stretch (`stretch()`). A cancellation is all a computer
+   * uninterrupted stretch (`cutOffs`). A cancellation is all a computer
    * sends about a cancelled request, so any other message says it is wanted. */
-  private heard = new Map<string, string>();
+  private heard = new Map<string, number>();
   /** When this computer last knew that others could reach it. */
   private reachedAt = Date.now();
   private cutOffs = 0;
@@ -208,13 +208,12 @@ export class CollaborationExecution {
     if (Math.abs(Date.now() - this.reachedAt) <= CUT_OFF_MS) return;
     this.cutOffs++; this.cutOffAt = Date.now();
   }
-  private stretch(job: Owned) { this.noticeCutOff(); return `${this.cutOffs}/${this.options.service.missed(job.groupId, job.requesterKey)}`; }
-  private isHeard(job: Owned) { return this.heard.get(job.id) === this.stretch(job); }
+  private isHeard(job: Owned) { this.noticeCutOff(); return this.heard.get(job.id) === this.cutOffs; }
   private hear(job: Owned) {
-    const stretch = this.stretch(job);
+    this.noticeCutOff();
     // Right after a cut-off this may still be a message from before it.
     if (this.cutOffAt !== undefined && Math.abs(Date.now() - this.cutOffAt) < CUT_OFF_MS) return;
-    this.heard.set(job.id, stretch);
+    this.heard.set(job.id, this.cutOffs);
     if (job.unheardSince !== undefined) { delete job.unheardSince; delete job.error; job.updatedAt = Date.now(); this.save(); }
   }
   /** Keeps asking whether others can reach this computer while work waits. */
@@ -497,6 +496,9 @@ export class CollaborationExecution {
     if (this.ticking) return;
     this.ticking = true;
     try {
+      for (const { groupId, member, id } of this.options.service.takeCancels()) {
+        await this.receive(groupId, member, { op: "cancel", id }).catch(() => { /* Ended, unknown here or not theirs: nothing to stop. */ });
+      }
       for (const job of this.data.incoming) {
         if (this.closed || this.error) return;
         try { await this.advance(job); }
@@ -550,6 +552,8 @@ export class CollaborationExecution {
       if (this.closed || job.state !== "queued" || !this.options.runtime.capacity(job.botId)) return;
       this.valid(job);
       if (!this.isHeard(job)) return this.waitForRequester(job);
+      // It came in during the check. The next tick carries it out.
+      if (this.options.service.waitingCancels(job.groupId).some(value => value.id === job.id && value.member.publicKey === job.requesterKey)) return;
       // One check of the account answers for everything queued for this bot.
       const needsSetup = !description.ready && !description.unconfirmed;
       for (const queued of this.data.incoming) if (queued.botId === job.botId && queued.state === "queued" && this.isHeard(queued)) {

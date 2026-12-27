@@ -73,14 +73,17 @@ late copy of it is refused, also after a restart.
 
 A waiting request starts only if the requester's computer was heard about it since the
 owner's computer was last cut off. Cut off means: it restarted, slept, had its private
-network off or did not reach Tailscale for more than 30 seconds. The same holds after it
-turned away a cancellation from that person, because it was in maintenance, paused for a
-moment, busy or could not check its network. The request then waits and both sides see
-why; the next message about it lets it start. Messages in the first 30 seconds after
-sleep or a lost connection do not count, they may be older. It waits a day at most, and
-the day an owner has to sign in starts anew once the requester was heard. If nothing was
-interrupted, a request runs although the requester's computer is off. Maintenance itself
-neither starts nor ends requests. Shorter interruptions, the up to two minutes Tailscale needs to notice a silent loss, and a
+network off or did not reach Tailscale for more than 30 seconds. The request then waits and both
+sides see why; the next message about it lets it start. Messages in the first 30 seconds
+after sleep or a lost connection do not count, they may be older. It waits a day at most,
+and the day an owner has to sign in starts anew once the requester was heard. If nothing
+was interrupted, a request runs although the requester's computer is off.
+
+A cancellation that comes in while the owner's computer cannot take it, because it is in
+maintenance, paused for a moment, busy or could not check its network, is kept and
+carried out as soon as it can be. The requester still sees it as not heard until the
+owner's computer has answered. Maintenance itself neither starts nor ends requests.
+Shorter interruptions, the up to two minutes Tailscale needs to notice a silent loss, and a
 requester who is offline themselves cannot be told apart from silence: work can then
 start before a cancellation arrives, and is stopped when it does.
 

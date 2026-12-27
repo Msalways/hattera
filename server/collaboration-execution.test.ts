@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -751,10 +751,10 @@ it('does not take a message from before the sleep for one after it',async()=>{
 },20000);
 
 it('starts nothing when the interruption came during the check of the account',async()=>{
-  const {a,b,group,bob,submit,read}=await owner();const id=await submit();
+  const {b,submit,read}=await owner();const id=await submit();
   const release=b.holdDispatchCheck(),checking=b.execution.reconcile();await Promise.resolve();
-  b.service.setEnabled(group,false);await a.service.callExecution(group,bob,{op:'cancel',id}).catch(()=>{});b.service.setEnabled(group,true);release();await checking;await settle(b.execution);
-  expect(b.calls).toHaveLength(0);await read(id);await settle(b.execution);expect(b.calls).toHaveLength(1);
+  jump(60_000);release();await checking;await settle(b.execution);
+  expect(b.calls).toHaveLength(0);await later(40_000);await read(id);await settle(b.execution);expect(b.calls).toHaveLength(1);
 },20000);
 
 it('waits a day at most to hear from the requester, over restarts, and not for the time before',async()=>{
@@ -809,34 +809,37 @@ const refusals:Array<[string,(all:Awaited<ReturnType<typeof shared>>,others:stri
     await until(()=>expect((b.service as unknown as {inbound:number}).inbound).toBe(4));return release;
   }],
 ];
-it.each(refusals)('does not start what was cancelled while the owner\'s computer %s and turned the message away',async(_name,refuse)=>{
-  const all=await shared(),{a,b,group,chris,input,sender,owner,round}=all,others=await b.execution.grant({groupId:group,botId:'bot',label:'For Chris',members:[chris],approval:false});
-  b.slots(0);await a.execution.request(input);
-  const over=await refuse(all,others);await a.execution.cancel(group,input.id,false);
-  expect(owner()?.state).toBe('queued');expect(sender()?.state).toBe('cancel-requested');
-  a.offline();over();b.slots(9);await settle(b.execution);await later(60_000);await settle(b.execution);
-  expect(b.calls.map(job=>job.id)).not.toContain(input.id);expect(owner()).toMatchObject({state:'queued',error:expect.stringMatching(WAITS)});
-  a.online();await round();await until(()=>expect(sender()?.state).toBe('cancelled'));
+it.each(refusals)('carries out a cancellation that came in while the owner\'s computer %s and did not take it',async(_name,refuse)=>{
+  const all=await shared(),{a,b,c,group,alice,bob,chris,input,sender,owner}=all,others=await b.execution.grant({groupId:group,botId:'bot',label:'For Chris',members:[chris],approval:false});
+  b.hang();const running={...input,id:randomUUID()},evening={...input,id:randomUUID()},unseen=randomUUID();
+  await a.execution.request(running);await settle(b.execution);b.slots(0);await a.execution.request(input);await a.execution.request(evening);
+  const over=await refuse(all,others),turnedAway=async(id:string)=>{if(_name.startsWith('could not'))b.statusFails(1);await expect(a.service.callExecution(group,bob,{op:'cancel',id})).rejects.toThrow(/could not accept/);};
+  await turnedAway(running.id);await turnedAway(unseen);
+  // Nobody may cancel what is not theirs, whatever happens to the message.
+  if(_name.startsWith('could not'))b.statusFails(1);await c.service.callExecution(group,bob,{op:'cancel',id:evening.id}).catch(()=>{});
+  if(_name.startsWith('could not'))b.statusFails(1);await a.execution.cancel(group,input.id,false);
+  expect(owner()?.state).toBe('queued');expect(sender()).toMatchObject({state:'cancel-requested',error:expect.stringMatching(/not heard this yet/)});
+  a.offline();over();b.slots(9);await settle(b.execution);await settle(b.execution);
+  const state=(id:string)=>kept(b,'incoming').find(job=>job.id===id)?.state;
+  expect([state(running.id),owner()?.state,state(evening.id)]).toEqual(['cancelled','cancelled','running']);
+  expect(b.calls.filter(job=>job.targetId!==others).map(job=>job.id)).toEqual([running.id,evening.id]);expect(b.stops).toEqual([running.id]);
+  await expect(b.execution.receive(group,b.service.member(group,alice),{op:'submit',id:unseen,targetId:input.targetId,text:'Late'})).rejects.toThrow(/cancelled before it arrived/);
+  a.online();await a.execution.cancel(group,input.id,false);expect(sender()?.state).toBe('cancelled');expect(sender()?.error).toBeUndefined();
 },20000);
 
-it('starts what nobody cancelled although other messages were turned away',async()=>{
-  const {a,b,c,group,bob,input}=await shared();
-  b.slots(0);await a.execution.request(input);
-  // A pause and maintenance in which nobody cancelled hold nothing up either.
-  b.maintenance(true);await expect(a.service.callExecution(group,bob,{op:'read',id:input.id})).rejects.toThrow();b.maintenance(false);
-  b.service.setEnabled(group,false);b.service.setEnabled(group,true);
-  b.statusFails(1);await expect(a.service.callExecution(group,bob,{op:'read',id:input.id})).rejects.toThrow();
-  b.statusFails(1);await expect(c.service.callExecution(group,bob,{op:'cancel',id:input.id})).rejects.toThrow();
-  a.offline();b.slots(9);await settle(b.execution);expect(b.calls).toHaveLength(1);
+it('does not start what a cancellation is waiting for, however late an older message about it comes in',async()=>{
+  const {a,b,group,bob,submit,read}=await owner();const id=await submit();
+  const release=b.holdDispatchCheck(),checking=b.execution.reconcile();await Promise.resolve();
+  b.service.setEnabled(group,false);await a.service.callExecution(group,bob,{op:'cancel',id}).catch(()=>{});b.service.setEnabled(group,true);
+  await read(id);release();await checking;expect(b.calls).toHaveLength(0);
+  await settle(b.execution);expect(b.calls).toHaveLength(0);expect((await read(id)).state).toBe('cancelled');
 },20000);
 
-it('does not take a message for one after a pause that had come in before it',async()=>{
-  const {a,b,group,input,owner}=await shared();b.slots(0);await a.execution.request(input);
-  const release=b.holdNextStatus(),reading=a.service.callExecution(group,input.ownerKey,{op:'read',id:input.id}).catch((error:unknown)=>error);
-  await new Promise(resolve=>setTimeout(resolve,20));
-  b.service.setEnabled(group,false);await a.execution.cancel(group,input.id,false);b.service.setEnabled(group,true);
-  release();expect(await reading).toBeInstanceOf(Error);
-  a.offline();b.slots(9);await settle(b.execution);expect(b.calls).toHaveLength(0);expect(owner()?.error).toMatch(WAITS);
+it('writes nothing for a message that is not from a member',async()=>{
+  const {b,group,create}=await fixture(),stranger=create('Eve',5);
+  for(const raw of [undefined,{groupId:group},{groupId:group,from:'x'},{groupId:randomUUID(),from:b.service.localMember(group).publicKey}])await stranger.service.turnedAway(raw);
+  expect(existsSync(join(stranger.directory,'collaboration/identity.json'))).toBe(false);
+  await expect(b.service.handlePeer({groupId:group,from:'x'})).rejects.toThrow();expect(b.service.waitingCancels(group)).toEqual([]);
 },20000);
 
 it('leaves requests as they are during maintenance, and goes on with them afterwards',async()=>{
