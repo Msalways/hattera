@@ -1,0 +1,435 @@
+// The app gateway's helpers: one process per connection (child.ts), so an app
+// that crashes or stalls its helper touches no other app and no chat.
+//
+//   - A helper starts with the first call, and stops after ten idle minutes. A
+//     conversation that is idle that long loses its session with the app, and
+//     its next call opens a new one.
+//   - After a crash it starts again with a growing wait; after MAX_CRASHES
+//     inside CRASH_WINDOW_MS the connection is marked failed, and every call
+//     says so until reset() or a changed address. The numbers are the
+//     embedder's, whose rules these are.
+//   - Calls the app may have received when its helper went away end as
+//     "outcome-unknown" and are never sent again. Calls still waiting for a
+//     helper to start were never sent, and wait for the next one.
+//   - A helper that stops answering is killed, which counts as a crash.
+//
+// The settings, sign-in included, come from the function given at
+// construction. It is asked before every call, so a sign-in close to its end
+// is refreshed before the app refuses it, and a changed address or a removed
+// connection ends the helper that still has the old one.
+import { fork, type ChildProcess } from "node:child_process";
+
+import { NETWORK, childEnv } from "../child-env.ts";
+import type { RemoteMcpSpec } from "../contracts.ts";
+import { BACKOFF_MS, CRASH_WINDOW_MS, IDLE_MS, MAX_CRASHES } from "../knowledge/embedder/client.ts";
+import { remoteMcpSpec } from "../mcp-http.ts";
+import { SPAWNED_PROXIES } from "../proxy-paths.ts";
+import type { ConnectionCall, FromConnectionChild, ToConnectionChild } from "./protocol.ts";
+import { ConnectionCallError, type ConnectionFailure, type ConnectionHelpers, type ConnectionSession } from "./types.ts";
+
+/** How often a running helper is looked at: is it answering, is it idle. */
+const LOOK_MS = 30_000;
+/** How long a helper may take to close its sessions when told to stop. */
+const STOP_MS = 5_000;
+/** One answer may be 32 MB of text, and is held several times over while it
+ * is read and passed on. */
+const MEMORY_MB = 1_024;
+
+export interface ConnectionHelpersOptions {
+  /** The connection's address and headers as they are now, the sign-in among
+   * them; undefined when it was removed or needs a new sign-in. `refused` are
+   * settings the app has just answered 401 to: give fresh ones if there are
+   * any, even where the old ones look valid. */
+  settings(connection: string, refused?: RemoteMcpSpec): Promise<RemoteMcpSpec | undefined>;
+  spawn?: (url: string) => ChildProcess;
+  idleMs?: number;
+  lookMs?: number;
+  backoffMs?: readonly number[];
+  now?: () => number;
+}
+
+export type ConnectionState = "stopped" | "running" | "restarting" | "failed";
+
+export interface ConnectionSupervisor extends ConnectionHelpers {
+  state(connection: string): ConnectionState;
+  /** The connection was edited, signed in anew, removed, or switched on again
+   * after it failed: ends its helper and forgets its crashes. */
+  reset(connection: string): Promise<void>;
+}
+
+const failure = (kind: ConnectionFailure, message: string, code = -32603) => new ConnectionCallError(kind, code, message);
+const cancelled = () => failure("cancelled", "MCP request cancelled", -32800);
+const interrupted = () => failure("outcome-unknown", "The connection to this app stopped before the app answered. "
+  + "The call may or may not have been carried out: check before making it again.");
+const notStarted = () => failure("unavailable", "The connection to this app was stopped, so nothing was sent to it.");
+const notSetUp = () => failure("unavailable", "This app is not connected any more, or needs a new sign-in. Open Plugins → MCP servers.");
+const failed = () => failure("unavailable", `The connection to this app crashed ${MAX_CRASHES} times in ${CRASH_WINDOW_MS / 60_000} minutes and is switched off. `
+  + "Nothing was sent. Open Plugins → MCP servers to switch it on again.");
+
+/** What the helper needs to reach the internet the way the person's other
+ * tools do: their proxy and certificates (NETWORK). Node's own proxy mode is
+ * for https:// only: on Node 24 a plain http:// request sent through it hangs,
+ * so the helper sends that one to the proxy itself (plainHttpProxyFetch). It
+ * does not exempt this computer, so the exemption is added; Node matches an
+ * IPv6 host in brackets. The same as networkEnv in mcp-gate-config.ts. */
+function proxyMode(url: string): Record<string, string> {
+  if (new URL(url).protocol !== "https:") return { NODE_USE_ENV_PROXY: "0" };
+  if (!process.env.HTTPS_PROXY && !process.env.https_proxy && !process.env.HTTP_PROXY && !process.env.http_proxy) return {};
+  const direct = [process.env.no_proxy, process.env.NO_PROXY, "localhost,127.0.0.1,::1,[::1]"].filter(Boolean).join(",");
+  return { NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY || "1", NO_PROXY: direct, no_proxy: direct };
+}
+
+/** Forks a helper for an app at `url`. The address itself is not handed over
+ * here: it only decides how the network is reached. */
+export function forkConnectionChild(url: string): ChildProcess {
+  const entry = SPAWNED_PROXIES.connection;
+  return fork(entry, [], {
+    execPath: process.execPath,
+    // Not the server's own flags; type stripping only for a .ts entry (dev).
+    execArgv: [`--max-old-space-size=${MEMORY_MB}`, ...(entry.endsWith(".ts") ? ["--experimental-strip-types", "--no-warnings"] : [])],
+    // In the desktop app process.execPath is Electron.
+    env: childEnv({ pass: NETWORK, set: { ...proxyMode(url), ELECTRON_RUN_AS_NODE: "1" } }),
+    serialization: "advanced",
+    stdio: ["ignore", "ignore", "inherit", "ipc"],
+  });
+}
+
+/** Settles with `promise`, or as cancelled as soon as `signal` fires: a call
+ * that waits for settings or a sign-in can be given up as well. */
+function unlessCancelled<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => reject(cancelled());
+    if (signal.aborted) cancel();
+    signal.addEventListener("abort", cancel, { once: true });
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  });
+}
+
+const sameAddress = (a: RemoteMcpSpec, b: RemoteMcpSpec) => a.type === b.type && a.url === b.url;
+const sameHeaders = (a: RemoteMcpSpec, b: RemoteMcpSpec) => JSON.stringify(a.headers) === JSON.stringify(b.headers);
+
+interface Waiting {
+  call: ConnectionCall;
+  /** Handed to the helper, so the app may have it. */
+  sent: boolean;
+  resolve(result: string): void;
+  reject(error: ConnectionCallError): void;
+}
+
+type Settings = Required<Omit<ConnectionHelpersOptions, "settings">> & {
+  onNotification(session: string, line: string): void;
+  /** Helper processes told to stop, until each is gone. */
+  ending: Set<Promise<void>>;
+};
+
+/** One connection's helper process, through its stops and restarts. */
+class Helper {
+  spec: RemoteMcpSpec;
+  private readonly options: Settings;
+  /** Replaced or removed: it starts no process again. */
+  private retired = false;
+  private child: ChildProcess | undefined;
+  private ready = false;
+  /** Looks since the helper last said anything. */
+  private silent = 0;
+  private looking: ReturnType<typeof setInterval> | undefined;
+  private restarting: ReturnType<typeof setTimeout> | undefined;
+  private crashes: number[] = [];
+  private startAt = 0;
+  private lastUse = 0;
+  private nextId = 1;
+  private readonly calls = new Map<number, Waiting>();
+  /** Sessions the running helper may have open, and when each was last used. */
+  private readonly used = new Map<string, number>();
+
+  constructor(spec: RemoteMcpSpec, options: Settings) {
+    this.spec = spec;
+    this.options = options;
+  }
+
+  get state(): ConnectionState {
+    if (this.crashes.length >= MAX_CRASHES) return "failed";
+    return this.child ? "running" : this.restarting ? "restarting" : "stopped";
+  }
+
+  use(spec: RemoteMcpSpec): void {
+    if (sameHeaders(spec, this.spec)) return;
+    this.spec = spec;
+    if (this.ready) this.tell({ type: "settings", spec });
+  }
+
+  run(body: Omit<ConnectionCall, "id">, signal?: AbortSignal): Promise<string> {
+    if (this.retired) return Promise.reject(notStarted());
+    if (this.state === "failed") return Promise.reject(failed());
+    return new Promise<string>((resolve, reject) => {
+      const call = { ...body, id: this.nextId++ };
+      const cancel = () => this.cancel(call.id);
+      const settled = () => {
+        signal?.removeEventListener("abort", cancel);
+        this.calls.delete(call.id);
+        this.touch(call.session);
+      };
+      const waiting: Waiting = {
+        call, sent: false,
+        resolve: (result) => { settled(); resolve(result); },
+        reject: (error) => { settled(); reject(error); },
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      this.calls.set(call.id, waiting);
+      this.touch(call.session);
+      if (this.ready) this.pass(waiting);
+      else this.start();
+    });
+  }
+
+  /** Ends one conversation's session, and its calls. */
+  close(session: string): void {
+    for (const { call } of this.calls.values()) if (call.session === session) this.cancel(call.id);
+    if (this.used.delete(session) && this.ready) this.tell({ type: "close", session });
+  }
+
+  retire(): Promise<void> {
+    this.retired = true;
+    return this.end();
+  }
+
+  /** Stops the helper process; a later call starts another. Settles when the
+   * process is gone. */
+  private end(): Promise<void> {
+    const child = this.child;
+    this.gone();
+    clearTimeout(this.restarting);
+    this.restarting = undefined;
+    for (const waiting of this.calls.values()) waiting.reject(waiting.sent ? interrupted() : notStarted());
+    if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    child.send({ type: "shutdown" } satisfies ToConnectionChild, () => {});
+    const kill = setTimeout(() => child.kill("SIGKILL"), STOP_MS);
+    const exited = new Promise<void>((resolve) => {
+      child.once("exit", () => {
+        clearTimeout(kill);
+        this.options.ending.delete(exited);
+        resolve();
+      });
+    });
+    this.options.ending.add(exited);
+    return exited;
+  }
+
+  private touch(session: string): void {
+    this.lastUse = this.options.now();
+    if (this.child) this.used.set(session, this.lastUse);
+  }
+
+  private tell(message: ToConnectionChild): void {
+    // A helper that can no longer be told anything has gone: its exit says so.
+    this.child?.send(message, () => {});
+  }
+
+  private pass(waiting: Waiting): void {
+    waiting.sent = true;
+    this.tell(waiting.call);
+  }
+
+  private cancel(id: number): void {
+    const waiting = this.calls.get(id);
+    if (!waiting) return;
+    if (waiting.sent) this.tell({ type: "cancel", id });
+    waiting.reject(cancelled());
+  }
+
+  private gone(): void {
+    this.child = undefined;
+    this.ready = false;
+    this.used.clear();
+    clearInterval(this.looking);
+  }
+
+  private start(): void {
+    if (this.child || this.restarting) return;
+    const wait = this.startAt - this.options.now();
+    if (wait > 0) {
+      this.restarting = setTimeout(() => {
+        this.restarting = undefined;
+        if (this.calls.size) this.start();
+      }, wait);
+      return;
+    }
+    let child: ChildProcess;
+    // Node throws some failures to start a process, and emits the others.
+    try { child = this.options.spawn(this.spec.url); } catch { return this.crashed(); }
+    this.child = child;
+    this.silent = 0;
+    this.looking = setInterval(() => this.look(), this.options.lookMs);
+    this.looking.unref();
+    child.on("error", () => { if (this.child === child && child.pid === undefined) this.crashed(); });
+    // The helper never ends on its own, so an exit nobody asked for is a crash.
+    child.on("exit", () => { if (this.child === child) this.crashed(); });
+    child.on("message", (message) => { if (this.child === child) this.hear(message as FromConnectionChild); });
+  }
+
+  private crashed(): void {
+    this.gone();
+    const now = this.options.now();
+    this.crashes = [...this.crashes.filter((at) => now - at < CRASH_WINDOW_MS), now];
+    this.startAt = now + (this.options.backoffMs[Math.min(this.crashes.length, this.options.backoffMs.length) - 1] ?? 0);
+    const off = this.state === "failed";
+    for (const waiting of this.calls.values()) {
+      if (waiting.sent) waiting.reject(interrupted());
+      else if (off) waiting.reject(failed());
+    }
+    if (this.calls.size) this.start();
+  }
+
+  private hear(message: FromConnectionChild): void {
+    this.silent = 0;
+    if (message.type === "ready") {
+      this.ready = true;
+      this.tell({ type: "settings", spec: this.spec });
+      for (const waiting of this.calls.values()) this.pass(waiting);
+    } else if (message.type === "result") this.calls.get(message.id)?.resolve(message.result);
+    else if (message.type === "failed") this.calls.get(message.id)?.reject(failure(message.kind, message.message, message.code));
+    else if (message.type === "notification") this.options.onNotification(message.session, message.line);
+  }
+
+  private look(): void {
+    // Two questions unanswered, a look apart. One could be this process's own
+    // delay: its timers run before it reads what a helper has written.
+    if (this.silent >= 2) {
+      this.child?.kill("SIGKILL");
+      return;
+    }
+    const idle = this.options.now() - this.options.idleMs;
+    if (!this.calls.size && this.lastUse <= idle) {
+      void this.end();
+      return;
+    }
+    const busy = new Set([...this.calls.values()].map((waiting) => waiting.call.session));
+    for (const [session, at] of this.used) if (at <= idle && !busy.has(session)) this.close(session);
+    this.silent += 1;
+    if (this.ready) this.tell({ type: "ping" });
+  }
+}
+
+export function createConnectionHelpers(options: ConnectionHelpersOptions): ConnectionSupervisor {
+  const helpers = new Map<string, Helper>();
+  const refreshing = new Map<string, Promise<RemoteMcpSpec | undefined>>();
+  const listeners = new Map<string, Set<(line: string) => void>>();
+  /** What session() gave out, until it is closed. It outlives a helper that
+   * stopped or crashed: the next request opens the app's session again. */
+  const sessions = new Map<string, ConnectionSession>();
+  let stopped = false;
+  const settings: Settings = {
+    spawn: options.spawn ?? forkConnectionChild,
+    idleMs: options.idleMs ?? IDLE_MS,
+    lookMs: options.lookMs ?? LOOK_MS,
+    backoffMs: options.backoffMs ?? BACKOFF_MS,
+    now: options.now ?? Date.now,
+    onNotification: (session, line) => { for (const listener of listeners.get(session) ?? []) listener(line); },
+    ending: new Set(),
+  };
+
+  function drop(connection: string): Promise<void> {
+    const helper = helpers.get(connection);
+    helpers.delete(connection);
+    return helper?.retire() ?? Promise.resolve();
+  }
+
+  async function read(connection: string, refused?: RemoteMcpSpec): Promise<RemoteMcpSpec | undefined> {
+    try {
+      return remoteMcpSpec(await options.settings(connection, refused));
+    } catch (error) {
+      // Its own words may hold what it failed on.
+      throw error instanceof ConnectionCallError ? error : failure("unavailable", "This app's settings could not be read, so nothing was sent to it.");
+    }
+  }
+
+  /** The connection's helper, holding its settings as they are now. */
+  async function helperFor(connection: string): Promise<Helper> {
+    const spec = await read(connection);
+    if (stopped) throw notStarted();
+    let helper = helpers.get(connection);
+    if (helper && (!spec || !sameAddress(helper.spec, spec))) {
+      void drop(connection);
+      helper = undefined;
+    }
+    if (!spec) throw notSetUp();
+    if (!helper) {
+      helper = new Helper(spec, settings);
+      helpers.set(connection, helper);
+    }
+    helper.use(spec);
+    return helper;
+  }
+
+  /** Gives the helper a fresh sign-in after the app refused `refused`.
+   * Whether it got one. Several calls refused together ask once. */
+  async function refresh(connection: string, helper: Helper, refused: RemoteMcpSpec): Promise<boolean> {
+    if (sameHeaders(helper.spec, refused)) {
+      const asked = refreshing.get(connection) ?? read(connection, refused).finally(() => refreshing.delete(connection));
+      refreshing.set(connection, asked);
+      const fresh = await asked;
+      if (!fresh || !sameAddress(fresh, refused)) return false;
+      helper.use(fresh);
+    }
+    return helpers.get(connection) === helper && !sameHeaders(helper.spec, refused);
+  }
+
+  async function call(connection: string, body: Omit<ConnectionCall, "id">, signal?: AbortSignal): Promise<string> {
+    const helper = await unlessCancelled(helperFor(connection), signal);
+    const { spec } = helper;
+    try {
+      return await helper.run(body, signal);
+    } catch (error) {
+      // Safe to send again, once: this is the app's HTTP answer to the request
+      // itself, and 401 means the request "has not been applied because it
+      // lacks valid authentication credentials" (RFC 9110, 15.5.2). No other
+      // answer promises that, so nothing else is repeated here.
+      if (!(error instanceof ConnectionCallError) || error.kind !== "credentials") throw error;
+      if (!await unlessCancelled(refresh(connection, helper, spec), signal)) throw error;
+      return helper.run(body, signal);
+    }
+  }
+
+  return {
+    async session(connection, caller) {
+      const key = JSON.stringify([connection, caller.botId, caller.threadId]);
+      const open = sessions.get(key);
+      if (open) return open;
+      const body = (type: ConnectionCall["type"], method: string, params: string | undefined) =>
+        ({ type, session: key, method, ...(params === undefined ? {} : { params }) });
+      const session: ConnectionSession = {
+        request: (method, params, signal) => call(connection, body("request", method, params), signal),
+        async notify(method, params) {
+          // The handshake is the helper's own, and so are the ids of its
+          // requests: a call is cancelled by its signal.
+          if (method === "notifications/initialized" || method === "notifications/cancelled") return;
+          await call(connection, body("notify", method, params));
+        },
+        onNotification(listener) {
+          const heard = listeners.get(key) ?? new Set();
+          listeners.set(key, heard.add(listener));
+          return () => {
+            heard.delete(listener);
+            if (!heard.size && listeners.get(key) === heard) listeners.delete(key);
+          };
+        },
+        async close() {
+          // Not one that was opened after this one was closed.
+          if (sessions.get(key) !== session) return;
+          sessions.delete(key);
+          helpers.get(connection)?.close(key);
+        },
+      };
+      sessions.set(key, session);
+      return session;
+    },
+    state: (connection) => helpers.get(connection)?.state ?? "stopped",
+    reset: drop,
+    async stop() {
+      stopped = true;
+      for (const connection of helpers.keys()) void drop(connection);
+      await Promise.all(settings.ending);
+    },
+  };
+}
