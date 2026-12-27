@@ -12,7 +12,8 @@ import { cancelRequestedFrom, cancelRun, PARENT_CANCELLED, type CancelDeps } fro
 import type { OutboxRow } from "./outbox.ts";
 import { createProcessStore, type ProcessControl } from "./processes.ts";
 import type { NewRun, Run } from "./runs.ts";
-import { startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { startSpineTimers, type RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 

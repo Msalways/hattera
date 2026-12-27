@@ -16,7 +16,8 @@ import { createDelegateInternal } from "./delegate-internal.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { NewRun } from "./runs.ts";
-import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import type { RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 

@@ -12,7 +12,7 @@ import { childEnv, DIRECT } from "../child-env.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { spawnCli } from "../procs.ts";
 import { createProcessStore, parseFacts, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts, type ProcessRow } from "./processes.ts";
-import { startRoutingSpine, stopRoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 const opened: Hdb[] = [];
 const started: ChildProcess[] = [];

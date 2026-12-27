@@ -11,7 +11,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { spineProject } from "../testing/spine-project.ts";
 import { worktreeGit } from "../testing/workspace-fixture.ts";
 import { integrate } from "../workspaces/integrate.ts";
-import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, routingSpineIdle, type RoutingSpine } from "./spine.ts";
+import { settleDelegatedRun, routingSpineIdle, type RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();

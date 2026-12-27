@@ -345,7 +345,7 @@ const featureConfigSchema = z.object({
    * read by assignment instead of per-workspace copies. Off until
    * explicitly enabled — see skillsLibraryEnabled. */
   skillsLibrary: z.boolean().optional(),
-  /** Hattera v2 routing spine (hattera.db, runs, pool, router). Off until
+  /** Hattera v2 routing spine (runs, pool, router). Off until
    * explicitly enabled, so a live upgrade can be turned back; see
    * routingSpineEnabled. */
   routingSpine: z.boolean().optional(),
@@ -1006,10 +1006,11 @@ export function skillsLibraryEnabled(cfg: AppConfig): boolean {
   return cfg.features?.skillsLibrary === true;
  }
 
-/** Opt-in Hattera v2 routing spine: hattera.db in the data folder and the
- * routing records kept there. Off unless enabled by hand in config.json
+/** Opt-in Hattera v2 routing spine: the routing records in hattera.db and
+ * what routes by them. Off unless enabled by hand in config.json
  * (`{"features": {"routingSpine": true}}`) and the server restarted; while
- * off, nothing opens or creates hattera.db and every turn routes as before. */
+ * off, every turn routes as before. hattera.db itself opens at every start
+ * (hdb/store.ts); records an earlier start left there wait untouched. */
 export function routingSpineEnabled(cfg: AppConfig): boolean {
   return cfg.features?.routingSpine === true;
 }
@@ -1052,8 +1053,8 @@ export function taskThreadsEnabled(cfg: AppConfig): boolean {
 }
 
 /** Knowledge and memory (`{"features": {"routingSpine": true, "knowledge":
- * true}}`): episodes, facts and their ledger in hattera.db. The store opens
- * with the routing spine, so the flag takes effect only while the spine is
+ * true}}`): episodes, facts and their ledger in hattera.db. The knowledge
+ * store starts with the routing spine, so the flag takes effect only while the spine is
  * on, and is read when the spine starts (a restart applies a change); off,
  * nothing reads the knowledge tables and v1 memory works as before. */
 export function knowledgeEnabled(cfg: AppConfig): boolean {

@@ -6,7 +6,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { delegatedRunHandover, delegatedRunLeaseGate, startRoutingSpine, stopRoutingSpine } from "../routing/spine.ts";
+import { delegatedRunHandover, delegatedRunLeaseGate } from "../routing/spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { fixtureRepo, OWNER, temp } from "../testing/workspace-fixture.ts";
 
 afterEach(() => {

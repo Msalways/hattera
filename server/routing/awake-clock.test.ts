@@ -20,7 +20,8 @@ import type { OutboxRow } from "./outbox.ts";
 import { createProcessStore, type ProcessControl } from "./processes.ts";
 import { CUT_BY_SLEEP, reconcileAfterWake } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
-import { startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { startSpineTimers, type RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 

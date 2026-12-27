@@ -11,7 +11,8 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { sayYesToAll } from "../testing/pool-admission.ts";
 import { testClock } from "../testing/test-clock.ts";
-import { startRoutingSpine, startSpineTimers, stopRoutingSpine } from "./spine.ts";
+import { startSpineTimers } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { createTimerService, DATABASE_RETRY_MS, MAX_ATTEMPTS, type Timer } from "./timers.ts";
 
 const opened: Hdb[] = [];

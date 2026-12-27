@@ -1,14 +1,17 @@
-// The routing spine's process-wide handle: hattera.db and the records kept in
-// it (runs, the model pool, roles, route decisions, the quota ledger, the
-// ModelChange ledger). The server starts it at boot only when features.routingSpine is
-// on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
-// the boot pass. While it is not started, currentRoutingSpine() is null and
-// every hook is a no-op.
+// The routing spine's process-wide handle: the routing records kept in
+// hattera.db (runs, the model pool, roles, route decisions, the quota ledger,
+// the ModelChange ledger). The server starts it at boot only when
+// features.routingSpine is on (config.ts routingSpineEnabled) and stops it at
+// exit; starting it runs the boot pass. It is given the open store
+// (hdb/store.ts), which every start has, and neither opens nor closes it.
+// While it is not started, currentRoutingSpine() is null and every hook is a
+// no-op.
 import { join } from "node:path";
 
 import { childEnv, PROJECT_COMMAND } from "../child-env.ts";
 import { projectToolPath } from "../env-path.ts";
-import { openHdb, type Hdb } from "../hdb/open.ts";
+import type { Hdb } from "../hdb/open.ts";
+import { currentStore, storeFailure, type Store } from "../hdb/store.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
 import { WORKER_ROLE } from "../knowledge/pinned.ts";
 import { standingRulesShown } from "../knowledge/retrieve.ts";
@@ -18,12 +21,11 @@ import { createDelegations, type Delegations, type EngineSignedOut, type Settled
 import { checkUnstructured, unstructuredCheckDue } from "./unstructured.ts";
 import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
 import { createLeadTurns, LEAD_TURN_SCOPE_ID, LeadWaitError, type LeadTurn, type LeadTurns } from "./lead.ts";
-import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
-import { createOutbox, type Outbox } from "./outbox.ts";
+import { SPINE_TIMER_KINDS, type TimerService } from "./timers.ts";
+import type { Outbox } from "./outbox.ts";
 import { createRunQueue, type RunQueue } from "./queue.ts";
 import { createReviewChains, type ReviewChains } from "./review-chain.ts";
 import { requesterProjectLine } from "./run-project.ts";
-import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "../hdb/backup.ts";
 import { endOrphanQueued, reconcile, reconcileAfterWake, wakeKey, type ReconcileReport } from "./reconcile.ts";
 import { cancelRequestedFrom, cancelRun, type CancelReport } from "./cancel.ts";
 import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
@@ -226,8 +228,10 @@ let activeReviewCheckouts: ReviewCheckouts | null = null;
  * from limit errors. `v1Models` is what v1 holds, imported once per choice
  * (P1-09). `knowledge` creates the knowledge store (features.knowledge). */
 export function startRoutingSpine(options: {
+  /** The open store, or null when it did not open: then the spine does not
+   * start either, and says why (storeFailure). */
+  store: Store | null;
   dataDir: string;
-  appVersion: string;
   engineSignedOut?: EngineSignedOut;
   readAllowance?: () => Promise<PlanUsageReport>;
   allowanceMinGapMs?: number;
@@ -261,23 +265,19 @@ export function startRoutingSpine(options: {
   accountName?: (instanceId: string) => string;
   /** The names of an account's engine, which no text for the lead carries. */
   engineNames?: (instanceId: string) => readonly string[];
-  /** The timers' alarm; tests pass a test clock. */
-  timerAlarm?: Alarm;
 }): RoutingSpine {
   if (current) throw new Error("The routing spine is already started.");
   // A start that throws is recorded for the owner (A3): the health route
   // and Settings, AI, Model routing say why, and that a restart retries.
-  let hdb: Hdb;
-  try {
-    // allowExtension: only for the sqlite-vec loadable the owner downloads
-    // (K-16, knowledge/vector-index.ts); off until that one load call.
-    hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion, allowExtension: true });
-  } catch (error) {
+  if (!options.store) {
+    const error = storeFailure()?.error ?? new Error("hattera.db is not open.");
     recordSpineStartFailed(error, options.dataDir);
     throw error;
   }
+  const { hdb, timers, outbox } = options.store;
   resetSpineHealth();
   try {
+    timers.wake(SPINE_TIMER_KINDS);
     // A run's final status releases its workspace lease in the same
     // transaction (P2-18). `leases` is set just below; the boot pass that
     // runs before it is covered by the lease reconcile after it.
@@ -295,8 +295,6 @@ export function startRoutingSpine(options: {
       reviewCheckouts?.runEnded(run);
     }, turned: (run) => leases?.turned(run) });
     const processes = createProcessStore(hdb, options.now);
-    const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
-    const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
     const queue = createRunQueue(hdb, options.now);
     // Every view of a run names its project as its lead reads it
     // (run-project.ts), so the registry is opened before the stores that
@@ -315,12 +313,11 @@ export function startRoutingSpine(options: {
     };
     let tokensOf: Delegations["tokensOf"] = () => null;
     chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, projectLine, rulesShown, spent: (runId) => tokensOf(runId), ...(options.now ? { now: options.now } : {}) });
-    timers.handle("outbox_retry", (timer) => void outbox.deliver(timer.ref));
     // R5: a sampled chain's wait for the owner reached its deadline; the
     // chain store decides, so it needs nothing the runtime holds.
     const chainStore = chains;
     timers.handle("review_wait_deadline", (timer) => void chainStore.ownerWaitExpired(timer.ref));
-    scheduleBackups(hdb, options.dataDir, timers, options.now ?? Date.now);
+    options.store.hourlyCopiesWhile(() => Number((hdb.db.prepare("SELECT count(*) AS n FROM runs WHERE status IN ('queued', 'running', 'waiting')").get() as { n: number }).n) > 0);
     const boot = bootPass(hdb, runs, processes, timers, outbox, options.orphanGraceMs, options.now ?? Date.now);
     // P2-18: a writer lease held or awaited by a run that has ended (the
     // pass above ended every run an earlier boot left unfinished) is freed.
@@ -455,12 +452,13 @@ export function startRoutingSpine(options: {
     noteRoutingFactsChanged();
     return current;
   } catch (error) {
-    // No silent partial spine: nothing of this start stays.
+    // No silent partial spine: nothing of this start stays. The store does.
     current = null;
     activeReviewCheckouts = null;
     allowanceReader?.stop();
     allowanceReader = null;
-    hdb.close();
+    setCliWorkspaceEnv(null);
+    leaveStore(options.store);
     recordSpineStartFailed(error, options.dataDir);
     throw error;
   }
@@ -507,30 +505,14 @@ function rearmWaitingRuns(runs: RunStore, timers: TimerService, now: () => numbe
   return rearmed;
 }
 
-/** Scheduled backups of hattera.db (P2-15): one durable timer per kind,
- * each setting its next one. Hourly backups are taken only while runs are
- * active. A backup that fails is reported; the next one is still set. */
-function scheduleBackups(hdb: Hdb, dataDir: string, timers: TimerService, now: () => number): void {
-  timers.handle("backup", (timer) => {
-    const kind = timer.ref as BackupKind;
-    if (!BACKUP_KINDS.includes(kind)) throw new Error(`there is no backup kind ${timer.ref}`);
-    const at = now();
-    try {
-      const active = Number((hdb.db.prepare("SELECT count(*) AS n FROM runs WHERE status IN ('queued', 'running', 'waiting')").get() as { n: number }).n) > 0;
-      if (kind !== "hourly" || active) {
-        takeScheduledBackup(hdb.db, dataDir, kind, at);
-        pruneBackups(dataDir);
-      }
-    } finally {
-      timers.schedule("backup", kind, nextBackupDue(kind, timer.dueAt, at));
-    }
-  });
-  for (const kind of BACKUP_KINDS) {
-    if (!timers.pending({ kind: "backup", ref: kind }).length) timers.schedule("backup", kind, now() + BACKUP_PERIOD_MS[kind]);
-  }
+/** The spine does not run (any more): its timers wait untouched, and nothing
+ * says that work is under way. */
+function leaveStore(store: Store): void {
+  store.timers.rest(SPINE_TIMER_KINDS);
+  store.hourlyCopiesWhile(() => false);
 }
 
-/** Fires the spine's due timers and keeps them firing (P2-10), once the
+/** Starts the store's delivery and timers (P2-10), once the
  * boot pass's orphan sweep is done: nothing a timer resumes may meet an
  * orphan of the earlier boot. The runtime calls it after registering the
  * handlers. */
@@ -539,10 +521,7 @@ export async function startSpineTimers(): Promise<void> {
   if (!spine) return;
   await spine.boot.sweep.done;
   if (current !== spine) return;
-  // What a stopped server announced but did not deliver goes first.
-  const delivered = spine.outbox.deliverAll();
-  if (delivered) console.log(`[routing-spine] ${delivered} announcement(s) a stopped server did not deliver delivered now`);
-  await spine.timers.start();
+  await currentStore()?.start();
 }
 
 /** After the runtime's boot drain of queued handoffs (P2-11): a delegation
@@ -1433,8 +1412,8 @@ export function stopRoutingSpine(): void {
   recordSpineStopped();
   allowanceReader?.stop();
   allowanceReader = null;
-  spine?.timers.stop();
-  spine?.hdb.close();
+  const store = currentStore();
+  if (spine && store) leaveStore(store);
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewChains, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,

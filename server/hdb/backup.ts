@@ -3,11 +3,11 @@
 // with `integrity_check` before it counts; one that fails the check is
 // removed and the failure reported. Kinds and how many are kept:
 //
-// - hourly, only while runs are active (queued, running or waiting): 24;
+// - hourly, only while work is under way, which the routing spine says: 24;
 // - daily: 7;
 // - weekly: 4.
 //
-// The spine fires them from durable `backup` timers (P2-10), one per kind,
+// The store fires them from durable `backup` timers (P2-10), one per kind,
 // each setting its next one. The copies taken before a migration
 // (open.ts) and before a restore (restore.ts) are named differently and
 // are never pruned here.

@@ -156,6 +156,7 @@ const NOT_REVIEWED: Record<NeedsYouReviewWait, LocaleKey> = {
 const HEALTH_LINE: Record<NeedsYouHealthItem["health"]["status"], LocaleKey> = {
   not_started: "needsYou.health.notStarted",
   failing: "needsYou.health.failing",
+  not_opened: "needsYou.health.notOpened",
   restarted: "needsYou.health.restarted",
 };
 

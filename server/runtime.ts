@@ -853,6 +853,7 @@ import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
 import { knowledgeText, routeKnowledge, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
 import { heldBackFromPrompts } from "./knowledge/v1-screen.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
+import { closeStore, currentStore, openStore, storeFailure } from "./hdb/store.ts";
 import { onSpineHealthChanged, recordSpineFailure, recordSpineSuccess, spineFailingSince, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
@@ -4695,16 +4696,23 @@ function saveModelSettings({ workspaceDefault, newBots, recoveryBackup }: ModelS
     cfg.automaticRecovery = automaticRecovery;
   }
 }
-// Routing spine (features.routingSpine): hattera.db, its boot pass and the
-// v1 import, before any startup pass changes a model, so each is recorded.
-// Off boots never open or create hattera.db. A database this build cannot open
-// (newer schema, edited migration, failed migration) leaves the spine off
-// and every turn routes as before; the reason is logged and recorded by
-// startRoutingSpine for GET /api/routing/health and Settings (A3), and the
-// next restart tries again.
+// The store (hattera.db) opens at every start, whatever routing does. One this
+// build cannot open (newer schema, edited migration, failed migration, a full
+// disk) stops nothing: the owner is told in Needs you, and the next restart
+// tries again.
+try {
+  openStore({ dataDir: DATA_DIR, appVersion: serverVersion() });
+} catch (error) {
+  console.error(`[store] hattera.db did not open: ${error instanceof Error ? error.message : String(error)}`);
+}
+// Routing spine (features.routingSpine): its boot pass and the v1 import,
+// before any startup pass changes a model, so each is recorded. Without the
+// store, or when its own start fails, the spine is off and every turn routes
+// as before; the reason is logged and recorded by startRoutingSpine for
+// GET /api/routing/health and Settings (A3).
 if (routingSpineEnabled(cfg)) {
   try {
-    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
+    startRoutingSpine({ store: currentStore(), dataDir: DATA_DIR, ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
       const engine = threadEngine(instanceId);
       return engine ? signedOut(engine) : false;
     }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
@@ -9960,6 +9968,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
     const health = spineHealthIfOn();
     return health ? { health, failingSince: spineFailingSince() } : null;
   },
+  storeFailure,
   workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? [...ownChecksNotices(spine, since), ...deliveredNotices(spine.hdb.db, since)] : null; },
   checkSetup: () => {
     const spine = currentRoutingSpine();
@@ -31804,7 +31813,7 @@ server.listen(PORT, "127.0.0.1", async () => {
   // Durable timers (P2-10) fire last: a parked run's resume goes through
   // the same queue the drain above just settled, and only after the boot
   // sweep has stopped the earlier boot's engine processes.
-  startSpineTimerHandlers();
+  startStoreTimers();
   // A tunnel socket that cannot be bound stops the start as well, and says so
   // only after this callback began.
   if (tunnelListener && !tunnelListener.listening) await once(tunnelListener, "listening");
@@ -31824,10 +31833,14 @@ server.listen(PORT, "127.0.0.1", async () => {
 });
 
 /** The runtime's handlers for the spine's durable timers (P2-10), then the
- * timers start: overdue ones fire now, in due order. */
-function startSpineTimerHandlers(): void {
+ * store's timers start: overdue ones fire now, in due order. Without a spine
+ * the store's own start at once. */
+function startStoreTimers(): void {
   const spine = currentRoutingSpine();
-  if (!spine) return;
+  if (!spine) {
+    currentStore()?.start().catch((error) => console.error(`[store] timers did not start: ${error instanceof Error ? error.message : String(error)}`));
+    return;
+  }
   spine.timers.handle("run_resume", (timer) => resumeParkedRun(spine, timer));
   spine.timers.handle("lead_switch_back", () => void spine.leadTurns.switchBack(syncedSpinePool(spine)));
   spine.outbox.handle("wake_requester", (row) => deliverRequesterWake(spine, row));
@@ -32008,6 +32021,7 @@ const gracefulShutdown = createGracefulShutdown({
       closeMessageDb();
       await routingSpineIdle();
       stopRoutingSpine();
+      closeStore();
       if (PG_RUNTIME) {
         try {
           await PG_RUNTIME.bridge.close();

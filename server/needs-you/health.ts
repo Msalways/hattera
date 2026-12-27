@@ -6,6 +6,10 @@
 //   owner restores or installs, then restarts. The reason is the text.
 // - failing: a hattera.db read or write behind the spine keeps failing. It
 //   informs; the last failure's message is the text.
+// - not_opened: the store (hdb/store.ts) did not open while model routing is
+//   off; with routing on, its own not_started says so. It informs, and its id
+//   names the reason and not the time, so what the owner saw stays seen over
+//   restarts until the store opened once.
 // - restarted: this server restarted after an internal error (error-restart.ts).
 //   It only informs, and leaves once seen; the error in one line is the text.
 //
@@ -18,11 +22,32 @@
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import type { CaughtError } from "../../shared/last-resort.mjs";
 import type { SpineHealthResponse } from "../../shared/routing.ts";
+import { HdbOpenError } from "../hdb/open.ts";
+import type { StoreFailure } from "../hdb/store.ts";
 import { boundText } from "../live/tool-events.ts";
 import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
 import { NEEDS_YOU_TEXT_CHARS } from "./sources.ts";
 
 export const HEALTH_SOURCE = "health";
+
+/** The item for a store that did not open, or none. */
+export function storeFailureItems(failure: StoreFailure | null): NeedsYouOpen[] {
+  if (!failure) return [];
+  const { error, at } = failure;
+  const words = (error instanceof Error ? error.message : String(error)).trim();
+  return [{
+    id: `${HEALTH_SOURCE}:store:not_opened:${error instanceof HdbOpenError ? error.code : "error"}`,
+    kind: "health",
+    where: null,
+    health: { component: "store", status: "not_opened" },
+    link: settingsPath("advanced"),
+    createdAt: at,
+    mode: "both",
+    blocking: false,
+    durable: true,
+    ...(words ? { text: boundText(words, NEEDS_YOU_TEXT_CHARS) } : {}),
+  }];
+}
 
 export interface SpineHealthFacts {
   health: SpineHealthResponse;
@@ -74,12 +99,14 @@ export function createHealthSource(deps: {
   errorRestart?(): CaughtError | null;
   /** The spine's health, or null while features.routingSpine is off. */
   facts(): SpineHealthFacts | null;
+  /** Why the store did not open, or null. */
+  storeFailure?(): StoreFailure | null;
 }): NeedsYouSource {
   return {
     name: HEALTH_SOURCE,
     items() {
       const facts = deps.facts();
-      return [...(facts ? spineHealthItems(facts) : []), ...errorRestartItems(deps.errorRestart?.() ?? null)];
+      return [...(facts ? spineHealthItems(facts) : storeFailureItems(deps.storeFailure?.() ?? null)), ...errorRestartItems(deps.errorRestart?.() ?? null)];
     },
   };
 }
