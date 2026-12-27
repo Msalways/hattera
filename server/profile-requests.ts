@@ -298,7 +298,7 @@ export class ProfileRequestService {
     const targetName = redactSecretsInText(this.store.bot(targetBotId)?.name ?? "");
     return {
       requestId, messageId, title, summary, detail,
-      personOnly: changes.cwd !== undefined ? "folder" : this.widerLevel?.(args.botId, targetBotId, args.threadId) ? "wider-level" : null,
+      personOnly: () => changes.cwd !== undefined ? "folder" : this.widerLevel?.(args.botId, targetBotId, args.threadId) ? "wider-level" : null,
       change: { what: `the profile of the bot @${targetName}`, before: JSON.stringify(before, null, 1), after: JSON.stringify(changes, null, 1) },
       // Another bot's standing instructions are shown to nobody else.
       ...(targetBotId !== args.botId && before.soul ? { showsInstructionsOf: [targetBotId] } : {}),

@@ -94,7 +94,7 @@ export class RoomRequestService {
     });
     const shown = (fields: RoomFields) => JSON.stringify({ ...fields, ...(fields.memberIds ? { memberIds: this.names(fields.memberIds) } : {}) }, null, 1);
     return {
-      requestId: request.requestId, messageId: message.id, title, summary: title, detail, personOnly: null,
+      requestId: request.requestId, messageId: message.id, title, summary: title, detail, personOnly: () => null,
       change: { what: room ? `the room "${room.name}"` : "a new room", before: room ? shown(before) : null, after: shown(changes) },
       use: () => ({ result: this.write(args.threadId, request.requestId, "check") }),
     };

@@ -15089,6 +15089,9 @@ async function startTurn(
             store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
               name: `recovery: Automatic recovery: ${instance.displayName || instance.driverKind} could not start. Trying ${target.displayName || target.driverKind} · ${checked.selection.model} once in this thread.`, ok: true,
             } });
+            // Only this conversation moves to the backup; the bot goes back to
+            // the model it had.
+            modelWatch.neverStarted(threadId, bot.id, { instanceId, model });
             await startTurn(bot.id, text, { ...opts, threadId, userMessage, editedMessageId: undefined,
               automaticRecoveryAttempted: true, automaticRecoveryIndex: nextIndex + 1 });
             // The backup now owns these callbacks; don't publish a failed
@@ -16087,9 +16090,9 @@ function startsCharging(selection: ModelSelection, before: ModelSelection): bool
  * it: by its own level or in any of its conversations, since they all use its
  * instructions. Custom is a set of rules of its own and counts as wider. */
 function widerLevel(botId: string, targetBotId: string, threadId: string): boolean {
-  const asking = store.bot(botId), target = store.bot(targetBotId);
-  if (!asking || !target || botId === targetBotId) return false;
-  const level = approvalModeFor(store.taskByThread(botId, threadId) ?? asking);
+  const target = store.bot(targetBotId);
+  if (!target || botId === targetBotId) return false;
+  const level = sourceApprovalMode(botId, threadId);
   return [target, ...(target.tasks ?? [])].some((one) => {
     const theirs = approvalModeFor(one);
     return theirs === "custom" || isLowerLevel(theirs, level);
@@ -19308,7 +19311,7 @@ function layAsideSkill(botId: string, threadId: string, staged: StagedSkillWrite
   const card = () => store.messagesFor(threadId).find((message) => message.id === messageId)!.card!;
   const { title, subtitle: detail } = card();
   return {
-    requestId, messageId, title, summary: title, detail, personOnly: null,
+    requestId, messageId, title, summary: title, detail, personOnly: () => null,
     change: { what: `the skill "${staged.name}" of the bot @${store.bot(botId)?.name}`, before, after: staged.files[0]!.content },
     use: () => {
       // The stage pins the exact text that was checked and the version it

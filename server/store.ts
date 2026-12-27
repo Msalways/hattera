@@ -1999,7 +1999,7 @@ export class Store {
         if (next.name !== previous.name) renamed.add(next.id);
         if (operation.fields.modelSelection) {
           next.tasks = this.withDefaultModel(previous, operation.fields.modelSelection);
-          delete next.modelOnTrial;
+          if (!sameModelSelection(previous.modelSelection, operation.fields.modelSelection)) delete next.modelOnTrial;
         }
         nextBots[at] = next;
       }
@@ -2487,6 +2487,7 @@ export class Store {
         if (bot.computer === undefined && keepsCloud) patch.computer = "cloud";
         if (needsAsk(bot)) { Object.assign(patch, structuredClone(askNow)); botAsk = true; }
         patch.modelSelection = structuredClone(replacement);
+        patch.modelOnTrial = undefined;
       }
       if (bot.fallback?.some(retired)) {
         const kept = bot.fallback.filter(candidate => !retired(candidate));
@@ -2919,7 +2920,7 @@ export class Store {
     // every other thread keeps its model and the level it runs at now.
     const others = updateBotDefault ? this.withDefaultModel(bot, selection)! : bot.tasks!;
     const nextTasks = bot.tasks!.map((candidate, index) => candidate === task ? nextTask : others[index]!);
-    const botPatch = updateBotDefault ? { modelSelection: structuredClone(selection), ...approval } : {};
+    const botPatch = updateBotDefault ? { modelSelection: structuredClone(selection), modelOnTrial: undefined, ...approval } : {};
     this.saveBots(this.bots.map((candidate) => candidate === bot ? { ...bot, ...botPatch, tasks: nextTasks } : candidate));
     bot.tasks!.forEach((candidate, index) => Object.assign(candidate, nextTasks[index]));
     Object.assign(bot, botPatch);
@@ -2943,14 +2944,17 @@ export class Store {
       const fallback = backups?.filter((choice, index, all) => all.findIndex((other) => other.instanceId === choice.instanceId && other.model === choice.model) === index);
       const tasks = (bot.tasks ?? []).map((task) => (task.modelSelection ? swap(task.modelSelection, { botId: bot.id, threadId: task.threadId }) : undefined));
       const same = modelSelection === bot.modelSelection && !backups?.some((choice, index) => choice !== bot.fallback![index]) && (bot.tasks ?? []).every((task, index) => task.modelSelection === tasks[index]);
-      return same ? [] : [{ bot, modelSelection, fallback, tasks }];
+      // A watched model goes by its new name too.
+      const trial = bot.modelOnTrial && { ...bot.modelOnTrial, from: swap(bot.modelOnTrial.from, { botId: bot.id }), to: swap(bot.modelOnTrial.to, { botId: bot.id }) };
+      return same ? [] : [{ bot, modelSelection, fallback, tasks, trial }];
     });
     if (!changes.length) return false;
-    const next = new Map(changes.map(({ bot, modelSelection, fallback, tasks }) => [bot, { ...bot, modelSelection, ...(fallback ? { fallback } : {}),
+    const next = new Map(changes.map(({ bot, modelSelection, fallback, tasks, trial }) => [bot, { ...bot, modelSelection, ...(trial ? { modelOnTrial: trial } : {}), ...(fallback ? { fallback } : {}),
       ...(bot.tasks ? { tasks: bot.tasks.map((task, index) => (tasks[index] ? { ...task, modelSelection: tasks[index] } : task)) } : {}) }]));
     this.saveBots(this.bots.map((bot) => next.get(bot) ?? bot));
-    for (const { bot, modelSelection, fallback, tasks } of changes) {
+    for (const { bot, modelSelection, fallback, tasks, trial } of changes) {
       bot.modelSelection = modelSelection;
+      if (trial) bot.modelOnTrial = trial;
       if (fallback) bot.fallback = fallback;
       bot.tasks?.forEach((task, index) => { if (tasks[index]) task.modelSelection = tasks[index]; });
       this.emit({ type: "bot", botId: bot.id });

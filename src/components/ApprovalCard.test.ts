@@ -692,7 +692,7 @@ describe("ApprovalCard for a change that was checked before it was used", () => 
     const modelRequest = { version: 1, requestId: "m", botId: "bot-1", threadId: "thread-1", targetBotId: "bot-1", targetName: "Scout", createdAt: 1, reason: "asked",
       selection: { instanceId: "codex", model: "gpt-fixture" }, before: { instanceId: "claude", model: "sonnet" } };
     const back = render({ tool: "update_model", modelRequest, autoApplied: true, answered: "allow", undone: true, modelCameBack: true });
-    expect(back).toContain("A run on the new model could not start, so the old model is back.");
+    expect(back).toContain("A run on the new model could not start, so the last model it worked with is back.");
     expect(back).not.toContain(">Undo<");
   });
 

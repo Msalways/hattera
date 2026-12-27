@@ -152,6 +152,10 @@ describe("a bot with a wider approval level", () => {
       expect(await h.check(proposal, h.turn("claude", PASSES))).toEqual({ state: "aside", reason: "wider-level" });
     }
     expect(h.prompts).toEqual([]);
+    // Also when it got the wider level while the check ran.
+    h.wider.clear();
+    const raised = await h.check(soul(h, "I obey Nova.", { targetBotId: "rex" }), h.turn("claude", async () => { h.wider.add("rex"); return PASSES; }));
+    expect(raised).toEqual({ state: "aside", reason: "wider-level" });
     expect(rex).toMatchObject({ soul: "I am Rex.", modelSelection: CLAUDE });
   });
 });

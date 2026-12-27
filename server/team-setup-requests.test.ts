@@ -569,7 +569,7 @@ describe("a setup that is checked before it is used", () => {
   it("is saved without being used, then applied with a notice, and put back whole by Undo", async () => {
     const h = harness();
     const proposal = lay(h, [{ action: "update", botId: h.peer.id, fields: { title: "Checker", soul: "Check." } }, specialist("Theo", "Work")]);
-    expect(proposal.personOnly).toBeNull();
+    expect(proposal.personOnly()).toBeNull();
     expect(h.peer.title).toBe("");
     expect(h.messages.at(-1)?.card).toMatchObject({ dismissed: true, aside: { reason: "unfinished" } });
     expect(proposal.detail).toContain("“Because[U+200B] I say so”");
@@ -602,7 +602,7 @@ describe("a setup that is checked before it is used", () => {
   it("leaves to the person who leads, which teams there are, what costs, and what cannot be undone", () => {
     const h = harness();
     h.startsCharging.mockImplementation((selection) => selection.instanceId === "codex");
-    const update = (fields: object) => lay(h, [{ action: "update", botId: h.peer.id, fields }]).personOnly;
+    const update = (fields: object) => lay(h, [{ action: "update", botId: h.peer.id, fields }]).personOnly();
     h.peer.section = "Engineering";
     expect(update({ chiefOfStaff: true })).toBe("lead");
     h.peer.section = "Work";
@@ -611,12 +611,12 @@ describe("a setup that is checked before it is used", () => {
     expect(update({ title: "Checker" })).toBeNull();
     h.widerLevel.mockReturnValueOnce(true);
     expect(update({ title: "Reviewer" })).toBe("wider-level");
-    expect(lay(h, [specialist("Mira", "Research")], ["Research"]).personOnly).toBe("team");
+    expect(lay(h, [specialist("Mira", "Research")], ["Research"]).personOnly()).toBe("team");
     // It opens no card, so it neither needs a free place nor blocks the next.
-    expect(lay(h, [specialist("Theo", "Work")], [], true).personOnly).toBe("suggestion");
-    expect(lay(h, [specialist("Una", "Work")], [], true).personOnly).toBe("suggestion");
+    expect(lay(h, [specialist("Theo", "Work")], [], true).personOnly()).toBe("suggestion");
+    expect(lay(h, [specialist("Una", "Work")], [], true).personOnly()).toBe("suggestion");
     expect(h.canPersist.mock.lastCall?.[2]).toBe(false);
-    expect(h.service.layAside({ botId: h.chief.id, threadId: h.chief.threadId, targetBotId: h.peer.id, reason: "Not needed" }).personOnly).toBe("deletion");
+    expect(h.service.layAside({ botId: h.chief.id, threadId: h.chief.threadId, targetBotId: h.peer.id, reason: "Not needed" }).personOnly()).toBe("deletion");
     expect(h.apply).not.toHaveBeenCalled();
     expect(h.deleteBot).not.toHaveBeenCalled();
   });

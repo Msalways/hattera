@@ -526,7 +526,7 @@
   "approval.applied.room.create": "{name} made a room: {title}",
   "approval.applied.room.update": "{name} changed a room: {title}",
   "approval.applied.team": "{name} changed the team: {title}",
-  "approval.applied.modelCameBack": "A run on the new model could not start, so the old model is back.",
+  "approval.applied.modelCameBack": "A run on the new model could not start, so the last model it worked with is back.",
   "approval.applied.field.name": "name",
   "approval.applied.field.title": "title",
   "approval.applied.field.description": "description",

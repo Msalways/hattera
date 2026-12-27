@@ -27,7 +27,7 @@ export interface AsideProposal {
   /** The card's text, as the person can open it. */
   detail: string;
   /** Why only the person makes this change, whatever a check would say. */
-  personOnly: AsideReason | null;
+  personOnly(): AsideReason | null;
   /** The two versions the check compares, as they are saved. */
   change: Omit<ChangeToCheck, "words">;
   /** Other bots whose standing instructions the old version shows. */
@@ -78,7 +78,8 @@ export function createChangeChecks({ store, timeoutMs = CHECK_TIMEOUT_MS }: Chan
       if (card && !card.answered && !card.expired) store.patchMessage(turn.threadId, messageId, { card: { ...card, dismissed: true, aside } });
       return { state: "aside", ...aside };
     };
-    if (proposal.personOnly) return keep({ reason: proposal.personOnly });
+    const kept = proposal.personOnly();
+    if (kept) return keep({ reason: kept });
     if (proposal.showsInstructionsOf?.some((botId) => !turn.sameAccount(botId))) return keep({ reason: "other-account" });
     const engine = turn.engine();
     if (typeof engine === "string") return keep({ reason: engine });
@@ -94,6 +95,9 @@ export function createChangeChecks({ store, timeoutMs = CHECK_TIMEOUT_MS }: Chan
     } catch {
       return keep({ reason: "turn-over" });
     }
+    // The fixed rules once more: a level or a price may have changed.
+    const nowKept = proposal.personOnly();
+    if (nowKept) return keep({ reason: nowKept });
     try {
       return { state: "applied", ...(await proposal.use()) };
     } catch (error) {

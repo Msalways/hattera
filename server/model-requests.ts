@@ -205,7 +205,7 @@ export class ModelRequestService {
     const targetName = redactSecretsInText(this.store.bot(targetBotId)?.name ?? "");
     return {
       requestId, messageId, title, summary, detail,
-      personOnly: this.startsCharging?.(selection, before) ? "pays-per-use" : this.widerLevel?.(args.botId, targetBotId, args.threadId) ? "wider-level" : null,
+      personOnly: () => this.startsCharging?.(selection, before) ? "pays-per-use" : this.widerLevel?.(args.botId, targetBotId, args.threadId) ? "wider-level" : null,
       change: { what: `the default model of the bot @${targetName}`, before: JSON.stringify(before), after: JSON.stringify(selection) },
       use: () => {
         const result = this.resolve({ botId: args.botId, threadId: args.threadId, requestId, behavior: "allow" });

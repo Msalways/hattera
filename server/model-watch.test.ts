@@ -35,6 +35,12 @@ describe("a bot's first run on a new model", () => {
     expect(putBack).toHaveBeenCalledExactlyOnceWith("nova", second);
   });
 
+  it("watches nothing when the second change goes back to the first model", () => {
+    watch.changed("nova", { ...trial, from: next, to: old }, trial);
+    watch.neverStarted("t1", "nova", old);
+    expect(putBack).not.toHaveBeenCalled();
+  });
+
   it("keeps the new model once it did something, whatever happens later", () => {
     watch.sent("t1", "nova", next);
     watch.worked("t1");

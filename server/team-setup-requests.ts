@@ -310,7 +310,7 @@ export class TeamSetupRequestService {
       card: { ...card, dismissed: true, aside: { reason: "unfinished" } } });
     return {
       requestId: request.requestId, messageId, title, summary: title, detail,
-      personOnly: this.personOnly(request),
+      personOnly: () => this.personOnly(request),
       change: {
         what: "the setup of bots in a team",
         before: shown(olds.map(({ operation, before }) => ({ operation, fields: before && redactedFields(before) }))),

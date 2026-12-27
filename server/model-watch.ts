@@ -44,7 +44,9 @@ export function createModelWatch(deps: ModelWatchDeps) {
      * (`before`): the one to come back to is still the last it worked with. */
     changed: (botId: string, trial: ModelOnTrial, before?: ModelOnTrial): void => {
       for (const [threadId, id] of runs) if (id === botId) runs.delete(threadId);
-      deps.setTrial(botId, before && same(before.to, trial.from) ? { ...trial, from: before.from } : trial);
+      const from = before && same(before.to, trial.from) ? before.from : trial.from;
+      // Back on the model it last worked with: nothing is on trial.
+      deps.setTrial(botId, same(from, trial.to) ? undefined : { ...trial, from });
     },
     /** A run is sent to its engine. */
     sent: (threadId: string, botId: string, model: Model): void => {
