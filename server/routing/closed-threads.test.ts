@@ -78,6 +78,7 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
   "/api/internal/attach-file": { guarded: false, why: "the calling turn's own conversation" },
   "/api/internal/voice-note": { guarded: false, why: "the calling turn's own conversation" },
   "/api/internal/request-credential": { guarded: false, why: "the calling turn's own conversation" },
+  "/api/internal/connections/": { guarded: false, why: "the calling bot's own apps, reached for the turn that calls; no thread message or turn" },
   "/api/internal/connectors/": { guarded: false, why: "the calling turn's connectors" },
   "/api/internal/connectors/mcp": { guarded: false, why: "the calling turn's connectors" },
   "/api/internal/connectors/request": { guarded: false, why: "a request card in the calling turn's own conversation" },

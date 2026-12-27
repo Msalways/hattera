@@ -24,7 +24,7 @@ import type { ServerResponse } from "node:http";
 import type { ConnectionCallLog, ConnectionOutcome } from "../connections/call-log.ts";
 import { readConnectionMessage, readNotification, requestKey, toolFailed, type AcceptedMessage } from "../connections/frame.ts";
 import { ConnectionCallError, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
-import { PASS, type InternalProtocolContext, type InternalProtocolHandler } from "./table.ts";
+import { PASS, type InternalRouteContext, type InternalRouteHandler } from "./table.ts";
 
 export interface ConnectionRoutesDeps {
   helpers: ConnectionHelpers;
@@ -134,7 +134,7 @@ function failureOf(error: unknown): ConnectionCallError {
   return new ConnectionCallError("outcome-unknown", -32603, "Hattera could not complete this call. It may or may not have reached the app, so check before you repeat it.");
 }
 
-export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalProtocolHandler {
+export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRouteHandler {
   const keepAliveMs = deps.keepAliveMs ?? KEEP_ALIVE_MS;
   const now = deps.now ?? Date.now;
   const conversations = new Map<string, Conversation>();
@@ -272,7 +272,7 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalProt
     finish(outcome, received);
   }
 
-  async function post(ctx: InternalProtocolContext, connection: string, caller: ConnectionCaller, key: string, sessionId: string | undefined, requireAllowed: () => void): Promise<void> {
+  async function post(ctx: InternalRouteContext, connection: string, caller: ConnectionCaller, key: string, sessionId: string | undefined, requireAllowed: () => void): Promise<void> {
     const { req, res } = ctx;
     const allowed = holds(requireAllowed);
     let mine = 0;

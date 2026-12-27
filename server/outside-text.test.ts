@@ -39,7 +39,8 @@ describe("tools in a conversation that holds text from outside", () => {
     expect(outsideRouteAllowed("GET", "/api/internal/skills")).toBe(true);
     for (const [method, path] of [["POST", "/api/internal/skills"], ["POST", "/api/internal/skills/stage"], ["POST", "/api/internal/knowledge/note"],
       ["GET", "/api/internal/session-search"], ["POST", "/api/internal/ask-bot"], ["POST", "/api/internal/connectors/mcp"], ["POST", "/api/internal/browser/mcp"],
-      ["POST", "/api/internal/memory"], ["GET", "/api/internal/a-new-route"]] as const) expect(outsideRouteAllowed(method, path), path).toBe(false);
+      ["POST", "/api/internal/memory"], ["GET", "/api/internal/a-new-route"],
+      ...["GET", "POST", "DELETE"].map((method) => [method, "/api/internal/connections/mail"] as const)] as const) expect(outsideRouteAllowed(method, path), path).toBe(false);
   });
 
   it("narrows the bot's own selection, and never widens it", () => {
