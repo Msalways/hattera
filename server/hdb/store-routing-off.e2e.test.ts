@@ -4,10 +4,12 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
+import { scheduledBackups } from "./backup.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
+import { openHdb } from "./open.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 
@@ -33,7 +35,7 @@ posixOnly("a server with routing off", () => {
     expect(config.features).not.toHaveProperty("routingSpineFailed");
     for (const path of ["/api/routing/health", "/api/routing/pool", "/api/projects"]) expect((await h.api("GET", path)).status, path).toBe(409);
     expect(h.query("SELECT clean_exit FROM boots")).toEqual([{ clean_exit: 0 }]);
-    for (const table of ["runs", "pool_entries", "model_changes", "route_decisions", "quota_observations", "run_processes", "outbox"]) {
+    for (const table of ["runs", "pool_entries", "model_changes", "route_decisions", "quota_observations", "outbox"]) {
       expect(h.query(`SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
     expect(h.query("SELECT DISTINCT kind FROM timers")).toEqual([{ kind: "backup" }]);
@@ -51,6 +53,23 @@ posixOnly("a server with routing off", () => {
         db.close();
       }
     });
+  }, 90_000);
+
+  it("takes the copy that came due while it was stopped, and settles the programs a crash left behind", async () => {
+    let folder = "";
+    h = await start((data) => {
+      folder = data;
+      const crashed = openHdb({ dataDir: data, appVersion: "0.0.1" });
+      crashed.db.prepare("INSERT INTO timers (id, kind, ref, due_at, state, created_at) VALUES ('due', 'backup', 'daily', 1, 'pending', 1)").run();
+      // This test's own process: alive, and not the program of the row.
+      crashed.db.prepare("INSERT INTO run_processes (id, pid, pgid, os_start_time, exe, boot_id, state, started_at) VALUES ('left', ?, ?, 'another time', '/bin/engine', ?, 'live', 1)").run(process.pid, process.pid, crashed.bootId);
+      crashed.db.close();
+    });
+    await vi.waitFor(() => {
+      expect(scheduledBackups(folder, "daily")).toHaveLength(1);
+      expect(h!.query("SELECT state FROM run_processes WHERE id = 'left'")).toEqual([{ state: "gone" }]);
+      expect(h!.query("SELECT state FROM timers WHERE id = 'due'")).toEqual([{ state: "fired" }]);
+    }, 30_000);
   }, 90_000);
 
   it("starts with a store it cannot open, and says so in Needs you", async () => {

@@ -21,9 +21,14 @@ starts with a new file.
 To put a copy back, stop Hattera and run `hattera db restore FILE`. That needs
 a sound `hattera.db` to restore into. If the file is damaged, first move
 `hattera.db`, `hattera.db-wal` and `hattera.db-shm` out of the data folder,
-start Hattera once so that it makes a new one, and stop it. Without a copy,
+start Hattera once so that it makes a new one, and stop it. Do the same when
+the file was made by a newer version of Hattera. Without a copy,
 what only the damaged file held is lost: model routing's choices, runs,
 projects and knowledge memory. Bots and chats are not in it.
+
+It also records the engines Hattera starts. If Hattera crashes and one goes on
+without it, the next start ends that one, and only that one: its number, start
+time and program must be the recorded ones, and what started it must be gone.
 
 To delete these records, stop Hattera and delete `hattera.db`,
 `hattera.db-wal`, `hattera.db-shm` and `backups/`.
