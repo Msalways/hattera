@@ -28,9 +28,6 @@ export interface ModelWatchDeps {
   putBack(botId: string, trial: ModelOnTrial): void;
 }
 
-type Model = Pick<ModelSelection, "instanceId" | "model">;
-const same = (a: Model, b: Model) => a.instanceId === b.instanceId && a.model === b.model;
-
 export function createModelWatch(deps: ModelWatchDeps) {
   /** The conversations a run on a watched model goes on in. */
   const runs = new Map<string, string>();
@@ -45,15 +42,15 @@ export function createModelWatch(deps: ModelWatchDeps) {
      * (`before`): the one to come back to is still the last it worked with. */
     changed: (botId: string, trial: ModelOnTrial, before?: ModelOnTrial): void => {
       for (const [threadId, id] of runs) if (id === botId) runs.delete(threadId);
-      const from = before && same(before.to, trial.from) ? before.from : trial.from;
+      const from = before && sameModelSelection(before.to, trial.from) ? before.from : trial.from;
       // Back on what it last worked with: nothing is on trial. Another
       // variant of the same model is, since a run can fail on that alone.
       deps.setTrial(botId, sameModelSelection(from, trial.to) ? undefined : { ...trial, from });
     },
     /** A run is sent to its engine. */
-    sent: (threadId: string, botId: string, model: Model): void => {
+    sent: (threadId: string, botId: string, model: ModelSelection): void => {
       const trial = deps.trial(botId);
-      if (trial && same(trial.to, model)) runs.set(threadId, botId);
+      if (trial && sameModelSelection(trial.to, model)) runs.set(threadId, botId);
       else runs.delete(threadId);
     },
     /** The model did something. */
@@ -72,10 +69,10 @@ export function createModelWatch(deps: ModelWatchDeps) {
       else if (how === "failed") failed(botId);
     },
     /** A run on this model could not even be sent. */
-    neverStarted: (threadId: string, botId: string, model: Model): void => {
+    neverStarted: (threadId: string, botId: string, model: ModelSelection): void => {
       runs.delete(threadId);
       const trial = deps.trial(botId);
-      if (trial && same(trial.to, model)) failed(botId);
+      if (trial && sameModelSelection(trial.to, model)) failed(botId);
     },
   };
 }

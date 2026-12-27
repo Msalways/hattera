@@ -104,7 +104,7 @@ interface Options {
   /** Per-driver capability resolver for engine-switch warnings on the card. */
   driverCapabilities?(instanceId: string): DriverCapabilities | undefined;
   /** Archives a bot and stops its work, which can be taken back. Returns the
-   * names of teammates that go on with what it had given them. */
+   * teammates that go on with what it had given them. */
   archiveBot?(botId: string): string[];
   /** Whether the target runs more without asking than the asking bot. */
   widerLevel?(botId: string, targetBotId: string, threadId: string): boolean;
@@ -395,18 +395,20 @@ export class TeamSetupRequestService {
     if (request.botId !== args.botId || request.threadId !== args.threadId) return cannot("This setup belongs to another conversation", 403);
     if (!request.undo) return cannot("This change can't be undone here.");
     const operations: TeamSetupOperation[] = [];
-    const madeBots: string[] = [];
     // Only what is still as this setup made it goes back.
-    let partly = false;
-    for (const { botId, before: old, appliedRevision } of request.undo.bots) {
+    const untouched = (botId: string, before?: TeamSetupFields) => {
       const bot = this.options.store.bot(botId);
       const made = request.operations.find((operation) => operation.botId === botId)?.fields;
-      const whole = bot && !bot.hidden && made && teamSetupRevision(bot, old ?? made) === appliedRevision;
-      if (!old) {
-        if (whole && !bot.chiefOfStaff) madeBots.push(botId);
-        else partly = true;
-        continue;
-      }
+      return Boolean(bot && !bot.hidden && made && teamSetupRevision(bot, before ?? made) === appliedRevisions.get(botId));
+    };
+    const appliedRevisions = new Map(request.undo.bots.map((entry) => [entry.botId, entry.appliedRevision]));
+    const madeBots = request.undo.bots.filter(({ botId, before }) => !before && untouched(botId) && !this.options.store.bot(botId)?.chiefOfStaff).map(({ botId }) => botId);
+    let partly = madeBots.length < request.undo.bots.filter(({ before }) => !before).length;
+    for (const { botId, before: old } of request.undo.bots) {
+      if (!old) continue;
+      const bot = this.options.store.bot(botId);
+      const made = request.operations.find((operation) => operation.botId === botId)?.fields;
+      const whole = untouched(botId, old);
       const now: TeamSetupFields = bot && !bot.hidden ? valuesOf(bot) : {};
       const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
       // A setup also names values it leaves as they are.
@@ -419,14 +421,15 @@ export class TeamSetupRequestService {
       const refused = before.modelSelection && JSON.stringify(before.modelSelection) !== JSON.stringify(bot.modelSelection)
         ? this.options.validateModel(before.modelSelection, bot) : null;
       if (refused) return cannot(refused);
-      if (before.name && this.options.store.bots.some((other) => other.id !== botId && !other.hidden && section(other.section) === section(bot.section)
+      if (before.name && this.options.store.bots.some((other) => other.id !== botId && !other.hidden && !madeBots.includes(other.id) && section(other.section) === section(bot.section)
         && other.name.trim().toLowerCase() === before.name!.trim().toLowerCase())) return cannot(`Another bot is called @${before.name} now.`);
       operations.push({ action: "update", botId, fields: before });
     }
     // Nothing is left when its one change went back by itself (modelCameBack).
     if (partly && !operations.length && !madeBots.length) return { ...cannot(UNDO_STALE), stale: true };
     if (operations.length) this.options.store.applyTeamSetup({ ...request, requestId: newId(), operations, newTeams: [], result: undefined, undo: undefined });
-    const goOn = [...new Set(madeBots.flatMap((botId) => this.options.archiveBot?.(botId) ?? []))];
+    const goOn = [...new Set(madeBots.flatMap((botId) => this.options.archiveBot?.(botId) ?? []))].filter((botId) => !madeBots.includes(botId))
+      .flatMap((botId) => this.options.store.bot(botId)?.name ?? []);
     this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true, ...(partly ? { undonePartly: true } : {}), ...(goOn.length ? { undoneGoOn: goOn } : {}) } });
     return { claimed: true, state: "undone", ...(partly ? { partly } : {}) };
   }

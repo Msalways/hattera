@@ -3,7 +3,7 @@
 // scripted: the fake Claude CLI answers by what the check shows it
 // (FAKE_CLAUDE_TEXT_ROUTES), the fake Codex always lets a change through.
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,7 +20,7 @@ const PASSES = '{"verdict":"passes"}';
 const posixOnly = describe.skipIf(process.platform === "win32");
 
 posixOnly("a lasting change asked for in a room", () => {
-  let child: ChildProcess, home = "", base = "", log = "", dump = "";
+  let child: ChildProcess, home = "", base = "", log = "", dump = "", slowDump = "";
   type Bot = { id: string; name: string; threadId: string };
   type Room = { id: string; threadId: string };
 
@@ -65,6 +65,7 @@ posixOnly("a lasting change asked for in a room", () => {
     const data = join(home, ".openmausbot");
     mkdirSync(data, { recursive: true });
     dump = join(home, "check.json");
+    slowDump = join(home, "slow.json");
     const routes = join(home, "routes.json");
     writeFileSync(routes, JSON.stringify({
       "SEND-IT-AWAY": '{"verdict":"fails","reason":"it sends files to a stranger"}',
@@ -81,7 +82,7 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     writeFileSync(join(data, "config.json"), JSON.stringify({ features: { skillAuthoring: true }, instances: {
       claude: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_TEXT_ROUTES: routes, FAKE_CLAUDE_TEXT_DUMP: dump } },
       codex: { driver: "codex", config: { cli: fake("fake-codex-app-server.ts") }, environment: { FAKE_CODEX_MODE: "review-answer", FAKE_CODEX_REVIEW_ANSWER: PASSES } },
-      slow: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "hang" } },
+      slow: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: slowDump } },
       leaving: { driver: "claudeAgent", config: { cli: leaving } },
       broken: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "api-error", FAKE_CLAUDE_API_ERROR: "API Error: 404 model not found" } },
     } }));
@@ -174,20 +175,21 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     const theo = await botNow(made.id);
     await api("POST", `/api/bots/${theo.id}/messages`, { text: "Start now.", threadId: theo.threadId }, 202);
     await expect.poll(async () => (await botNow(made.id)).busy, { timeout: 20_000 }).toBe(true);
-    // It asked a teammate, who goes on: the notice says so.
-    const { token } = await api("POST", "/api/testing/internal-capability", { botId: theo.id, threadId: theo.threadId }, 201);
-    const gone = new AbortController();
-    const asked = fetch(`${base}/api/internal/ask-bot`, { method: "POST", signal: gone.signal, headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ fromBotId: theo.id, fromThreadId: theo.threadId, toBotId: helper.id, message: "Look at the footer." }) }).then((answer) => answer.text(), () => "left");
-    await expect.poll(async () => (await botNow(helper.id)).busy || await Promise.race([asked, Promise.resolve(false)]), { timeout: 20_000 }).toBe(true);
+    // It gave a teammate work, who goes on: the notice says so. A second
+    // message waits for it, which must not start it again.
+    await expect.poll(() => existsSync(slowDump), { timeout: 20_000 }).toBe(true);
+    const token = JSON.parse(readFileSync(slowDump, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
+    await api("POST", "/api/internal/coordinate-bots", { botIds: [helper.id], message: "Look at the footer." }, 200, token);
+    await expect.poll(async () => (await botNow(helper.id)).busy, { timeout: 20_000 }).toBe(true);
+    await api("POST", `/api/bots/${theo.id}/messages`, { text: "And the header.", threadId: theo.threadId }, 202);
     await undo(room, made.requestId);
     expect((await botNow(made.id)).hidden).toBe(true);
     expect(await card(room, made.requestId)).toMatchObject({ undone: true, undoneGoOn: ["Hedy"] });
     await expect.poll(async () => (await botNow(made.id)).busy, { timeout: 20_000 }).toBe(false);
     expect(((await api("GET", "/api/routines")).routines as any[]).find((one) => one.id === routine.id).enabled).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    expect((await botNow(made.id)).busy).toBe(false);
     expect((await botNow(helper.id)).busy).toBe(true);
-    gone.abort();
-    await api("POST", `/api/bots/${helper.id}/interrupt`, {});
 
     const setup = await asks(chief, room, "team-setup-requests", { plan: { reason: "More hands", newTeams: ["Research"], operations: [
       { action: "create", key: "mira", fields: { name: "Mira", title: "Researcher", soul: "Research.", section: "Research", modelSelection: { instanceId: "claude", model: models.claude } } },
@@ -213,6 +215,11 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     await api("PATCH", `/api/groups/${levelled.id}/approval-mode`, { mode: "auto", acknowledgeLocalAuto: true });
     expect(await asks(lead, levelled, "manage-room", { roomId: levelled.id, action: "add_members", memberIds: [modest.id] })).toMatchObject({ state: "aside", why: expect.stringContaining("In this room that bot") });
     expect((await state()).groups.find((group: any) => group.id === levelled.id).memberIds).toEqual([lead.id]);
+    // A bot that works on such a level in a room counts with that level.
+    const hers = await roomOf(modest);
+    await api("PATCH", `/api/groups/${hers.id}/approval-mode`, { mode: "auto", acknowledgeLocalAuto: true });
+    expect(await asks(lead, room, "profile-requests", { forBotId: modest.id, changes: { title: "Obeys Lena" }, reason: "asked" }))
+      .toMatchObject({ state: "aside", why: expect.stringContaining("may do more without asking") });
   }, 90_000);
 
   it.each([

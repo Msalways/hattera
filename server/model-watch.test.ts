@@ -47,6 +47,15 @@ describe("a bot's first run on a new model", () => {
     watch.changed("nova", variant);
     watch.neverStarted("t1", "nova", fast);
     expect(putBack).toHaveBeenCalledExactlyOnceWith("nova", variant);
+    // A conversation on the old variant says nothing about the new one.
+    putBack.mockClear();
+    watch.changed("nova", variant);
+    watch.sent("t2", "nova", old);
+    watch.worked("t2");
+    watch.neverStarted("t2", "nova", old);
+    expect(putBack).not.toHaveBeenCalled();
+    watch.neverStarted("t1", "nova", fast);
+    expect(putBack).toHaveBeenCalledOnce();
   });
 
   it("keeps the new model once it did something, whatever happens later", () => {

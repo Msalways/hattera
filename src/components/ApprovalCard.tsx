@@ -316,7 +316,8 @@ function AppliedChangeLine({
         {undone ? <Undo2 size={14} className="shrink-0" /> : <Check size={14} className="shrink-0 text-success" />}
         <span className="min-w-0 break-words">
           {summary.line}
-          {card.modelCameBack ? <span> {t("approval.applied.modelCameBack")}</span> : undone && <span> · {t(card.undonePartly ? "approval.applied.undonePartly" : "approval.applied.undone")}</span>}
+          {card.modelCameBack && <span> {t("approval.applied.modelCameBack")}</span>}
+          {undone && <span> · {t(card.undonePartly ? "approval.applied.undonePartly" : "approval.applied.undone")}</span>}
           {undone && card.undoneGoOn?.length ? <span> {t("approval.applied.undoneGoOn", { names: card.undoneGoOn.map((bot) => `@${bot}`).join(", ") })}</span> : null}
         </span>
         {!undone && summary.canUndo && threadId && (

@@ -6236,7 +6236,7 @@ const channelTaskBlocked = (group: GroupRecord) =>
 // Recovery can synchronously emit room changes. Load coordination state
 // before registering store listeners or recovering interrupted routines.
 const groupQueues = new Map<string, Promise<void>>();
-function roomHandoffProblem(node: Pick<RoomHandoff, "groupId" | "threadId" | "botId"> & Partial<Pick<RoomHandoff, "kind">>, parent?: Pick<RoomHandoff, "groupId" | "threadId" | "botId">): string | undefined {
+function roomHandoffProblem(node: Pick<RoomHandoff, "groupId" | "threadId" | "botId"> & Partial<Pick<RoomHandoff, "kind" | "status">>, parent?: Pick<RoomHandoff, "groupId" | "threadId" | "botId">): string | undefined {
   const group = node.groupId ? store.group(node.groupId) : undefined;
   const bot = store.bot(node.botId);
   if (!bot || bot.hidden) return "The addressed agent no longer exists";
@@ -6255,7 +6255,10 @@ function roomHandoffProblem(node: Pick<RoomHandoff, "groupId" | "threadId" | "bo
   if (parent) {
     const from = store.bot(parent.botId);
     const source = parent.groupId ? store.group(parent.groupId) : undefined;
-    if (!from || from.hidden || (parent.groupId ? !source || !source.memberIds.includes(from.id) || !store.groupTaskByThread(source.id, parent.threadId) : !store.taskByThread(from.id, parent.threadId))) return "Source membership or task was removed";
+    // An archived sender starts nothing new. Who already works on something
+    // for it goes on, as after Stop.
+    const started = node.status === "running" || node.status === "waiting" || node.status === "resume";
+    if (!from || (from.hidden && !started) || (parent.groupId ? !source || !source.memberIds.includes(from.id) || !store.groupTaskByThread(source.id, parent.threadId) : !store.taskByThread(from.id, parent.threadId))) return "Source membership or task was removed";
     // A specialist may address its supervisor in their shared conversation;
     // supervision alone never grants a direct chat or another room's access.
     const sharedSupervisor = source && group && source.id === group.id && parent.threadId === node.threadId && coordinatorSupervises(bot, from);
@@ -14900,7 +14903,7 @@ async function startTurn(
         userName: cfg.profile?.name?.trim() || "User",
       });
       runningTurnEngines.set(threadId, instance);
-      modelWatch.sent(threadId, bot.id, { instanceId, model });
+      modelWatch.sent(threadId, bot.id, bot.modelSelection);
       // The prompt carries the soul as saved now. If it changed during setup,
       // decide again from what is actually sent — except on a continuation
       // wake inside an automation run, where a delegated result is reviving
@@ -15132,7 +15135,7 @@ async function startTurn(
             } });
             // Only this conversation moves to the backup; the bot goes back to
             // the model it had.
-            modelWatch.neverStarted(threadId, bot.id, { instanceId, model });
+            modelWatch.neverStarted(threadId, bot.id, bot.modelSelection);
             await startTurn(bot.id, text, { ...opts, threadId, userMessage, editedMessageId: undefined,
               automaticRecoveryAttempted: true, automaticRecoveryIndex: nextIndex + 1 });
             // The backup now owns these callbacks; don't publish a failed
@@ -15146,7 +15149,7 @@ async function startTurn(
         } else if (refusal) message = `Automatic recovery unavailable: ${refusal} Original error: ${message}`;
       }
       settleDirectFollowup(dispatchClaimId, { ok: false, text: message });
-      if (modelRefused(e)) modelWatch.neverStarted(threadId, bot.id, { instanceId, model });
+      if (modelRefused(e)) modelWatch.neverStarted(threadId, bot.id, bot.modelSelection);
       else modelWatch.ended(threadId, e instanceof PlaceUnavailableError ? "for another reason" : "failed");
       // The wait already wrote its failure resolution; keep all dispatch
       // failure bookkeeping below without adding the same error twice.
@@ -16134,7 +16137,11 @@ function widerLevel(botId: string, targetBotId: string, threadId: string): boole
   const target = store.bot(targetBotId);
   if (!target || botId === targetBotId) return false;
   const level = sourceApprovalMode(botId, threadId);
-  return [target, ...(target.tasks ?? [])].some((one) => mayDoMore(approvalModeFor(one), level));
+  const rooms = store.groups.filter((group) => group.memberIds.includes(targetBotId)).flatMap((group) => {
+    const mode = roomApprovalMode(group);
+    return mode === undefined ? [] : [roomMemberLevel(mode, (wanted) => supportsApprovalMode(target.modelSelection, wanted)).mode];
+  });
+  return [...[target, ...(target.tasks ?? [])].map(approvalModeFor), ...rooms].some((theirs) => mayDoMore(theirs, level));
 }
 
 /** Why only the person makes this change to a room, or null. The brief and
@@ -16161,7 +16168,7 @@ function roomChangeForPerson({ botId, threadId, roomId, changes }: RoomRequestCa
 /** Undo of a new bot: it is archived, what it is doing stops, what waits
  * for it is dropped, and its routines and webhooks are switched off. They
  * stay off when the bot is restored. A teammate that already works on
- * something for it goes on with that: their names come back, for the notice. */
+ * something for it goes on with that: those come back, for the notice. */
 function archiveUndoneBot(botId: string): string[] {
   const bot = store.patchBot(botId, { hidden: true });
   if (!bot) return [];
@@ -16172,7 +16179,16 @@ function archiveUndoneBot(botId: string): string[] {
   // Before the stop: a turn that ends starts on what waits.
   cancelSteeredMessagesOf(botId);
   cancelAsidesOf(botId);
-  for (const { threadId } of store.tasks(botId)) discardDelegations(commsBus, threadId);
+  const rooms = store.groups.filter((group) => group.memberIds.includes(botId)).flatMap(roomThreadIds);
+  for (const { threadId } of store.tasks(botId)) cancelTeamSetupResumesForThread(threadId);
+  for (const [key, entry] of pendingTeamSetupResumes) if (entry.request.botId === botId) pendingTeamSetupResumes.delete(key);
+  for (const waiting of [pendingConnectorResumes, pendingSecretResumes]) {
+    for (const [key, entry] of waiting) if (entry.botId === botId) waiting.delete(key);
+  }
+  for (const threadId of [...store.tasks(botId).map((task) => task.threadId), ...rooms]) {
+    discardDelegations(commsBus, threadId, botId);
+    cancelRunsRequestedFrom(threadId, botId);
+  }
   stops.push(interruptAllDirectThreads(botId), stopGroupTurnsForBot(bot));
   void Promise.allSettled(stops).then((results) => {
     for (const result of results) if (result.status === "rejected") console.error(`undo of a new bot: could not stop all of its work: ${redactSecretsInText(result.reason instanceof Error ? result.reason.message : String(result.reason))}`);
@@ -16182,7 +16198,12 @@ function archiveUndoneBot(botId: string): string[] {
     ...[...awaitedAsks].filter((ask) => ask.fromBotId === botId),
     ...pendingDelegationSnapshot().filter((item) => item.sourceBotId === botId),
   ].map(({ toBotId }) => toBotId);
-  return [...new Set(helping)].flatMap((id) => store.bot(id)?.name ?? []);
+  // Work it gave out in a room is part of that room's turn and ends with it.
+  for (const node of roomHandoffs.nodes.values()) {
+    const from = node.parentId ? roomHandoffs.nodes.get(node.parentId) : undefined;
+    if (from?.botId === botId && !from.groupId && ["running", "waiting", "resume"].includes(node.status)) helping.push(node.botId);
+  }
+  return helping;
 }
 
 const profileRequests = new ProfileRequestService({

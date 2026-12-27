@@ -615,10 +615,19 @@ describe("a setup that is checked before it is used", () => {
     await proposal.use();
     const theo = h.store.bots.find((bot) => bot.name === "Theo")!;
     theo.busy = true;
-    h.archiveBot.mockReturnValue(["Rex"]);
+    h.archiveBot.mockReturnValue([h.peer.id, theo.id]);
     expect(undo(h, proposal.requestId)).toMatchObject({ state: "undone" });
     expect(h.archiveBot).toHaveBeenCalledExactlyOnceWith(theo.id);
-    expect(h.messages.at(-1)?.card).toMatchObject({ undone: true, undoneGoOn: ["Rex"] });
+    expect(h.messages.at(-1)?.card).toMatchObject({ undone: true, undoneGoOn: [h.peer.name] });
+  });
+
+  it("gives a renamed bot its name back when the new bot that has it goes", async () => {
+    const h = harness();
+    const name = h.peer.name;
+    const proposal = lay(h, [{ action: "update", botId: h.peer.id, fields: { name: "Older" } }, specialist(name, "Work")]);
+    await proposal.use();
+    expect(undo(h, proposal.requestId)).toMatchObject({ state: "undone" });
+    expect(h.peer.name).toBe(name);
   });
 
   it("leaves to the person who leads, which teams there are, what costs, and what cannot be undone", () => {
