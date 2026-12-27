@@ -22,6 +22,7 @@ A default project API key works without additional configuration. For a least-pr
 - **Sessions:** read and write
 - **Toolkits:** read
 - **Connected accounts:** read and write
+- **Triggers:** read and write, only if routines are to start from an app
 
 Connected-account write access is required so **Disconnect** can revoke the upstream provider grant before removing the connection.
 
@@ -46,6 +47,19 @@ Yes. Gmail, Google Calendar, Google Drive, and the other Google toolkits can eac
 If a provider or restricted Composio project policy prevents another authorization, the safe fallback is a separate Hattera installation/configuration with its own Composio user. Re-authorizing the same single-account Session is not a safe workaround: it can change which grant is selected. Do not share raw provider tokens or place them in bot prompts.
 
 The hosted/managed connected-apps broker exposes the same account-aware response shape and account-specific removal routes as the self-hosted project-key mode; it does not send broker or provider credentials to the renderer.
+
+## Routines that start from an app
+
+With your own project key, a routine can start when something new happens in a connected app: what Composio calls triggers. Hattera reads which ones each app has, turns one on for the account you chose, and takes it away again when the routine goes off. One that you made yourself in Composio is left as it was found.
+
+While such a routine is on, Hattera keeps one line open to Composio over which events arrive, so no public web address is needed. The line tells what happens in the whole project. Hattera takes an event only when it names both your user and the connected account the routine uses; everything else is dropped without being stored or logged.
+
+Two things to know:
+
+- What happens while the computer sleeps or the line is down is not sent again. The routine's details then say that something may be missing.
+- How soon an event arrives depends on the app. For some, Composio itself looks only every few minutes.
+
+With Hattera's managed connection service no such line is opened, because its project is shared by many installations. These starts are not offered there.
 
 ## Permissions the default connection does not ask for
 
