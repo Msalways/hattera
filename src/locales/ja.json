@@ -3813,7 +3813,6 @@
   "triggers.receiverUnavailable": "トリガーの受信機能を使えません。",
   "triggers.acceptedEvents": "受け付けるイベント:",
   "triggers.allEvents": "すべてのイベント種別を受け付けます。",
-  "triggers.cloudVm": "クラウドコンピューター",
   "triggers.pendingTasks": "同時に保持できる未完了タスク:",
   "triggers.pendingTasksHelp": "{count} 件。1 件が完了するまで、追加のリクエストには HTTP 429 を返します。",
   "triggers.rotateUrl": "非公開 URL を再生成",

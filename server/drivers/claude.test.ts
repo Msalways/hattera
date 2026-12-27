@@ -873,7 +873,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "turn.completed");
     const seen = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; mcpConfig: any };
     const after = (flag: string) => seen.argv[seen.argv.indexOf(flag) + 1];
-    expect(after("--tools")).toBe("Read,Grep,Glob,Edit,Write");
+    expect(after("--tools")).toBe("Read,Grep,Glob");
     expect(after("--setting-sources")).toBe("");
     expect(seen.argv).toContain("--strict-mcp-config");
     // The permission broker and Hattera's own tools, and those through the gate.
@@ -3915,6 +3915,24 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     );
 
     conn.end();
+  });
+
+  it("keeps a question open when it is answered with a deny, and an interrupt ends the turn all the same", async () => {
+    await create("hang");
+    await instance.adapter.sendTurn({ threadId: "t-question-stop", text: "go" });
+    await recorder.until((e) => e.type === "session.started");
+    const conn = await connectSocket(permissionSocketPath("t-question-stop"));
+    try {
+      conn.write(JSON.stringify({ t: "ask", kind: "question", id: "q-stop", tool: "ask_user", input: { question: "Which one?" } }) + "\n");
+      await recorder.until((e) => e.type === "request.opened" && e.requestId === "q-stop");
+      // A question has no deny: it waits for its answer.
+      await expect(instance.adapter.respondToRequest("t-question-stop", "q-stop", { behavior: "deny" })).resolves.toBe("unavailable");
+      expect(recorder.events.some((e) => e.type === "turn.completed")).toBe(false);
+      await instance.adapter.interruptTurn("t-question-stop");
+      expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
+    } finally {
+      conn.destroy();
+    }
   });
 
   it("drops a late question on an already-closed broker with an answer, not a deny (#211)", async () => {

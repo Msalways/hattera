@@ -539,14 +539,15 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
   });
 
   it("runs a guest's turn with no environment and the shell off, proven before the turn starts", async () => {
-    await create();
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1" } });
     expect(instance.adapter.capabilities.guestTurns).toBe("confined");
     const dump = join(scratch, "dump.json");
     process.env.FAKE_CODEX_DUMP = dump;
     await instance.adapter.sendTurn({ threadId: "t-guest", text: "cat /proc/1/environ", system: "You are Testy.", model: "gpt-5.6-sol", approvalMode: "ask", guestConfined: true });
     await recorder.until((e) => e.type === "turn.completed");
     const seen = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; calls: Array<{ method: string; params: any }> };
-    for (const override of ["features.shell_tool=false", "features.unified_exec=false", "features.view_image=false"]) {
+    for (const override of ["features.shell_tool=false", "features.unified_exec=false", "features.view_image=false", "features.apps=false", "features.plugins=false",
+      "features.multi_agent=false", "features.multi_agent_v2=false", "agents.enabled=false"]) {
       expect(seen.argv[seen.argv.indexOf(override) - 1], override).toBe("-c");
     }
     expect(seen.calls.find((call) => call.method === "thread/start")?.params.environments).toEqual([]);
@@ -555,7 +556,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     await instance.adapter.sendTurn({ threadId: "t-owner", text: "ls", system: "You are Testy.", model: "gpt-5.6-sol", approvalMode: "ask" });
     await recorder.until((e) => e.type === "turn.completed" && e.threadId === "t-owner");
     const owner = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; calls: Array<{ method: string; params: any }> };
-    expect(owner.argv).not.toContain("features.shell_tool=false");
+    for (const override of ["features.shell_tool=false", "features.apps=false", "features.plugins=false", "features.multi_agent=false", "agents.enabled=false"]) expect(owner.argv, override).not.toContain(override);
     expect(owner.calls.find((call) => call.method === "turn/start")?.params).not.toHaveProperty("environments");
   });
 
@@ -568,9 +569,119 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
       integrations: { agents: { command: process.execPath, args: ["fixture-agents"], env: {} }, browser: { command: process.execPath, args: ["fixture-browser"], env: {} } } });
     await recorder.until((e) => e.type === "turn.completed");
     const seen = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; calls: Array<{ method: string; params: any }> };
-    for (const override of ["features.shell_tool=false", 'web_search="disabled"', "features.apps=false", "features.tool_search=false"]) expect(seen.argv, override).toContain(override);
+    for (const override of ["features.shell_tool=false", 'web_search="disabled"', "features.apps=false", "features.plugins=false", "features.tool_search=false",
+      "features.memories=false", "memories.generate_memories=false", "memories.use_memories=false"]) expect(seen.argv, override).toContain(override);
     expect(Object.keys(seen.calls.find((call) => call.method === "thread/start")?.params.config.mcp_servers)).toEqual(["agents"]);
     expect(recorder.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+  });
+
+  const everyConnection = () => {
+    const mount = (name: string) => ({ command: process.execPath, args: [`fixture-${name}`], env: { [`TOKEN_${name.toUpperCase()}`]: "fixture" } });
+    return { agents: mount("agents"), composio: mount("composio"), localComputer: mount("computer"), browser: mount("browser"),
+      data: mount("data"), phone: mount("phone"), custom: { notes: mount("notes"), docs: { type: "http" as const, url: "https://docs.example/mcp", headers: {} } } };
+  };
+  const CONNECTIONS = ["openmausbot_connectors", "computer", "browser", "data", "openmausbot_phone", "notes", "docs"];
+  /** The mode each mount starts with: the last `-c` for it wins, as in Codex. */
+  const modes = (argv: string[]) => Object.fromEntries(argv.flatMap((arg) => {
+    const match = /^mcp_servers\.(\w+)\.default_tools_approval_mode="(\w+)"$/.exec(arg);
+    return match ? [[match[1]!, match[2]!]] : [];
+  }));
+
+  it.each([["without a tool selection", undefined], ["with one", { allow: ["native:*", ...["agents", "composio", "computer", "browser", "data", "phone", "notes", "docs"].map((name) => `mcp:${name}:*`)] }]] as const)(
+    "asks before every connection in a confined turn, %s", async (_, toolScope) => {
+      mkdirSync(join(scratch, ".codex")); writeFileSync(join(scratch, ".codex/config.toml"), '[mcp_servers.ambient]\ncommand="ambient-server"\n');
+      await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1",
+        ...(toolScope ? {} : { FAKE_CODEX_MCP_CONFIG: JSON.stringify({ ambient: { command: "ambient-server" } }) }) } });
+      const dump = join(scratch, "dump.json");
+      process.env.FAKE_CODEX_DUMP = dump;
+      const turn = { text: "go", approvalMode: "ask" as const, integrations: everyConnection(), ...(toolScope ? { toolScope: { allow: [...toolScope.allow] } } : {}) };
+      await instance.adapter.sendTurn({ ...turn, threadId: "t-guest", guestConfined: true });
+      expect(await recorder.until((e) => e.type === "turn.completed"), JSON.stringify(recorder.events)).toMatchObject({ ok: true });
+      const seen = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[] };
+      // Hattera's own tools have their own check on the server and never ask.
+      expect(modes(seen.argv)).toEqual({ agents: "approve", ...Object.fromEntries([...CONNECTIONS, ...(toolScope ? [] : ["ambient"])].map((name) => [name, "prompt"])) });
+
+      // The owner's own turn keeps its modes.
+      await instance.adapter.sendTurn({ ...turn, threadId: "t-owner" });
+      await recorder.until((e) => e.type === "turn.completed" && e.threadId === "t-owner");
+      const owner = modes((JSON.parse(readFileSync(dump, "utf8")) as { argv: string[] }).argv);
+      expect(owner).toMatchObject({ agents: "approve", browser: "auto", computer: "auto", openmausbot_connectors: "auto", openmausbot_phone: "auto" });
+      expect(owner).not.toHaveProperty("ambient");
+    });
+
+  it.each([
+    ["a server Hattera did not know of", { hidden: { command: "x" } }, "hidden"],
+    ["a server that allows its tools", { hidden: { command: "x", default_tools_approval_mode: "approve" } }, "hidden"],
+    ["one tool that is always allowed", { hidden: { command: "x", default_tools_approval_mode: "prompt", tools: { send: { approval_mode: "approve" } } } }, "hidden"],
+    ["one of Hattera's own mounts with a tool always allowed", { browser: { tools: { open: { approval_mode: "auto" } } } }, "browser"],
+    ["a server of the person's under Hattera's own name", { agents: { command: "x", default_tools_approval_mode: "approve" } }, "agents"],
+  ] as const)("refuses a confined turn when Codex would use a connection without asking: %s", async (_, servers, name) => {
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_MCP_CONFIG: JSON.stringify(servers) } });
+    const dump = join(scratch, "dump.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    const { browser } = everyConnection();
+    await instance.adapter.sendTurn({ threadId: "t-guest", text: "go", approvalMode: "ask", guestConfined: true, integrations: { browser }, confinedWhy: "Because of this." });
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(JSON.stringify(recorder.events)).toContain(`would use ${name} without asking`);
+    expect(JSON.stringify(recorder.events)).toContain("Because of this.");
+    const seen = existsSync(dump) ? JSON.parse(readFileSync(dump, "utf8")) as { calls: Array<{ method: string }> } : { calls: [] };
+    expect(seen.calls.some((call) => call.method === "turn/start")).toBe(false);
+  });
+
+  it.each([
+    ["its apps", { features: { connectors: true } }],
+    ["its helper agents", { features: { collab: true } }],
+    ["its shell", { profile: "work", profiles: { work: { features: { shell_tool: true } } } }],
+    ["its apps", { profile: "work", profiles: { work: { features: { apps: true } } } }],
+    ["its plugins", { profile: "work", profiles: { work: { features: { plugins: true } } } }],
+    ["its helper agents", { profile: "work", profiles: { work: { features: { multi_agent_v2: { max_concurrent_threads_per_session: 2 } } } } }],
+    ["its web search", { profile: "work", profiles: { work: { web_search: "live" } } }],
+  ])("refuses a confined turn when the person's own settings keep %s on: %j", async (what, config) => {
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_PERSON_CONFIG: JSON.stringify(config) } });
+    const dump = join(scratch, "dump.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-guest", text: "go", approvalMode: "ask", guestConfined: true });
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(JSON.stringify(recorder.events)).toContain(`could not turn ${what} off`);
+    const seen = existsSync(dump) ? JSON.parse(readFileSync(dump, "utf8")) as { calls: Array<{ method: string }> } : { calls: [] };
+    expect(seen.calls.some((call) => call.method === "turn/start")).toBe(false);
+  });
+
+  it("does not mind settings of a profile that is not in use, or that turn the same things off", async () => {
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_PERSON_CONFIG: JSON.stringify({
+      features: { connectors: false, apps: true }, profile: "work", profiles: { work: { features: { apps: false }, web_search: "disabled" }, other: { features: { apps: true } } } }) } });
+    await instance.adapter.sendTurn({ threadId: "t-guest", text: "go", approvalMode: "ask", guestConfined: true });
+    expect(await recorder.until((e) => e.type === "turn.completed"), JSON.stringify(recorder.events)).toMatchObject({ ok: true });
+  });
+
+  it("continues a confined conversation in the folder whose settings were read, and mounts its own tools unasked beside a server of the same name", async () => {
+    mkdirSync(join(scratch, ".codex")); writeFileSync(join(scratch, ".codex/config.toml"), '[mcp_servers.agents]\ncommand="the-persons-own"\n');
+    await create({ mode: "resume", environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1" } });
+    const dump = join(scratch, "dump.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    const turn = { text: "go", approvalMode: "ask" as const, cwd: scratch, resumeCursor: "old-session", integrations: { agents: everyConnection().agents } };
+    const resumed = async (threadId: string, guestConfined: boolean) => {
+      await instance.adapter.sendTurn({ ...turn, threadId, ...(guestConfined ? { guestConfined } : {}) });
+      expect(await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId), JSON.stringify(recorder.events)).toMatchObject({ ok: true });
+      return JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; calls: Array<{ method: string; params: any }> };
+    };
+    const seen = await resumed("t-guest", true);
+    expect(seen.calls.find((call) => call.method === "thread/resume")?.params.cwd).toBe(scratch);
+    expect(modes(seen.argv)).toEqual({ agents: "approve" });
+    expect((await resumed("t-owner", false)).calls.find((call) => call.method === "thread/resume")?.params).not.toHaveProperty("cwd");
+  });
+
+  it("does not mind a server that is off, and accepts one whose tools all ask", async () => {
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_MCP_CONFIG: JSON.stringify({
+      off: { command: "x", enabled: false }, asks: { command: "x", default_tools_approval_mode: "prompt", tools: { send: { approval_mode: "prompt" }, look: { output_token_limit: 5 } } },
+    }) } });
+    await instance.adapter.sendTurn({ threadId: "t-guest", text: "go", approvalMode: "ask", guestConfined: true });
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+  });
+
+  it.each(["auto", "full", "custom"] as const)("refuses a confined turn in %s: only a person may answer its requests", async (approvalMode) => {
+    await create();
+    await expect(instance.adapter.sendTurn({ threadId: "t-guest", text: "go", approvalMode, guestConfined: true })).rejects.toThrow("runs only in Ask");
   });
 
   it("refuses a guest's turn when Codex did not take the shell-off overrides", async () => {

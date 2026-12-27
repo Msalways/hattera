@@ -21,6 +21,9 @@ export interface CommsBus {
    * this instead of the whole-bot busy flag, which is true whenever ANY
    * thread is working. Absent (tests) = busy flag. */
   canAdmitDirectTurn?: (botId: string, threadId: string) => boolean;
+  /** The bot's standing thread for another bot's words: where a classic
+   * handoff runs. Absent (tests) = the one that is open. */
+  peerThread?: (target: BotRecord) => string;
 }
 
 /** Find or create the channel for a peer exchange. When an originating
@@ -103,7 +106,7 @@ export function mirrorExchange(
       ? { groupId: channel.id, withBotId: target.id, withName: target.name, withColor: target.color }
       : undefined,
   });
-  note(target.threadId, {
+  note(bus.peerThread?.(target) ?? target.threadId, {
     role: "bot",
     kind: "activity",
     tool: { name: `Message from @${from.name}` },

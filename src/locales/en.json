@@ -5441,7 +5441,6 @@
   "triggers.requestInstruction": "No instruction yet, so the bot sums up what came in. Add one under Edit settings.",
   "triggers.acceptedEvents": "Accepted events:",
   "triggers.allEvents": "All event types are accepted.",
-  "triggers.cloudVm": "Cloud computer",
   "triggers.pendingTasks": "Unfinished tasks at once:",
   "triggers.pendingTasksHelp": "{count}. More requests get HTTP 429 until one finishes.",
   "triggers.rotateUrl": "Rotate private URL",

@@ -394,7 +394,7 @@ import { computerEngineMoveText, removedComputerInstanceIds, writeComputerEngine
 import { cancelPeerApprovalsFor, cancelPeerApprovalsForThread, dismissStalePeerCards, peerApprovalFailure, requestPeerApproval, resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { peerDeliveryReceipt, type PeerDeliveryReceipt } from "./peer-delivery.ts";
 import {
-  OUTSIDE_CONFINED_WHY, OUTSIDE_NOTICE, OUTSIDE_PROMPT, OUTSIDE_ROUTE_REFUSAL, outsideEngineRefusal, outsideFilesPrompt,
+  OUTSIDE_CONFINED_WHY, OUTSIDE_NOTICE, OUTSIDE_PROMPT, OUTSIDE_ROUTE_REFUSAL, outsideChangeNotice, outsideEngineRefusal,
   outsideRouteAllowed, outsideStop, outsideToolScope, webhookWrote,
 } from "./outside-text.ts";
 import { CALENDAR_SEND_PREFIX, CONSENT_RULE, escapeNotes, mixedBy, mixInto, OUTSIDE, peerLineText, peerProvenanceNote, personSteered, quoteInNote, reportNote, requestWorkOrigin, roomWorkOrigin, UNPROVEN, withPeerProvenance, workOrigin, workOriginSchema, type RequestMix, type WorkOrigin } from "./peer-provenance.ts";
@@ -10008,6 +10008,8 @@ function stopForOutsideText(event: Extract<RuntimeEvent, { type: "request.opened
   const bot = store.botByThread(event.threadId);
   if (!bot || !holdsOutsideText(event.threadId)) return false;
   const { threadId } = event;
+  const owner = turnResourceOwners.get(threadId);
+  if (owner?.outsideStop) return true;
   const question = event.requestType !== "permission" || Boolean(event.questions?.length);
   const run = Boolean(activeRoutineRunForThread(threadId));
   if (question && !run && !isUnattended(bot.id, threadId)) return false;
@@ -10017,19 +10019,25 @@ function stopForOutsideText(event: Extract<RuntimeEvent, { type: "request.opened
   store.appendMessage(threadId, { role: "bot", kind: "activity", tool: failedTurnTool(why) });
   appendDecision(DATA_DIR, { threadId, requestId: event.requestId, botId: bot.id, botName: bot.name, tool: event.tool, summary: event.summary,
     decision: "auto-denied", source: "outside-text", ...(isUnattended(bot.id, threadId) ? { unattended: true } : {}) });
-  // The end this interrupt brings is this stop, already told.
-  const owner = turnResourceOwners.get(threadId);
-  if (owner) owner.failureReported = true;
+  // The end this interrupt brings is this stop, already told. The run ends
+  // with its turn, so that it is told once and pays for what it used.
+  if (owner) Object.assign(owner, { failureReported: true, outsideStop: why });
   watchdog.setWaitingOnHuman(threadId, false);
-  routines?.failThread(threadId, why);
+  // A turn stopped while it is still being handed to its engine brings no end.
+  if (owner && !directTurnDispatchClaims.has(threadId)) routines?.handleRuntimeEvent({ type: "runtime.error", message: why, eventId: event.eventId, provider: event.provider, threadId, createdAt: event.createdAt });
+  else routines?.failThread(threadId, why);
   void interruptDirectThread(bot.id, threadId, { reason: why }).catch((error: unknown) => {
+    routines?.failThread(threadId, why);
     console.error(`outside text: could not stop the turn of thread ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
   });
   return true;
 }
 
-bus.subscribe((event: RuntimeEvent) => {
-  if (shouldIgnoreProviderEvent(event)) return;
+bus.subscribe((received: RuntimeEvent) => {
+  if (shouldIgnoreProviderEvent(received)) return;
+  const outsideStopped = turnResourceOwners.get(received.threadId)?.outsideStop;
+  // A turn that ended well in the same moment was stopped all the same.
+  const event: RuntimeEvent = outsideStopped && received.type === "turn.completed" ? { ...received, ok: false } : received;
   const localVmTarget = localVmThreadTargets.get(event.threadId);
   if (localVmTarget) {
     localVmLeaseFor(localVmTarget).touch(event.threadId);
@@ -10096,7 +10104,8 @@ bus.subscribe((event: RuntimeEvent) => {
     broadcast({ kind: "runtime", event: publicRuntimeEvent(event) });
     liveFrames.runtimeEvent(event);
   }
-  const routineRun = privateImageEvent ? null : (routines?.handleRuntimeEvent(event) ?? null);
+  // What the engine says of an end Hattera brought about is not the reason.
+  const routineRun = privateImageEvent || (outsideStopped && event.type === "runtime.error") ? null : (routines?.handleRuntimeEvent(event) ?? null);
   const ownerBot = store.botByThread(event.threadId);
   const bot = ownerBot ? botForThread(ownerBot.id, event.threadId) ?? undefined : undefined;
   const group = bot ? undefined : store.groupByThread(event.threadId);
@@ -10646,8 +10655,8 @@ bus.subscribe((event: RuntimeEvent) => {
       // keeps the same failure from reporting a second incident.
       // A turn parked at the computer ceiling (#1651) settles itself the
       // same way: interrupted for a resume, not broken.
-      const alreadyReported = event.stopReason === "exit_before_result" &&
-        turnResourceOwners.get(event.threadId)?.failureReported === true;
+      const alreadyReported = outsideStopped !== undefined || (event.stopReason === "exit_before_result" &&
+        turnResourceOwners.get(event.threadId)?.failureReported === true);
       const computerParked = event.stopReason === "exit_before_result" &&
         turnResourceOwners.get(event.threadId)?.computerParkedOn !== undefined;
       if (!event.ok && !stopped && !alreadyReported && !computerParked && !routines?.runForThread(event.threadId)) {
@@ -10771,7 +10780,7 @@ bus.subscribe((event: RuntimeEvent) => {
           // show the notification under that bot's own face
           const completionDetail = routineRun
             ? reply || routineRun.output || routineRun.routineName
-            : reply;
+            : outsideStopped ?? reply;
           const notificationBot = (routineRun && routineSourceOwner(routineRun)?.bot) || bot;
           notify(buildNotification("done", notificationBot, routineReportThread ?? event.threadId, completionDetail, { avatarUrl: notificationBot.avatarUrl }));
         }
@@ -13528,7 +13537,7 @@ async function startTurn(
   // A workspace at its monthly spend limit starts no turn of any kind: a
   // person's message, a routine, a peer hop or a webhook all stop here.
   assertWithinBudget(cfg, DATA_DIR);
-  if (boatLifecycleBusyBots.has(botId)) {
+  if (!outsideText && boatLifecycleBusyBots.has(botId)) {
     const changing = "this bot's cloud computer is being changed — wait for it to finish";
     if (!answer.incident) throw Object.assign(new Error(changing), { status: 409 });
     computerSkipped ??= changing;
@@ -14720,7 +14729,6 @@ async function startTurn(
       const knowledgeCore = pinnedCoreFor(bot.id, threadId, instanceId, { fresh: rewound || contextReset });
       const pinnedCore = outsideText ? null : knowledgeCore;
       const prompt = buildSystemPrompt(persona, liveBot?.soul ?? bot.soul ?? "", outsideText ? [
-        { id: "files", label: "File locations", text: worksInWorkspace && cwd ? outsideFilesPrompt(cwd) : "" },
         { id: "outside-text", label: "Text from outside", text: OUTSIDE_PROMPT },
       ] : withPinnedCore([
         { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(cfg.profile) },
@@ -15299,6 +15307,7 @@ const commsBus: CommsBus = {
   broadcast,
   threadSlotFree: (botId) => !botAtThreadCapacity(botId),
   canAdmitDirectTurn,
+  peerThread: peerConversation,
 };
 _loadPending();
 
@@ -16430,9 +16439,22 @@ function markStoredOutsideText(): void {
     if (bot) store.markOutsideText(bot.id, threadId!);
   };
   for (const run of routines!.listRuns()) if (run.triggerSource === "webhook") mark(run.threadId);
-  for (const trigger of webhooks.list()) mark(trigger.resultsThreadId);
+  for (const trigger of webhooks.list()) {
+    mark(trigger.resultsThreadId);
+    const bot = store.bot(trigger.botId);
+    if (!bot || trigger.delivery === "post") continue;
+    // Told once each, where its results go: what it does has changed.
+    const instance = registry.get(bot.modelSelection.instanceId);
+    const refusal = instance && instance.adapter.capabilities.guestTurns !== "confined" ? outsideEngineRefusal(bot.name) : undefined;
+    const threadId = webhooks.openResults(trigger.id);
+    const notice = outsideChangeNotice(trigger.name, refusal);
+    if (!threadId || store.messagesFor(threadId).some((message) => message.tool?.name === notice)) continue;
+    if (refusal && trigger.enabled) webhooks.update(trigger.id, { enabled: false });
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: notice, ok: !refusal } });
+    store.patchTask(bot.id, threadId, { unread: true });
+  }
   // Runs leave the log in time; their first line stays in the conversation.
-  for (const threadId of threadsReferencing("[UNTRUSTED WEBHOOK EVENT DATA]")) {
+  for (const threadId of ["[UNTRUSTED WEBHOOK EVENT DATA]", '"webhookPost":true'].flatMap(threadsReferencing)) {
     if (store.botByThread(threadId) && store.messagesFor(threadId).some(webhookWrote)) mark(threadId);
   }
   writeFileAtomic(done, JSON.stringify({ version: 1, at: Date.now() }), { mode: 0o600 });
@@ -22537,7 +22559,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const threadId = closeMatch[1]!;
         const owner = [from, ...reachablePeers(store.bots, from)].find((bot) => store.taskByThread(bot.id, threadId));
         const task = owner ? store.taskByThread(owner.id, threadId) : undefined;
-        if (!owner || !task) return json(res, 404, { error: "no such thread — call list_threads for the ones you can see" });
+        if (!owner || !task || holdsOutsideText(threadId)) return json(res, 404, { error: "no such thread — call list_threads for the ones you can see" });
         if (owner.id !== from.id && task.openedBy?.botId !== from.id) {
           return json(res, 403, { error: "that thread is not yours to close — only the bot that opened it, or its own bot, can" });
         }

@@ -162,7 +162,8 @@ describe("WebhookManager", () => {
       webhookId: webhook.id,
       webhookName: "New lead",
       botId: "maus-sales",
-      runOn: "cloud",
+      // text from outside gets no computer of the bot's, whatever was saved
+      runOn: "maus",
       deliveryId: "evt-123",
       resultsThreadId: "post-thread-1",
     });

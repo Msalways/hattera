@@ -46,7 +46,8 @@ when a person writes there:
   own tools it has only those that read what came in, hand over a file, list
   skills and search the bot's knowledge (`server/outside-text.ts` has the
   list; a new tool is off there until someone decides about it).
-- It works in a folder of its own, never in the bot's project folder.
+- It works in a folder of its own, never in the bot's project folder, and
+  writes no files.
 - A request for more ends the run with a line that says why. No card is shown,
   and no saved answer is used.
 - Its results go to a conversation of their own, and nothing said in either

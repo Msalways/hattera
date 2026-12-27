@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { ROOM_THREAD_TOOLS } from "./drivers/room-thread-tools.ts";
 import { availableTools, catalogProfileFromEnv, type CatalogProfile } from "./drivers/agents-catalog.ts";
 import { LASTING_CHANGES, NOTHING_LASTING } from "./lasting-changes.ts";
-import { OUTSIDE_TOOLS, outsideEngineRefusal, outsideRouteAllowed, outsideStop, outsideToolAllowed, outsideToolScope, webhookWrote } from "./outside-text.ts";
+import { OUTSIDE_TOOLS, outsideChangeNotice, outsideEngineRefusal, outsideRouteAllowed, outsideStop, outsideToolAllowed, outsideToolScope, webhookWrote } from "./outside-text.ts";
 import { allowsTool, canUseMcpServer } from "../shared/tool-scope.ts";
 
 const everything = { externalRuntime: false, coordinating: true, ownThreadCreation: true, skillAuthoring: true, sharedComputers: true, voiceNotes: true,
@@ -63,6 +63,13 @@ describe("what the person reads", () => {
     expect(outsideEngineRefusal("Nova")).toContain("Nova's engine cannot work without commands");
   });
 
+  it("says once what changed for a webhook from before, and when it is paused why", () => {
+    expect(outsideChangeNotice("Build", undefined)).toContain('"Build" works differently now.');
+    const paused = outsideChangeNotice("Build", outsideEngineRefusal("Nova"));
+    expect(paused).toMatch(/^"Build" is paused\. Nova's engine cannot work without commands/);
+    expect(paused).toContain("switch it on again");
+  });
+
   it("knows a delivery's line in every form it had", () => {
     for (const marker of ["USER-CONFIGURED WEBHOOK INSTRUCTIONS", "DEFAULT WEBHOOK INSTRUCTIONS", "AUTHENTICATED WEBHOOK TASK"]) {
       expect(webhookWrote({ role: "user", text: `[${marker}]\nDo it.` })).toBe(true);
@@ -70,5 +77,8 @@ describe("what the person reads", () => {
       expect(webhookWrote({ role: "bot", text: `[${marker}]\nDo it.` })).toBe(false);
     }
     expect(webhookWrote({ role: "user" })).toBe(false);
+    expect(webhookWrote({ role: "bot", text: "Posted.", webhookPost: true })).toBe(true);
+    // a person who quotes one in their own chat
+    expect(webhookWrote({ role: "user", text: "[AUTHENTICATED WEBHOOK TASK]\nDo it.", sendId: "typed" })).toBe(false);
   });
 });

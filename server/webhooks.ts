@@ -514,6 +514,16 @@ export class WebhookManager {
     return attempt;
   }
 
+  /** The conversation a webhook's results go to, opened when it has none. */
+  openResults(id: string): string | undefined {
+    const trigger = this.webhooks.find((candidate) => candidate.id === id);
+    if (!trigger) return undefined;
+    const before = trigger.resultsThreadId;
+    const threadId = this.resultsThread(trigger, this.now());
+    if (threadId !== before) this.save();
+    return threadId;
+  }
+
   private resultsThread(trigger: StoredWebhookTrigger, now: number): string | undefined {
     const threadId = this.options.resolveResultsThread?.(trigger, false);
     if (threadId && threadId !== trigger.resultsThreadId) {
@@ -611,7 +621,8 @@ export class WebhookManager {
       webhookName: trigger.name,
       prompt: eventPrompt(trigger, event, now, deliveryId),
       botId: trigger.botId,
-      runOn: trigger.runOn,
+      // its text comes from outside, so no computer of the bot's is used
+      runOn: "maus",
       deliveryId,
       receivedAt: now,
       ...(resultsThreadId ? { resultsThreadId } : {}),

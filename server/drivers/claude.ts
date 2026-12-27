@@ -469,8 +469,10 @@ const withWhy = (refusal: string, why: string | undefined) => why ? `${refusal} 
 
 export const GUEST_CLAUDE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "WebSearch"] as const;
 /** In a conversation that holds text from outside (SendTurnInput.outsideText)
- * no web search either: a search phrase goes to an outside service. */
-const OUTSIDE_CLAUDE_TOOLS = GUEST_CLAUDE_TOOLS.filter((tool) => tool !== "WebSearch");
+ * no web search either: a search phrase goes to an outside service. And no
+ * file is written: each write is asked for, and a request ends the run. */
+const OUTSIDE_CLAUDE_TOOLS = ["Read", "Grep", "Glob"] as const;
+const NOT_FROM_OUTSIDE = new Set<string>(GUEST_CLAUDE_TOOLS.filter((tool) => !OUTSIDE_CLAUDE_TOOLS.some((kept) => kept === tool)));
 /** Tools a guest's session must never report in its init frame. */
 const GUEST_FORBIDDEN_TOOLS = new Set(["Bash", "PowerShell", "WebFetch", "BashOutput", "KillShell", "KillBash", "NotebookEdit", "Task", "Agent"]);
 /** The permission block a guest's session runs under, as a second layer. */
@@ -1959,7 +1961,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (replaysUserMessages) args.push("--replay-user-messages");
       const isolated = !inheritsUserConfig(turnEnvironment);
       if (turn.toolScope !== undefined && (!isolated || turn.mcpFromUserConfig || cliVersion === null || !claudeCliSupports(cliVersion, "--strict-mcp-config"))) {
-        throw new Error("Claude cannot confirm a restricted MCP configuration for this account. Disable inherited Claude MCP servers and use a current, identifiable Claude CLI before using tool selection.");
+        throw new Error(withWhy("Claude cannot confirm a restricted MCP configuration for this account. Disable inherited Claude MCP servers and use a current, identifiable Claude CLI before using tool selection.", turn.confinedWhy));
       }
       if (isolated) {
         // A bot gets the tools and instructions its owner gave it, not
@@ -2532,7 +2534,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // a CLI that kept a command-running tool is stopped here.
               const tools: unknown[] = Array.isArray(o.tools) ? o.tools : [];
               const confined = session.turn?.input.guestConfined ? session.turn.input : undefined;
-              const kept = (tool: unknown) => typeof tool === "string" && (GUEST_FORBIDDEN_TOOLS.has(tool) || (confined?.outsideText === true && tool === "WebSearch"));
+              const kept = (tool: unknown) => typeof tool === "string" && (GUEST_FORBIDDEN_TOOLS.has(tool) || (confined?.outsideText === true && NOT_FROM_OUTSIDE.has(tool)));
               if (confined && (o.permissionMode !== "default" || tools.some(kept))) {
                 emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: withWhy("This Claude Code kept its shell, so it can't run this turn. Update Claude Code.", confined.confinedWhy) });
                 session.closing = true;

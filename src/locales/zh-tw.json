@@ -3583,7 +3583,6 @@
   "triggers.receiverUnavailable": "觸發條件接收端無法使用。",
   "triggers.acceptedEvents": "接受的事件：",
   "triggers.allEvents": "接受所有事件類型。",
-  "triggers.cloudVm": "雲端電腦",
   "triggers.pendingTasks": "同時未完成的任務數：",
   "triggers.pendingTasksHelp": "{count}。超過時，其他要求會收到 HTTP 429，直到有任務完成為止。",
   "triggers.rotateUrl": "更換私人網址",

@@ -34,6 +34,8 @@
 //                     empty omits it (P1-06 actual-model tests)
 //   FAKE_CODEX_RESUME_MODEL  a model thread/resume returns (default: none, as today)
 //   FAKE_CODEX_DUMP   path to write {pid, argv, env, calls, decision} as JSON
+//   FAKE_CODEX_PERSON_CONFIG  JSON of the person's own config.toml, which config/read
+//                     reports under the `-c` overrides
 //   FAKE_CODEX_IGNORE_FEATURES  "1": config/read reports no `-c features.*` override
 //                     (a Codex that did not take them)
 //   FAKE_CODEX_SHELL_ENVIRONMENT_POLICY  JSON the config/read shell_environment_policy
@@ -124,11 +126,23 @@ if (process.argv[2] === "login" && process.argv[3] === "status") {
 }
 const calls: Array<{ method: string; params: unknown }> = [];
 // Opt-in config resolution for scope tests; mirror the native -c precedence.
-const mcpOverrides: Record<string, Record<string, unknown>> = {};
+const mcpOverrides: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_MCP_OVERRIDES === "1" && process.env.FAKE_CODEX_MCP_CONFIG
+  ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {};
 for (let index = 0; process.env.FAKE_CODEX_MCP_OVERRIDES === "1" && index < process.argv.length; index++) {
-  const match = process.argv[index - 1] === "-c" ? /^mcp_servers\.([^.]+)\.([^.]+)=(.*)$/.exec(process.argv[index]!) : null;
-  if (match) (mcpOverrides[match[1]!] ??= {})[match[2]!] = JSON.parse(match[3]!);
+  const match = process.argv[index - 1] === "-c" ? /^mcp_servers\.([^.]+)\.([^.=]+)=(.*)$/.exec(process.argv[index]!) : null;
+  if (match) (mcpOverrides[match[1]!] ??= {})[match[2]!] = tomlValue(match[3]!);
 }
+/** A `-c` value: JSON as far as tests go, except an inline table of strings. */
+function tomlValue(raw: string): unknown {
+  return raw.startsWith("{")
+    ? Object.fromEntries([...raw.matchAll(/("(?:[^"\\]|\\.)*")\s*=\s*("(?:[^"\\]|\\.)*")/g)].map((pair) => [JSON.parse(pair[1]!), JSON.parse(pair[2]!)]))
+    : JSON.parse(raw);
+}
+/** Settings from the person's own config.toml, under the `-c` overrides. */
+const personConfig: Record<string, any> = process.env.FAKE_CODEX_PERSON_CONFIG ? JSON.parse(process.env.FAKE_CODEX_PERSON_CONFIG) : {};
+/** The value of a `-c <key>=` override, as config/read reports it. */
+const override = (key: string): unknown => process.env.FAKE_CODEX_IGNORE_FEATURES === "1" ? undefined : process.argv.reduce<unknown>((found, arg, index) =>
+  process.argv[index - 1] === "-c" && arg.startsWith(`${key}=`) ? JSON.parse(arg.slice(key.length + 1)) : found, undefined);
 // codex-cli 0.160 config/read reports every shell_environment_policy field,
 // null when unset, even for an empty config.toml. A `-c
 // shell_environment_policy.exclude=[…]` override replaces the list and, as
@@ -196,11 +210,7 @@ const mcpMounts = (): Record<string, Record<string, unknown>> => {
   process.argv.forEach((arg, index) => {
     const match = process.argv[index - 1] === "-c" ? /^mcp_servers\.([^.]+)\.([^.=]+)=(.*)$/.exec(arg) : null;
     if (!match) return;
-    const raw = match[3]!;
-    const value = raw.startsWith("{")
-      ? Object.fromEntries([...raw.matchAll(/("(?:[^"\\]|\\.)*")\s*=\s*("(?:[^"\\]|\\.)*")/g)].map((pair) => [JSON.parse(pair[1]!), JSON.parse(pair[2]!)]))
-      : JSON.parse(raw);
-    (mounts[match[1]!] ??= {})[match[2]!] = value;
+    (mounts[match[1]!] ??= {})[match[2]!] = tomlValue(match[3]!);
   });
   return mounts;
 };
@@ -507,11 +517,14 @@ process.stdin.on("data", (chunk) => {
                 }),
               developer_instructions: process.env.FAKE_CODEX_INSTRUCTIONS ?? null,
               shell_environment_policy: shellEnvironmentPolicy(),
+              ...personConfig,
+              web_search: override("web_search") ?? personConfig.web_search ?? null,
+              agents: { ...personConfig.agents, ...(override("agents.enabled") === undefined ? {} : { enabled: override("agents.enabled") }) },
               // `-c features.<name>=<bool>` overrides, as the real config/read reports them.
-              features: Object.fromEntries(process.argv.flatMap((arg, index) => {
+              features: Object.fromEntries([...Object.entries(personConfig.features ?? {}), ...process.argv.flatMap((arg, index) => {
                 const match = process.argv[index - 1] === "-c" ? /^features\.(\w+)=(true|false)$/.exec(arg) : null;
-                return match && process.env.FAKE_CODEX_IGNORE_FEATURES !== "1" ? [[match[1], match[2] === "true"]] : [];
-              })),
+                return match && process.env.FAKE_CODEX_IGNORE_FEATURES !== "1" ? [[match[1]!, match[2] === "true"] as const] : [];
+              })]),
             },
             origins: {},
           },

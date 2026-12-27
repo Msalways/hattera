@@ -189,6 +189,8 @@ posixOnly("a steered message does not lift the unattended mark on its own", () =
       await expect.poll(async () => ((await api("GET", "/api/routines")).body.runs ?? []).find((r: { id: string }) => r.id === runId), { timeout: 20_000 })
         .toMatchObject({ status: "failed", error: why });
       await expect.poll(async () => (await runTask())?.busy, { timeout: 20_000 }).toBeFalsy();
+      // The run ended once, as failed: its own conversation does not light up as a finished one does.
+      expect((await runTask())?.unread).not.toBe(true);
       const lines = await threadMessages(runThreadId);
       expect(lines.filter((m) => m.card)).toEqual([]);
       const said = lines.flatMap((m) => m.tool ? [m.tool.name] : []);
