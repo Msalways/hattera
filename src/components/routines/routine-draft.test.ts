@@ -51,6 +51,20 @@ describe("a routine in its form", () => {
   });
 });
 
+describe("one that starts from an app", () => {
+  it("is saved with a new name after it ran, without the conversation Hattera opened for its results", () => {
+    const starts = [{ kind: "app", id: "mail", app: "postbox", start: "mail-arrived", connection: "post:mine" }];
+    const routine = {
+      id: "r", name: "Mail", prompt: "Read it.", target: "bot", botId: "scout", runOn: "maus", enabled: true, confined: true, starts,
+      resultsThreadId: "hatteras-own", durationMinutes: 30, createdAt: 1, updatedAt: 1, nextRunAt: null,
+    } as unknown as Routine;
+    const draft = draftOf(routine, at);
+    const answer = readDraft({ ...draft, name: "Renamed" }, now, { routine, draft });
+    if ("problems" in answer) throw new Error(JSON.stringify(answer.problems));
+    expect(answer.input).toMatchObject({ name: "Renamed", resultsThreadId: null });
+  });
+});
+
 describe("a change on top of someone else's", () => {
   it("keeps what the person changed and takes the rest", () => {
     const theirs = { ...filled, text: "Read the papers.", level: "hard" as const };

@@ -198,7 +198,7 @@ describe("routine calendar projection", () => {
     const from = monthly.nextRunAt!;
     const dense: Routine = { ...monthly, schedule: { type: "cron", expression: "* * * * *", timeZone: "UTC" } };
     expect(projectedRoutineItems([dense], [], startOfDay(from), startOfDay(from) + 86_400_000)).toHaveLength(12);
-    expect(() => scheduleAt(monthly.schedule, from, from + 86_400_000)).toThrow("Edit this routine");
+    expect(() => scheduleAt(monthly.schedule!, from, from + 86_400_000)).toThrow("Edit this routine");
   });
 
   it("keeps daily cron projections visible throughout a full month", () => {

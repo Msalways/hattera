@@ -395,7 +395,7 @@ import { cancelPeerApprovalsFor, cancelPeerApprovalsForThread, dismissStalePeerC
 import { peerDeliveryReceipt, type PeerDeliveryReceipt } from "./peer-delivery.ts";
 import {
   OUTSIDE_CONFINED_WHY, OUTSIDE_NOTICE, OUTSIDE_PROMPT, OUTSIDE_ROUTE_REFUSAL, outsideChangeNotice, outsideEngineRefusal,
-  outsideRouteAllowed, outsideStop, outsideToolScope, webhookWrote,
+  outsideRouteAllowed, outsideStop, outsideToolScope, startedFromOutside, webhookWrote,
 } from "./outside-text.ts";
 import { CALENDAR_SEND_PREFIX, CONSENT_RULE, escapeNotes, mixedBy, mixInto, OUTSIDE, peerLineText, peerProvenanceNote, personSteered, quoteInNote, reportNote, requestWorkOrigin, roomWorkOrigin, UNPROVEN, withPeerProvenance, workOrigin, workOriginSchema, type RequestMix, type WorkOrigin } from "./peer-provenance.ts";
 import { kindOfTurn, lastingToolAt, mayChange, mayChangeRoutine, type TurnStanding } from "./lasting-changes.ts";
@@ -528,7 +528,7 @@ import { LocalVmSeatPool, type LocalVmSeatHolder } from "./local-vm-seat-pool.ts
 import { RepeatDetector, callKey } from "./repeat-detector.ts";
 import { redactSecretsInText } from "./redact.ts";
 import * as vps from "./vps-computer.ts";
-import { pickedDuringRun, changeRoutineFromScreen, routineChangeAsked, ROUTINE_RESTARTED, RoutineManager, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
+import { pickedDuringRun, changeRoutineFromScreen, routineChangeAsked, ROUTINE_RESTARTED, RoutineManager, type Routine, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
 import { CalendarCallManager, type CalendarCall } from "./calendar-calls.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import { BrowserRuntime, browserRuntimeEnv } from "./browser-runtime.ts";
@@ -792,6 +792,9 @@ import { createNeedsYouRoutes, createServerNeedsYou } from "./needs-you/server.t
 import type { SetupFacts } from "./needs-you/setup-notices.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
+import { outsideRunPrompt } from "./routine-events/prompt.ts";
+import { routineEventStore } from "./routine-events/store.ts";
+import { RoutineWatcher, watchTroubleWords } from "./routine-events/watcher.ts";
 import { createRoutineRoutes } from "./routes/routines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
@@ -1210,8 +1213,9 @@ const turnTriggers = new Map<string, UsageTrigger>();
 function messageSender(auth: RequestAuth): ResolvedSender | undefined {
   if (auth.kind !== "session") return undefined;
   const name = (auth.session.email ?? auth.session.label ?? "").trim();
-  return name ? { name, id: actorKey(auth) } : undefined;
+  return name ? { name, id: actorKey(auth), ...(mayOnlyChat(auth) ? { chatOnly: true as const } : {}) } : undefined;
 }
+const mayOnlyChat = (auth: RequestAuth): boolean => auth.kind === "session" && !auth.scopes.includes("admin");
 
 /** An opaque, stable key for the person behind a session: their account
  * email when they signed in with one (a new device is still them), else the
@@ -1352,12 +1356,20 @@ function unprovenWords(threadId: string): () => void {
   return mixInto(directRequestOwners.get(threadId), { unproven: true });
 }
 
+/** Marks a running turn before words are handed to it from someone who may
+ * only chat. It stays until the next request, whoever else writes. */
+function chatOnlyWords(threadId: string): void {
+  const request = directRequestOwners.get(threadId);
+  if (request) request.chatOnly = true;
+}
+
 /** An answer typed on a question card, about to be handed to the running
  * turn. The person's own answer is their next line, so a mixed turn is
  * theirs again once the turn has it; one through the local API is marked
  * first. Call the result with what became of the answer. */
-function answerHandedOver(threadId: string, text: string | undefined, via: Message["via"]): (outcome: RequestOutcome) => void {
+function answerHandedOver(auth: RequestAuth, threadId: string, text: string | undefined, via: Message["via"]): (outcome: RequestOutcome) => void {
   if (!text) return () => {};
+  if (mayOnlyChat(auth)) chatOnlyWords(threadId);
   if (via === "api") {
     const unmark = unprovenWords(threadId);
     return (outcome) => { if (outcome === "unavailable") unmark(); };
@@ -1401,6 +1413,7 @@ function cloudLendingTurn(capability: Pick<InternalCapability, "botId" | "thread
       if (!run || run.threadId !== capability.threadId || store.taskByThread(capability.botId, capability.threadId)?.routineRunId !== run.id) return null;
       return {
         triggerSource: run.triggerSource ?? (run.manual ? "manual" : "schedule"),
+        ...(run.confined ? { confined: true as const } : {}),
         ownerStarted: ownerStartedRoutineRuns.has(run.id),
         // What the run snapshotted, on the schedule its routine has now.
         ownerAuthored: cloudRoutineRunIsOwners(run, capability.botId, capability.threadId),
@@ -3220,6 +3233,8 @@ const directRequestOwners = new Map<string, {
   /** What else came into it since: another bot's words, or a line nothing
    * proves to be the person's (turnStanding). Stays until their next line. */
   mix?: RequestMix;
+  /** Words of someone whose session may only chat are part of it. */
+  chatOnly?: true;
 }>();
 // Stop revokes credentials before completion, but the receipt must retain its
 // exact provider-turn owner until that completion or explicit failure cleanup.
@@ -5106,6 +5121,7 @@ async function botOverview(bot: BotRecord): Promise<BotOverview> {
         name: routine.name,
         enabled: routine.enabled,
         schedule: routine.schedule,
+        starts: routine.starts,
         nextRunAt: routine.nextRunAt,
       })),
     runs: routines!.listRuns()
@@ -7685,7 +7701,7 @@ async function respondToCard(input: {
   await answeringCardAs(auth, threadId, requestId, async () => {
     // peer-approval intercept, as the route: only a card on this thread
     if (card && resolvePeerComms(approvalBus, requestId, behavior)) return;
-    const handedOver = answerHandedOver(threadId, message, "call");
+    const handedOver = answerHandedOver(auth, threadId, message, "call");
     const outcome = await answerRequest(
       threadId, botForThread(bot.id, threadId)?.modelSelection.instanceId ?? "", requestId, behavior, message,
       { id: bot.id, name: bot.name },
@@ -9943,7 +9959,7 @@ ROUTES.push(createBrowserSignInRoutes({
   unavailable: () => SIGN_IN_ELSEWHERE,
   workingBots: workingBotNames,
 }));
-ROUTES.push(createRoutineRoutes({ routines: () => routines!, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
+ROUTES.push(createRoutineRoutes({ routines: () => routines!, events: (id) => ({ events: routineEventStore()?.list(id, 100) ?? [], missedAt: routineEventStore()?.missedAt(id) }), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 /** The last restart after an internal error, until the owner has seen it. */
 const errorRestarts = createErrorRestartReport(DATA_DIR);
@@ -13015,6 +13031,7 @@ async function acceptDirectSend(
         const heard = request?.mix;
         if (busyAdmission.action === "steer" && instance?.adapter.steer) {
           const unmark = via === "api" ? unprovenWords(threadId) : undefined;
+          if (sender?.chatOnly) chatOnlyWords(threadId);
           steered = await instance.adapter
             .steer(threadId, promptWithReply(promptWithDataContext(text, dataContext), replyTo, cfg.profile?.name?.trim() || "User"))
             .catch((): SteerOutcome => "indeterminate");
@@ -13421,6 +13438,8 @@ async function startTurn(
     /** Lets the system prompt put externally supplied payloads behind an
      * explicit untrusted-data boundary without changing ordinary chat. */
     automationSource?: RoutineRunTrigger;
+    /** Its routine starts from an app, so this conversation holds text from outside. */
+    confined?: boolean;
     /** the caller was already running unattended, so this turn is too */
     unattended?: boolean;
     /** Bot delivery (including self-opened jobs): whose words this line carries,
@@ -13475,9 +13494,11 @@ async function startTurn(
   if (!profile) throw Object.assign(new Error("no such bot"), { status: 404 });
   const threadId = opts?.threadId ?? profile.threadId;
   sharedExecution?.assertThread(threadId);
-  // Marked before anything reads the conversation: a webhook's run, and an
-  // older conversation one wrote in (markStoredOutsideText found the rest).
-  if (opts?.automationSource === "webhook" || (!holdsOutsideText(threadId) && store.botByThread(threadId) && store.messagesFor(threadId).some(webhookWrote))) {
+  // Marked before anything reads the conversation: a webhook's run, one of a
+  // routine that starts from an app, and an older conversation a webhook wrote
+  // in (markStoredOutsideText found the rest).
+  const fromOutside = opts?.confined === true || startedFromOutside({ triggerSource: opts?.automationSource });
+  if (fromOutside || (!holdsOutsideText(threadId) && store.botByThread(threadId) && store.messagesFor(threadId).some(webhookWrote))) {
     store.markOutsideText(botId, threadId);
   }
   const outsideText = holdsOutsideText(threadId);
@@ -13582,7 +13603,7 @@ async function startTurn(
   // warm engine kept is honoured again only through this turn's records.
   revokeEarlierTurnCapabilities(threadId);
   // a webhook turn, or one inherited from a bot already running unattended
-  if (opts?.automationSource === "webhook" || opts?.unattended) markUnattended(bot.id, threadId);
+  if (fromOutside || opts?.unattended) markUnattended(bot.id, threadId);
   // a person typing into this bot ends the unattended window immediately
   else if (opts?.automationSource === undefined && !opts?.commsDepth && !opts?.cardContinuation) {
     clearUnattended(threadId);
@@ -13768,7 +13789,8 @@ async function startTurn(
     // A continuation keeps what came in before it. Work a bot hands over is
     // never the person's alone, whoever's request it serves; their own next
     // line in the conversation is.
-    ...(continues?.mix ? { mix: continues.mix } : {}) });
+    ...(continues?.mix ? { mix: continues.mix } : {}),
+    ...(continues?.chatOnly || opts?.sender?.chatOnly || userMessage.sender?.chatOnly ? { chatOnly: true as const } : {}) });
   if (opts?.origin || opts?.heardFrom) mixInto(directRequestOwners.get(threadId), { by: opts.heardFrom ?? (opts.peerAsk?.botId === botId ? undefined : opts.peerAsk?.name) });
   // On a Cloud home, a turn that is not provably the owner's leaves this
   // bot's memory "pending" until it ends (server/lending-memory.ts).
@@ -15100,7 +15122,7 @@ async function startTurn(
 // ── routines: persisted definitions → detached bot tasks ───────────────
 // The scheduler owns timing and receipts; the existing harness remains the
 // only owner of provider sessions, approvals, tools, computers and messages.
-function routineSourceOwner(run: Pick<RoutineRun, "botId" | "sourceThreadId" | "resultsThreadId">) {
+function routineSourceOwner(run: Pick<RoutineRun, "botId" | "sourceThreadId" | "resultsThreadId" | "triggerSource" | "confined">) {
   if (run.resultsThreadId) {
     const bot = store.bot(run.botId);
     const task = bot && store.taskByThread(bot.id, run.resultsThreadId);
@@ -15108,6 +15130,8 @@ function routineSourceOwner(run: Pick<RoutineRun, "botId" | "sourceThreadId" | "
       ? { bot, group: undefined, threadId: task.threadId }
       : null;
   }
+  // Its report may repeat text from outside: never where the person works.
+  if (startedFromOutside(run)) return null;
   // Without a results snapshot (a run from before every routine reported to
   // its bot's main thread, or a bot with no visible thread) the chat that
   // made the routine is the destination.
@@ -15336,6 +15360,21 @@ const commsBus: CommsBus = {
 };
 _loadPending();
 
+function tellRoutineTrouble(routine: Routine, words: string): void {
+  const bot = store.bot(routine.botId);
+  if (bot) notify(buildNotification("routine-failed", bot, routine.resultsThreadId ?? bot.threadId, `${redactSecretsInText(routine.name)}: ${words}`));
+}
+/** Watches apps for the routines that start from one. What tells it what is
+ * new there is a source, and there is none yet. */
+const routineWatcher = new RoutineWatcher({
+  sources: [],
+  store: routineEventStore,
+  manager: () => routines!,
+  onTrouble: (routineIds, trouble) => {
+    const named = routines!.listRoutines().filter(({ id }) => routineIds.includes(id));
+    if (named[0]) tellRoutineTrouble({ ...named[0], name: named.map(({ name }) => name).join(", ") }, `not watching since ${new Date(trouble.since).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false })}, ${watchTroubleWords(trouble)}`);
+  },
+});
 routines = new RoutineManager({
   emit: broadcast,
   hasPendingDelegations: (threadId) => pendingThreads().includes(threadId) ||
@@ -15359,8 +15398,9 @@ routines = new RoutineManager({
   },
   createTask: (botId, title, activate = false, run) => {
     const task = store.createTask(botId, title, activate);
-    // Anyone who has the address writes into a webhook's run.
-    if (task && run?.triggerSource === "webhook") store.markOutsideText(botId, task.threadId);
+    // Anyone who has the address writes into a webhook's run, and anyone who
+    // can write to the app into one that starts there.
+    if (task && run && startedFromOutside(run)) store.markOutsideText(botId, task.threadId);
     // On a Cloud home a run's conversation is opened, like its results
     // conversation, by whoever wrote the routine: a run of one that is
     // nobody's is confined to a folder of its own, never the bot's project.
@@ -15376,7 +15416,7 @@ routines = new RoutineManager({
     return task;
   },
   joinConversation: (run) => {
-    if (!routinesInConversationEnabled(cfg) || run.target !== "bot" || run.triggerSource === "webhook") return null;
+    if (!routinesInConversationEnabled(cfg) || run.target !== "bot" || startedFromOutside(run)) return null;
     const source = routineSourceOwner(run);
     // Only this bot's own visible chat. A room, or a teammate's thread, keeps
     // the detached run so one bot cannot write its work into the wrong place.
@@ -15402,6 +15442,16 @@ routines = new RoutineManager({
     // On a Cloud home a routine reports only where its writer may write: a
     // guest's (or nobody's) keeps a results conversation opened as theirs.
     const opener = CLOUD_HOME ? routineOpener(routine.id) : undefined;
+    if (routine.confined) {
+      // What it says may repeat text from outside, so it has a conversation
+      // of its own, held to the same limits as the runs.
+      if (chosen?.outsideText && !chosen.routineRunId) return { threadId: chosen.threadId };
+      const own = bot && !bot.hidden ? store.createTask(bot.id, `${routine.name} · Results`, false)?.threadId : undefined;
+      if (!own) return undefined;
+      store.markOutsideText(routine.botId, own);
+      if (opener) threadStarters.set(own, opener);
+      return { threadId: own };
+    }
     const main = bot && !bot.hidden ? botMainThread(bot.id) : undefined;
     const mainAllowed = main && (!CLOUD_HOME || opener === CLOUD_OWNER_KEY);
     const keepChosen = chosen && !chosen.routineRunId && !(mainAllowed && legacyResultsThread(routine.name, chosen));
@@ -15433,12 +15483,21 @@ routines = new RoutineManager({
     return levelProblem(bots.map((bot) => ({ id: bot.id, approvalMode: approvalModeForTurn(bot) })), who.level, sessionRoute);
   },
   ownersMark: (routine) => cloudRoutineIsOwners(routine.id) ? cloudRoutineFingerprint(routine) : undefined,
-  onRoutineHeld: (routine, words) => {
-    const bot = store.bot(routine.botId);
-    if (bot) notify(buildNotification("routine-failed", bot, routine.resultsThreadId ?? bot.threadId, `${redactSecretsInText(routine.name)}: ${words}`));
+  onRoutineHeld: tellRoutineTrouble,
+  appProblem: (version) => routineWatcher.problem(version),
+  notWatching: (routineId) => routineWatcher.notWatching(routineId),
+  onRemoved: (routineId) => routineEventStore()?.forget(routineId),
+  onWatchRefused: (routine) => tellRoutineTrouble(routine, `it is off again, since ${watchTroubleWords(routine.wentOff!)}`),
+  stillStarts: (run, now) => {
+    const events = routineEventStore();
+    return events ? events.tooLate(run.events ?? [], now) : "wait";
   },
-  startTurn: async (botId, threadId, prompt, runOn, triggerSource, onDispatchError) => {
-    await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError });
+  confinedPrompt: (run, prompt) => {
+    const events = (run.events ?? []).map((id) => routineEventStore()?.event(id) ?? null);
+    return events.some((event) => !event) ? null : outsideRunPrompt(prompt, events.flatMap((event) => event ?? []));
+  },
+  startTurn: async (botId, threadId, prompt, runOn, triggerSource, onDispatchError, confined) => {
+    await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError, ...(confined ? { confined } : {}) });
   },
   startGoal: async (groupId, threadId, prompt, coordinatorBotId, runId, _onDispatchError) => {
     startGroupTurn(groupId, threadId, prompt, undefined, undefined, "goal", undefined, {
@@ -16179,7 +16238,8 @@ const agentRoutine = (
     runOn: routine.runOn,
     durationMinutes: routine.durationMinutes,
     ...(routine.timeoutMinutes === undefined ? {} : { timeoutMinutes: routine.timeoutMinutes }),
-    schedule: routine.schedule.type === "once"
+    ...(routine.starts?.length ? { startsFrom: routine.starts.map(({ app, start }) => ({ app, start })), onlyIf: routine.onlyIf ?? [] } : {}),
+    schedule: !routine.schedule ? null : routine.schedule.type === "once"
       ? { type: "once" as const, at: new Date(routine.schedule.at).toISOString() }
       : routine.schedule.type === "interval"
         ? {
@@ -16247,7 +16307,7 @@ function sendRoutineResolution(
 }
 function resolveAndSendRoutine(
   res: ServerResponse,
-  args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string },
+  args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string; chatOnly: boolean },
   ownersAnswer = false,
 ): boolean {
   const card = store.messagesFor(args.threadId).find(
@@ -16380,7 +16440,7 @@ function undoSkillCard(botId: string, threadId: string, messageId: string): Undo
 /** Undo on the one-line receipt of a change that applied without a person
  * (a bot's change to itself, or Full access). The caller authorizes it
  * exactly like answering that card; the card remembers it was undone. */
-function undoAppliedChange(res: ServerResponse, threadId: string, requestId: string): void {
+function undoAppliedChange(res: ServerResponse, threadId: string, requestId: string, chatOnly: boolean): void {
   const message = store.messagesFor(threadId).find((candidate) => candidate.card?.requestId === requestId);
   const card = message?.card;
   if (!message || !card) return json(res, 404, { error: "this change is no longer in the conversation" });
@@ -16390,7 +16450,7 @@ function undoAppliedChange(res: ServerResponse, threadId: string, requestId: str
   if (!botId) return json(res, 400, { error: "this change has no valid owner" });
   let result: UndoResult = { claimed: false };
   if (card.routineRequest) {
-    const undone = routineRequests.undo({ botId, threadId, requestId });
+    const undone = routineRequests.undo({ botId, threadId, requestId, chatOnly });
     // On a Cloud home a routine Undo removed is forgotten, and one it put
     // back is the owner's only if it was theirs before the change.
     if (undone.claimed && undone.state === "undone" && cloudRoutineAuthors) {
@@ -20410,8 +20470,8 @@ const workspaceBackupAccess = {
       teamComputers.list().every(computer => !teamComputerInUse(computer)) &&
       store.bots.every((bot) => !botHasActiveTurn(bot.id) && !routines?.activeRunForBot(bot.id) && !botComputerControlSnapshot(bot.id).held) &&
       store.groups.every((group) => !groupIsWorking(group)),
-    pause: () => { routines?.stop(); calendarCalls?.stop(); watchdog.stop(); memoryUpkeep.pause(); },
-    resume: () => { routines?.start(); calendarCalls?.start(); watchdog.start(); memoryUpkeep.resume(); },
+    pause: () => { routines?.stop(); routineWatcher.stop(); calendarCalls?.stop(); watchdog.stop(); memoryUpkeep.pause(); },
+    resume: () => { routines?.start(); routineWatcher.start(); calendarCalls?.start(); watchdog.start(); memoryUpkeep.resume(); },
     flush: async () => {
       keptAnswers.flushLog();
       connectorRefusals.flush();
@@ -21487,7 +21547,7 @@ ROUTES.push(createThreadModelRoutes({
 // Undo on the one-line receipt of a change that applied without a person.
 ROUTES.push(createUndoRoutes({
   refusal: (auth, threadId, requestId) => cardAnswerRefusal(auth, threadId, requestId, "allow"),
-  undo: (auth, res, threadId, requestId) => withDecisionActor(decisionActorFor(auth), () => undoAppliedChange(res, threadId, requestId)),
+  undo: (auth, res, threadId, requestId) => withDecisionActor(decisionActorFor(auth), () => undoAppliedChange(res, threadId, requestId, mayOnlyChat(auth))),
 }));
 ROUTES.push(createAntigravityLeftoverRoutes({
   hosted: Boolean(hostedModels),
@@ -22881,6 +22941,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // bot's words may come in while a cloud computer is being checked.
           mayChange: (action, isOff) => mayChangeRoutine(action, isOff, turnStanding(internalCapability)),
           mixedBy: () => turnStanding(internalCapability).by,
+          chatOnly: () => requestRecord(internalCapability)?.chatOnly === true,
         });
         const proposedCard = store.messagesFor(fromThreadId).find((message) => message.id === proposed.messageId)?.card;
         // Applied at once in a Full-access conversation. In the owner's own (one
@@ -25218,7 +25279,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (notYours) return json(res, 403, { error: notYours });
       const writer = auth.kind === "session" ? actorKey(auth) : CLOUD_NOBODY_KEY;
       const routine = withRoutineWriter(writer, () =>
-        routines!.create({ ...body, enabled: body?.enabled !== false }, { by: "person" }));
+        routines!.create({ ...body, enabled: body?.enabled !== false }, { by: "person", chatOnly: !auth.scopes.includes("admin") }));
       // On a Cloud home, a routine the owner writes from their own device may
       // use their lent Mac when it runs (server/cloud-lending.ts).
       if (cloudRoutineAuthors && cloudOwnerSession(auth)) cloudRoutineAuthors.record(routine.id, routine);
@@ -25269,7 +25330,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const writer = ownerAuthors && CLOUD_OWNER_KEY ? CLOUD_OWNER_KEY
         : auth.kind === "session" && !cloudOwnerSession(auth) ? actorKey(auth)
           : previous && !cloudOwnerPerson(previous) ? previous : CLOUD_NOBODY_KEY;
-      const routine = withRoutineWriter(writer, () => changeRoutineFromScreen(routines!, routineMatch![1], body));
+      const routine = withRoutineWriter(writer, () => changeRoutineFromScreen(routines!, routineMatch![1], body, !auth.scopes.includes("admin")));
       // The owner's own edit keeps (or, when it rewrites the instructions,
       // makes) the routine theirs. Anyone else's edit, of any field (its
       // schedule, where its results go, whether it is on), makes it no longer
@@ -28462,6 +28523,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const heard = request?.mix;
       const notPersons = held.items.filter((item) => item.peerAsk || item.unattended || item.via === "api");
       if (currentAtStart?.busy && instance?.adapter.capabilities.queueing && instance.adapter.steer) {
+        if (held.items.some((item) => item.sender?.chatOnly)) chatOnlyWords(bot.threadId);
         const unmark = notPersons.map((item) => item.peerAsk ? wordsFrom(bot.threadId, item.peerAsk.name) : unprovenWords(bot.threadId)).reverse();
         steered = await instance.adapter
           .steer(bot.threadId, prompt)
@@ -28652,6 +28714,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           threadId: bot.threadId,
           requestId: String(body.requestId),
           behavior,
+          chatOnly: mayOnlyChat(auth),
         }, auth.kind === "session" && cloudOwnerSession(auth))) return;
         if (resolveAndSendProfile(res, {
           botId: bot.id,
@@ -28693,7 +28756,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, { ok: true, dismissed: true });
         }
         const via = body.message ? localApiVia(req, auth, `answer to ${bot.name}`) : undefined;
-        const handedOver = answerHandedOver(bot.threadId, body.message, via);
+        const handedOver = answerHandedOver(auth, bot.threadId, body.message, via);
         const outcome = await answerRequest(bot.threadId, bot.modelSelection.instanceId, requestId, behavior, body.message, { id: bot.id, name: bot.name }, body.always === true, body.rememberCommand === true, lastingId);
         handedOver(outcome);
         if (outcome === "unavailable" && isPersistentQuestionCard(pending?.card) && behavior === "answer") {
@@ -28762,6 +28825,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             threadId,
             requestId,
             behavior,
+            chatOnly: mayOnlyChat(auth),
           }, auth.kind === "session" && cloudOwnerSession(auth))) return;
         }
         const setupCard = store.messagesFor(threadId).find((message) => message.card?.requestId === requestId && message.card.teamSetupRequest);
@@ -28842,7 +28906,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const note = behavior === "deny" && typeof body.note === "string" ? body.note.trim().slice(0, DENIAL_NOTE_CHARS) : "";
         const message = note ? denialWithNote(note) : body.message;
         const via = message ? localApiVia(req, auth, `answer to ${owner?.name ?? "a bot"}`) : undefined;
-        const handedOver = answerHandedOver(threadId, message, via);
+        const handedOver = answerHandedOver(auth, threadId, message, via);
         const outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior, message, owner ? { id: owner.id, name: owner.name } : undefined, body.always === true, body.rememberCommand === true, lastingId);
         handedOver(outcome);
         if (note && outcome === "rejected" && pending?.card) {
@@ -31780,6 +31844,8 @@ server.listen(PORT, "127.0.0.1", async () => {
   // Startup work uses the same turn dispatcher and local tool endpoint as
   // ordinary chat. Start only once every registry is initialized and the
   // endpoint is listening; earlier dispatch can hit uninitialized bindings.
+  // First, so that it knows which events already have their run.
+  routineWatcher.start();
   routines!.start();
   memoryUpkeep.start();
   // Knowledge jobs a stopped server left running run again; lanes that went
@@ -31954,6 +32020,7 @@ const gracefulShutdown = createGracefulShutdown({
       vps.closeAllVpsDesktopTunnels();
       watchdog.stop();
       routines?.stop();
+      routineWatcher.stop();
       calendarCalls?.stop();
       memoryUpkeep.stop();
       knowledgeIntake?.stop();

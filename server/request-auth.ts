@@ -480,7 +480,7 @@ export const CLIENT_ALLOW: ReadonlyArray<{ methods: readonly string[]; path: Reg
   { methods: ["POST"], path: /^\/api\/routines$/ },
   { methods: ["PATCH", "DELETE"], path: /^\/api\/routines\/[\w-]+$/ },
   { methods: ["POST"], path: /^\/api\/routines\/[\w-]+\/run$/ },
-  { methods: ["GET"], path: /^\/api\/routines\/[\w-]+\/versions$/ },
+  { methods: ["GET"], path: /^\/api\/routines\/[\w-]+\/(?:versions|events)$/ },
   { methods: ["POST"], path: /^\/api\/routines\/(?:looked|preview)$/ },
   { methods: ["POST"], path: /^\/api\/routine-runs\/[\w-]+\/(?:cancel|seen)$/ },
   { methods: ["POST"], path: /^\/api\/routine-runs\/seen-all$/ },

@@ -2,6 +2,7 @@
 // and PATCH /api/routines/:id.
 import { z } from "zod";
 import type { Routine, RoutineInput, RoutinePastVersion, RoutineRun, RoutineScheduleInput } from "../routines.ts";
+import type { RoutineEventRow } from "../routine-starts.ts";
 import { recordWith, route } from "./contract.ts";
 
 export interface RoutinesResponse {
@@ -9,7 +10,7 @@ export interface RoutinesResponse {
   runs: RoutineRun[];
 }
 
-const routine = recordWith<Routine>("a routine", ["id", "name", "botId", "schedule", "enabled"]);
+const routine = recordWith<Routine>("a routine", ["id", "name", "botId", "enabled"]);
 const run = recordWith<RoutineRun>("a routine run", ["id", "routineId", "status", "scheduledFor"]);
 const routines: z.ZodType<RoutinesResponse> = z.object({ routines: z.array(routine), runs: z.array(run) });
 
@@ -35,6 +36,7 @@ export const routineRoutes = {
   list: route<undefined, { from?: number; to?: number }>()("GET", "/api/routines", routines),
   patch: route<RoutinePatch>()("PATCH", "/api/routines/:id", z.object({ routine })),
   versions: route()("GET", "/api/routines/:id/versions", z.object({ versions: z.array(recordWith<RoutinePastVersion>("an earlier version", ["version", "until"])) })),
+  events: route()("GET", "/api/routines/:id/events", z.object({ events: z.array(recordWith<RoutineEventRow>("an event", ["id", "at", "outcome"])), missedAt: z.number().optional() })),
   preview: route<{ schedule: RoutineScheduleInput }>()("POST", "/api/routines/preview",
     z.object({ next: z.array(z.number()), timeZone: z.string(), problem: z.string().optional() }) satisfies z.ZodType<RoutineTimesPreview>),
   /** The routines a person was shown, by id. */

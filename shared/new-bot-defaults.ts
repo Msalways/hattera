@@ -26,7 +26,9 @@ export type BotDefaultsProfile = Partial<Pick<WireBot,
   parkDirectMessages?: boolean;
 };
 
-export type BotRoutineTemplate = Omit<RoutineInput, "botId" | "target" | "groupId" | "resultsThreadId" | "level"> & { level?: Level };
+/** Only routines that start at a time: a template has no place for an app yet. */
+export type BotRoutineTemplate = Omit<RoutineInput, "botId" | "target" | "groupId" | "resultsThreadId" | "level" | "schedule" | "starts" | "onlyIf" | "perHour" | "perDay">
+  & { schedule: NonNullable<RoutineInput["schedule"]>; level?: Level };
 export interface BotSkillTemplate {
   name: string;
   description: string;

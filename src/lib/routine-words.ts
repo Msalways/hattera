@@ -3,7 +3,8 @@
 import { LEVEL_NAMES } from "@/components/model-groups/level-names";
 import type { LocaleKey } from "@/locales";
 import type { Bot, Group } from "@/state/store";
-import { changedFields, ROUTINE_FIELDS, type RoutineLine, type RoutineVersion } from "../../shared/routine-version";
+import { appStarts, changedFields, ROUTINE_FIELDS, timeOf, type RoutineLine, type RoutineVersion } from "../../shared/routine-version";
+import type { WatchTrouble } from "../../shared/routine-starts";
 import type { Level } from "../../shared/routing";
 import { t } from "./i18n";
 import { routineDateTime } from "./routine-display";
@@ -11,29 +12,41 @@ import type { Routine } from "./routines";
 import { durationLabel, scheduleLabel } from "./schedule-label";
 
 export const LINE_NAMES: Record<RoutineLine, LocaleKey> = {
-  name: "routines.line.name", when: "routines.line.when", who: "routines.line.who",
+  name: "routines.line.name", when: "routines.line.when", onlyIf: "routines.line.onlyIf", who: "routines.line.who",
   do: "routines.line.do", after: "routines.line.then", more: "routines.line.more",
 };
 const LINES = Object.keys(LINE_NAMES) as RoutineLine[];
 
-export type RoutineState = "on" | "off" | "missing" | "hold" | "finished";
+export type RoutineState = "on" | "off" | "missing" | "hold" | "blind" | "finished";
 
 /** The one state a routine has. What is missing comes first: nothing else can
  * be done about it before. */
 export function routineState(routine: Routine): RoutineState {
-  if (routine.schedule.type === "once" && routine.nextRunAt == null && routine.schedule.at <= Date.now()) return "finished";
+  const { schedule, starts } = routine;
+  if (!starts?.length && schedule?.type === "once" && routine.nextRunAt == null && schedule.at <= Date.now()) return "finished";
   if (routine.missing?.length) return "missing";
   if (!routine.enabled) return "off";
-  return routine.hold ? "hold" : "on";
+  // Its app cannot be watched: that must never look like nothing happening.
+  return routine.hold ? "hold" : routine.notWatching ? "blind" : "on";
 }
 export const STATE_NAMES: Record<RoutineState, LocaleKey> = {
-  on: "routines.state.on", off: "routines.state.off", missing: "routines.state.missing", hold: "routines.state.hold", finished: "routines.state.finished",
+  on: "routines.state.on", off: "routines.state.off", missing: "routines.state.missing", hold: "routines.state.hold", blind: "routines.state.blind", finished: "routines.state.finished",
+};
+
+const WATCH_WORDS: Record<WatchTrouble, LocaleKey> = {
+  "signed-out": "routines.watch.signedOut", refused: "routines.watch.refused", busy: "routines.watch.busy", unreachable: "routines.watch.unreachable",
+  changed: "routines.watch.changed", gone: "routines.watch.gone", unavailable: "routines.watch.unavailable", "no-store": "routines.watch.noStore",
 };
 
 /** Why it does not run, and what ends that. Empty when nothing is wrong. */
 export function routineTrouble(routine: Routine): string {
   const state = routineState(routine);
   if (state === "missing") return t(routine.missing?.includes("who.groupId") ? "routines.missing.room" : "routines.missing.bot");
+  if (state === "blind") {
+    const { since, why, app } = routine.notWatching!;
+    return t("routines.notWatching", { time: routineDateTime(since), why: t(WATCH_WORDS[why], { app }) });
+  }
+  if (state === "off" && routine.wentOff) return t("routines.wentOff", { why: t(WATCH_WORDS[routine.wentOff.why], { app: routine.wentOff.app }) });
   if (state !== "hold" || !routine.hold) return "";
   const level = routine.level ? t(LEVEL_NAMES[routine.level]) : "";
   switch (routine.hold.reason) {
@@ -80,6 +93,12 @@ export function whoWords({ botId, groupId, level }: { botId: string; groupId?: s
   return level ? t("routines.who.atLevel", { who, level: t(LEVEL_NAMES[level]) }) : who;
 }
 
+/** What starts it: its time, and each app it waits for. */
+export const whenWords = ({ schedule, starts = [] }: Pick<Routine, "schedule" | "starts">): string => [
+  ...(schedule ? [scheduleLabel(schedule)] : []),
+  ...starts.map(({ app }) => t("routines.when.app", { app })),
+].join(", ");
+
 export function thenWords(after: Omit<RoutineVersion["after"], "resultsThreadId"> & { resultsThreadId?: string | null }, who: { botId: string; groupId?: string | null }, names: Names): string {
   const bot = names.bots.find((candidate) => candidate.id === who.botId);
   const thread = after.resultsThreadId ? bot?.tasks?.find((task) => task.threadId === after.resultsThreadId)?.title : undefined;
@@ -102,7 +121,8 @@ export const moreWords = ({ runOn, attachments = [] }: { runOn: string; attachme
 export function lineWords(version: RoutineVersion, line: RoutineLine, names: Names): string {
   switch (line) {
     case "name": return version.name;
-    case "when": return scheduleLabel(version.when[0]!.schedule);
+    case "when": return whenWords({ schedule: timeOf(version), starts: appStarts(version) });
+    case "onlyIf": return version.onlyIf?.map(({ field }) => field).join(", ") ?? "";
     case "who": return whoWords(version.who, names);
     case "do": return version.do[0]!.text;
     case "after": return thenWords(version.after, version.who, names);

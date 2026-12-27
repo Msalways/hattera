@@ -355,6 +355,8 @@ export interface ProposeRoutineRequestArgs {
   mayChange?: (action: RoutineChangeAction, isOff: boolean) => LastingVerdict;
   /** The bot whose words came into that turn, for the reason it is told. */
   mixedBy?: () => string | undefined;
+  /** Whether someone whose session may only chat is behind this turn. */
+  chatOnly?: () => boolean;
 }
 
 export interface RoutineProposalResult {
@@ -634,15 +636,19 @@ function ownedRoutine(manager: RoutineManager, id: string, botId: string): Routi
   return manager.listRoutines().find((routine) => routine.id === id && routine.botId === botId) ?? null;
 }
 
-function noFutureResumeMessage(schedule: RoutineSchedule): string {
-  if (schedule.type === "interval") {
+function noFutureResumeMessage(schedule: RoutineSchedule | undefined): string {
+  if (schedule?.type === "interval") {
     return "That interval routine has no future runs. Choose a later end time or remove the end restriction before resuming.";
   }
-  if (schedule.type === "once") {
+  if (schedule?.type === "once") {
     return "That one-time routine's scheduled time has passed. Update it to a new future time before resuming.";
   }
   return "That routine has no future runs. Update its schedule before resuming.";
 }
+
+/** One that starts from an app needs no time ahead of it. */
+const neverAgain = ({ schedule, starts }: Routine, now: number): boolean =>
+  !starts?.length && (schedule === undefined || nextOccurrence(schedule, now) === null);
 
 function normalizedOperation(
   manager: RoutineManager,
@@ -674,8 +680,11 @@ function normalizedOperation(
       ...(validated.forBot ? { forBot: validated.forBot } : {}),
     };
   }
-  if (validated.action === "resume" && nextOccurrence(current.schedule, now) === null) {
+  if (validated.action === "resume" && neverAgain(current, now)) {
     throw new RoutineRequestError(noFutureResumeMessage(current.schedule), 409);
+  }
+  if (validated.action === "run_now" && !current.schedule) {
+    throw new RoutineRequestError("That routine starts from an app. Without something new there it has nothing to work on, so it cannot be run now.", 409);
   }
   return {
     action: validated.action,
@@ -704,13 +713,13 @@ export function asSchedule(schedule: RoutineRequestSchedule, now: number): Routi
 function schedulePatch(
   schedule: RoutineRequestScheduleChanges,
   now: number,
-  current: RoutineSchedule,
+  current: RoutineSchedule | undefined,
 ): RoutineScheduleInput {
   if (schedule.type !== "interval") return asSchedule(schedule, now);
   return {
     type: "interval",
     everyMinutes: schedule.everyMinutes,
-    anchorAt: schedule.anchorAt ?? (current.type === "interval" ? current.anchorAt : now),
+    anchorAt: schedule.anchorAt ?? (current?.type === "interval" ? current.anchorAt : now),
     ...(Object.hasOwn(schedule, "weekdays")
       ? { weekdays: schedule.weekdays === null ? null : [...schedule.weekdays!] }
       : {}),
@@ -722,7 +731,7 @@ function schedulePatch(
 }
 
 function effectiveSchedule(
-  current: RoutineRequestSchedule,
+  current: RoutineRequestSchedule | undefined,
   incoming: RoutineRequestScheduleChanges,
 ): RoutineRequestSchedule {
   if (incoming.type === "cron") return { ...incoming };
@@ -731,7 +740,7 @@ function effectiveSchedule(
       ? { type: "once", at: incoming.at }
       : { type: "daily", time: incoming.time, weekdays: [...incoming.weekdays] };
   }
-  const previous = current.type === "interval" ? current : undefined;
+  const previous = current?.type === "interval" ? current : undefined;
   const merged: Extract<RoutineRequestSchedule, { type: "interval" }> = {
     type: "interval",
     everyMinutes: incoming.everyMinutes,
@@ -759,11 +768,11 @@ function nextForOperation(operation: RoutineRequestOperation, manager: RoutineMa
   if (!current) return null;
   if (operation.action === "pause" || operation.action === "delete") return null;
   if (operation.action === "run_now") return now;
-  if (operation.action === "resume") return nextOccurrence(current.schedule, now);
+  if (operation.action === "resume") return current.schedule ? nextOccurrence(current.schedule, now) : null;
   if (!("changes" in operation)) return null;
   if (!current.enabled) return null;
   const definition = effectiveDefinition(operation, manager);
-  if (!definition) return null;
+  if (!definition?.schedule) return null;
   if (definition.schedule.type === "interval" && definition.schedule.anchorAt === undefined) return null;
   const schedule = asSchedule(definition.schedule, now);
   return nextOccurrence(schedule, now);
@@ -826,22 +835,18 @@ export function consequenceLine(schedule: RoutineRequestSchedule, continuity = f
   return `Will run ${cadence}; ${session}.`;
 }
 
-function effectiveDefinition(operation: RoutineRequestOperation, manager: RoutineManager): RoutineRequestDefinition | null {
+/** What a card tells about a routine. One that starts from an app may have no time. */
+type ToldDefinition = Omit<RoutineRequestDefinition, "schedule"> & { schedule?: RoutineRequestSchedule; apps?: string[] };
+
+function effectiveDefinition(operation: RoutineRequestOperation, manager: RoutineManager): ToldDefinition | null {
   if (operation.action === "create") return operation.routine;
   const existing = manager.listRoutines().find((routine) => routine.id === operation.routineId);
   if (!existing) return null;
-  const base: RoutineRequestDefinition = {
+  const base: ToldDefinition = {
     name: existing.name,
     instructions: existing.prompt,
-    schedule: existing.schedule.type === "interval"
-      ? {
-          ...existing.schedule,
-          ...(existing.schedule.weekdays ? { weekdays: [...existing.schedule.weekdays] } : {}),
-          ...(existing.schedule.window ? { window: { ...existing.schedule.window } } : {}),
-        }
-      : existing.schedule.type === "daily"
-        ? { ...existing.schedule, weekdays: [...existing.schedule.weekdays] }
-        : { ...existing.schedule },
+    ...(existing.schedule ? { schedule: structuredClone(existing.schedule) } : {}),
+    ...(existing.starts?.length ? { apps: existing.starts.map(({ app }) => app) } : {}),
     runOn: existing.runOn,
     durationMinutes: existing.durationMinutes,
     ...(existing.timeoutMinutes === undefined ? {} : { timeoutMinutes: existing.timeoutMinutes }),
@@ -850,7 +855,7 @@ function effectiveDefinition(operation: RoutineRequestOperation, manager: Routin
   };
   if (operation.action !== "update") return base;
   const { schedule, timeoutMinutes, ...changes } = operation.changes;
-  const merged: RoutineRequestDefinition = {
+  const merged: ToldDefinition = {
     ...base,
     ...changes,
     ...(schedule === undefined ? {} : { schedule: effectiveSchedule(base.schedule, schedule) }),
@@ -883,18 +888,19 @@ function cardCopy(
     };
   }
   const nextRunAt = nextForOperation(operation, manager, now);
-  const scheduleTimeZone = definition.schedule.type === "cron" ? definition.schedule.timeZone : timeZone;
-  const when = operation.action === "run_now" ? "Now" : scheduleText(definition.schedule, timeZone);
+  const { schedule } = definition;
+  const scheduleTimeZone = schedule?.type === "cron" ? schedule.timeZone : timeZone;
+  const when = operation.action === "run_now" ? "Now"
+    : [...(schedule ? [scheduleText(schedule, timeZone)] : []), ...(definition.apps ?? []).map((app) => `When something new happens in ${app}`)].join(", ");
   const destination = definition.runOn === "cloud" ? "Bot’s current model on its cloud computer" : "Bot’s current model and configured computer";
   const current = operation.action === "create"
     ? null
     : manager.listRoutines().find((routine) => routine.id === operation.routineId) ?? null;
   const startsOff = operation.action === "create" && operation.startsOff === true;
   const remainsPaused = operation.action === "update" && current?.enabled === false;
-  const deferredInterval = definition.schedule.type === "interval" && definition.schedule.anchorAt === undefined;
+  const deferredInterval = schedule?.type === "interval" && schedule.anchorAt === undefined;
   const deferredRestrictedInterval = deferredInterval &&
-    definition.schedule.type === "interval" &&
-    intervalHasRestrictions(definition.schedule);
+    intervalHasRestrictions(schedule);
   const nextDescription = startsOff
     ? "None, it is saved and off"
     : remainsPaused
@@ -927,8 +933,8 @@ function cardCopy(
       ...(forBot ? [`For: @${redactSecretsInText(forBot.name)} — each run uses that bot's engine and permissions`] : []),
       `Schedule: ${when}`,
       `Next run: ${nextDescription}`,
-      ...(definition.schedule.type === "cron" && nextRunAt !== null && operation.action !== "run_now" && !startsOff
-        ? [`Next 3 runs (${scheduleTimeZone}): ${nextCronRuns(definition.schedule, now, 3).map((at) => formatInstant(at, scheduleTimeZone)).join(" · ")}`]
+      ...(schedule?.type === "cron" && nextRunAt !== null && operation.action !== "run_now" && !startsOff
+        ? [`Next 3 runs (${scheduleTimeZone}): ${nextCronRuns(schedule, now, 3).map((at) => formatInstant(at, scheduleTimeZone)).join(" · ")}`]
         : []),
       `Runs on: ${destination}`,
       `Run limit: ${definition.timeoutMinutes === undefined ? "No limit" : `${definition.timeoutMinutes} minutes`}`,
@@ -936,8 +942,8 @@ function cardCopy(
       `While busy: ${definition.overlap === "queue" ? "Queue one scheduled run; skip further occurrences until it starts" : "Skip overlapping scheduled occurrences"}`,
       // Last before the instructions: the one sentence that says what
       // confirming actually does, in the reader's terms.
-      ...(operation.action === "create" || operation.action === "update"
-        ? [consequenceLine(definition.schedule, Boolean(definition.continuity))]
+      ...(schedule && (operation.action === "create" || operation.action === "update")
+        ? [consequenceLine(schedule, Boolean(definition.continuity))]
         : []),
       "",
       "Instructions:",
@@ -971,7 +977,7 @@ function keptOffNote(operation: RoutineRequestOperation, by: string | undefined)
 function updateFromChanges(
   changes: RoutineRequestChanges,
   now: number,
-  currentSchedule: RoutineSchedule,
+  currentSchedule: RoutineSchedule | undefined,
 ): Partial<RoutineInput> {
   const patch: Partial<RoutineInput> = {};
   if (changes.name !== undefined) patch.name = changes.name;
@@ -1053,7 +1059,7 @@ function revalidateOperation(operation: RoutineRequestOperation, manager: Routin
     // One saved off is not saved off a second time either; the person's own
     // request may still make one like a routine that is off.
     const duplicate = manager.listRoutines().find((routine) => {
-      if ((!routine.enabled && !operation.startsOff) || routine.target !== "bot" || routine.botId !== owner
+      if (routine.starts?.length || (!routine.enabled && !operation.startsOff) || routine.target !== "bot" || routine.botId !== owner
         || routine.runOn !== definition.runOn || routine.prompt !== definition.instructions
         || routine.durationMinutes !== definition.durationMinutes
         || routine.timeoutMinutes !== definition.timeoutMinutes
@@ -1062,7 +1068,7 @@ function revalidateOperation(operation: RoutineRequestOperation, manager: Routin
         || (routine.attachments?.length ?? 0) > 0) return false;
       // An omitted start means "every N minutes", not a new phase each time
       // the model retries. Explicit starts and all other constraints stay exact.
-      const candidate = schedule.type === "interval" && routine.schedule.type === "interval"
+      const candidate = schedule.type === "interval" && routine.schedule?.type === "interval"
         && definition.schedule.type === "interval" && definition.schedule.anchorAt === undefined
         ? { ...schedule, anchorAt: routine.schedule.anchorAt }
         : schedule;
@@ -1101,15 +1107,7 @@ function revalidateOperation(operation: RoutineRequestOperation, manager: Routin
       ? operation.routine.schedule
       : current
         ? effectiveSchedule(
-            current.schedule.type === "interval"
-              ? {
-                  ...current.schedule,
-                  ...(current.schedule.weekdays ? { weekdays: [...current.schedule.weekdays] } : {}),
-                  ...(current.schedule.window ? { window: { ...current.schedule.window } } : {}),
-                }
-              : current.schedule.type === "daily"
-                ? { ...current.schedule, weekdays: [...current.schedule.weekdays] }
-                : { ...current.schedule },
+            structuredClone(current.schedule),
             schedule,
           )
         : null;
@@ -1129,17 +1127,17 @@ function revalidateOperation(operation: RoutineRequestOperation, manager: Routin
   }
   if (operation.action === "resume") {
     if (!current) throw new RoutineRequestError("That routine no longer exists", 404);
-    if (nextOccurrence(current.schedule, now) === null) {
+    if (neverAgain(current, now)) {
       throw new RoutineRequestError(noFutureResumeMessage(current.schedule), 409);
     }
   }
 }
 
 /** The routine as it stands, kept for Undo. None when it carries what a
- * card cannot hold exactly: attachments, or credential-shaped text the
- * transcript scrubs. */
+ * card cannot hold exactly: attachments, starts in an app, or
+ * credential-shaped text the transcript scrubs. */
 function routineSnapshot(routine: Routine): RoutineRequestSnapshot | undefined {
-  if (routine.attachments?.length) return undefined;
+  if (routine.attachments?.length || routine.starts?.length || !routine.schedule) return undefined;
   if (redactSecretsInText(routine.name) !== routine.name || redactSecretsInText(routine.prompt) !== routine.prompt) return undefined;
   const snapshot: RoutineRequestSnapshot = {
     name: routine.name,
@@ -1251,7 +1249,7 @@ export class RoutineRequestService {
       operation,
     };
     const definition = effectiveDefinition(operation, this.routines);
-    const timeZone = definition?.schedule.type === "cron" ? definition.schedule.timeZone : this.timeZone();
+    const timeZone = definition?.schedule?.type === "cron" ? definition.schedule.timeZone : this.timeZone();
     const copy = cardCopy(operation, this.routines, timeZone, cardAt);
     const messageInput: Parameters<RoutineRequestStore["appendMessage"]>[1] = {
       role: "bot",
@@ -1304,7 +1302,7 @@ export class RoutineRequestService {
     // idempotent commit path without exposing a pending confirmation.
     let result: ResolveRoutineRequestResult;
     try {
-      result = this.resolve({ botId, threadId, requestId, behavior: "allow" });
+      result = this.resolve({ botId, threadId, requestId, behavior: "allow", chatOnly: args.chatOnly?.() });
     } catch (error) {
       result = { claimed: true, state: "invalid", error: error instanceof Error ? error.message : String(error), status: error instanceof RoutineRequestError ? error.status : 400 };
     }
@@ -1353,7 +1351,7 @@ export class RoutineRequestService {
   private recordAutoApplied(
     threadId: string,
     messageId: string,
-    definition: RoutineRequestDefinition | null,
+    definition: ToldDefinition | null,
     before: RoutineRequestSnapshot | undefined,
   ): void {
     try {
@@ -1384,7 +1382,7 @@ export class RoutineRequestService {
   /** Puts back a change that applied without a person. Authorized by the
    * caller exactly like answering the card; refuses, applying nothing, once
    * the routine changed since. A second Undo reports already undone. */
-  undo(args: { botId: string; threadId: string; requestId: string }): UndoRoutineRequestResult {
+  undo(args: { botId: string; threadId: string; requestId: string; chatOnly?: boolean }): UndoRoutineRequestResult {
     const message = this.store
       .messagesFor(args.threadId)
       .find((candidate) => candidate.card?.requestId === args.requestId && candidate.card.routineRequest);
@@ -1428,7 +1426,7 @@ export class RoutineRequestService {
           const patch = operation.action === "update"
             ? restorePatch(undo.before!, now)
             : { enabled: operation.action === "pause" };
-          if (!this.routines.update(routineId, patch, { by: "person", undo: true })) return stale;
+          if (!this.routines.update(routineId, patch, { by: "person", undo: true, chatOnly: args.chatOnly })) return stale;
           break;
         }
         case "delete": {
@@ -1500,6 +1498,8 @@ export class RoutineRequestService {
     threadId: string;
     requestId: string;
     behavior: string | undefined;
+    /** Whoever answers, or asked for what applies at once, may only chat. */
+    chatOnly?: boolean;
   }): ResolveRoutineRequestResult {
     const message = this.store
       .messagesFor(args.threadId)
@@ -1602,7 +1602,7 @@ export class RoutineRequestService {
         const refusal = this.validateTarget(payload.botId, payload.operation.forBot);
         if (refusal) throw new RoutineRequestError(refusal, 404, { terminal: true });
       }
-      const resultId = this.apply(payload, message.id, fingerprint);
+      const resultId = this.apply(payload, message.id, fingerprint, args.chatOnly === true);
       return this.settleApplied(args.threadId, message.id, card, payload, resultId);
     } catch (error) {
       const status = error instanceof RoutineRequestError ? error.status : 400;
@@ -1693,7 +1693,7 @@ export class RoutineRequestService {
     }
   }
 
-  private apply(payload: RoutineRequestCardData, messageId: string, fingerprint: string): string {
+  private apply(payload: RoutineRequestCardData, messageId: string, fingerprint: string, chatOnly: boolean): string {
     const operation = payload.operation;
     const confirmationAt = this.now();
     switch (operation.action) {
@@ -1703,7 +1703,7 @@ export class RoutineRequestService {
           operation.forBot?.botId ?? payload.botId,
           confirmationAt,
           operation.startsOff !== true,
-        ), { by: "bot", request: {
+        ), { by: "bot", chatOnly, request: {
           requestId: payload.requestId,
           messageId,
           botId: payload.botId,
@@ -1717,7 +1717,7 @@ export class RoutineRequestService {
         const updated = this.routines.update(
           operation.routineId,
           updateFromChanges(operation.changes, confirmationAt, current.schedule),
-          { by: "bot", request: {
+          { by: "bot", chatOnly, request: {
             requestId: payload.requestId,
             messageId,
             botId: payload.botId,
@@ -1733,7 +1733,7 @@ export class RoutineRequestService {
       case "pause":
       case "resume": {
         verifyManageSnapshot(operation, this.routines, operation.forBot?.botId ?? payload.botId);
-        const updated = this.routines.update(operation.routineId, { enabled: operation.action === "resume" }, { by: "bot", request: {
+        const updated = this.routines.update(operation.routineId, { enabled: operation.action === "resume" }, { by: "bot", chatOnly, request: {
           requestId: payload.requestId,
           messageId,
           botId: payload.botId,

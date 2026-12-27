@@ -9,7 +9,7 @@ import { recordWith, route } from "./contract.ts";
 
 export type ShareSkipReason =
   | "picture_too_large" | "picture_invalid" | "pictures_budget" | "stdio_server" | "insecure_address"
-  | "files_not_shared" | "lead_not_in_group_chat" | "notes_too_large" | "skill_changed"
+  | "files_not_shared" | "lead_not_in_group_chat" | "starts_from_app" | "notes_too_large" | "skill_changed"
   | "skill_conflict" | "bot_skill_limit" | "team_skill_limit" | "preset_empty" | "preset_skill_conflict";
 
 export interface ShareSkip { part: string; reason: ShareSkipReason | string }

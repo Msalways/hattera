@@ -1,0 +1,510 @@
+// Watches apps for the routines that start from one, whatever tells it what
+// is new there (source.ts). It keeps one list per start of a routine, saves
+// an event before anything starts from it, holds it against the conditions
+// and limits, and hands it to the routine manager, which starts the run.
+//
+// An app that cannot be watched is never silent: the routine says since when
+// and why, and the person is told once.
+import { firstUnmet } from "../../shared/routine-conditions.ts";
+import { LOOK_MINUTES, START_LIMITS, type AppStart, type OfferedStart, type WatchTrouble } from "../../shared/routine-starts.ts";
+import { appStarts, type RoutineVersion } from "../../shared/routine-version.ts";
+import type { Routine } from "../../shared/routines.ts";
+import type { RoutineManager, WantedWatch } from "../routines.ts";
+import { WatchProblem, sourceOf, type EventSource, type FoundEvent, type Look, type Watch } from "./source.ts";
+import { isLate, type RoutineEventStore, type WaitingEvent, type WatchRow } from "./store.ts";
+
+const MINUTE = 60_000, HOUR = 60 * MINUTE;
+const TICK_MS = 10_000;
+/** The clock jumped: the computer slept, so a line may be dead unnoticed. */
+const SLEPT_MS = MINUTE;
+const LOOK_TIME_MS = MINUTE;
+const MOST_PER_LOOK = 500;
+const AT_ONCE = 4;
+const LONGEST_WAIT_MS = HOUR;
+/** A trouble that may pass is told after this many looks, or this long. */
+const TOLD_AFTER_LOOKS = 3, TOLD_AFTER_MS = 15 * MINUTE;
+const PASSES: ReadonlySet<WatchTrouble> = new Set(["busy", "unreachable"]);
+/** What is wrong with a whole connection, not with one thing in the app. */
+const OF_CONNECTION: ReadonlySet<WatchTrouble> = new Set(["signed-out", "busy", "unreachable", "unavailable"]);
+const isTold = (row: WatchRow | undefined, why: WatchTrouble) => row?.told === true && row.failure === why;
+/** An end that the app does not confirm is not asked for longer than this. */
+const STOP_TRIES = 20;
+
+type Manager = Pick<RoutineManager, "wantedWatches" | "eventRules" | "startFromEvent" | "runForEvent" | "refuseWatch" | "watchingChanged">;
+
+export interface RoutineWatcherOptions {
+  /** Null while hattera.db is not open. */
+  store: () => RoutineEventStore | null;
+  sources: readonly EventSource[];
+  manager: () => Manager;
+  now?: () => number;
+  /** Told once for each time an app could not be watched, with every routine
+   * that starts from it. */
+  onTrouble: (routineIds: string[], trouble: NonNullable<Routine["notWatching"]>) => void;
+}
+
+const everyOf = ({ start }: Pick<Watch, "start">) => (start.everyMinutes ?? LOOK_MINUTES.usual) * MINUTE;
+const nameOf = (watch: Pick<Watch, "routineId" | "key">) => `${watch.routineId}/${watch.key}`;
+
+export class RoutineWatcher {
+  private readonly options: RoutineWatcherOptions;
+  private readonly now: () => number;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private ticking: Promise<void> | null = null;
+  private again = false;
+  /** Nothing is read or written, as while the workspace is backed up. */
+  private halted = false;
+  private lastTick: number | undefined;
+  private slept = true;
+  private offered: OfferedStart[] = [];
+  /** Events that came while their watch was only being set up. */
+  private readonly early = new Map<string, FoundEvent[]>();
+  /** Events that could not be read once more, and when to try again. */
+  private readonly askAgainAt = new Map<string, number>();
+  private startedAt = 0;
+  /** Routines whose person knows that nothing can be kept now. */
+  private readonly toldNoStore = new Set<string>();
+  /** One at a time for each routine, so that its limits hold. */
+  private readonly starting = new Map<string, Promise<void>>();
+
+  constructor(options: RoutineWatcherOptions) {
+    this.options = options;
+    this.now = options.now ?? Date.now;
+    for (const source of options.sources) {
+      source.listen?.({
+        arrived: (watch, events) => this.arrived(watch, events),
+        interrupted: () => this.catchUpOn(source),
+      });
+    }
+  }
+
+  start(): void {
+    if (this.timer) return;
+    this.halted = false;
+    // Whatever came while it stood still is caught up on.
+    this.slept = true;
+    this.startedAt = this.now();
+    this.noteStarted();
+    void this.readOffers();
+    this.timer = setInterval(() => this.wake(), TICK_MS);
+    this.timer.unref?.();
+    this.wake();
+  }
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.halted = true;
+  }
+  /** Runs that were saved just before a stop are noted before anything else,
+   * and so before an old run can leave the routines' file. */
+  private noteStarted(): void {
+    const store = this.options.store();
+    for (const id of store?.unsettled() ?? []) {
+      const runId = this.options.manager().runForEvent(id);
+      if (runId) store!.settle(id, "started", this.now(), { runId });
+    }
+  }
+  /** Something changed that it should look at now. */
+  wake(): void {
+    this.tick().catch((error) => console.error("routine: watching apps failed", error));
+  }
+
+  // ── What can be watched ────────────────────────────────────────────────
+
+  /** Every start there is, from every source. One that does not answer takes
+   * nothing from the others. */
+  async readOffers(): Promise<OfferedStart[]> {
+    const lists = await Promise.all(this.options.sources.map(async (source) => {
+      try { return await inTime((signal) => source.starts(signal)); }
+      catch { return this.offered.filter((start) => sourceOf([source], start)); }
+    }));
+    return this.offered = lists.flat();
+  }
+
+  /** Why a routine of this version cannot be turned on, or null. */
+  problem(version: RoutineVersion): string | null {
+    for (const start of appStarts(version)) {
+      if (!start.connection) return `Choose the connection to ${this.appName(start)} this routine starts from`;
+      const offer = this.offerOf(start);
+      if (!offer) {
+        void this.readOffers();
+        return `Nothing here can watch ${this.appName(start)} for this now. Connect it, or choose another start`;
+      }
+      const missing = offer.settings.find(({ key, required }) => required && (start.settings?.[key] === undefined || start.settings[key] === ""));
+      if (missing) return `Fill in "${missing.words}" for ${offer.appName}`;
+      for (const { field, kind, start: only } of version.onlyIf ?? []) {
+        if (only !== undefined && only !== start.id) continue;
+        if (!offer.fields.some((one) => one.key === field && one.kind === kind)) return `${offer.appName} does not give "${field}" for this start, so a condition cannot use it`;
+      }
+    }
+    if (appStarts(version).length && !this.options.store()) return "Hattera cannot keep what it sees in an app now, so this routine cannot be turned on";
+    return null;
+  }
+  /** The app's own name, once it has said it. */
+  private appName(start: AppStart): string {
+    return this.offered.find((one) => one.app === start.app)?.appName ?? start.app;
+  }
+  private offerOf(start: AppStart): OfferedStart | undefined {
+    return this.offered.find((one) => one.app === start.app && one.connection === start.connection && one.start === start.start);
+  }
+
+  /** Since when an app of this routine cannot be watched, once that is certain. */
+  notWatching(routineId: string): NonNullable<Routine["notWatching"]> | null {
+    const store = this.options.store();
+    if (!store) {
+      // The manager asks this while it is still being made.
+      const start = this.options.manager()?.wantedWatches()?.find((watch) => watch.routineId === routineId)?.start;
+      return start ? { since: this.startedAt, why: "no-store", app: this.appName(start) } : null;
+    }
+    const failing = store.watches().filter((row) => row.routineId === routineId && row.told && row.failure && row.failingSince !== undefined)
+      .sort((a, b) => a.failingSince! - b.failingSince!)[0];
+    return failing ? { since: failing.failingSince!, why: failing.failure!, app: this.appName(failing.start) } : null;
+  }
+
+  // ── Looking ────────────────────────────────────────────────────────────
+
+  async tick(): Promise<void> {
+    // Seen here and not in a round, which one slow app can make a long one.
+    const now = this.now();
+    if (this.lastTick === undefined || now - this.lastTick > SLEPT_MS || now < this.lastTick) this.slept = true;
+    this.lastTick = now;
+    if (this.ticking) {
+      this.again = true;
+      return this.ticking;
+    }
+    this.ticking = (async () => {
+      do {
+        this.again = false;
+        await this.round();
+      } while (this.again);
+    })().finally(() => { this.ticking = null; });
+    return this.ticking;
+  }
+
+  private async round(): Promise<void> {
+    const store = this.options.store();
+    const wanted = this.options.manager().wantedWatches();
+    if (!wanted || this.halted) return;
+    if (!store) return this.sayNoStore(wanted);
+    for (const routineId of this.toldNoStore) this.options.manager().watchingChanged(routineId);
+    this.toldNoStore.clear();
+    const now = this.now();
+    const { slept } = this;
+    this.slept = false;
+    if (slept) this.askAgainAt.clear();
+    const rows = new Map(store.watches().map((row) => [nameOf(row), row]));
+    const names = new Set(wanted.map(nameOf));
+    const jobs: (() => Promise<void>)[] = [];
+    for (const row of rows.values()) {
+      if (names.has(nameOf(row))) continue;
+      if (row.state !== "ending") store.ending(row, now);
+      if (row.state !== "ending" || (row.nextLookAt ?? 0) <= now) jobs.push(() => this.stopWatch(store, store.watch(row) ?? row));
+    }
+    const settled = new Set<string>();
+    for (const watch of wanted) {
+      const row = rows.get(nameOf(watch));
+      if (row && row.countsFrom > now) store.countFrom(row, now);
+      if (row?.since !== watch.since || row.state === "ending") jobs.push(() => this.beginWatch(store, watch));
+      else if ((slept && row.failure !== "busy") || this.isDue(row, watch, now)) jobs.push(() => row.state === "new" ? this.beginWatch(store, watch) : this.look(store, watch, row));
+      else settled.add(watch.routineId);
+    }
+    for (const routineId of settled) jobs.push(() => this.startWaiting(store, routineId));
+    await together(jobs);
+  }
+
+  private sayNoStore(wanted: WantedWatch[]): void {
+    const news = wanted.filter(({ routineId }) => !this.toldNoStore.has(routineId));
+    if (!news.length) return;
+    for (const { routineId } of news) this.toldNoStore.add(routineId);
+    const routineIds = [...new Set(news.map(({ routineId }) => routineId))];
+    for (const routineId of routineIds) this.options.manager().watchingChanged(routineId);
+    this.options.onTrouble(routineIds, this.notWatching(routineIds[0]!)!);
+  }
+
+  private isDue(row: WatchRow, watch: WantedWatch, now: number): boolean {
+    if (row.nextLookAt !== undefined && row.nextLookAt <= now) return true;
+    if (row.failures) return false;
+    const source = sourceOf(this.options.sources, watch.start);
+    // Its events arrive by themselves, as long as nothing is wrong there.
+    if (!source || source.arrives(watch.start)) return source?.health(row) !== null;
+    // Not only by the time that was set: it may be looked at more often now.
+    return (row.lookedAt ?? 0) + everyOf(watch) <= now;
+  }
+  private stillWanted(watch: WantedWatch): boolean {
+    return this.options.manager().wantedWatches()?.some((one) => nameOf(one) === nameOf(watch) && one.since === watch.since) === true;
+  }
+  private nextLook(source: EventSource, watch: Watch, now: number): number | undefined {
+    return source.arrives(watch.start) ? undefined : now + everyOf(watch);
+  }
+
+  private async beginWatch(store: RoutineEventStore, watch: WantedWatch): Promise<void> {
+    const source = sourceOf(this.options.sources, watch.start);
+    this.early.set(nameOf(watch), []);
+    try {
+      let present: Look;
+      try {
+        if (!source) throw new WatchProblem("unavailable");
+        present = checked(await inTime((signal) => source.begin(watch, signal)), Infinity);
+      } catch (error) {
+        if (this.halted || !this.stillWanted(watch)) return;
+        this.couldNotBegin(store, watch, troubleOf(error));
+        return;
+      }
+      if (this.halted) return;
+      if (!this.stillWanted(watch)) {
+        await inTime((signal) => source.stop(watch, signal)).catch(() => {});
+        return;
+      }
+      const now = this.now();
+      const told = store.watch(watch)?.told;
+      store.begin(watch, watch.since, present, now, this.nextLook(source, watch, now));
+      const early = this.early.get(nameOf(watch))!;
+      if (early.length) store.save(watch, watch.since, checked({ events: early }), now);
+      if (told) this.options.manager().watchingChanged(watch.routineId);
+    } finally {
+      this.early.delete(nameOf(watch));
+    }
+    await this.startWaiting(store, watch.routineId);
+  }
+  /** Turned on just now for this app alone, it goes off again. One that was on
+   * before, or that something else starts too, stays on and says so. */
+  private couldNotBegin(store: RoutineEventStore, watch: WantedWatch, trouble: WatchProblem): void {
+    if (watch.alone && watch.since >= this.startedAt) {
+      this.options.manager().refuseWatch(watch.routineId, watch.key, watch.since, trouble.why, this.appName(watch.start));
+    } else {
+      this.lookFailed(store, watch, store.expect(watch, watch.since, this.now()), trouble);
+    }
+  }
+
+  private async stopWatch(store: RoutineEventStore, row: WatchRow): Promise<void> {
+    const source = sourceOf(this.options.sources, row.start);
+    let unconfirmed: WatchTrouble | undefined;
+    try {
+      if (source) await inTime((signal) => source.stop(row, signal));
+    } catch (error) { unconfirmed = troubleOf(error).why; }
+    if (this.halted) return;
+    if (unconfirmed && row.failures < STOP_TRIES) {
+      store.failed(row, unconfirmed, this.now(), this.now() + waitAfter(row.failures + 1, MINUTE));
+      return;
+    }
+    if (unconfirmed) console.error(`routine: ${row.start.app} did not confirm that it is watched no more (${unconfirmed})`);
+    // Turned on again meanwhile: beginning anew replaces it.
+    if (!this.options.manager().wantedWatches()?.some((one) => nameOf(one) === nameOf(row))) store.end(row, this.now());
+  }
+
+  private async look(store: RoutineEventStore, watch: WantedWatch, row: WatchRow): Promise<void> {
+    const source = sourceOf(this.options.sources, watch.start);
+    let look: Look | undefined, trouble: WatchProblem | undefined;
+    try {
+      if (!source) throw new WatchProblem("unavailable");
+      look = checked(await inTime((signal) => source.catchUp(watch, row.bookmark, signal)));
+      const wrong = source.arrives(watch.start) ? source.health(watch) : null;
+      if (wrong) trouble = new WatchProblem(wrong);
+    } catch (error) { trouble = troubleOf(error); }
+    // It went off or was deleted while the app answered, or all stands still.
+    if (this.halted || !this.stillWanted(watch)) return;
+    const now = this.now();
+    // What it read is kept, even when the line is still down.
+    if (look) store.save(watch, watch.since, look, now, trouble ? undefined : { nextLookAt: this.nextLook(source!, watch, now) });
+    if (trouble) this.lookFailed(store, watch, row, trouble);
+    else if (row.told) this.options.manager().watchingChanged(watch.routineId);
+    await this.startWaiting(store, watch.routineId);
+  }
+
+  private lookFailed(store: RoutineEventStore, watch: WantedWatch, row: WatchRow, { why, retryAfterMs }: WatchProblem): void {
+    const now = this.now();
+    const failed = store.failed(watch, why, now, now + Math.max(waitAfter(row.failures + 1, sourceOf(this.options.sources, watch.start)?.arrives(watch.start) ? MINUTE : everyOf(watch)), retryAfterMs ?? 0));
+    if (!failed) return;
+    const certain = !PASSES.has(why) || failed.failures >= TOLD_AFTER_LOOKS || now - failed.failingSince! >= TOLD_AFTER_MS;
+    if (!certain) return;
+    if (failed.told) {
+      if (row.failure !== why) this.options.manager().watchingChanged(watch.routineId);
+      return;
+    }
+    store.markTold(watch);
+    this.options.manager().watchingChanged(watch.routineId);
+    // One notice for a connection, however many routines start from it.
+    const wanted = this.options.manager().wantedWatches() ?? [];
+    const sameConnection = OF_CONNECTION.has(why) ? wanted.filter(({ start }) => start.connection === watch.start.connection) : [watch];
+    if (sameConnection.some((one) => nameOf(one) !== nameOf(watch) && isTold(store.watch(one), why))) return;
+    this.options.onTrouble([...new Set([watch, ...sameConnection].map(({ routineId }) => routineId))], { since: failed.failingSince!, why, app: this.appName(watch.start) });
+  }
+
+  // ── Events that arrive by themselves ───────────────────────────────────
+
+  private arrived(named: Pick<Watch, "routineId" | "key">, events: FoundEvent[]): void {
+    if (this.halted) return;
+    const store = this.options.store();
+    const early = this.early.get(nameOf(named));
+    if (early) {
+      early.push(...events);
+      return;
+    }
+    const row = store?.watch(named);
+    if (!store || !row || row.state !== "on" || !this.options.manager().wantedWatches()?.some((one) => nameOf(one) === nameOf(row) && one.since === row.since)) return;
+    try { store.save(row, row.since, checked({ events }), this.now()); }
+    catch (error) {
+      // It says nothing that can be used, or could not be kept, so a look
+      // settles what there is.
+      if (!(error instanceof WatchProblem)) console.error("routine: an event could not be kept", error);
+      this.lookAgain(store, [row]);
+      return;
+    }
+    void this.startWaiting(store, row.routineId);
+  }
+  private catchUpOn(source: EventSource): void {
+    const store = this.options.store();
+    if (!store || this.halted) return;
+    this.lookAgain(store, store.watches().filter((row) => sourceOf([source], row.start) && row.failure !== "busy"));
+  }
+  private lookAgain(store: RoutineEventStore, rows: WatchRow[]): void {
+    // It is told in the source's own turn, which this must never end.
+    try { for (const row of rows) store.lookSoon(row, this.now()); }
+    catch (error) {
+      console.error("routine: a look at an app could not be noted", error);
+      this.slept = true;
+    }
+    this.wake();
+  }
+
+  // ── Starting ───────────────────────────────────────────────────────────
+
+  private startWaiting(store: RoutineEventStore, routineId: string): Promise<void> {
+    const before = this.starting.get(routineId) ?? Promise.resolve();
+    const mine = before.then(() => this.startEach(store, routineId))
+      .catch((error) => console.error("routine: an event could not start its routine", error))
+      .finally(() => { if (this.starting.get(routineId) === mine) this.starting.delete(routineId); });
+    this.starting.set(routineId, mine);
+    return mine;
+  }
+
+  private async startEach(store: RoutineEventStore, routineId: string): Promise<void> {
+    if (this.halted) return;
+    const manager = this.options.manager();
+    const events = store.waiting(routineId, this.now());
+    if (!events.length) return;
+    let rules = manager.eventRules(routineId);
+    const wanted = () => new Map(manager.wantedWatches()?.map((one) => [nameOf(one), one]));
+    let watches = wanted();
+    const started = (since: number) => store.startedSince(routineId, this.now() - since);
+    let anHour = started(HOUR), aDay = started(24 * HOUR);
+    for (const event of events) {
+      // It went off: ending its watch settles what still waits.
+      if (!rules) return;
+      const watch = watches.get(nameOf({ routineId, key: event.startKey }));
+      if (!watch) continue;
+      const now = this.now();
+      const late = isLate(event, now);
+      // The rest waits for the next hour or day, or gets too old.
+      if (!late && (anHour >= (rules.perHour ?? START_LIMITS.perHour) || aDay >= (rules.perDay ?? START_LIMITS.perDay))) continue;
+      // Its run was saved, and then something stopped before this was.
+      const made = manager.runForEvent(event.id);
+      if (made) {
+        store.settle(event.id, "started", now, { runId: made });
+        continue;
+      }
+      if (late) {
+        this.askAgainAt.delete(event.id);
+        store.settle(event.id, "late", now);
+        continue;
+      }
+      let { fields, cut } = event;
+      if (event.dueAt !== undefined) {
+        const again = await this.stillSo(store, watch, event);
+        // While it read, the routine may have changed or gone off.
+        if (this.halted || !this.stillWanted(watch)) return;
+        rules = manager.eventRules(routineId);
+        watches = wanted();
+        if (!rules) return;
+        if (!again) continue;
+        ({ fields, cut } = again);
+      }
+      const unmet = firstUnmet(rules.onlyIf ?? [], watch.start.id, fields, cut);
+      if (unmet) {
+        store.settle(event.id, "filtered", now, {
+          reason: rules.onlyIf![unmet.at]!.field,
+          shown: Object.fromEntries(rules.onlyIf!.flatMap(({ field }) => Object.hasOwn(fields, field) ? [[field, fields[field]!]] : [])),
+        });
+        continue;
+      }
+      const run = manager.startFromEvent(routineId, event.id);
+      if (!run) return;
+      store.settle(event.id, "started", this.now(), run);
+      anHour++;
+      aDay++;
+    }
+  }
+
+  /** Reads what is ahead once more, and gives what it says now: a meeting that
+   * was moved or called off starts nothing. */
+  private async stillSo(store: RoutineEventStore, watch: WantedWatch, event: WaitingEvent): Promise<Pick<WaitingEvent, "fields" | "cut"> | null> {
+    const source = sourceOf(this.options.sources, watch.start);
+    if (!source?.again) return event;
+    if ((this.askAgainAt.get(event.id) ?? 0) > this.now()) return null;
+    let found: FoundEvent | null;
+    try {
+      found = await inTime((signal) => source.again!(watch, event, signal));
+      if (found) checked({ events: [found] });
+    } catch (error) {
+      if (this.halted) return null;
+      this.askAgainAt.set(event.id, this.now() + Math.max(MINUTE, troubleOf(error).retryAfterMs ?? 0));
+      return null;
+    }
+    if (this.halted || !this.stillWanted(watch)) return null;
+    this.askAgainAt.delete(event.id);
+    if (found) store.save(watch, watch.since, { events: [found] }, this.now());
+    if (found?.key === event.key) return { fields: found.fields, cut: [] };
+    store.settle(event.id, "gone", this.now());
+    return null;
+  }
+}
+
+/** The same, in a sentence for a notice. */
+export function watchTroubleWords({ why, app }: { why: WatchTrouble; app: string }): string {
+  switch (why) {
+    case "signed-out": return `the sign-in to ${app} has ended. Sign in to it again.`;
+    case "refused": return `${app} does not let Hattera read this.`;
+    case "busy": return `${app} asks for fewer questions. Hattera waits longer and tries again.`;
+    case "unreachable": return `${app} cannot be reached. Hattera tries again.`;
+    case "changed": return `${app} answers in another way than before, so Hattera cannot read it.`;
+    case "gone": return `the connection to ${app}, or what was watched there, is gone.`;
+    case "unavailable": return `nothing here can watch ${app}.`;
+    case "no-store": return `Hattera cannot open the file in which it keeps what it sees in ${app}. Restart Hattera, and check that the disk has room.`;
+  }
+}
+
+/** Longer after each failure. */
+const waitAfter = (failures: number, usual: number): number => Math.min(Math.max(LONGEST_WAIT_MS, usual), usual * 2 ** Math.min(failures - 1, 10));
+
+const troubleOf = (error: unknown): WatchProblem => {
+  if (error instanceof WatchProblem) return error;
+  // Not its message, which may repeat what the app said.
+  if (!(error instanceof DOMException)) console.error(`routine: looking at an app failed (${error instanceof Error ? error.name : typeof error})`);
+  return new WatchProblem("unreachable");
+};
+
+async function inTime<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const signal = AbortSignal.timeout(LOOK_TIME_MS);
+  return Promise.race([work(signal), new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(new WatchProblem("unreachable")), { once: true });
+  })]);
+}
+
+/** What a source gives is only used when every event has a name and a time. */
+function checked(look: Look, most = MOST_PER_LOOK): Look {
+  const { events } = look;
+  if (!Array.isArray(events) || !events.every((event) => typeof event?.key === "string" && event.key && event.key.length <= 1_000 && Number.isFinite(event.at)
+    && (event.dueAt === undefined || Number.isFinite(event.dueAt)) && event.fields && typeof event.fields === "object")) throw new WatchProblem("changed");
+  if (events.length <= most) return look;
+  return { events: [...events].sort((a, b) => a.at - b.at).slice(-most), bookmark: look.bookmark, more: true };
+}
+
+async function together(jobs: (() => Promise<void>)[]): Promise<void> {
+  const left = [...jobs];
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, left.length) }, async () => {
+    for (let job = left.shift(); job; job = left.shift()) {
+      try { await job(); }
+      catch (error) { console.error("routine: watching an app failed", error); }
+    }
+  }));
+}

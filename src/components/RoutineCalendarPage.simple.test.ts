@@ -196,7 +196,7 @@ describe("routine drawer", () => {
 
   it("shows bot, plain schedule, instructions, where it runs, results and the last three runs", () => {
     const { html } = details(routineItem(routine));
-    for (const text of ["Bot", "Runner", "Schedule", scheduleLabel(routine.schedule), "What to do", routine.prompt,
+    for (const text of ["Bot", "Runner", "Schedule", scheduleLabel(routine.schedule!), "What to do", routine.prompt,
       "Runs on", "This computer", "Send the results to", "Morning briefs", "Run logs", "On"]) {
       expect(html, text).toContain(text);
     }
@@ -253,7 +253,7 @@ describe("routine drawer", () => {
   });
 
   it("shows a cron routine's schedule sentence", () => {
-    expect(details(routineItem(cronRoutine)).html).toContain(scheduleLabel(cronRoutine.schedule));
+    expect(details(routineItem(cronRoutine)).html).toContain(scheduleLabel(cronRoutine.schedule!));
   });
 
   it("keeps Edit and the results thread", () => {

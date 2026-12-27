@@ -99,6 +99,10 @@ describe("who may use a Mac lent to a Cloud home (review: guests, webhooks)", ()
     expect(mayLend(turn({ request: request("m1", { automation: "schedule" }), thread: routineThread, routineRun: run() }))).toBe(true);
     expect(mayLend(turn({ request: request("m1", { automation: "webhook" }), thread: routineThread, routineRun: run() }))).toBe(false);
     expect(mayLend(turn({ request: request("m1", { automation: "schedule" }), thread: routineThread, routineRun: run({ triggerSource: "webhook" }) }))).toBe(false);
+    // One of a routine that starts from an app, whatever began this run.
+    expect(mayLend(turn({ request: request("m1", { automation: "app" }), thread: routineThread, routineRun: run({ triggerSource: "app" }) }))).toBe(false);
+    expect(mayLend(turn({ request: request("m1", { automation: "schedule" }), thread: routineThread, routineRun: run({ confined: true }) }))).toBe(false);
+    expect(mayLend(turn({ request: request("m1", { automation: "manual" }), thread: routineThread, routineRun: run({ triggerSource: "manual", confined: true }) }))).toBe(false);
   });
   it("a routine someone else wrote or changed may not, nor a run with no routine behind it", () => {
     const routineThread = [said("m1")];

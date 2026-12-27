@@ -16,6 +16,7 @@
 // Webhook runs, guests, rooms, a bot's delegated or peer turn, and anything
 // unprovable never can.
 // Everything here is pure; server/index.ts supplies the records.
+import { startedFromOutside } from "./outside-text.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { z } from "zod";
@@ -42,7 +43,7 @@ export interface CloudLendingTurn {
    * right now); undefined when that is not a known person. */
   cardAnswerer: (card: Card) => string | undefined;
   /** The routine run executing on this turn's thread, when there is one. */
-  routineRun: () => { triggerSource: RoutineRunTrigger; ownerStarted: boolean; ownerAuthored: boolean } | null;
+  routineRun: () => { triggerSource: RoutineRunTrigger; confined?: true; ownerStarted: boolean; ownerAuthored: boolean } | null;
 }
 
 const personOf = (line: Line | undefined) => line?.role === "user" && !line.peerAsk ? line.sender?.id : undefined;
@@ -60,7 +61,7 @@ export function cloudHomeLendingRefusal(turn: CloudLendingTurn): CloudLendingRef
     owner = turn.ownerPerson(personOf(turn.thread[index]));
   } else {
     const run = turn.routineRun();
-    owner = request.automation !== "webhook" && Boolean(run) && run!.triggerSource !== "webhook" &&
+    owner = !startedFromOutside({ triggerSource: request.automation }) && Boolean(run) && !startedFromOutside(run!) &&
       run!.ownerAuthored && (run!.triggerSource !== "manual" || run!.ownerStarted);
   }
   if (!owner) return "not-owner";

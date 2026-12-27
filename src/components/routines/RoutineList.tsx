@@ -2,9 +2,8 @@ import { FileText, Loader2, Repeat2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { Routine, RoutineRun } from "@/lib/routines";
-import { scheduleLabel } from "@/lib/schedule-label";
 import { latestRoutineRun, routineDateTime, routineRunLabel, routineRunTone } from "@/lib/routine-display";
-import { routineState, routineTrouble, STATE_NAMES, whoWords } from "@/lib/routine-words";
+import { routineState, routineTrouble, STATE_NAMES, whenWords, whoWords } from "@/lib/routine-words";
 import type { Bot, Group } from "@/state/store";
 import { RoutineNotices } from "./RoutineNotices";
 
@@ -32,7 +31,7 @@ export function RoutineList({ routines, runs, bots, groups = [], loading, error,
         <div className="flex items-start gap-2">
           <button type="button" onClick={() => onOpen(routine)} className="min-w-0 flex-1 text-left hover:text-accent">
             <span className="block truncate text-[13px] font-semibold text-ink">{routine.name}</span>
-            <span className="mt-1 block text-[11.5px] leading-relaxed text-ink-secondary">{bots && `${whoWords({ ...routine, groupId: routine.target === "room-goal" ? routine.groupId : null }, { bots, groups })} · `}{scheduleLabel(routine.schedule)}</span>
+            <span className="mt-1 block text-[11.5px] leading-relaxed text-ink-secondary">{bots && `${whoWords({ ...routine, groupId: routine.target === "room-goal" ? routine.groupId : null }, { bots, groups })} · `}{whenWords(routine)}</span>
           </button>
           <span className={cn("shrink-0 rounded-full bg-inset px-2 py-0.5 text-[10px]", state === "on" ? "text-success" : trouble ? "text-warning" : "text-ink-secondary")}>{t(STATE_NAMES[state])}</span>
         </div>

@@ -100,7 +100,9 @@ function knownRoomResponder(value: unknown): unknown {
 
 const backupSchema = z.object({
   format: z.literal("openmaus.backup"),
-  version: z.literal(1),
+  // 2 when it holds a routine that starts from an app: a Hattera that would
+  // drop the start and its conditions must not read it.
+  version: z.union([z.literal(1), z.literal(2)]),
   name,
   exportedAt: timestamp,
   warnings: z.array(z.string().max(2_000)).max(4_000).default([]),
@@ -144,6 +146,10 @@ export type BackupTask = z.infer<typeof task>;
 /** Validate the whole reference graph before an import can write anything.
  * All keys are file-local; none are ever used as destination record IDs. */
 export function parseTeamBackup(input: unknown): TeamBackup {
+  const made = input && typeof input === "object" ? input as { format?: unknown; version?: unknown } : {};
+  if (made.format === "openmaus.backup" && typeof made.version === "number" && made.version > 2) {
+    throw new Error("Invalid backup: it was made by a newer Hattera. Update Hattera, then import it again.");
+  }
   const parsed = backupSchema.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];

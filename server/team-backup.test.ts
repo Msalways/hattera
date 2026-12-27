@@ -273,7 +273,7 @@ describe("additive portable team backups", () => {
     const before = readFileSync(join(DATA_DIR, "bots.json"), "utf8");
     const groupsBefore = readFileSync(join(DATA_DIR, "groups.json"), "utf8");
     const source = backup.bots.find((bot) => bot.name === "Mira")!;
-    if (corruption === "unknown-version") Object.assign(backup, { version: 2 });
+    if (corruption === "unknown-version") Object.assign(backup, { version: 3 });
     if (corruption === "duplicate-bot") backup.bots.push(source);
     if (corruption === "cycle") source.tasks[0].messages[0].parentId = source.tasks[0].messages[0].id;
     if (corruption === "dangling-room") backup.groups[0].memberIds.push("missing");

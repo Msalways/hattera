@@ -9,7 +9,7 @@ import type { MascotBodyId } from "../../shared/mascot-bodies";
 export const EMPTY_BOT_DEFAULTS: NewBotDefaults = { profile: {}, memory: {}, skills: [], routines: [] };
 
 const routineTemplate = (routine: Routine): BotRoutineTemplate => ({
-  ...travellingRoutine(routine), enabled: routine.enabled, attachments: routine.attachments,
+  ...travellingRoutine(routine), schedule: routine.schedule!, enabled: routine.enabled, attachments: routine.attachments,
 });
 
 /** One dialog owns one draft. No workspace writes or synthetic bots in the
@@ -100,6 +100,7 @@ export class BotCreationDraft {
 
   private routine(input: RoutineInput, previous?: Routine): Routine {
     const { groupId: _group, resultsThreadId: _results, schedule, ...fields } = input;
+    if (!schedule || input.starts?.length) throw new Error("Create the bot first. Then give it a routine that starts from an app.");
     const normalizedSchedule = schedule.type === "interval" ? {
       ...schedule, weekdays: schedule.weekdays ?? undefined,
       window: schedule.window ?? undefined, endsAt: schedule.endsAt ?? undefined,
@@ -110,7 +111,7 @@ export class BotCreationDraft {
       enabled: input.enabled ?? previous?.enabled ?? true, target: "bot", botId: this.id,
       timeoutMinutes: input.timeoutMinutes ?? undefined, level: input.level ?? undefined,
       durationMinutes: input.durationMinutes ?? previous?.durationMinutes ?? 30,
-      schedule: normalizedSchedule,
+      schedule: normalizedSchedule, starts: undefined, onlyIf: undefined, perHour: undefined, perDay: undefined,
     };
   }
 

@@ -1,0 +1,822 @@
+// Routines that start from an app, with two invented apps: a postbox that is
+// looked at every few minutes, and a code host whose events arrive by
+// themselves. Time is a number here, and nothing leaves this process.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { AppStart, OfferedStart, WatchTrouble } from "../../shared/routine-starts.ts";
+import type { RoutineInput } from "../../shared/routines.ts";
+import { openHdb } from "../hdb/open.ts";
+import { RoutineManager } from "../routines.ts";
+import { WatchProblem, type EventSource, type FoundEvent, type Look, type SourceListener, type Watch } from "./source.ts";
+import { RoutineEventStore } from "./store.ts";
+import { RoutineWatcher } from "./watcher.ts";
+
+const MINUTE = 60_000, HOUR = 60 * MINUTE;
+const start = Date.UTC(2026, 11, 1, 8);
+const undo: (() => void)[] = [];
+afterEach(() => { for (const one of undo.splice(0).reverse()) one(); });
+
+/** An app with a list of what happened in it. */
+class InventedApp implements EventSource {
+  readonly id: string;
+  readonly offer: OfferedStart;
+  readonly byItself: boolean;
+  items: FoundEvent[] = [];
+  trouble: WatchProblem | Error | null = null;
+  wrong: WatchTrouble | null = null;
+  begun: string[] = [];
+  stopped: string[] = [];
+  looks = 0;
+  listener: SourceListener | undefined;
+  duringBegin: (() => void) | undefined;
+  duringLook: (() => void) | undefined;
+  stopTrouble: Error | null = null;
+  constructor(id: string, byItself: boolean, offer: OfferedStart) {
+    this.id = id;
+    this.byItself = byItself;
+    this.offer = offer;
+  }
+  async starts() { return [this.offer]; }
+  arrives() { return this.byItself; }
+  async begin(watch: Watch): Promise<Look> {
+    if (this.trouble) throw this.trouble;
+    const events = [...this.items];
+    this.begun.push(watch.routineId);
+    this.duringBegin?.();
+    return { events, bookmark: String(events.length) };
+  }
+  async stop(watch: Watch) {
+    if (this.stopTrouble) throw this.stopTrouble;
+    this.stopped.push(watch.routineId);
+  }
+  async catchUp(_watch: Watch, bookmark: string | undefined): Promise<Look> {
+    this.looks++;
+    this.duringLook?.();
+    if (this.trouble) throw this.trouble;
+    // Tells the last one again, as many apps do.
+    return { events: this.items.slice(Math.max(0, Number(bookmark ?? 0) - 1)), bookmark: String(this.items.length) };
+  }
+  health() { return this.wrong; }
+  async again(_watch: Watch, event: { key: string }) {
+    if (this.trouble) throw this.trouble;
+    return this.items.find(({ key }) => key === event.key) ?? this.items.find(({ key }) => key.split("@")[0] === event.key.split("@")[0]) ?? null;
+  }
+  listen(listener: SourceListener) { this.listener = listener; }
+}
+const postbox = () => new InventedApp("post", false, {
+  app: "postbox", appName: "Postbox", connection: "post:mine", start: "mail-arrived", words: "a mail arrives", settings: [], looks: true,
+  fields: [{ key: "subject", words: "Subject", kind: "text" }, { key: "from", words: "From", kind: "people" }],
+});
+const codehost = () => new InventedApp("code", true, {
+  app: "codehost", appName: "Code Host", connection: "code:team", start: "request-opened", words: "a request is opened",
+  looks: false,
+  settings: [{ key: "project", words: "Project", kind: "text", required: true }], fields: [{ key: "title", words: "Title", kind: "text" }, { key: "draft", words: "Draft", kind: "yes-no" }],
+});
+const mailStart: AppStart = { kind: "app", id: "mail", app: "postbox", start: "mail-arrived", connection: "post:mine" };
+const requestStart: AppStart = { kind: "app", id: "request", app: "codehost", start: "request-opened", connection: "code:team", settings: { project: "web" } };
+const person = { by: "person" as const };
+
+function harness() {
+  const dir = mkdtempSync(join(tmpdir(), "routine-watcher-"));
+  undo.push(() => rmSync(dir, { recursive: true, force: true }));
+  const post = postbox(), code = codehost();
+  const h = {
+    now: start, post, code, told: [] as string[], toldOf: [] as string[][], refused: [] as string[], prompts: [] as string[], confined: [] as (boolean | undefined)[],
+    file: join(dir, "routines.json"), noStore: false, busy: false,
+    manager: undefined as unknown as RoutineManager, store: undefined as unknown as RoutineEventStore, watcher: undefined as unknown as RoutineWatcher,
+    /** Another process on the same files. */
+    open() {
+      const { db } = openHdb({ dataDir: dir, appVersion: "9.9.9" });
+      let threads = 0;
+      h.store = new RoutineEventStore(db);
+      const watcher: RoutineWatcher = new RoutineWatcher({
+        store: () => h.noStore ? null : h.store, sources: [post, code], manager: () => h.manager, now: () => h.now,
+        onTrouble: (ids, trouble) => { h.told.push(`${trouble.app}: ${trouble.why}`); h.toldOf.push(ids); },
+      });
+      h.watcher = watcher;
+      h.manager = new RoutineManager({
+        file: h.file, now: () => h.now, emit: () => {}, botState: () => h.busy ? "busy" : "ready", goalState: () => "ready",
+        createTask: () => ({ threadId: `thread-${h.now}-${++threads}` }),
+        startTurn: async (_bot, _thread, prompt, _on, _source, _error, confined) => { h.prompts.push(prompt); h.confined.push(confined); },
+        appProblem: (version) => watcher.problem(version), notWatching: (id) => watcher.notWatching(id),
+        onWatchRefused: (routine) => h.refused.push(`${routine.wentOff!.app}: ${routine.wentOff!.why}`),
+        onRemoved: (id) => h.store.forget(id),
+        stillStarts: (run, now) => h.noStore ? "wait" : h.store.tooLate(run.events ?? [], now),
+        confinedPrompt: (run, prompt) => {
+          const events = (run.events ?? []).map((id) => h.store.event(id));
+          return events.some((event) => !event) ? null : `${prompt} ${JSON.stringify(events.map((event) => event!.fields))}`;
+        },
+      });
+      let closed = false;
+      const close = () => { if (!closed) { closed = true; db.close(); } };
+      undo.push(close);
+      return close;
+    },
+    async at(ms: number) { h.now = ms; await h.watcher.tick(); },
+    async on(extra: Partial<RoutineInput> = {}) {
+      const made = h.manager.create({ name: "Mail", prompt: "Read it.", botId: "bot-a", starts: [mailStart], enabled: true, ...extra }, person);
+      await h.watcher.tick();
+      return made.id;
+    },
+    outcomes: (id: string) => h.store.list(id, 100).map(({ outcome }) => outcome).reverse(),
+    runs: () => h.manager.listRuns(),
+    one: (id: string) => h.manager.listRoutines().find((routine) => routine.id === id)!,
+  };
+  const close = h.open();
+  return Object.assign(h, { close });
+}
+const mail = (key: string, at: number, fields: FoundEvent["fields"] = { subject: key, from: ["eve@outside.example"] }): FoundEvent => ({ key, at, fields });
+async function ready() {
+  const h = harness();
+  await h.watcher.readOffers();
+  return h;
+}
+
+describe("an event in an app", () => {
+  it("starts one run each, and never for what was there when the routine went on", async () => {
+    const h = await ready();
+    h.post.items = [mail("old", start - HOUR)];
+    const id = await h.on();
+    expect(h.runs()).toEqual([]);
+    h.post.items.push(mail("first", start + MINUTE), mail("second", start + 2 * MINUTE));
+    await h.at(start + 5 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started", "started"]);
+    expect(h.runs().map((run) => ({ source: run.triggerSource, confined: run.confined, events: run.events?.length }))).toEqual([
+      { source: "app", confined: true, events: 1 }, { source: "app", confined: true, events: 1 },
+    ]);
+    // Told again at the next look: nothing new.
+    await h.at(start + 10 * MINUTE);
+    await h.at(start + 15 * MINUTE);
+    expect(h.runs()).toHaveLength(2);
+    expect(h.post.looks).toBe(3);
+  });
+
+  it("gives the run what the event said, marked as text from outside", async () => {
+    const h = await ready();
+    await h.on();
+    h.post.items.push(mail("hello", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await vi.waitFor(() => expect(h.prompts).toEqual(['Read it. [{"subject":"hello","from":["eve@outside.example"]}]']));
+    expect(h.confined).toEqual([true]);
+  });
+
+  it("counts for each routine by itself", async () => {
+    const h = await ready();
+    const first = await h.on(), second = await h.on({ name: "Other" });
+    h.post.items.push(mail("both", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    expect([h.outcomes(first), h.outcomes(second)]).toEqual([["started"], ["started"]]);
+  });
+
+  it("starts at once when it arrives by itself, and is not looked for", async () => {
+    const h = await ready();
+    const id = await h.on({ starts: [requestStart] });
+    const [watch] = h.store.watches();
+    h.code.listener!.arrived(watch!, [{ key: "r1", at: start, fields: { title: "Plan", draft: false } }]);
+    h.code.listener!.arrived(watch!, [{ key: "r1", at: start, fields: { title: "Plan", draft: false } }]);
+    await vi.waitFor(() => expect(h.outcomes(id)).toEqual(["started"]));
+    const looks = h.code.looks;
+    await h.at(start + 30_000);
+    expect(h.code.looks).toBe(looks);
+  });
+
+  it("is not lost when it arrives while the watch is being set up", async () => {
+    const h = await ready();
+    h.code.duringBegin = () => {
+      const [wanted] = h.manager.wantedWatches()!;
+      h.code.listener!.arrived(wanted!, [{ key: "early", at: h.now, fields: { title: "x", draft: false } }]);
+    };
+    const id = await h.on({ starts: [requestStart] });
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("of the connected account itself starts nothing", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.items.push({ ...mail("mine", start + MINUTE), own: true });
+    await h.at(start + 5 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["own"]);
+    expect(h.runs()).toEqual([]);
+  });
+});
+
+describe("a stop in between", () => {
+  it("does not lose an event that was saved and had not started", async () => {
+    const h = await ready();
+    const id = await h.on();
+    const [watch] = h.store.watches();
+    h.store.save(watch!, watch!.since, { events: [mail("saved", start + MINUTE)] }, start + MINUTE);
+    h.close();
+    h.open();
+    await h.watcher.readOffers();
+    await h.at(start + 2 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started"]);
+    expect(h.runs()).toHaveLength(1);
+  });
+
+  it("does not start a second run when the first was made and not yet noted", async () => {
+    const h = await ready();
+    const id = await h.on();
+    const [watch] = h.store.watches();
+    h.store.save(watch!, watch!.since, { events: [mail("saved", start + MINUTE)] }, start + MINUTE);
+    const [event] = h.store.waiting(id, start + MINUTE);
+    const made = h.manager.startFromEvent(id, event!.id)!;
+    h.close();
+    h.open();
+    await h.watcher.readOffers();
+    // However late: it did start.
+    await h.at(start + 14 * HOUR);
+    expect(h.runs().map((run) => run.id)).toEqual([made.runId]);
+    expect(h.store.list(id, 10)).toMatchObject([{ outcome: "started", runId: made.runId }]);
+  });
+
+  it("notes the run before an old run can leave the file", async () => {
+    const h = await ready();
+    const id = await h.on();
+    const [watch] = h.store.watches();
+    h.store.save(watch!, watch!.since, { events: [mail("saved", start + MINUTE)] }, start + MINUTE);
+    const [event] = h.store.waiting(id, start + MINUTE);
+    const { runId } = h.manager.startFromEvent(id, event!.id)!;
+    h.close();
+    // It ended, and so many came after it that the next save drops it.
+    const saved = JSON.parse(readFileSync(h.file, "utf8"));
+    const [run] = saved.runs;
+    Object.assign(run, { status: "completed", finishedAt: start + MINUTE });
+    saved.runs.push(...Array.from({ length: 2_000 }, (_, n) => ({ ...run, id: `later-${n}`, events: undefined, triggerSource: "manual", manual: true })));
+    writeFileSync(h.file, JSON.stringify(saved));
+    h.open();
+    h.now = start + 2 * MINUTE;
+    // In the order the server starts them.
+    h.watcher.start();
+    undo.push(() => h.watcher.stop());
+    h.manager.update(id, { name: "Saved again" }, person);
+    expect(h.manager.runForEvent(event!.id)).toBeNull();
+    await h.watcher.tick();
+    expect(h.store.list(id, 10)).toMatchObject([{ outcome: "started", runId }]);
+    expect(h.runs().filter((one) => one.events)).toEqual([]);
+  });
+
+  it("does not turn a routine off when it stops during the first look", async () => {
+    const h = await ready();
+    h.post.duringBegin = () => { h.watcher.stop(); h.close(); };
+    const id = await h.on();
+    h.post.duringBegin = undefined;
+    h.open();
+    expect([h.one(id).enabled, h.refused]).toEqual([true, []]);
+    await h.watcher.readOffers();
+    h.now = start + 3 * HOUR;
+    h.post.items.push(mail("before", start - HOUR), mail("since", start + 2 * HOUR));
+    await h.watcher.tick();
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("keeps a routine on that ran before, when what it knew is gone and its app is not reached", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.now = start + HOUR;
+    h.store.end(h.store.watches()[0]!, h.now);
+    h.post.trouble = new WatchProblem("signed-out");
+    h.watcher.start();
+    undo.push(() => h.watcher.stop());
+    await h.watcher.tick();
+    expect(h.one(id)).toMatchObject({ enabled: true, notWatching: { why: "signed-out", app: "Postbox" } });
+    expect([h.told, h.refused]).toEqual([["Postbox: signed-out"], []]);
+    h.post.trouble = null;
+    h.post.items.push(mail("meanwhile", start + HOUR + MINUTE));
+    await h.at(start + 3 * HOUR);
+    expect(h.one(id).notWatching).toBeUndefined();
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("writes nothing once it stands still, also when an app answers after that", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.items.push(mail("next", start + MINUTE));
+    h.post.duringLook = () => h.watcher.stop();
+    await h.at(start + 5 * MINUTE);
+    expect([h.store.list(id, 10), h.runs()]).toEqual([[], []]);
+
+    const other = await ready();
+    other.post.duringBegin = () => other.watcher.stop();
+    await other.on();
+    expect(other.store.watches()).toEqual([]);
+  });
+
+  it("does not run what waited too long for its bot, and waits while the event cannot be read", async () => {
+    const h = await ready();
+    await h.on();
+    h.busy = true;
+    h.post.items.push(mail("first", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "queued" }]));
+    h.busy = false;
+    h.noStore = true;
+    await h.manager.tick();
+    expect(h.runs()).toMatchObject([{ status: "queued" }]);
+    h.noStore = false;
+    h.now = start + 72 * HOUR;
+    await h.manager.tick();
+    expect(h.runs()).toMatchObject([{ status: "missed", error: expect.stringContaining("too old") }]);
+    expect(h.prompts).toEqual([]);
+  });
+
+  it("counts from now on when the clock was ahead at the start", async () => {
+    const h = await ready();
+    h.now = start + 24 * HOUR;
+    const id = await h.on();
+    await h.at(start);
+    h.post.items.push(mail("real", start + 10 * MINUTE));
+    await h.at(start + 16 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("looks again when an event that arrived could not be kept", async () => {
+    const h = await ready();
+    const id = await h.on({ starts: [requestStart] });
+    const failing = vi.spyOn(h.store, "save").mockImplementationOnce(() => { throw new Error("disk full"); });
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    undo.push(() => { failing.mockRestore(); said.mockRestore(); });
+    const event = { key: "r1", at: start, fields: { title: "Plan", draft: false } };
+    h.code.items.push(event);
+    h.code.listener!.arrived(h.store.watches()[0]!, [event]);
+    await vi.waitFor(() => expect(h.outcomes(id)).toEqual(["started"]));
+  });
+
+  it("catches up after sleep, also where events arrive by themselves", async () => {
+    const h = await ready();
+    const id = await h.on({ starts: [requestStart] });
+    h.code.items.push({ key: "missed", at: start + HOUR, fields: { title: "x", draft: false } });
+    await h.at(start + 2 * HOUR);
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("reads and writes nothing while it is halted, and catches up afterwards", async () => {
+    const h = await ready();
+    const id = await h.on({ starts: [requestStart] });
+    const [watch] = h.store.watches();
+    h.watcher.stop();
+    const missed = { key: "missed", at: start + 10_000, fields: { title: "x", draft: false } };
+    h.code.items.push(missed);
+    h.code.listener!.arrived(watch!, [missed]);
+    await h.at(start + 20_000);
+    expect(h.outcomes(id)).toEqual([]);
+    h.watcher.start();
+    undo.push(() => h.watcher.stop());
+    await vi.waitFor(() => expect(h.outcomes(id)).toEqual(["started"]));
+  });
+
+  it("catches up after a broken line", async () => {
+    const h = await ready();
+    const id = await h.on({ starts: [requestStart] });
+    h.code.items.push({ key: "missed", at: start + 10_000, fields: { title: "x", draft: false } });
+    await h.at(start + 20_000);
+    expect(h.outcomes(id)).toEqual([]);
+    h.code.listener!.interrupted();
+    await vi.waitFor(() => expect(h.outcomes(id)).toEqual(["started"]));
+  });
+
+  it("lists what is older than twelve hours and does not run it", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.items.push(mail("old", start + HOUR), mail("fresh", start + 10 * HOUR));
+    await h.at(start + 14 * HOUR);
+    expect(h.outcomes(id).sort()).toEqual(["late", "started"]);
+    expect(h.runs()).toHaveLength(1);
+  });
+});
+
+describe("conditions and limits", () => {
+  it("start only what they let through, and say which one did not", async () => {
+    const h = await ready();
+    const id = await h.on({ onlyIf: [{ field: "subject", kind: "text", compare: "contains", values: ["invoice"] }] });
+    h.post.items.push(mail("Invoice 4", start + MINUTE), mail("Lunch", start + 2 * MINUTE), mail("bare", start + 3 * MINUTE, {}));
+    await h.at(start + 5 * MINUTE);
+    expect(h.store.list(id, 10).map(({ outcome, reason }) => [outcome, reason]).sort()).toEqual([["filtered", "subject"], ["filtered", "subject"], ["started", undefined]]);
+  });
+
+  it("keep of what started nothing only what they looked at", async () => {
+    const h = await ready();
+    const id = await h.on({ onlyIf: [{ field: "subject", kind: "text", compare: "contains", values: ["invoice"] }] });
+    h.post.items.push(mail("Lunch", start + MINUTE), mail("Invoice", start + 2 * MINUTE), { ...mail("mine", start + 3 * MINUTE), own: true });
+    await h.at(start + 5 * MINUTE);
+    const said = Object.fromEntries(h.store.list(id, 10).map((event) => [event.outcome, h.store.event(event.id)?.fields]));
+    expect(said).toEqual({ filtered: { subject: "Lunch" }, started: { subject: "Invoice", from: ["eve@outside.example"] }, own: undefined });
+  });
+
+  it("do not take a word for absent that may stand in the part that was cut off", async () => {
+    const h = await ready();
+    const id = await h.on({ onlyIf: [
+      { field: "subject", kind: "text", compare: "does-not-contain", values: ["confidential"] },
+      { field: "from", kind: "people", compare: "does-not-include", values: ["eve@outside.example"] },
+    ] });
+    h.post.items.push(
+      mail("long", start + MINUTE, { subject: `${"a ".repeat(20_000)}confidential`, from: ["ada@example.com"] }),
+      mail("many", start + 2 * MINUTE, { subject: "x", from: [...Array.from({ length: 200 }, (_, n) => `p${n}@example.com`), "eve@outside.example"] }),
+      mail("short", start + 3 * MINUTE, { subject: "x", from: ["ada@example.com"] }),
+    );
+    await h.at(start + 5 * MINUTE);
+    expect(h.outcomes(id).sort()).toEqual(["filtered", "filtered", "started"]);
+    expect(h.runs()).toHaveLength(1);
+  });
+
+  it("hold back what is above the number for an hour, and run it later", async () => {
+    const h = await ready();
+    const id = await h.on({ perHour: 2 });
+    h.post.items.push(...[1, 2, 3].map((n) => mail(`m${n}`, start + n)));
+    await h.at(start + 5 * MINUTE);
+    expect(h.outcomes(id).sort()).toEqual(["started", "started", "waiting"]);
+    await h.at(start + 5 * MINUTE + HOUR);
+    expect(h.outcomes(id)).toEqual(["started", "started", "started"]);
+  });
+
+  it("are ten an hour when nothing is said", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.items.push(...Array.from({ length: 12 }, (_, n) => mail(`m${n}`, start + n)));
+    await h.at(start + 5 * MINUTE);
+    expect(h.outcomes(id).filter((outcome) => outcome === "started")).toHaveLength(10);
+  });
+});
+
+describe("something ahead", () => {
+  const meeting = (key: string, at: number, title = "Review"): FoundEvent => ({ key: `${key}@${at}`, at, dueAt: at - 15 * MINUTE, fields: { subject: title } });
+
+  it("starts at its time, also when it was there before the routine went on", async () => {
+    const h = await ready();
+    h.post.items = [meeting("tomorrow", start + 5 * HOUR)];
+    const id = await h.on();
+    expect(h.outcomes(id)).toEqual(["waiting"]);
+    await h.at(start + 4 * HOUR);
+    expect(h.runs()).toEqual([]);
+    await h.at(start + 4 * HOUR + 45 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("starts nothing when it was moved or called off, and starts at the new time", async () => {
+    const h = await ready();
+    h.post.items = [meeting("moved", start + 2 * HOUR), meeting("off", start + 2 * HOUR)];
+    const id = await h.on();
+    h.post.items = [meeting("moved", start + 3 * HOUR)];
+    await h.at(start + 2 * HOUR - 14 * MINUTE);
+    expect(h.runs()).toEqual([]);
+    expect(h.outcomes(id).sort()).toEqual(["gone", "gone", "waiting"]);
+    await h.at(start + 3 * HOUR - 14 * MINUTE);
+    expect(h.runs()).toHaveLength(1);
+  });
+
+  it("goes by what it says just before", async () => {
+    const h = await ready();
+    h.post.items = [meeting("m", start + 2 * HOUR, "Lunch")];
+    const id = await h.on({ onlyIf: [{ field: "subject", kind: "text", compare: "is", values: ["Customer"] }] });
+    h.post.items = [meeting("m", start + 2 * HOUR, "Customer")];
+    await h.at(start + 2 * HOUR - 14 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started"]);
+    await vi.waitFor(() => expect(h.prompts[0]).toContain("Customer"));
+  });
+
+  it("waits again after the routine was off, and is only listed once it has begun", async () => {
+    const h = await ready();
+    h.post.items = [meeting("m", start + 2 * HOUR)];
+    const id = await h.on();
+    h.manager.update(id, { enabled: false }, person);
+    await h.at(start + MINUTE);
+    expect(h.outcomes(id)).toEqual(["stopped"]);
+    h.manager.update(id, { enabled: true }, person);
+    await h.at(start + 2 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["waiting"]);
+    await h.at(start + 2 * HOUR + MINUTE);
+    expect(h.outcomes(id)).toEqual(["late"]);
+    expect(h.runs()).toEqual([]);
+  });
+});
+
+describe("turning off", () => {
+  it("ends the watch, and what happens meanwhile never starts anything", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.manager.update(id, { enabled: false }, person);
+    await h.at(start + MINUTE);
+    expect(h.post.stopped).toEqual([id]);
+    expect(h.store.watches()).toEqual([]);
+    h.post.items.push(mail("meanwhile", start + 2 * MINUTE));
+    await h.at(start + 6 * MINUTE);
+    h.manager.update(id, { enabled: true }, person);
+    await h.at(start + 7 * MINUTE);
+    await h.at(start + 12 * MINUTE);
+    expect(h.runs()).toEqual([]);
+  });
+
+  it("of one start does not hold up the other, also while its app does not confirm", async () => {
+    const h = await ready();
+    const id = await h.on({ starts: [mailStart, requestStart], perHour: 1 });
+    h.post.items.push(mail("runs", start + MINUTE), mail("waits", start + 2 * MINUTE));
+    await h.at(start + 5 * MINUTE);
+    h.post.stopTrouble = new Error("offline");
+    h.manager.update(id, { starts: [requestStart], perHour: 5 }, person);
+    h.code.items.push({ key: "r1", at: start + 6 * MINUTE, fields: { title: "Plan", draft: false } });
+    h.code.listener!.interrupted();
+    await h.at(start + 7 * MINUTE);
+    expect(h.outcomes(id).sort()).toEqual(["started", "started", "stopped"]);
+  });
+
+  it("asks the app to stop as often after failed looks as without them", async () => {
+    const h = await ready();
+    const id = await h.on();
+    const [watch] = h.store.watches();
+    for (let n = 0; n < 25; n++) h.store.failed(watch!, "unreachable", start, start);
+    h.post.stopTrouble = new Error("offline");
+    h.manager.update(id, { enabled: false }, person);
+    await h.at(start + MINUTE);
+    expect(h.store.watches()).toMatchObject([{ state: "ending", failures: 1 }]);
+  });
+
+  it("begins anew when it went off and on between two rounds", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.items.push(mail("meanwhile", start + 1));
+    h.now = start + MINUTE;
+    h.manager.update(id, { enabled: false }, person);
+    h.manager.update(id, { enabled: true }, person);
+    await h.at(start + 2 * MINUTE);
+    await h.at(start + 7 * MINUTE);
+    expect(h.runs()).toEqual([]);
+    h.post.items.push(mail("after", start + 8 * MINUTE));
+    await h.at(start + 13 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("keeps asking until the app confirms the end", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.stopTrouble = new Error("no answer");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    h.manager.update(id, { enabled: false }, person);
+    await h.at(start + MINUTE);
+    expect(h.store.watches()).toHaveLength(1);
+    h.post.stopTrouble = null;
+    await h.at(start + 3 * MINUTE);
+    expect(h.store.watches()).toEqual([]);
+    vi.restoreAllMocks();
+  });
+
+  it("goes on with the same list when only its name or text changes", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.manager.update(id, { prompt: "Read it well." }, person);
+    h.post.items.push(mail("next", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    expect(h.post.begun).toEqual([id]);
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("keeps nothing of a look that was still under way", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.items.push(mail("next", start + MINUTE));
+    h.post.duringLook = () => { h.manager.remove(id); };
+    await h.at(start + 5 * MINUTE);
+    expect(h.store.list(id, 10)).toEqual([]);
+    expect(h.runs()).toEqual([]);
+  });
+
+  it("forgets the events with the routine", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.items.push(mail("next", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    h.manager.remove(id);
+    await h.at(start + 6 * MINUTE);
+    expect(h.store.list(id, 10)).toEqual([]);
+    expect(h.store.watches()).toEqual([]);
+  });
+});
+
+describe("an app that cannot be watched", () => {
+  it("is said at once when it will not pass by itself, and only once", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.trouble = new WatchProblem("signed-out");
+    await h.at(start + 5 * MINUTE);
+    expect(h.one(id).notWatching).toEqual({ since: start + 5 * MINUTE, why: "signed-out", app: "Postbox" });
+    await h.at(start + 11 * MINUTE);
+    await h.at(start + 40 * MINUTE);
+    expect(h.told).toEqual(["Postbox: signed-out"]);
+    // It is back: nothing that happened is lost, and a new trouble is news.
+    h.post.trouble = null;
+    h.post.items.push(mail("meanwhile", start + 20 * MINUTE));
+    await h.at(start + 2 * HOUR);
+    expect(h.one(id).notWatching).toBeUndefined();
+    expect(h.outcomes(id)).toEqual(["started"]);
+    h.post.trouble = new WatchProblem("signed-out");
+    await h.at(start + 4 * HOUR);
+    expect(h.told).toHaveLength(2);
+  });
+
+  it("gets a little time when it may pass", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.trouble = new WatchProblem("busy");
+    await h.at(start + 5 * MINUTE);
+    expect(h.one(id).notWatching).toBeUndefined();
+    for (let minute = 6; minute <= 60; minute++) await h.at(start + minute * MINUTE);
+    expect(h.told).toEqual(["Postbox: busy"]);
+    // Less often after each failure.
+    expect(h.post.looks).toBeLessThan(6);
+  });
+
+  it("counts as not reached when it fails in a way nobody foresaw", async () => {
+    const h = await ready();
+    const id = await h.on();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    h.post.trouble = new Error("socket closed");
+    for (let minute = 5; minute <= 40; minute++) await h.at(start + minute * MINUTE);
+    vi.restoreAllMocks();
+    expect(h.one(id).notWatching).toEqual({ since: start + 5 * MINUTE, why: "unreachable", app: "Postbox" });
+    expect(h.told).toEqual(["Postbox: unreachable"]);
+  });
+
+  it("waits as long as the app asks for", async () => {
+    const h = await ready();
+    await h.on();
+    h.post.trouble = new WatchProblem("busy", 30 * MINUTE);
+    await h.at(start + 5 * MINUTE);
+    for (let minute = 6; minute <= 34; minute++) await h.at(start + minute * MINUTE);
+    expect(h.post.looks).toBe(1);
+    await h.at(start + 36 * MINUTE);
+    expect(h.post.looks).toBe(2);
+  });
+
+  it("turns the routine off again when the first look already fails", async () => {
+    const h = await ready();
+    h.post.trouble = new WatchProblem("refused");
+    const id = await h.on();
+    expect(h.one(id)).toMatchObject({ enabled: false, wentOff: { why: "refused", app: "Postbox" } });
+    expect(h.refused).toEqual(["Postbox: refused"]);
+    h.post.trouble = null;
+    expect(h.manager.update(id, { enabled: true }, person)).toMatchObject({ enabled: true });
+    expect(h.one(id).wentOff).toBeUndefined();
+  });
+
+  it("does not take an answer it cannot use for an empty one", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.items.push({ key: "", at: Number.NaN, fields: {} });
+    await h.at(start + 5 * MINUTE);
+    expect(h.one(id).notWatching).toMatchObject({ why: "changed" });
+  });
+
+  it("is noticed where events arrive by themselves", async () => {
+    const h = await ready();
+    const id = await h.on({ starts: [requestStart] });
+    h.code.wrong = "signed-out";
+    await h.at(start + 10_000);
+    expect(h.one(id).notWatching).toMatchObject({ why: "signed-out", app: "Code Host" });
+    h.code.wrong = null;
+    await h.at(start + 2 * MINUTE);
+    expect(h.one(id).notWatching).toBeUndefined();
+  });
+
+  it("is told once for a connection, with every routine that starts from it", async () => {
+    const h = await ready();
+    const first = await h.on(), second = await h.on({ name: "Other" });
+    h.post.trouble = new WatchProblem("signed-out");
+    await h.at(start + 15 * MINUTE);
+    expect(h.toldOf.map((ids) => [...ids].sort())).toEqual([[first, second].sort()]);
+    expect([h.one(first).notWatching?.why, h.one(second).notWatching?.why]).toEqual(["signed-out", "signed-out"]);
+  });
+
+  it("leaves a routine on that something else starts too", async () => {
+    const h = await ready();
+    h.post.trouble = new WatchProblem("signed-out");
+    const id = await h.on({ schedule: { type: "daily", time: "09:00", weekdays: [1] } });
+    expect(h.one(id)).toMatchObject({ enabled: true, notWatching: { why: "signed-out" } });
+    expect(h.refused).toEqual([]);
+    h.post.trouble = null;
+    await h.at(start + HOUR);
+    expect(h.one(id).notWatching).toBeUndefined();
+  });
+
+  it("does not cost another app its waiting times when it is slow", async () => {
+    const h = await ready();
+    await h.on();
+    let answer!: () => void;
+    const slow = vi.spyOn(h.code, "catchUp").mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ events: [] }); }));
+    await h.on({ starts: [requestStart] });
+    const looks = h.post.looks;
+    h.code.listener!.interrupted();
+    await vi.waitFor(() => expect(slow).toHaveBeenCalled());
+    // The clock goes on every ten seconds while one round is still under way.
+    let last!: Promise<void>;
+    for (let n = 1; n <= 9; n++) { h.now = start + n * 10_000; last = h.watcher.tick(); }
+    answer();
+    await last;
+    expect(h.post.looks).toBe(looks);
+    expect(slow).toHaveBeenCalledTimes(1);
+  });
+
+  it("is looked at by the new time as soon as that is shorter", async () => {
+    const h = await ready();
+    const id = await h.on({ starts: [{ ...mailStart, everyMinutes: 1440 }] });
+    h.manager.update(id, { starts: [{ ...mailStart, everyMinutes: 5 }] }, person);
+    h.post.items.push(mail("next", start + MINUTE));
+    // In small steps, since a jump of the clock looks at everything.
+    for (let step = 1; step <= 10; step++) await h.at(start + step * 30_000);
+    expect(h.post.looks).toBe(1);
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("says when there was more than it could read", async () => {
+    const h = await ready();
+    const id = await h.on();
+    expect(h.store.missedAt(id)).toBeUndefined();
+    h.post.items.push(...Array.from({ length: 501 }, (_, n) => mail(`m${n}`, start + n)));
+    await h.at(start + 5 * MINUTE);
+    expect(h.store.missedAt(id)).toBe(start + 5 * MINUTE);
+  });
+
+  it("does not hold up another app", async () => {
+    const h = await ready();
+    const id = await h.on({ starts: [mailStart, requestStart] });
+    h.post.trouble = new WatchProblem("signed-out");
+    h.code.items.push({ key: "r", at: start + 2 * HOUR, fields: { title: "x", draft: false } });
+    await h.at(start + 3 * HOUR);
+    expect(h.outcomes(id)).toEqual(["started"]);
+    expect(h.one(id).notWatching).toMatchObject({ app: "Postbox" });
+  });
+});
+
+describe("without the file events are kept in", () => {
+  it("says so on the routine and once to the person, starts nothing, and goes on when it is there again", async () => {
+    const h = await ready();
+    const id = await h.on(), clock = await h.on({ name: "Daily", starts: undefined, schedule: { type: "daily", time: "09:00", weekdays: [1] } });
+    h.noStore = true;
+    h.post.items.push(mail("meanwhile", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await h.at(start + 10 * MINUTE);
+    expect(h.one(id).notWatching).toMatchObject({ why: "no-store", app: "Postbox" });
+    expect(h.told).toEqual(["Postbox: no-store"]);
+    expect(h.one(clock).notWatching).toBeUndefined();
+    expect(() => h.manager.create({ name: "New", prompt: "x", botId: "bot-a", starts: [mailStart], enabled: true }, person)).toThrow(/cannot keep what it sees/);
+    h.noStore = false;
+    await h.at(start + 15 * MINUTE);
+    expect(h.one(id).notWatching).toBeUndefined();
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+});
+
+describe("turning on", () => {
+  const turn = (h: Awaited<ReturnType<typeof ready>>, extra: Partial<RoutineInput>) => () => h.manager.create({ name: "Mail", prompt: "Read it.", botId: "bot-a", enabled: true, ...extra }, person);
+
+  it("needs a start that is offered now, its settings, and fields it gives", async () => {
+    const h = await ready();
+    expect(turn(h, { starts: [{ ...mailStart, connection: undefined }] })).toThrow(/Choose the connection/);
+    expect(turn(h, { starts: [{ ...mailStart, start: "mail-read" }] })).toThrow(/Nothing here can watch/);
+    expect(turn(h, { starts: [{ ...requestStart, settings: undefined }] })).toThrow(/Fill in "Project"/);
+    expect(turn(h, { starts: [mailStart], onlyIf: [{ field: "colour", kind: "text", compare: "is", values: ["red"] }] })).toThrow(/does not give "colour"/);
+    expect(turn(h, { starts: [mailStart, requestStart], onlyIf: [{ field: "subject", kind: "text", compare: "is", values: ["x"] }] })).toThrow(/Code Host does not give "subject"/);
+    expect(turn(h, { starts: [mailStart, requestStart], onlyIf: [{ field: "subject", kind: "text", compare: "is", values: ["x"], start: "mail" }] })).not.toThrow();
+  });
+
+  it("is for someone with all rights", async () => {
+    const h = await ready();
+    const chat = { ...person, chatOnly: true };
+    const made = h.manager.create({ name: "Mail", prompt: "Read it.", botId: "bot-a", starts: [mailStart], enabled: true }, chat);
+    expect(made.enabled).toBe(false);
+    expect(() => h.manager.update(made.id, { enabled: true }, chat)).toThrow(/all rights/);
+    expect(h.manager.update(made.id, { enabled: true }, person)!.enabled).toBe(true);
+    // Neither does an earlier version, or a change that waits.
+    h.manager.update(made.id, { prompt: "Second." }, person);
+    const [past] = h.manager.pastVersions(made.id)!;
+    h.manager.update(made.id, { enabled: false }, person);
+    expect(h.manager.goBack(made.id, past!.until, "person", true)!.enabled).toBe(false);
+    h.manager.update(made.id, { enabled: true }, person);
+    // Turning off is for everyone who may see it.
+    expect(h.manager.update(made.id, { enabled: false }, chat)!.enabled).toBe(false);
+  });
+});
+
+it("a run at its own time is held to the same limits, and is told nothing but the person's words", async () => {
+  const h = await ready();
+  const at = new Date(start + 3 * HOUR);
+  const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  await h.on({ schedule: { type: "daily", time, weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+  h.now = start + 3 * HOUR;
+  await h.manager.tick();
+  expect(h.prompts).toEqual(["Read it. []"]);
+  expect(h.confined).toEqual([true]);
+  expect(h.runs()).toMatchObject([{ triggerSource: "schedule", confined: true }]);
+});
+
+it("does not run without the event it is about", async () => {
+  const h = await ready();
+  const id = await h.on();
+  h.post.items.push(mail("next", start + MINUTE));
+  vi.spyOn(h.store, "event").mockReturnValue(null);
+  await h.at(start + 5 * MINUTE);
+  await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "failed", error: expect.stringContaining("not kept any more") }]));
+  expect(h.prompts).toEqual([]);
+  expect(h.outcomes(id)).toEqual(["started"]);
+});

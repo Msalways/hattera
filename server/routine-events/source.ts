@@ -1,0 +1,86 @@
+// Where events in an app come from. One small interface, so that the common
+// part (watcher.ts) is the same for a service that tells Hattera at once, for
+// one that has to be looked at every few minutes, and for any later one.
+//
+// A source only reads. It says what is there now, what is new since a
+// bookmark, and what went wrong; whether something starts, how often and how
+// late is decided by the watcher, never here.
+import type { EventFields } from "../../shared/routine-conditions.ts";
+import type { AppStart, OfferedStart, WatchTrouble } from "../../shared/routine-starts.ts";
+
+/** One start of one routine. Each has its own list of what it has seen. */
+export interface Watch {
+  routineId: string;
+  /** What is watched, as a short name (watchKey in server/routines.ts). */
+  key: string;
+  start: AppStart;
+}
+
+export interface FoundEvent {
+  /** The app's own name for it. It must be the same each time the event is
+   * told, and a different one when a known item is to count again: a pull
+   * request that was a draft and is ready now is another event, and for what
+   * is ahead, its time is part of the name. */
+  key: string;
+  /** When it happened, or when what it is about begins. */
+  at: number;
+  fields: EventFields;
+  /** The account that is connected did it itself. It starts nothing. Not for
+   * what is ahead: one's own meeting counts. */
+  own?: true;
+  /** It is about something ahead, such as a meeting: start only now. */
+  dueAt?: number;
+}
+
+export interface Look {
+  events: FoundEvent[];
+  /** Given back at the next look. */
+  bookmark?: string;
+  /** There was more than it could read, so some may be missing. */
+  more?: true;
+}
+
+/** Why a source cannot do what it was asked, in a form the screen has words for. */
+export class WatchProblem extends Error {
+  readonly why: WatchTrouble;
+  readonly retryAfterMs: number | undefined;
+  constructor(why: WatchTrouble, retryAfterMs?: number) {
+    super(`The app cannot be watched: ${why}`);
+    this.why = why;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/** What the watcher hears from a source whose events arrive by themselves. */
+export interface SourceListener {
+  arrived(watch: Pick<Watch, "routineId" | "key">, events: FoundEvent[]): void;
+  /** The line was broken, or may have been: catch up on every watch. */
+  interrupted(): void;
+}
+
+export interface EventSource {
+  /** How connections of this source begin: `<id>:<its own name for it>`. */
+  readonly id: string;
+  /** Every start it offers, for the connections there are now. */
+  starts(signal: AbortSignal): Promise<OfferedStart[]>;
+  /** Whether the events of this start arrive by themselves. If not, it is
+   * looked at every few minutes. */
+  arrives(start: AppStart): boolean;
+  /** Begins to watch, and gives everything that is there already: none of it
+   * starts anything, except at its time what is still ahead. Asked twice for the same watch, it does nothing new. */
+  begin(watch: Watch, signal: AbortSignal): Promise<Look>;
+  /** Asked for a watch it does not have, it does nothing. */
+  stop(watch: Watch, signal: AbortSignal): Promise<void>;
+  /** What is new since the bookmark. It may tell again what it told before. */
+  catchUp(watch: Watch, bookmark: string | undefined, signal: AbortSignal): Promise<Look>;
+  /** What is wrong with a watch whose events arrive by themselves, or null. */
+  health(watch: Watch): WatchTrouble | null;
+  /** Reads an event with a `dueAt` once more, just before it starts a run.
+   * Null when it is off, or not at that time any more. */
+  again?(watch: Watch, event: { key: string; at: number }, signal: AbortSignal): Promise<FoundEvent | null>;
+  /** Called once, before anything else. */
+  listen?(listener: SourceListener): void;
+}
+
+export const sourceOf = <T extends Pick<EventSource, "id">>(sources: readonly T[], start: Pick<AppStart, "connection">): T | undefined =>
+  sources.find(({ id }) => start.connection?.startsWith(`${id}:`));
