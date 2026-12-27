@@ -17058,7 +17058,7 @@ async function runGroupMemberTurn(
     integrations.phone = phoneIntegration(bot.id, threadId, internalGeneration);
   }
   try {
-    if (bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) {
+    if (!holdsOutsideText(threadId) && bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) {
       const connection = await connectedAppsIntegration(bot, threadId, internalGeneration);
       if (connection) integrations.composio = connection;
     }
@@ -17074,7 +17074,7 @@ async function runGroupMemberTurn(
     return true;
   }
   // user-configured MCP servers: same gating as the 1:1 site above.
-  if (instance.adapter.capabilities.customMcp === true) {
+  if (!holdsOutsideText(threadId) && instance.adapter.capabilities.customMcp === true) {
     // Interrupted while the connected apps were set up: no turn to mint for.
     if (isCancelled?.()) return false;
     const custom = await connectionsIntegration(bot, threadId, internalGeneration);
