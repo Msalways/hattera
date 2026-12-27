@@ -39,7 +39,7 @@ it("does not run a delivery twice after a process dies between the queue and ing
       TEMP: join(dataDir, "tmp"), TMP: join(dataDir, "tmp"), TMPDIR: join(dataDir, "tmp"),
       OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
       OMB_PORT: new URL(url).port, OMB_WEBHOOK_PORT: String(Number(new URL(url).port) + 1),
-      PATH: sealedNodePath(), FAKE_CLAUDE_MODE: "happy",
+      PATH: sealedNodePath(), FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_VERSION: "2.1.284",
     });
     // This disposable child executes the real enqueue then exits before the
     // WebhookManager can record acceptance. No production crash switch needed.

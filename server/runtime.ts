@@ -393,6 +393,10 @@ import { threadModelFallback, type ThreadEngine } from "./thread-model.ts";
 import { computerEngineMoveText, removedComputerInstanceIds, writeComputerEngineMoveLines } from "./computer-engine-removal.ts";
 import { cancelPeerApprovalsFor, cancelPeerApprovalsForThread, dismissStalePeerCards, peerApprovalFailure, requestPeerApproval, resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { peerDeliveryReceipt, type PeerDeliveryReceipt } from "./peer-delivery.ts";
+import {
+  OUTSIDE_CONFINED_WHY, OUTSIDE_NOTICE, OUTSIDE_PROMPT, OUTSIDE_ROUTE_REFUSAL, outsideChangeNotice, outsideEngineRefusal,
+  outsideRouteAllowed, outsideStop, outsideToolScope, webhookWrote,
+} from "./outside-text.ts";
 import { CALENDAR_SEND_PREFIX, CONSENT_RULE, escapeNotes, mixedBy, mixInto, OUTSIDE, peerLineText, peerProvenanceNote, personSteered, quoteInNote, reportNote, requestWorkOrigin, roomWorkOrigin, UNPROVEN, withPeerProvenance, workOrigin, workOriginSchema, type RequestMix, type WorkOrigin } from "./peer-provenance.ts";
 import { kindOfTurn, lastingToolAt, mayChange, mayChangeRoutine, type TurnStanding } from "./lasting-changes.ts";
 import { decideRoomPost, emptyRoomPostBudget, type RoomPostAttempt, type RoomPostBudget } from "./room-post-budget.ts";
@@ -506,7 +510,6 @@ import {
   TEAM_MEMORY_PROMPT,
   ROUTINE_PROMPT,
   ROUTINE_EXECUTION_PROMPT,
-  WEBHOOK_PROMPT,
   resolveComputerPromptKind,
   teamAvailabilityPart,
   stableFingerprint,
@@ -597,7 +600,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun, missingMoneyYes, spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine, routingSpineIdle,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
-  chooseLevelModel, chooseSessionModel, hasRoomOverride, levelProblem, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
+  chooseLevelModel, chooseSessionModel, fittingRoute, hasRoomOverride, levelProblem, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
 import { hatteraPorts } from "./workspaces/sandbox.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
@@ -1265,7 +1268,8 @@ function threadPersonKey(threadId: string): string | undefined {
  * that record still owns this exact generation. A room turn has its room's
  * (roomTurnOrigin). An external runtime or a stopped request has none. */
 function turnOrigin(capability: Pick<InternalCapability, "threadId" | "generation" | "roomHandoffId" | "externalRuntime">): WorkOrigin {
-  if (capability.externalRuntime) return OUTSIDE;
+  // Whoever writes there: what came in is still in front of the bot.
+  if (capability.externalRuntime || holdsOutsideText(capability.threadId)) return OUTSIDE;
   const record = requestRecord(capability);
   const node = capability.roomHandoffId ? roomHandoffs.nodes.get(capability.roomHandoffId) : undefined;
   const origin = capability.roomHandoffId ? node && roomHandoffs.nodes.get(node.rootId)?.origin
@@ -1634,6 +1638,33 @@ function cloudGuestOpened(threadId: string): boolean {
   return Boolean(CLOUD_HOME) && cloudThreadStarters(threadId).some((person) => person !== undefined && !cloudOwnerPerson(person));
 }
 
+/** The conversation holds text from outside Hattera, on any setup
+ * (server/outside-text.ts). */
+function holdsOutsideText(threadId: string): boolean {
+  const bot = store.botByThread(threadId);
+  return Boolean(bot && store.taskByThread(bot.id, threadId)?.outsideText);
+}
+
+/** A conversation kept to itself: it works in its own folder, and is never
+ * the one its bot answers other people and bots in. */
+function keptApart(threadId: string): boolean {
+  return cloudGuestOpened(threadId) || holdsOutsideText(threadId);
+}
+
+/** Whether what was said here may feed the bot's other turns: its memory,
+ * daily log, recall and recent-work brief. */
+function feedsOtherTurns(threadId: string): boolean {
+  return !holdsOutsideText(threadId) && (!CLOUD_HOME || cloudOwnerOnlyThread(threadId));
+}
+
+/** The conversation another bot's words reach this one in when none was
+ * opened for them: the one that is open, unless that is kept apart for the
+ * text it holds. The answer goes back to the other bot. */
+function peerConversation(bot: BotRecord): string {
+  if (!holdsOutsideText(bot.threadId)) return bot.threadId;
+  return botMainThread(bot.id) ?? store.createTask(bot.id, "From teammates", false)?.threadId ?? bot.threadId;
+}
+
 /** On a Cloud home: turns running now that a guest drives through another
  * conversation (a teammate's handoff started from a guest's turn), by
  * thread, with their generation. They are guest-driven like the guest's
@@ -1704,11 +1735,13 @@ function guestWorkThread(from: BotRecord, target: BotRecord, fromThreadId: strin
 const ROUTINE_FROM_BEFORE = "This routine was made before this update. Open it and save it once to run it with full access.";
 const CONVERSATION_FROM_BEFORE = "This conversation is from before My Cloud was only yours, so this bot works in it without a shell. Start a new conversation to use it fully.";
 function confinedWhy(threadId: string): string {
+  if (holdsOutsideText(threadId)) return OUTSIDE_CONFINED_WHY;
   const run = activeRoutineRunForThread(threadId);
   const writer = run ? cloudRoutineAuthors?.writer(run.routineId) : undefined;
   return run && writer && !cloudOwnerPerson(writer) ? ROUTINE_FROM_BEFORE : CONVERSATION_FROM_BEFORE;
 }
 function guestEngineRefusal(threadId: string): string {
+  if (holdsOutsideText(threadId)) return outsideEngineRefusal(store.botByThread(threadId)?.name ?? "This bot");
   const why = confinedWhy(threadId);
   return why === ROUTINE_FROM_BEFORE ? `This bot's engine can't run it that way. ${why}`
     : "This conversation is from before My Cloud was only yours, and this bot's engine can't work in it. Start a new conversation.";
@@ -1729,6 +1762,12 @@ function cloudGuestDriven(threadId: string): boolean {
   if (!store.groupByThread(threadId)) return false;
   const person = store.messagesFor(threadId).findLast((line) => line.role === "user" && !line.peerAsk && line.sender?.id)?.sender?.id;
   return person !== undefined && !cloudOwnerPerson(person);
+}
+
+/** A turn that runs in Ask with no commands and no saved answers, whatever
+ * the bot's level: a guest's, or one on text from outside. */
+function confinedTurn(threadId: string): boolean {
+  return cloudGuestDriven(threadId) || holdsOutsideText(threadId);
 }
 
 /** On a Cloud home: a request from one of the owner's own devices. The
@@ -1987,11 +2026,9 @@ function settleRoomFloor(group: GroupRecord): void {
   store.patchGroup(group.id, { audienceFloor: next === "everyone" ? undefined : next });
 }
 
-/** On a Cloud home the recent-work brief draws only on conversations the
- * owner alone wrote in (see cloudOwnerOnlyThread). */
-function recentWorkFilter(): { include?: (threadId: string) => boolean } {
-  return CLOUD_HOME ? { include: cloudOwnerOnlyThread } : {};
-}
+/** The recent-work brief never draws on a conversation that holds text from
+ * outside, and on a Cloud home only on those the owner alone wrote in. */
+const recentWorkFilter = { include: feedsOtherTurns };
 
 /** The conversations a bot's recent-work brief may draw on: its own, and the
  * rooms roomFeedsBot allows. */
@@ -2027,9 +2064,10 @@ function autoRecallPrompt(bot: BotRecord, threadId: string, message: string, opt
   }
   const threadIds = opts.conversations
     ? [...new Set([bot.threadId, ...(bot.tasks ?? []).map((task) => task.threadId), ...roomByThread.keys()])]
-      // On a Cloud home a conversation anyone else wrote in never feeds
-      // another: its words would reach the owner's turns (and a lent Mac).
-      .filter((id) => id !== threadId && (!CLOUD_HOME || cloudOwnerOnlyThread(id)))
+      // A conversation that holds text from outside never feeds another, nor
+      // on a Cloud home one anyone else wrote in: its words would reach the
+      // owner's turns (and a lent Mac).
+      .filter((id) => id !== threadId && feedsOtherTurns(id))
     : [];
   try {
     const recalled = buildRecall({
@@ -2687,6 +2725,9 @@ type InternalCapability = {
   ownThreadCreation?: boolean;
   /** attach_file calls this turn has made, capped so one turn cannot flood the chat. */
   attachedFiles?: number;
+  /** The conversation holds text from outside: only the routes in
+   * server/outside-text.ts answer this turn. */
+  outsideText?: boolean;
   /** This turn's engine works with host files, so attach_file may also
    * deliver a file the turn saved outside the conversation's folders
    * (openFileSavedSince). Never on a Cloud home or a hosted workspace. */
@@ -2978,6 +3019,7 @@ function agentsIntegration(
   ownThreadCreation = false,
   hostFiles = false,
 ) {
+  const outsideText = holdsOutsideText(threadId);
   const token = mintInternalCapability({
     botId,
     threadId,
@@ -2992,7 +3034,8 @@ function agentsIntegration(
     ownThreadCreation,
     // Only an engine whose own tools read and write host files; a Cloud home
     // or hosted workspace keeps attach_file to the conversation's folders.
-    ...(hostFiles && !CLOUD_HOME && !HOSTED_WORKSPACE ? { deliversSavedFiles: true } : {}),
+    ...(hostFiles && !CLOUD_HOME && !HOSTED_WORKSPACE && !outsideText ? { deliversSavedFiles: true } : {}),
+    ...(outsideText ? { outsideText } : {}),
   });
   return {
     command: process.execPath,
@@ -3029,6 +3072,7 @@ function agentsIntegration(
       ...(roomThreadToolsMounted(botId) ? { OMB_TASK_THREADS: "1" } : {}),
       // After the owner's switch: the knowledge tools in place of v1's memory tools (K-13).
       ...(knowledgeToolsOn() ? { OMB_KNOWLEDGE_TOOLS: "1" } : {}),
+      ...(outsideText ? { OMB_OUTSIDE_TEXT: "1" } : {}),
     },
   };
 }
@@ -3947,7 +3991,7 @@ const awaitedAsks = new Set<{ threadId: string }>();
 function askBotAndWait(targetBotId: string, message: string, depth: number, fromBotId?: string, fromThreadId?: string, targetThreadId?: string, origin?: WorkOrigin): Promise<AskBotOutcome> {
   const target = store.bot(targetBotId);
   if (!target) return Promise.resolve({ status: "error", text: "(no such bot)" });
-  const threadId = targetThreadId ?? target.threadId;
+  const threadId = targetThreadId ?? peerConversation(target);
   return new Promise((resolve) => {
     let text = "";
     let done = false;
@@ -5100,10 +5144,10 @@ async function botOverview(bot: BotRecord): Promise<BotOverview> {
  * threads it delegates (delegatedLevel), so the level the person gave the
  * Chief covers the work the Chief hands out. */
 const approvalModeForTurn = (bot: BotRecord, peerInitiated = false, threadId = bot.threadId): ApprovalMode => {
-  // On a Cloud home a turn a guest drives runs in Ask, whatever the bot's
-  // own level. Judged by the conversation the turn runs in (a room's, for a
+  // A turn a guest drives on a Cloud home, and one on text from outside, run
+  // in Ask, whatever the bot's own level. Judged by the conversation the turn runs in (a room's, for a
   // room turn), never by whichever of the bot's conversations is active.
-  if (cloudGuestDriven(threadId)) return "ask";
+  if (confinedTurn(threadId)) return "ask";
   const mode = approvalModeForOrigin(approvalModeFor(bot), { peerInitiated });
   if (!supportsApprovalMode(bot.modelSelection, mode)) {
     return "ask";
@@ -5131,9 +5175,9 @@ function fullAccessForSource(botId: string, threadId: string): boolean {
 }
 
 /** On a Cloud home a turn a guest drives keeps a card for every change,
- * even one to the bot itself. */
+ * even one to the bot itself. One on text from outside changes nothing. */
 function selfApplyBlocked(threadId: string): boolean {
-  return cloudGuestDriven(threadId);
+  return confinedTurn(threadId);
 }
 
 /** Whether a bot's routine, skill, profile or model change applies without
@@ -7942,7 +7986,9 @@ bus.subscribe((event: RuntimeEvent) => {
 // work moves forward without a person noticing and re-dispatching. Assigned
 // work is its requester's to continue: the stop and the handoff return in its
 // outcome (stoppedTurnText), and the requester sends what is left.
-bus.subscribe(makeCapContinuationSubscriber({ store, startTurn, reportsToRequester }));
+bus.subscribe(makeCapContinuationSubscriber({ store, startTurn, reportsToRequester,
+  // Work on text from outside ends where it stopped; it never goes on alone.
+  mayContinue: (threadId) => !holdsOutsideText(threadId) }));
 
 // Memory journal turn boundary (server/memory-journal.ts). A bot's own
 // file-tool writes to MEMORY.md and memory/ have no hook to tap, so the
@@ -8019,7 +8065,7 @@ const memoryUpkeep = createMemoryUpkeep({
   // (internal, unattended) already passed before the turn was queued.
   restoreTurn: (botId, threadId, turnId) => {
     if (store.botByThread(threadId)?.id !== botId || store.groupByThread(threadId) || routines?.runForThread(threadId)) return null;
-    if (CLOUD_HOME && !cloudOwnerOnlyThread(threadId)) return null;
+    if (!feedsOtherTurns(threadId)) return null;
     return captureTurnFor(threadId, turnId);
   },
   // On a Cloud home upkeep only works on the owner's conversations (see the
@@ -8081,7 +8127,7 @@ bus.subscribe((event: RuntimeEvent) => {
       || isUnattended(bot.id, event.threadId) || routines?.runForThread(event.threadId)) return;
     // On a Cloud home the bot's memory reaches its owner's turns (and a lent
     // Mac): nothing is captured from a conversation anyone else wrote in.
-    if (CLOUD_HOME && !cloudOwnerOnlyThread(event.threadId)) return;
+    if (!feedsOtherTurns(event.threadId)) return;
     const turn = captureTurnFor(event.threadId, event.turnId);
     if (turn) memoryUpkeep.noteTurn(bot.id, event.threadId, turn);
   } catch (error) {
@@ -8271,7 +8317,7 @@ bus.subscribe((event: RuntimeEvent) => {
     const bot = store.botByThread(event.threadId);
     if (!bot || bot.memoryEnabled === false || store.groupByThread(event.threadId) || isInternalTurn(event.threadId)
       || isUnattended(bot.id, event.threadId) || routines?.runForThread(event.threadId)) return;
-    if (CLOUD_HOME && !cloudOwnerOnlyThread(event.threadId)) return;
+    if (!feedsOtherTurns(event.threadId)) return;
     const turn = knowledgeTurnFor(bot.id, event.threadId, event.turnId);
     if (turn) knowledgeIntake.noteTurn(turn);
   } catch (error) {
@@ -8306,7 +8352,7 @@ bus.subscribe((event: RuntimeEvent) => {
     if (room && !roomFeedsBot(room, bot)) return;
     // On a Cloud home the log feeds recall in the owner's turns: only the
     // owner's own conversations leave a line.
-    if (CLOUD_HOME && (room || !cloudOwnerOnlyThread(event.threadId))) return;
+    if ((CLOUD_HOME && room) || !feedsOtherTurns(event.threadId)) return;
     const writeLine = () => appendMemoryLog(bot.id, line, {
       source: memorySourceLabel({
         room,
@@ -9136,6 +9182,9 @@ function providerOperationConflict(provider: RemoteComputerProvider): string | n
 }
 
 function turnSurfacePlan(bot: BotRecord, runOn?: RoutineRunOn, threadId?: string) {
+  // Text from outside reaches no computer and no browser, wherever the bot
+  // or its routine would work otherwise.
+  if (threadId && holdsOutsideText(threadId)) return resolveSurface({ destination: "off", pinnedSurface: null, browserOn: false });
   const instance = registry.get(bot.modelSelection.instanceId);
   const forcedBoat = runOn === "cloud" || Boolean(inheritedTeamComputer(bot));
   return resolveSurface({
@@ -9146,6 +9195,7 @@ function turnSurfacePlan(bot: BotRecord, runOn?: RoutineRunOn, threadId?: string
 }
 
 function turnProvider(bot: BotRecord, runOn?: RoutineRunOn, threadId?: string): RemoteComputerProvider | null {
+  if (threadId && holdsOutsideText(threadId)) return null;
   if (runOn === "cloud" || inheritedTeamComputer(bot)) return "box";
   const wants = turnSurfacePlan(bot, runOn, threadId).computer;
   if (wants !== undefined && wants !== "cloud") return null;
@@ -9612,8 +9662,10 @@ ROUTES.push(createContextRoutes({
     const instance = registry.get((store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection).instanceId);
     return draftSummary(history, { signal: AbortSignal.timeout(30_000), generateText: textProviderOf(bot, threadId, instance).generateText });
   },
-  openThread: (auth, botId, title, projectId) => {
+  openThread: (auth, botId, title, projectId, fromThreadId) => {
     const task = store.createTask(botId, title, true, projectId);
+    // Its summary was made from the same text.
+    if (task && holdsOutsideText(fromThreadId)) store.markOutsideText(botId, task.threadId);
     // Who opened it decides who may answer its cards on a shared workspace.
     if (task && auth.kind === "session") threadStarters.set(task.threadId, actorKey(auth));
     return task?.threadId ?? null;
@@ -9655,8 +9707,8 @@ ROUTES.push(createWorkingFilesRoutes({
       const keepsFolder = Boolean(instance && supportsWorkspaceFiles(instance.driverKind));
       return conversationWorkingFolder({
         pinned: store.taskByThread(bot.id, threadId)?.cwd,
-        // A Cloud home's guest conversation is pinned to its own folder.
-        configured: cloudGuestOpened(threadId) ? undefined : bot.cwd,
+        // A conversation kept apart is pinned to its own folder.
+        configured: keptApart(threadId) ? undefined : bot.cwd,
         ...(keepsFolder ? { privateFolder: taskWorkspacePath(bot.id, threadId) } : {}),
       });
     }
@@ -9964,8 +10016,46 @@ onSpineHealthChanged(() => {
 const MEMORY_NOTICE_REFRESH_MS = 5 * 60_000;
 if (knowledgeSpine?.knowledge) setInterval(() => needsYou.memoryChanged(), MEMORY_NOTICE_REFRESH_MS).unref();
 ROUTES.push(createNeedsYouRoutes({ needsYou, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
-bus.subscribe((event: RuntimeEvent) => {
-  if (shouldIgnoreProviderEvent(event)) return;
+
+/** A turn on text from outside asked for something: it ends there, and
+ * nobody is asked. A card could be answered in passing, for words a stranger
+ * wrote. What the bot asked for stands above the line that says why it
+ * stopped, marked as the bot's; the run's own result is Hattera's line alone.
+ * Only a question in a turn the person started here themselves reaches them. */
+function stopForOutsideText(event: Extract<RuntimeEvent, { type: "request.opened" }>): boolean {
+  const bot = store.botByThread(event.threadId);
+  if (!bot || !holdsOutsideText(event.threadId)) return false;
+  const { threadId } = event;
+  const owner = turnResourceOwners.get(threadId);
+  if (owner?.outsideStop) return true;
+  const question = event.requestType !== "permission" || Boolean(event.questions?.length);
+  const run = Boolean(activeRoutineRunForThread(threadId));
+  if (question && !run && !isUnattended(bot.id, threadId)) return false;
+  const why = outsideStop(question ? "question" : event.command ? "command" : "tool", run);
+  const asked = redactSecretsInText(event.summary).replace(/\s+/g, " ").trim().slice(0, 300);
+  if (asked) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `The bot asked: ${JSON.stringify(asked)}`, ok: false } });
+  store.appendMessage(threadId, { role: "bot", kind: "activity", tool: failedTurnTool(why) });
+  appendDecision(DATA_DIR, { threadId, requestId: event.requestId, botId: bot.id, botName: bot.name, tool: event.tool, summary: event.summary,
+    decision: "auto-denied", source: "outside-text", ...(isUnattended(bot.id, threadId) ? { unattended: true } : {}) });
+  // The end this interrupt brings is this stop, already told. The run ends
+  // with its turn, so that it is told once and pays for what it used.
+  if (owner) Object.assign(owner, { failureReported: true, outsideStop: why });
+  watchdog.setWaitingOnHuman(threadId, false);
+  // A turn stopped while it is still being handed to its engine brings no end.
+  if (owner && !directTurnDispatchClaims.has(threadId)) routines?.handleRuntimeEvent({ type: "runtime.error", message: why, eventId: event.eventId, provider: event.provider, threadId, createdAt: event.createdAt });
+  else routines?.failThread(threadId, why);
+  void interruptDirectThread(bot.id, threadId, { reason: why }).catch((error: unknown) => {
+    routines?.failThread(threadId, why);
+    console.error(`outside text: could not stop the turn of thread ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
+  });
+  return true;
+}
+
+bus.subscribe((received: RuntimeEvent) => {
+  if (shouldIgnoreProviderEvent(received)) return;
+  const outsideStopped = turnResourceOwners.get(received.threadId)?.outsideStop;
+  // A turn that ended well in the same moment was stopped all the same.
+  const event: RuntimeEvent = outsideStopped && received.type === "turn.completed" ? { ...received, ok: false } : received;
   const localVmTarget = localVmThreadTargets.get(event.threadId);
   if (localVmTarget) {
     localVmLeaseFor(localVmTarget).touch(event.threadId);
@@ -9976,6 +10066,8 @@ bus.subscribe((event: RuntimeEvent) => {
   }
   const coordinatorTurnsForThread = groupGoalCoordinatorTurns.get(event.threadId);
   const ambiguousCoordinatorText = !event.turnId && (coordinatorTurnsForThread?.size ?? 0) > 1;
+  // Before the run, any window or any card hears of the request.
+  if (event.type === "request.opened" && stopForOutsideText(event)) return;
   const goalCoordinatorTurn = groupGoalCoordinatorTurnForEvent(event);
   const completedTurnId = event.type === "turn.completed"
     ? groupGoalCompletionTurnId(event.turnId, goalCoordinatorTurn?.turnId)
@@ -10030,7 +10122,8 @@ bus.subscribe((event: RuntimeEvent) => {
     broadcast({ kind: "runtime", event: publicRuntimeEvent(event) });
     liveFrames.runtimeEvent(event);
   }
-  const routineRun = privateImageEvent ? null : (routines?.handleRuntimeEvent(event) ?? null);
+  // What the engine says of an end Hattera brought about is not the reason.
+  const routineRun = privateImageEvent || (outsideStopped && event.type === "runtime.error") ? null : (routines?.handleRuntimeEvent(event) ?? null);
   const ownerBot = store.botByThread(event.threadId);
   const bot = ownerBot ? botForThread(ownerBot.id, event.threadId) ?? undefined : undefined;
   const group = bot ? undefined : store.groupByThread(event.threadId);
@@ -10192,7 +10285,7 @@ bus.subscribe((event: RuntimeEvent) => {
       const unattended = permission && asker && event.requestId ? isUnattended(asker.id, event.threadId) : false;
       // A turn a guest drives on a Cloud home is Ask, room turns included,
       // and no command the owner saved answers for it.
-      const guestDriven = cloudGuestDriven(event.threadId);
+      const guestDriven = confinedTurn(event.threadId);
       const ownApprovalMode = (who: BotRecord) => approvalModeForTurn(who, isInternalTurn(event.threadId), event.threadId);
       // A room turn runs at the level it was sent with, which a Chief's
       // handoff may have raised (roomTurnApprovalMode). The bot's own level
@@ -10580,11 +10673,11 @@ bus.subscribe((event: RuntimeEvent) => {
       // keeps the same failure from reporting a second incident.
       // A turn parked at the computer ceiling (#1651) settles itself the
       // same way: interrupted for a resume, not broken.
-      const lazyClaimAlreadyReported = event.stopReason === "exit_before_result" &&
-        turnResourceOwners.get(event.threadId)?.lazyClaimFailureReported === true;
+      const alreadyReported = outsideStopped !== undefined || (event.stopReason === "exit_before_result" &&
+        turnResourceOwners.get(event.threadId)?.failureReported === true);
       const computerParked = event.stopReason === "exit_before_result" &&
         turnResourceOwners.get(event.threadId)?.computerParkedOn !== undefined;
-      if (!event.ok && !stopped && !lazyClaimAlreadyReported && !computerParked && !routines?.runForThread(event.threadId)) {
+      if (!event.ok && !stopped && !alreadyReported && !computerParked && !routines?.runForThread(event.threadId)) {
         const broken = bot ?? (speaker ? store.bot(speaker.botId) : undefined);
         if (broken) reportIncident({ kind: "failed", bot: broken, threadId: event.threadId, detail: turnFailureCause(event) ?? "the run ended without a result" });
       }
@@ -10705,7 +10798,7 @@ bus.subscribe((event: RuntimeEvent) => {
           // show the notification under that bot's own face
           const completionDetail = routineRun
             ? reply || routineRun.output || routineRun.routineName
-            : reply;
+            : outsideStopped ?? reply;
           const notificationBot = (routineRun && routineSourceOwner(routineRun)?.bot) || bot;
           notify(buildNotification("done", notificationBot, routineReportThread ?? event.threadId, completionDetail, { avatarUrl: notificationBot.avatarUrl }));
         }
@@ -11046,6 +11139,9 @@ function reportIncident(input: { kind: IncidentKind; bot: BotRecord; threadId: s
   // A thread another bot opened and is watching is that bot's to handle:
   // the delegator is woken with the failure already (wakeDelegationSource).
   if (task?.openedBy?.delegationId || delegationWatch.has(threadId) || roomHandoffs.activeDirect(threadId)) return;
+  // What stands in a conversation that holds text from outside never starts
+  // another bot's turn: the person hears of it and looks there themselves.
+  const outside = holdsOutsideText(threadId);
   const group = store.groupByThread(threadId);
   const incident: Incident = {
     kind: input.kind,
@@ -11059,7 +11155,7 @@ function reportIncident(input: { kind: IncidentKind; bot: BotRecord; threadId: s
   const count = incidentLedger.note(threadId);
   // a crash loop is one incident, not a storm
   if (count.muted) return;
-  const chief = chiefForBot(store.bots, bot);
+  const chief = outside ? undefined : chiefForBot(store.bots, bot);
   // A run that could not start and a failed routine have already buzzed
   // the person (turn-failed, routine-failed) by the time they get here; a
   // failure or stall mid-run has not. One notification per failure, never two.
@@ -11071,7 +11167,7 @@ function reportIncident(input: { kind: IncidentKind; bot: BotRecord; threadId: s
       ...(group ? { group: { id: group.id, name: group.name } } : {}),
     }));
   };
-  // no Chief on duty, or the Chief itself broke: the person is next
+  // no Chief on duty or asked, or the Chief itself broke: the person is next
   if (!chief) {
     tellThePerson();
     return;
@@ -12025,7 +12121,8 @@ bus.subscribe((event: RuntimeEvent) => {
 const leaseHeldTurns = new Map<string, () => void>();
 const runDelegatedTurn: DelegationRunner = (...args) => {
   const [toBotId, , , , , , , openedThreadId] = args;
-  const threadId = openedThreadId ?? store.bot(toBotId)?.threadId;
+  const toBot = store.bot(toBotId);
+  const threadId = openedThreadId ?? (toBot ? peerConversation(toBot) : undefined);
   if (threadId) {
     let gate: ReturnType<typeof delegatedRunLeaseGate>;
     try {
@@ -12078,8 +12175,8 @@ const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sou
     // A fresh-thread handoff runs in the thread the opener created — the
     // drain already dropped it if that thread is gone — never in whatever
     // the person is looking at.
-    const targetThreadId = openedThreadId ?? store.bot(toBotId)?.threadId;
     const target = store.bot(toBotId);
+    const targetThreadId = openedThreadId ?? (target ? peerConversation(target) : undefined);
     const opener = store.bot(sourceBotId);
     const unattended = isUnattended(sourceBotId, sourceThreadId);
     // The inbound line is another bot's words whichever way it arrived, so
@@ -13378,6 +13475,12 @@ async function startTurn(
   if (!profile) throw Object.assign(new Error("no such bot"), { status: 404 });
   const threadId = opts?.threadId ?? profile.threadId;
   sharedExecution?.assertThread(threadId);
+  // Marked before anything reads the conversation: a webhook's run, and an
+  // older conversation one wrote in (markStoredOutsideText found the rest).
+  if (opts?.automationSource === "webhook" || (!holdsOutsideText(threadId) && store.botByThread(threadId) && store.messagesFor(threadId).some(webhookWrote))) {
+    store.markOutsideText(botId, threadId);
+  }
+  const outsideText = holdsOutsideText(threadId);
   const continuingRoutine = opts?.cardContinuation ? activeRoutineRunForThread(threadId) : null;
   if (continuingRoutine) {
     const onDispatchError = opts?.onDispatchError;
@@ -13436,7 +13539,7 @@ async function startTurn(
   // Routines and legacy peer delivery already have their own completion
   // owners. Only ordinary chats opt into this scheduler; its child turns
   // carry an exact node id rather than inheriting a routine's lifetime.
-  const boundedCoordination = !opts?.automationSource && (!opts?.commsDepth || Boolean(opts?.coordination));
+  const boundedCoordination = !outsideText && !opts?.automationSource && (!opts?.commsDepth || Boolean(opts?.coordination));
   if (bot.approvalGrant) {
     throw Object.assign(new Error("this bot's approval level is still being confirmed — try again"), { status: 409 });
   }
@@ -13457,7 +13560,7 @@ async function startTurn(
   // A workspace at its monthly spend limit starts no turn of any kind: a
   // person's message, a routine, a peer hop or a webhook all stop here.
   assertWithinBudget(cfg, DATA_DIR);
-  if (boatLifecycleBusyBots.has(botId)) {
+  if (!outsideText && boatLifecycleBusyBots.has(botId)) {
     const changing = "this bot's cloud computer is being changed — wait for it to finish";
     if (!answer.incident) throw Object.assign(new Error(changing), { status: 409 });
     computerSkipped ??= changing;
@@ -13501,13 +13604,14 @@ async function startTurn(
   }
   const policyRefusal = policyModelRefusal(instance);
   if (policyRefusal) throw Object.assign(new Error(policyRefusal), { status: 409, code: "managed_policy" });
-  const toolScope = toolScopeForTurn(bot.id);
+  const toolScope = outsideText ? outsideToolScope(toolScopeForTurn(bot.id)) : toolScopeForTurn(bot.id);
   // On a Cloud home a guest's turn never gets a shell or reads outside its
-  // own folder (docs/cloud-pro.md): an engine that cannot run it that way is
-  // refused, in one plain line, before anything is recorded.
+  // own folder (docs/cloud-pro.md), and nor does one on text from outside,
+  // on any setup (server/outside-text.ts): an engine that cannot run it that
+  // way is refused, in one plain line, before anything is recorded.
   // (The thread is idle here: a mark a turn that never started left is stale.)
   guestDrivenTurns.delete(threadId);
-  const guestConfined = cloudGuestDriven(threadId) || cloudGuestDrivenHandoff(opts?.coordination?.id);
+  const guestConfined = confinedTurn(threadId) || cloudGuestDrivenHandoff(opts?.coordination?.id);
   if (guestConfined && instance.adapter.capabilities.guestTurns !== "confined") {
     throw Object.assign(new Error(guestEngineRefusal(threadId)), { status: 409, code: "guest_engine" });
   }
@@ -13515,7 +13619,8 @@ async function startTurn(
   // string remains the durable message. Native-image providers get a
   // path-free prompt and bounded inputs instead of needing a Read tool;
   // path-reading drivers retain the attachment tag as their compatibility route.
-  const resolvedImages = extractTurnImages(text);
+  // A webhook's words name no files of ours.
+  const resolvedImages = webhookWrote({ role: "user", text }) ? { text, images: [] } : extractTurnImages(text);
   const usesNativeImageInput = instance.adapter.capabilities.nativeImageInput === true;
   const providerText = promptWithDataContext(usesNativeImageInput ? resolvedImages.text : text, opts?.dataContext);
   const turnImages = usesNativeImageInput ? resolvedImages.images : [];
@@ -13570,6 +13675,10 @@ async function startTurn(
     );
   }
 
+  // Once, before the first words: why the bot does less here.
+  if (outsideText && !store.messagesFor(threadId).some((message) => message.tool?.name === OUTSIDE_NOTICE)) {
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: OUTSIDE_NOTICE, ok: true } });
+  }
   // an edit hands us its already-branched user message; a plain send appends
   let userMessage = opts?.userMessage;
   if (opts?.editedMessageId) {
@@ -13676,7 +13785,7 @@ async function startTurn(
   directTurnBots.set(threadId, bot);
   beginInternalCapabilityGeneration(threadId, dispatchClaimId);
   if (!opts?.computerSelectionContinuation && !opts?.cardContinuation && !opts?.automationSource && !opts?.unattended &&
-      !opts?.commsDepth && !opts?.coordination && !inheritedTeamComputer(bot) && bot.computer !== "off" && agentsMounted) {
+      !opts?.commsDepth && !opts?.coordination && !inheritedTeamComputer(bot) && bot.computer !== "off" && agentsMounted && !outsideText) {
     const source = store.activePath(threadId).findLast(message => message.id === userMessage?.id && message.role === "user" && !message.peerAsk);
     if (source) computerSelectionTurns.set(threadId, { generation: dispatchClaimId, botId: bot.id, source, text, dataContext: opts?.dataContext });
   }
@@ -13716,7 +13825,7 @@ async function startTurn(
       if (!engine) throw new DirectTurnSetupCancelled("turn stopped while its engine was checked");
       // Readiness can wait on the network. Admit the task first so its busy
       // state, Stop action and watchdog own that wait just like VM setup.
-      if (opts?.runOn === "cloud") {
+      if (opts?.runOn === "cloud" && !outsideText) {
         const readiness = await cloudRoutineReadiness(botId, threadId);
         if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
           throw new DirectTurnSetupCancelled("turn stopped during cloud readiness");
@@ -13811,7 +13920,7 @@ async function startTurn(
       // the setup prompt block, and the peer-comms integration below: a driver
       // that never mounts agent tools (or a turn already at the comms-depth cap)
       // must not be steered into — or told about — tools it cannot call.
-      const skillAuthoring = skillAuthoringEnabled(cfg) && agentsMounted;
+      const skillAuthoring = skillAuthoringEnabled(cfg) && agentsMounted && !outsideText;
       // Setup mode's turn-text rewrite (parseSetupCommand/expandSetupTurnText)
       // must not run ahead of a system prompt that can't explain it: a driver
       // without agent tools sees the user's literal "/setup ..." message. The
@@ -13822,10 +13931,10 @@ async function startTurn(
       // request to follow that SKILL.md (shared/skill-command.ts). Only where
       // the skills index rides the prompt: an engine without workspace files
       // never sees the skill, so it keeps the person's literal text.
-      const skillCommandText = supportsWorkspaceFiles(instance.driverKind)
+      const skillCommandText = supportsWorkspaceFiles(instance.driverKind) && !outsideText
         ? expandSkillCommandTurnText(bot.id, providerText, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined)
         : providerText;
-      const setupText = agentsMounted ? expandSetupTurnText(skillCommandText) : skillCommandText;
+      const setupText = agentsMounted && !outsideText ? expandSetupTurnText(skillCommandText) : skillCommandText;
       const userTurnText = promptWithReply(
         skillAuthoring ? expandLearnTurnText(setupText) : setupText,
         opts?.replyTo,
@@ -13898,7 +14007,9 @@ async function startTurn(
 
       const integrations: NonNullable<Parameters<typeof instance.adapter.sendTurn>[0]["integrations"]> = {};
       let browser: Awaited<ReturnType<typeof browserIntegration>> = null;
-      const selectedSkills = selectBundledSkills(
+      // Text from outside picks no skill and mounts no tool: this turn gets
+      // Hattera's own few (agentsIntegration) and nothing below.
+      const selectedSkills = outsideText ? [] : selectBundledSkills(
         providerText,
         [
           ...(instance.adapter.capabilities.phoneMcp === true ? ["phoneMcp"] : []),
@@ -13913,14 +14024,14 @@ async function startTurn(
       // them — a key in the config says the connections exist, not that
       // this engine can reach them — and only to a bot the user has not
       // switched off: the key is workspace-wide, the grant is per bot.
-      if (bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) {
+      if (!outsideText && bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) {
         const connection = await connectedAppsIntegration(bot, threadId, dispatchClaimId);
         if (connection) integrations.composio = connection;
       }
       // user-configured MCP servers (config.json mcpServers): same rule as
       // composio — only to a driver that can mount them. Their tools are
       // never pre-allowed, so every call rides the normal permission flow.
-      if (instance.adapter.capabilities.customMcp === true) {
+      if (!outsideText && instance.adapter.capabilities.customMcp === true) {
         const custom = await withMcpSignIn(engineMcpServers(bot), mcpOAuth);
         if (Object.keys(custom).length) integrations.custom = custom;
       }
@@ -13932,13 +14043,13 @@ async function startTurn(
       if (worksInWorkspace) {
         ensureWorkspace(bot.id);
         // baseline for the journal's turn-boundary diff (see the bus hook)
-        if (bot.memoryEnabled !== false) beginMemoryTurn(bot.id, threadId);
+        if (bot.memoryEnabled !== false && !outsideText) beginMemoryTurn(bot.id, threadId);
       }
       const privateWorkspace = worksInWorkspace ? ensureTaskWorkspace(bot.id, threadId) : undefined;
       const skillInstructions = renderSkillInstructions(selectedSkills, {
         includeRoot: worksInWorkspace,
       });
-      const packagePlaybooks = installedPlaybookInstructions(providerText, bot.playbooks);
+      const packagePlaybooks = outsideText ? "" : installedPlaybookInstructions(providerText, bot.playbooks);
       // An explicit working folder wins for new tasks; otherwise they use
       // the private bot workspace. A legacy task with an existing provider
       // session deliberately pins to null (the old home-folder behavior),
@@ -13950,14 +14061,15 @@ async function startTurn(
       // folder when it first runs, not the bot's project folder the owner's
       // conversations share (what it leaves there reaches none of them). One
       // that ran before keeps its pin, unless the session that opened it was
-      // revoked: then it was unpinned at boot (server/cloud-owner.ts).
+      // revoked: then it was unpinned at boot (server/cloud-owner.ts). One
+      // that holds text from outside is pinned the same way, on any setup.
       // ui-plan 8.2 Q2: a new chat whose bot works in a registered project
       // gets its own worktree at its first turn, unless the owner switched
       // that off; a failure says so here and the chat works in the folder.
-      if (privateWorkspace && !cloudGuestOpened(threadId)) await pinChatWorktree(bot, threadId);
+      if (privateWorkspace && !keptApart(threadId)) await pinChatWorktree(bot, threadId);
       const pinnedCwd =
         privateWorkspace
-          ? store.pinTaskCwd(bot.id, threadId, privateWorkspace, { privateOnly: cloudGuestOpened(threadId) })
+          ? store.pinTaskCwd(bot.id, threadId, privateWorkspace, { privateOnly: keptApart(threadId) })
           : null;
       // A bot's threads run side by side in one project folder, like several
       // Claude Code or Codex sessions open in one repo: the folder is never a
@@ -13973,10 +14085,10 @@ async function startTurn(
       // dweb is opt-in: without an explicit daemon URL, do not advertise
       // tools that would fail on every call or spawn an unnecessary proxy.
       const dwebUrl = process.env.DWEB_URL?.trim();
-      if (dwebUrl) integrations.dweb = { url: dwebUrl };
+      if (dwebUrl && !outsideText) integrations.dweb = { url: dwebUrl };
       // Cloud routines always use the bot's Boat. The per-bot backend applies
       // only to ordinary turns.
-      let teamComputer = computerSkipped ? undefined : inheritedTeamComputer(bot);
+      let teamComputer = computerSkipped || outsideText ? undefined : inheritedTeamComputer(bot);
       const cloudBackend = teamComputer || opts?.runOn === "cloud" || bot.cloudBackend !== "vps" ? "box" : "vps";
       const mountsComputerMcp = instance.adapter.capabilities.computerMcp === true;
       const mountsLocalComputer = instance.adapter.capabilities.localComputerMcp === true;
@@ -14180,7 +14292,7 @@ async function startTurn(
           reportIncident({ kind: "could-not-start", bot, threadId, detail: message });
           // Claude settles the interrupt below as exit_before_result; the
           // completion fold must not report this failure a second time.
-          resourceOwner.lazyClaimFailureReported = true;
+          resourceOwner.failureReported = true;
         }
         // A routine, a delegation or a resume reports this exactly as it
         // reports a place that failed at dispatch: with this cause, before
@@ -14519,7 +14631,7 @@ async function startTurn(
       // worker gets its one tool (the prompts above and below describe the
       // full set, which that worker does not have).
       const agentsToolsMounted = Boolean(integrations.agents);
-      if (!integrations.agents && instance.adapter.capabilities.agentsMcp === true) {
+      if (!integrations.agents && !outsideText && instance.adapter.capabilities.agentsMcp === true) {
         const delegated = delegatedRunIntegration(bot.id, threadId, dispatchClaimId);
         if (delegated) integrations.agents = delegated;
       }
@@ -14564,13 +14676,13 @@ async function startTurn(
       // of the two disagreeing about whether setup mode is still active.
       const liveBot = store.bot(bot.id);
       const setupMode =
-        agentsMounted &&
+        agentsMounted && !outsideText &&
         setupModeActive({
           soul: liveBot?.soul ?? bot.soul,
           description: liveBot?.description ?? bot.description,
           text: providerText,
         });
-      if (liveBot && instance.adapter.capabilities.dataMcp === true) {
+      if (liveBot && !outsideText && instance.adapter.capabilities.dataMcp === true) {
         const data = dataIntegration(bot.id, { threadId, generation: dispatchClaimId });
         if (data) integrations.data = data;
       }
@@ -14635,8 +14747,13 @@ async function startTurn(
         coordinationNode.parentId ? roomHandoffs.nodes.get(coordinationNode.parentId) : undefined))) {
         throw new DirectTurnSetupCancelled("Coordination access changed before dispatch");
       }
-      const pinnedCore = pinnedCoreFor(bot.id, threadId, instanceId, { fresh: rewound || contextReset });
-      const prompt = buildSystemPrompt(persona, liveBot?.soul ?? bot.soul ?? "", withPinnedCore([
+      // The knowledge tools answer in the session this opens; on text from
+      // outside its memory stays out of the prompt.
+      const knowledgeCore = pinnedCoreFor(bot.id, threadId, instanceId, { fresh: rewound || contextReset });
+      const pinnedCore = outsideText ? null : knowledgeCore;
+      const prompt = buildSystemPrompt(persona, liveBot?.soul ?? bot.soul ?? "", outsideText ? [
+        { id: "outside-text", label: "Text from outside", text: OUTSIDE_PROMPT },
+      ] : withPinnedCore([
         { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(cfg.profile) },
         // first after the soul: the block names agent tools, so it only goes
         // to a turn whose engine actually mounted them (setupMode is already
@@ -14673,14 +14790,13 @@ async function startTurn(
         teamAvailabilityPart(coordinationPrompt ? sectionPeers : []),
         // what the bot said lately in its other conversations, so a task
         // never redoes — or forgets — what another one already did
-        { id: "recent", label: "Recent work", text: recentWorkPrompt(recentWork(recentWorkSources(bot), bot, { userName: cfg.profile?.name?.trim() || "User", currentThreadId: threadId, ...recentWorkFilter() })) },
+        { id: "recent", label: "Recent work", text: recentWorkPrompt(recentWork(recentWorkSources(bot), bot, { userName: cfg.profile?.name?.trim() || "User", currentThreadId: threadId, ...recentWorkFilter })) },
         { id: "memory", label: "Memory", text: memorySystemPrompt(bot.id, { managedWrites: Boolean(integrations.agents), fileTools: worksInWorkspace, enabled: bot.memoryEnabled !== false }) },
         // liveBot was captured before awaited setup work; an assignment PUT
         // in that window must still reach this turn's prompt.
         { id: "skills", label: "Skills index", text: privateWorkspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined) : "" },
         { id: "skill-instructions", label: "Skill instructions", text: skillInstructions },
         { id: "playbooks", label: "Playbooks", text: packagePlaybooks },
-        { id: "webhook", label: "Webhook provenance", text: opts?.automationSource === "webhook" ? WEBHOOK_PROMPT : "" },
         { id: "mentions", label: "Mentions", text: boundedCoordination && tagged.length ? `The user named these existing teammates: ${tagged.map(b => `${peerName(b.name)} (${b.id})`).join(", ")}. Use coordinate_bots when their contribution is needed; do not substitute native helper agents for these bots.` : mentionPrompt(tagged) },
       ], pinnedCore));
       // A pinned change mid-session rides in front of this turn's message,
@@ -14691,9 +14807,9 @@ async function startTurn(
       // Automatic recall rides in front of THIS turn's message, never in the
       // system prompt: the volatile half is re-sent whole whenever any part of
       // it changes, and recall changes nearly every turn.
-      const recalled = autoRecallPrompt(bot, threadId, resolvedImages.text, {
-        // a routine run starts fresh by design, and a webhook is untrusted:
-        // neither pulls earlier conversations in
+      const recalled = outsideText ? "" : autoRecallPrompt(bot, threadId, resolvedImages.text, {
+        // a routine run starts fresh by design: it pulls no earlier
+        // conversations in
         conversations: commsDepth === 0 && !coordinationNode && !opts?.automationSource && !opts?.unattended,
         userName: cfg.profile?.name?.trim() || "User",
       });
@@ -14732,7 +14848,8 @@ async function startTurn(
         approvalMode: approvalModeForTurn(bot, commsDepth > 0, threadId),
         toolScope,
         ...(guestConfined ? { guestConfined: true, confinedWhy: confinedWhy(threadId) } : {}),
-        ...(engineMemoryOff(liveBot ?? bot) ? { engineMemoryOff: true } : {}),
+        ...(outsideText ? { outsideText: true } : {}),
+        ...(outsideText || engineMemoryOff(liveBot ?? bot) ? { engineMemoryOff: true } : {}),
         model,
         effort,
         variant,
@@ -14751,7 +14868,7 @@ async function startTurn(
         mentionTurn: tagged.length > 0,
         integrations,
         ...(integrations.browser && browserIsThePlace(plan) ? { preloadBrowserTools: true } : {}),
-        mcpFromUserConfig: claudeUserMcpEnabled(cfg) && !managedPolicy.restrictsMcp(),
+        mcpFromUserConfig: !outsideText && claudeUserMcpEnabled(cfg) && !managedPolicy.restrictsMcp(),
         mcpCallTimeoutMs: mcpCallTimeoutMinutes(cfg) * 60_000,
         cwd,
       }), () => !directTurnClaimExists(bot.id, dispatchClaimId, threadId), async () => {
@@ -15015,17 +15132,18 @@ function routineSourceOwner(run: Pick<RoutineRun, "botId" | "sourceThreadId" | "
 
 /** Where a routine without a thread of its own reports: the bot's main
  * thread (server/main-thread.ts), the one a bot with hidden threads opens
- * to (WireBot.mainThreadId). On a Cloud home a conversation someone else
- * opened never counts. */
+ * to (WireBot.mainThreadId). One that holds text from outside never counts,
+ * nor on a Cloud home one someone else opened. */
 function botMainThread(botId: string): string | undefined {
-  const tasks = store.tasks(botId);
-  return mainThread(CLOUD_HOME ? tasks.filter((task) => !cloudGuestOpened(task.threadId)) : tasks, store.bot(botId)?.threadId);
+  return mainThread(store.tasks(botId).filter((task) => !keptApart(task.threadId)), store.bot(botId)?.threadId);
 }
 
 /** Routines without a chosen thread used to get an automatic "<name> ·
  * Results" thread. One nobody renamed is that automatic default, not a
  * choice: new runs move to the main thread, and the old thread stays. */
 function legacyResultsThread(routineName: string, task: TaskRecord): boolean {
+  // A webhook's is named so too, and only a person sends a routine there.
+  if (task.outsideText) return false;
   return task.title.endsWith(" · Results") || task.title === threadTitleFrom(`${routineName} · Results`);
 }
 
@@ -15214,6 +15332,7 @@ const commsBus: CommsBus = {
   broadcast,
   threadSlotFree: (botId) => !botAtThreadCapacity(botId),
   canAdmitDirectTurn,
+  peerThread: peerConversation,
 };
 _loadPending();
 
@@ -15240,13 +15359,13 @@ routines = new RoutineManager({
   },
   createTask: (botId, title, activate = false, run) => {
     const task = store.createTask(botId, title, activate);
+    // Anyone who has the address writes into a webhook's run.
+    if (task && run?.triggerSource === "webhook") store.markOutsideText(botId, task.threadId);
     // On a Cloud home a run's conversation is opened, like its results
     // conversation, by whoever wrote the routine: a run of one that is
     // nobody's is confined to a folder of its own, never the bot's project.
-    // A webhook's run is the owner's: only their own devices can create,
-    // edit or rotate a webhook, so it works at the bot's own level, in its
-    // folder, as on the desktop. Its payload still never reaches the lent
-    // Mac: cloud-lending.ts refuses every webhook run by its trigger.
+    // A webhook's run is the owner's to read: only their own devices can
+    // create, edit or rotate a webhook.
     if (task && CLOUD_HOME && run) {
       threadStarters.set(task.threadId, run.triggerSource === "webhook" ? CLOUD_OWNER_KEY! : routineOpener(run.routineId));
     }
@@ -15257,7 +15376,7 @@ routines = new RoutineManager({
     return task;
   },
   joinConversation: (run) => {
-    if (!routinesInConversationEnabled(cfg) || run.target !== "bot") return null;
+    if (!routinesInConversationEnabled(cfg) || run.target !== "bot" || run.triggerSource === "webhook") return null;
     const source = routineSourceOwner(run);
     // Only this bot's own visible chat. A room, or a teammate's thread, keeps
     // the detached run so one bot cannot write its work into the wrong place.
@@ -15265,6 +15384,7 @@ routines = new RoutineManager({
     return source.threadId;
   },
   createGoalTask: (groupId, title) => store.createGroupTask(groupId, title, false),
+  holdsOutsideText,
   isResultsThread: (botId, threadId) => {
     const bot = store.bot(botId);
     const task = store.taskByThread(botId, threadId);
@@ -15297,7 +15417,7 @@ routines = new RoutineManager({
   // results conversation is.
   frozenResultsThread: (botId) => {
     const oldest = oldestThread(store.tasks(botId));
-    return oldest && !cloudGuestOpened(oldest) ? oldest : undefined;
+    return oldest && !keptApart(oldest) ? oldest : undefined;
   },
   discardResultsThread: (botId, threadId) => {
     const task = store.taskByThread(botId, threadId);
@@ -16090,9 +16210,7 @@ const agentRoutine = (
           scheduledFor: routineTimestamp(latestRun.scheduledFor),
           startedAt: routineTimestamp(latestRun.startedAt),
           finishedAt: routineTimestamp(latestRun.finishedAt),
-          attention: latestRun.attention ? redactSecretsInText(latestRun.attention).slice(0, 500) : null,
-          output: latestRun.output ? redactSecretsInText(latestRun.output).slice(0, 1_000) : null,
-          error: latestRun.error ? redactSecretsInText(latestRun.error).slice(0, 500) : null,
+          ...routines!.runReport(latestRun),
           executionThreadId: latestRun.threadId ?? null,
         }
       : null,
@@ -16328,7 +16446,7 @@ const webhooks = new WebhookManager({
   pendingRuns: (webhookId) => routines!.activeWebhookRunCount(webhookId),
   // delivery:"post" webhooks land in a dedicated "Updates" task, never
   // bot.threadId (the bot's currently-selected task) -- see
-  // resolvePostThread below. Fixes
+  // resolveResultsThread below. Fixes
   // https://github.com/milind-soni/OpenMausBot/issues/2071: a post used to
   // land wherever the owner (or another automation) had last switched
   // that bot's selection, including a live conversation.
@@ -16339,11 +16457,54 @@ const webhooks = new WebhookManager({
   // Create-on-first-use, never activated (so it never steals the bot's
   // live selection the way POST /api/bots/:id/tasks does), reused forever
   // after via trigger.resultsThreadId.
-  resolvePostThread: (trigger, forceNew) => {
-    if (!forceNew && trigger.resultsThreadId) return trigger.resultsThreadId;
-    return store.createTask(trigger.botId, "Updates", false)?.threadId;
+  // Always a thread of the webhook's own, marked before anything lands in
+  // it, and a new one when the last was deleted or was another bot's.
+  resolveResultsThread: (trigger, forceNew) => {
+    const kept = !forceNew && trigger.resultsThreadId ? store.taskByThread(trigger.botId, trigger.resultsThreadId) : undefined;
+    const threadId = kept?.threadId
+      ?? store.createTask(trigger.botId, trigger.delivery === "post" ? "Updates" : `${trigger.name} · Results`, false)?.threadId;
+    if (threadId) store.markOutsideText(trigger.botId, threadId);
+    return threadId;
   },
 });
+store.onOutsideText = (threadId) => routines?.noteOutsideText(threadId);
+/** Conversations from before the mark existed: every webhook's runs, results
+ * and messages. Once a home: from then on each is marked as it is opened,
+ * and startTurn looks at the lines of any that is not. */
+function markStoredOutsideText(): void {
+  const done = join(DATA_DIR, "outside-text-marked.json");
+  if (existsSync(done)) return;
+  const mark = (threadId: string | undefined) => {
+    const bot = threadId ? store.botByThread(threadId) : undefined;
+    if (bot) store.markOutsideText(bot.id, threadId!);
+  };
+  for (const run of routines!.listRuns()) if (run.triggerSource === "webhook") mark(run.threadId);
+  for (const trigger of webhooks.list()) {
+    mark(trigger.resultsThreadId);
+    const bot = store.bot(trigger.botId);
+    if (!bot || trigger.delivery === "post") continue;
+    // Told once each, where its results go: what it does has changed.
+    const threadId = webhooks.openResults(trigger.id);
+    if (!threadId) continue;
+    const instance = registry.get(bot.modelSelection.instanceId);
+    // Where routing chooses the model, the bot's own says nothing.
+    const able = spineSelectsTurn(bot.id, threadId) ? registry.instances().some(({ instanceId }) => canRunConfined(instanceId))
+      : !instance || canRunConfined(instance.instanceId);
+    const refusal = able ? undefined : outsideEngineRefusal(bot.name);
+    const notice = outsideChangeNotice(trigger.name, refusal);
+    if (store.messagesFor(threadId).some((message) => message.tool?.name === notice)) continue;
+    if (refusal && trigger.enabled) webhooks.update(trigger.id, { enabled: false });
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: notice, ok: !refusal } });
+    store.patchTask(bot.id, threadId, { unread: true });
+  }
+  // Runs leave the log in time; their first line stays in the conversation.
+  for (const threadId of ["[UNTRUSTED WEBHOOK EVENT DATA]", '"webhookPost":true'].flatMap(threadsReferencing)) {
+    if (store.botByThread(threadId) && store.messagesFor(threadId).some(webhookWrote)) mark(threadId);
+  }
+  writeFileAtomic(done, JSON.stringify({ version: 1, at: Date.now() }), { mode: 0o600 });
+}
+try { markStoredOutsideText(); }
+catch (error) { console.error(`outside text: could not mark earlier conversations; the next start tries again: ${error instanceof Error ? error.message : String(error)}`); }
 
 let webhookIngress: WebhookIngress | null = null;
 let webhookIngressError: string | null = null;
@@ -17119,7 +17280,7 @@ async function runGroupMemberTurn(
       onDispatchError?.(message);
       // Claude settles the interrupt as exit_before_result: not a second
       // incident for the same failure.
-      resourceOwner.lazyClaimFailureReported = true;
+      resourceOwner.failureReported = true;
     }
     void instance.adapter.interruptTurn(threadId).catch(() => {});
   };
@@ -17284,7 +17445,7 @@ async function runGroupMemberTurn(
   // brief can carry a private chat into the room; as with session_search
   // (#754) the room is told, once per source thread, rather than the
   // crossing being blocked.
-  const recentLines = recentWork(recentWorkSources(bot), bot, { userName, currentThreadId: threadId, ...recentWorkFilter() });
+  const recentLines = recentWork(recentWorkSources(bot), bot, { userName, currentThreadId: threadId, ...recentWorkFilter });
   const roomComputerPromptKind = resolveComputerPromptKind({
     kind: roomTeamComputer || roomComputerKind === "box" ? "box" : roomVmTarget ? "vm" : roomComputerKind,
     vmPrivate: localVmMode(cfg) === "per-bot",
@@ -18608,14 +18769,15 @@ const pendingConnectorResumes = new Map<
 function messageFileRootsForThread(senderId: string, threadId: string): string[] {
   const directBot = store.botByThread(threadId);
   const group = directBot ? undefined : store.groupByThread(threadId);
-  // A conversation a Cloud home's guest opened works in a folder of its own
-  // and must not reach the owner's conversations of the same bot.
-  const guest = cloudGuestOpened(threadId);
+  // A conversation a Cloud home's guest opened, or one that holds text from
+  // outside, works in a folder of its own and must not reach the bot's
+  // other conversations.
+  const guest = keptApart(threadId);
   let pinnedCwd: string | null | undefined;
   let configuredCwd: string | undefined;
   if (directBot) {
     pinnedCwd = store.taskByThread(directBot.id, threadId)?.cwd;
-    configuredCwd = directBot.cwd;
+    configuredCwd = guest ? undefined : directBot.cwd;
   } else if (group && guest) {
     // Where the guest room's member turn ran (see the room dispatch).
     pinnedCwd = taskWorkspacePath(senderId, threadId);
@@ -20626,6 +20788,16 @@ const sessionRoute: SessionRoute = {
     return chiefBotIds();
   },
 };
+/** Also asked while the server starts (markStoredOutsideText). */
+function canRunConfined(instanceId: string): boolean {
+  return registry.get(instanceId)?.adapter.capabilities.guestTurns === "confined";
+}
+/** The route for one conversation: where every turn runs without commands,
+ * only among the engines that can. */
+const routeFor = (threadId: string): SessionRoute => keptApart(threadId)
+  ? fittingRoute(sessionRoute, { unfit: (instanceId) => !canRunConfined(instanceId),
+    unfitWhy: "it cannot work without commands, and this conversation needs that", noneFits: guestEngineRefusal(threadId) })
+  : sessionRoute;
 /** A6: the model a direct chat's turn runs on with the routing spine on:
  * its thread's frozen selection, picked by the router at the first turn
  * (which says so in the conversation). Null while the spine is off, for the
@@ -20640,7 +20812,7 @@ function sessionModelFor(botId: string, threadId: string, leadChooses = false): 
     needMoneyYesForRun(threadId, sessionRoute);
     return null;
   }
-  const chosen = chooseSessionModel(threadId, botId, sessionRoute, store.projectBotForTask(botId, threadId)?.modelSelection, leadChooses);
+  const chosen = chooseSessionModel(threadId, botId, routeFor(threadId), store.projectBotForTask(botId, threadId)?.modelSelection, leadChooses);
   if (!chosen) return null;
   const selection: ModelSelection = {
     instanceId: chosen.selection.instanceId,
@@ -20672,7 +20844,7 @@ function routineLevelModel(botId: string, threadId: string): ModelSelection | nu
   return routines?.runModel(threadId, botId, (level) => {
     const bot = store.bot(botId);
     if (!bot) throw Object.assign(new Error("no such bot"), { status: 404 });
-    return chooseLevelModel(botId, level, approvalModeForTurn(bot), sessionRoute);
+    return chooseLevelModel(botId, level, approvalModeForTurn(bot), routeFor(threadId));
   }) ?? null;
 }
 /** P1-17: what a lead's turn runs on (its constant or a backup), or null
@@ -22070,6 +22242,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (internalCapability.delegatedRunId && !(method === "POST" && DELEGATED_RUN_PATHS.has(path))) {
         return json(res, 403, { error: "a delegated run can only run its checks and submit its result; it cannot delegate further" });
       }
+      // Asked of the conversation too, for a mark that came while it ran.
+      if ((internalCapability.outsideText || holdsOutsideText(internalCapability.threadId)) && !outsideRouteAllowed(method, path)) {
+        return json(res, 403, { error: OUTSIDE_ROUTE_REFUSAL });
+      }
       const requiredCapabilityKind = path === "/api/internal/hook"
         ? "hooks"
         : path === "/api/internal/browser/mcp"
@@ -22436,7 +22612,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // On a Cloud home a turn that may use the lent Mac sees only the
         // conversations the owner alone opened and wrote in: a title is words
         // too (cloudLendingView).
-        const shown = cloudLendingView(internalCapability) ? cloudOwnerOnlyThread : () => true;
+        // One that holds text from outside is on nobody's list: its title
+        // can too, and no bot's turn has business there.
+        const lent = cloudLendingView(internalCapability);
+        const shown = (threadId: string) => !holdsOutsideText(threadId) && (!lent || cloudOwnerOnlyThread(threadId));
         for (const task of store.tasks(from.id)) {
           if (!shown(task.threadId)) continue;
           rows.push({
@@ -22477,7 +22656,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const threadId = closeMatch[1]!;
         const owner = [from, ...reachablePeers(store.bots, from)].find((bot) => store.taskByThread(bot.id, threadId));
         const task = owner ? store.taskByThread(owner.id, threadId) : undefined;
-        if (!owner || !task) return json(res, 404, { error: "no such thread — call list_threads for the ones you can see" });
+        if (!owner || !task || holdsOutsideText(threadId)) return json(res, 404, { error: "no such thread — call list_threads for the ones you can see" });
         if (owner.id !== from.id && task.openedBy?.botId !== from.id) {
           return json(res, 403, { error: "that thread is not yours to close — only the bot that opened it, or its own bot, can" });
         }
@@ -22969,9 +23148,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           for (const threadId of roomThreadIds(group)) roomByThread.set(threadId, group);
         }
         const ownThreads = [...new Set([from.threadId, ...(from.tasks ?? []).map((task) => task.threadId), ...roomByThread.keys()])]
-          // On a Cloud home a turn that may use the lent Mac searches only the
-          // conversations the owner alone opened and wrote in.
-          .filter(cloudLendingView(internalCapability) ? cloudOwnerOnlyThread : () => true);
+          // Never one that holds text from outside. On a Cloud home a turn
+          // that may use the lent Mac searches only the conversations the
+          // owner alone opened and wrote in.
+          .filter((id) => !holdsOutsideText(id) && (!cloudLendingView(internalCapability) || cloudOwnerOnlyThread(id)));
         // A room is the only place a recall can be a disclosure, and only a
         // private chat is one: in a 1:1 the user already owns every thread
         // the bot can reach, and a room's lines were said in the open.
@@ -23008,7 +23188,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const threadId = String(url.searchParams.get("threadId") ?? "").trim();
         const messageId = String(url.searchParams.get("messageId") ?? "").trim();
         if (!threadId || !messageId) return json(res, 400, { error: "threadId and messageId are required" });
-        const own = (threadId === from.threadId || Boolean(store.taskByThread(from.id, threadId))) &&
+        const own = (threadId === from.threadId || Boolean(store.taskByThread(from.id, threadId))) && !holdsOutsideText(threadId) &&
           (!cloudLendingView(internalCapability) || cloudOwnerOnlyThread(threadId));
         const message = own ? readMessageText(threadId, messageId) : null;
         if (!message) return json(res, 404, { error: "no such message in your conversations" });
@@ -23024,7 +23204,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (method === "GET" && path === "/api/internal/skills") {
         if (!skillAuthoringEnabled(cfg)) return json(res, 403, { error: "skill authoring is not enabled in Settings" });
-        if (!internalCapability.skillAuthoring) {
+        // Reading the list writes nothing, so a turn on text from outside may.
+        if (!internalCapability.skillAuthoring && !internalCapability.outsideText) {
           return json(res, 403, { error: "skill authoring is not enabled for this turn" });
         }
         const from = internalSender;
@@ -23034,7 +23215,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         return json(res, 200, {
           skills: listBotSkills(from),
-          staged: listStagedSkillWrites(from.id).map(stagedSkillListing),
+          staged: internalCapability.outsideText ? [] : listStagedSkillWrites(from.id).map(stagedSkillListing),
         });
       }
       if (method === "POST" && path === "/api/internal/skills/stage") {
@@ -23223,18 +23404,19 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // Busy elsewhere (room turn, sibling thread): the thread this ask
           // targets is not the running one, so there is nothing to fold
           // into here — the queue lane keeps it.
-          if (!threadBusy(toBotId, target.threadId)) return null;
-          const instance = runningTurnInstance(target, target.threadId);
+          const targetThread = peerConversation(target);
+          if (!threadBusy(toBotId, targetThread)) return null;
+          const instance = runningTurnInstance(target, targetThread);
           if (!instance?.adapter.capabilities.queueing || !instance.adapter.steer) return null;
           const steer = instance.adapter.steer;
-          queueAsideMessage(toBotId, target.threadId, message, {
+          queueAsideMessage(toBotId, targetThread, message, {
             fromBotId: from.id,
             fromBotName: from.name,
             unattended: isUnattended(from.id, fromThreadId),
             commsDepth: depth,
             unproven: asked.kind === "outside" && asked.unproven === true,
           });
-          const attempt = await attemptAsideInjection(store, toBotId, target.threadId, async (_botId, threadId, prompt, from) => {
+          const attempt = await attemptAsideInjection(store, toBotId, targetThread, async (_botId, threadId, prompt, from) => {
             // Marked before the words are handed over, never after.
             const unmark = wordsFrom(threadId, from);
             const outcome = await steer(threadId, prompt).catch((): SteerOutcome => "indeterminate");
@@ -23342,7 +23524,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         });
         const guestThread = guestWorkThread(currentFrom, currentTarget, fromThreadId, message);
         if (guestThread === null) return json(res, 500, { error: "couldn't open a conversation for that work" });
-        const targetThreadId = guestThread ?? currentTarget.threadId;
+        const targetThreadId = guestThread ?? peerConversation(currentTarget);
         const outcome = await askBotAndWait(toBotId, prefixed, depth, fromBotId, fromThreadId, targetThreadId, consultedOrigin(internalCapability));
         requireActiveInternalCapability();
         const replySender = store.bot(fromBotId);
@@ -23525,6 +23707,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (store.groupByThread(threadId)) return json(res, 400, { error: "that is a room thread — use coordinate_bots in the room instead" });
         const task = store.taskByThread(target.id, threadId);
         if (!task) return json(res, 404, { error: "no such thread on that bot" });
+        if (holdsOutsideText(threadId)) return json(res, 403, { error: "that thread holds text from outside, so only the person can run it again" });
         if (threadBusy(target.id, threadId) || queuedThreadPosition(target.id, threadId) !== null) {
           return json(res, 409, { error: "that thread is still running — wait for it to settle before retrying" });
         }

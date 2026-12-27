@@ -248,7 +248,7 @@ beforeAll(async () => {
       OMB_LOOPBACK_TRUST: "owner",
       OMB_PORT: String(PORT),
       OMB_WEBHOOK_PORT: String(WEBHOOK_PORT),
-      FAKE_CLAUDE_DUMP: fakeClaudeDump,
+      FAKE_CLAUDE_DUMP: fakeClaudeDump, FAKE_CLAUDE_VERSION: "2.1.284", // runs a webhook's turn without commands
       OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: TEST_CAPABILITY_KEY,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -814,7 +814,7 @@ describe("post_to_room", () => {
     expect(after[0].text).toBe("deploy is green");
   }, 40_000);
 
-  it("marks a post from an unattended bot, and leaves an attended one unmarked", async () => {
+  it("takes no post from a webhook's run, and leaves the bot's own conversation alone", async () => {
     const attended = await makeBot("Attended Poster", "Unattended");
     const automated = await makeBot("Automated Poster", "Unattended");
     const attendedRoom = await makeRoom("Attended room", [attended.id, automated.id], "Unattended");
@@ -825,8 +825,8 @@ describe("post_to_room", () => {
     expect(attendedPost.peerPost).toBeTruthy();
     expect(attendedPost.peerPost?.unattended).toBeUndefined();
 
-    // A webhook creates an independent unattended thread. Its mark must
-    // follow that thread, without contaminating the bot's attended sibling.
+    // A webhook's run holds text from outside: it reaches no room. The bot's
+    // other conversations are not touched by that.
     const hook = await api("POST", "/api/webhooks", {
       name: "Nightly",
       prompt: "Handle the incoming event",
@@ -857,9 +857,9 @@ describe("post_to_room", () => {
     expect((await messagesOf(attendedRoom.threadId)).at(-1)?.peerPost?.unattended).toBeUndefined();
 
     const posted = await post(automated.id, automatedThreadId, automatedRoom.id, "the nightly build failed");
-    expect(posted.status, JSON.stringify(posted.body)).toBe(201);
-    const automatedPost = (await messagesOf(automatedRoom.threadId))[0];
-    expect(automatedPost.peerPost?.unattended, "the unattended mark did not reach the post").toBe(true);
+    expect(posted.status, JSON.stringify(posted.body)).toBe(403);
+    expect(str(posted.body.error)).toContain("This conversation holds text from outside");
+    expect(await messagesOf(automatedRoom.threadId)).toEqual([]);
   }, 90_000);
 });
 

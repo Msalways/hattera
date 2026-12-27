@@ -5,7 +5,7 @@
 // types, where it runs, how many at once, rotating the private URL, the
 // delivery log — stays one "Advanced options" away on each trigger.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Check, Copy, ExternalLink, Laptop, Cloud, Link2, Loader2, Pencil, RotateCw, Trash2, Webhook, X, Zap } from "lucide-react";
+import { ArrowRight, Check, Copy, ExternalLink, Link2, Loader2, Pencil, RotateCw, Trash2, Webhook, X, Zap } from "lucide-react";
 
 import { BotAvatar } from "@/components/Avatar";
 import { cn } from "@/lib/cn";
@@ -127,7 +127,7 @@ export function TriggersPanel() {
   }, [dispatch]);
 
   const create = async () => {
-    if (!chosenBot || creating) return;
+    if (!chosenBot || creating || !prompt.trim()) return;
     setCreating(true);
     setError("");
     try {
@@ -221,7 +221,7 @@ export function TriggersPanel() {
               {bots.length === 0 ? <p className="text-[12px] text-warning">{t("triggers.noBots")}</p> : <span />}
               <button
                 type="submit"
-                disabled={creating || !chosenBot}
+                disabled={creating || !chosenBot || !prompt.trim()}
                 className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-40"
               >
                 {creating && <Loader2 size={14} className="animate-spin" />}
@@ -368,14 +368,10 @@ function TriggerRow({
         <summary className="cursor-pointer text-[12px] font-medium text-ink-secondary hover:text-ink">{t("triggers.advanced")}</summary>
         <div className="mt-3 space-y-3 pb-2 text-[11.5px] leading-relaxed text-ink-secondary">
           <div className="rounded-xl border border-accent-border/30 bg-inset/60 px-3 py-2.5">
-            {t("triggers.requestTask")} <code className="text-ink">{JSON.stringify({ task: t("triggers.sampleTask") })}</code>. {t("triggers.keepsSetup")}
+            {t("triggers.requestTask")} <code className="text-ink">{JSON.stringify({ message: t("triggers.sampleTask") })}</code>. {t("triggers.keepsSetup")}
           </div>
           {webhook.prompt ? <p><span className="font-medium text-ink">{t("triggers.defaultInstruction")}</span> {webhook.prompt}</p> : <p>{t("triggers.requestInstruction")}</p>}
           {webhook.eventTypes?.length ? <p><span className="font-medium text-ink">{t("triggers.acceptedEvents")}</span> {webhook.eventTypes.join(", ")}</p> : <p>{t("triggers.allEvents")}</p>}
-          <p className="flex items-center gap-1.5">
-            {webhook.runOn === "cloud" ? <Cloud size={12} /> : <Laptop size={12} />}
-            <span className="font-medium text-ink">{t("routines.drawer.runsOn")}:</span> {t(webhook.runOn === "cloud" ? "triggers.cloudVm" : "routines.runsOn.local")}
-          </p>
           <p><span className="font-medium text-ink">{t("triggers.pendingTasks")}</span> {t("triggers.pendingTasksHelp", { count: webhook.maxPendingRuns ?? WEBHOOK_DEFAULT_MAX_PENDING_RUNS })}</p>
           {hasCredential && (
             <pre className="overflow-x-auto rounded-xl bg-inset p-3 font-mono text-[10.5px] whitespace-pre-wrap break-all text-ink-secondary">{command}</pre>

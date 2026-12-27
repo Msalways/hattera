@@ -30,7 +30,7 @@ export interface ContextRouteDeps {
   /** A short summary of the conversation, as Compact drafts one. */
   summarize(threadId: string): Promise<string>;
   /** Open a new thread for the bot; its id, or null when it could not. */
-  openThread(auth: RequestAuth, botId: string, title: string, projectId: string | undefined): string | null;
+  openThread(auth: RequestAuth, botId: string, title: string, projectId: string | undefined, fromThreadId: string): string | null;
   append(threadId: string, message: Omit<Message, "id" | "at">): void;
 }
 
@@ -54,7 +54,7 @@ export function createContextRoutes(deps: ContextRouteDeps): RouteHandler {
     const botId = conversation.botId;
     const summary = await deps.summarize(threadId);
     const title = freshThreadTitle(conversation.title);
-    const fresh = deps.openThread(auth, botId, title, conversation.projectId);
+    const fresh = deps.openThread(auth, botId, title, conversation.projectId, threadId);
     if (!fresh) return json(res, 500, { error: "The fresh thread could not be created." });
     deps.append(fresh, carriedLine({ botId, threadId, title: conversation.title }, summary));
     deps.append(threadId, continuedLine({ botId, threadId: fresh, title }));

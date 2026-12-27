@@ -80,7 +80,7 @@ describe("context routes", () => {
     const { deps, appended } = fixture({ t1: pepper });
     const reply = await call(deps, "POST", "/api/threads/t1/fresh");
     expect(reply).toEqual({ status: 201, body: { botId: "pepper", threadId: "t-new" } });
-    expect(deps.openThread).toHaveBeenCalledWith(expect.anything(), "pepper", "Continued: Cart total", "p1");
+    expect(deps.openThread).toHaveBeenCalledWith(expect.anything(), "pepper", "Continued: Cart total", "p1", "t1");
     expect(appended).toEqual([
       ["t-new", { role: "bot", kind: "text", text: "They planned the cart total fix.", carriedFrom: { botId: "pepper", threadId: "t1", title: "Cart total" } }],
       ["t1", { role: "bot", kind: "activity", tool: { name: "Continued in a fresh thread: Continued: Cart total", ok: true }, threadRef: { botId: "pepper", threadId: "t-new", title: "Continued: Cart total" } }],

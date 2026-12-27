@@ -172,6 +172,8 @@ export interface CapContinuationDeps {
   /** Whether the turn in flight on this thread owes its result to a
    * requester (a coordinated assignment, a delegation that reports back). */
   reportsToRequester: (threadId: string) => boolean;
+  /** Whether work there may go on by itself in a new conversation. */
+  mayContinue?: (threadId: string) => boolean;
   now?: () => number;
 }
 
@@ -190,7 +192,7 @@ export function makeCapContinuationSubscriber(deps: CapContinuationDeps): (event
   const state = new Map<string, { last: number; count: number; continued: Set<string> }>();
   return (event: RuntimeEvent) => {
     if (event.type !== "cap.exhausted" || !event.handoffPath) return;
-    if (deps.reportsToRequester(event.threadId)) return;
+    if (deps.reportsToRequester(event.threadId) || deps.mayContinue?.(event.threadId) === false) return;
     void (async () => {
       const bot = deps.store.botByThread(event.threadId);
       if (!bot) return;

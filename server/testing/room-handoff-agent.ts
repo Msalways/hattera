@@ -21,6 +21,16 @@ const readAtLaunch = (path: string) => {
   return launchFiles.get(path)!;
 };
 
+/** What Hattera's agents server was started with: its own env, or, in a turn
+ * with a tool selection, what the gate in front of it (server/mcp-gate.ts)
+ * passes on, plainly or in the private record Codex uses. */
+function agentsEnv(server: AgentsIntegration | undefined): Record<string, string> {
+  const env = server?.env ?? {};
+  const record = Object.entries(env).find(([name]) => name.startsWith("OMB_GATE_CONFIG_"))?.[1];
+  const upstream = (record ? JSON.parse(record) : env).OMB_GATE_UPSTREAM;
+  return upstream ? JSON.parse(upstream).env ?? {} : env;
+}
+
 const REPLAYED_HISTORY_END = "[Now reply to the user's latest message:]";
 
 /** What a turn itself was asked: the text after any history the harness
@@ -90,7 +100,7 @@ export async function runRoomHandoffAgent(argv: string[], planPath: string, prom
   progress?: (text: string) => void): Promise<string> {
   const arg = (flag: string) => argv[argv.indexOf(flag) + 1];
   const integration = launch?.integration ?? Object.values(JSON.parse(readAtLaunch(arg("--mcp-config"))).mcpServers as Record<string, AgentsIntegration>)
-    .find(s => s.env?.OMB_BOT_ID);
+    .find(s => agentsEnv(s).OMB_BOT_ID);
   // A depth-capped delegated turn mounts no agents server: answer from the prompt alone.
   if (!integration) {
     // Nothing in such a launch's argv says which bot it is — only the task
@@ -113,7 +123,7 @@ export async function runRoomHandoffAgent(argv: string[], planPath: string, prom
     }
     return `Handled without teammate tools: ${taskText}`;
   }
-  const botId = integration.env.OMB_BOT_ID;
+  const { OMB_BOT_ID: botId, OMB_THREAD_ID: threadId } = agentsEnv(integration);
   const system = launch?.system ?? readAtLaunch(arg("--append-system-prompt-file"));
   // Claude snapshots the launch-time system prompt for a session. A retained
   // process or --resume launch receives changed turn-scoped instructions in
@@ -139,7 +149,7 @@ export async function runRoomHandoffAgent(argv: string[], planPath: string, prom
   const matches = (entry: ScriptEntry) => entry.match.every(text => own.includes(text));
   const entry = script && (script.find(e => !e.repeat && !used.has(e.key) && matches(e)) ?? script.find(e => e.repeat && matches(e)));
   if (script && !entry) {
-    appendFileSync(`${planPath}.evidence.jsonl`, JSON.stringify({ botId, turnIndex, threadId: integration.env.OMB_THREAD_ID, unplanned: true, resumed, system, prompt }) + "\n");
+    appendFileSync(`${planPath}.evidence.jsonl`, JSON.stringify({ botId, turnIndex, threadId, unplanned: true, resumed, system, prompt }) + "\n");
     throw new Error(`Unplanned fixture turn for ${botId}: ${own.slice(0, 300)}`);
   }
   const plan: any = entry ?? (basePlan.turns ? basePlan.turns[turnIndex] : basePlan);
@@ -230,7 +240,7 @@ export async function runRoomHandoffAgent(argv: string[], planPath: string, prom
     closing = true;
     clearTimeout(timer); clearTimeout(delayTimer); clearInterval(gateTimer); lines.close(); child.stdin.destroy();
     await waitForExit(child, { signal: "SIGTERM", graceMs: 500 });
-    appendFileSync(`${planPath}.evidence.jsonl`, JSON.stringify({ botId, turnIndex, threadId: integration.env.OMB_THREAD_ID,
+    appendFileSync(`${planPath}.evidence.jsonl`, JSON.stringify({ botId, turnIndex, threadId,
       model: argv.includes("--model") ? arg("--model") : undefined,
       permissionMode: argv.includes("--permission-mode") ? arg("--permission-mode") : undefined,
       snapshotMode: argv.includes("--system-prompt-snapshot") ? arg("--system-prompt-snapshot") : undefined,

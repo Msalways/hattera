@@ -136,6 +136,16 @@ describe("Triggers pop-up", () => {
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "webhookPatched", webhook: created });
   });
 
+  it("creates nothing without an instruction", async () => {
+    fixture.overrides.set(PROMPT, "  ");
+    const { html, nodes: tree } = render();
+    expect(html).toMatch(/type="submit" disabled=""/);
+    const form = tree.find((node) => node.props["data-trigger-builder"] !== undefined)!;
+    (form.props.onSubmit as (event: { preventDefault: () => void }) => void)({ preventDefault: () => {} });
+    await flush();
+    expect(fixture.api).not.toHaveBeenCalled();
+  });
+
   it("names a custom source after what you typed, and falls back to the instructions", () => {
     const bots = fixture.bots as Bot[];
     expect(triggerInput({ source: "custom", customName: " New ticket ", botId: "scout", prompt: "" }, bots).name).toBe("New ticket");
@@ -201,6 +211,7 @@ describe("Triggers pop-up", () => {
   it("disables every row while another trigger action is pending", () => {
     fixture.webhooks = [webhook("w1"), webhook("w2", { name: "Stripe" })];
     fixture.overrides.set(1, "w1:command");
+    fixture.overrides.set(PROMPT, "Summarize it.");
     const { html } = render();
     // Copy link, switch, copy command, rotate, edit and delete on both rows.
     expect(html.match(/ disabled=""/g)).toHaveLength(12);

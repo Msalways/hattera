@@ -106,6 +106,7 @@ function harness(options?: { taskTitle?: string; taskForEveryThread?: boolean; r
     store: store as unknown as Parameters<typeof makeCapContinuationSubscriber>[0]["store"],
     startTurn: startTurn as unknown as Parameters<typeof makeCapContinuationSubscriber>[0]["startTurn"],
     reportsToRequester: (threadId) => options?.requested?.has(threadId) === true,
+    mayContinue: (threadId) => threadId !== "outside",
     now: () => clock,
   });
   return {
@@ -189,6 +190,14 @@ describe("makeCapContinuationSubscriber", () => {
     requested.clear();
     h.sub(capEvent());
     await vi.waitFor(() => expect(h.calls.startTurn.length).toBe(1));
+  });
+
+  it("lets work end where it may not go on by itself", async () => {
+    const h = harness({ taskForEveryThread: true });
+    h.sub(capEvent("outside"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.calls.createTask).toEqual([]);
+    expect(h.calls.append).toEqual([]);
   });
 
   it("ignores events that are not cap.exhausted", async () => {

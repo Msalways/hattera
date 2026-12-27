@@ -896,7 +896,7 @@ function targetCanTakeTurn(bus: CommsBus, target: BotRecord, item: PendingDelega
   return item.targetThreadId
     ? (bus.threadSlotFree ? bus.threadSlotFree(target.id) : !target.busy)
     : bus.canAdmitDirectTurn
-      ? bus.canAdmitDirectTurn(target.id, target.threadId)
+      ? bus.canAdmitDirectTurn(target.id, bus.peerThread?.(target) ?? target.threadId)
       : !target.busy;
 }
 

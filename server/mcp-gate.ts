@@ -47,7 +47,7 @@ function gateEnvironment(): NodeJS.ProcessEnv {
   }
 }
 /** The gate's own settings never reach the upstream server's environment. */
-const GATE_ENV_KEYS = ["OMB_GATE_NAME", "OMB_GATE_SPILL_DIR", "OMB_GATE_BUDGET", "OMB_GATE_UPSTREAM", "OMB_GATE_SPILL_HINT", "OMB_GATE_TOOL_SCOPE", "OMB_GATE_DIRECTORY"];
+const GATE_ENV_KEYS = ["OMB_GATE_NAME", "OMB_GATE_SPILL_DIR", "OMB_GATE_BUDGET", "OMB_GATE_UPSTREAM", "OMB_GATE_SPILL_HINT", "OMB_GATE_TOOL_SCOPE", "OMB_GATE_DIRECTORY", "OMB_GATE_TOOLS_ONLY"];
 const gateEnv = gateEnvironment();
 const NAME = gateEnv.OMB_GATE_NAME || "mcp";
 const SPILL_DIR = gateEnv.OMB_GATE_SPILL_DIR || "";
@@ -68,6 +68,12 @@ const SPILL_HINT = gateEnv.OMB_GATE_SPILL_HINT === "1";
  * runs nothing and is answered by the directory. The proxy guarantees those
  * three names mean nothing else. */
 const DIRECTORY = gateEnv.OMB_GATE_DIRECTORY === "1";
+/** Of what the engine asks, only the server's tools go through (a confined
+ * turn): it asks the person before a tool, not before the other things a
+ * server offers. A list of the methods that pass, notifications apart, so one
+ * nobody has decided about does not. */
+const TOOLS_ONLY = gateEnv.OMB_GATE_TOOLS_ONLY === "1";
+const TOOL_METHODS = new Set(["initialize", "ping", "tools/list", "tools/call"]);
 
 function fail(message: string): never {
   process.stderr.write(`mcp-gate(${NAME}): ${message}\n`);
@@ -198,6 +204,7 @@ function trimCallResult(result: Json, tool: string): boolean {
 
 // Validate before starting a process: corrupt policy must never become pass-through.
 const scope = toolScope();
+if (TOOLS_ONLY && !scope) fail("a connection limited to its tools needs a tool selection");
 const spec = upstreamSpec();
 if (SPILL_DIR) sweepSpill(SPILL_DIR);
 
@@ -245,7 +252,7 @@ child.on("error", (error) => {
 child.stderr.pipe(process.stderr);
 
 /** `id` is the client's own, as it wrote it. */
-type Pending = { id: unknown } & ({ kind: "call"; tool: string; trim: boolean } | { kind: "list" | "other" });
+type Pending = { id: unknown } & ({ kind: "call"; tool: string; trim: boolean } | { kind: "list" | "initialize" | "other" });
 
 /** The upstream tool one call runs: its own name or call_tool's target, or
  * undefined when the directory answers the call itself. */
@@ -257,7 +264,8 @@ const pending = new Map<string, Pending>();
 
 // client -> server: remember which ids are tool calls. Without a selection
 // nothing is judged and the line goes on verbatim. With one, the rebuilt
-// message does. A method this gate does not know still goes on, because the
+// message does. A method this gate does not know still goes on, unless only
+// the server's tools may (TOOLS_ONLY), because the
 // server is the bot's own and may have its own methods; the selection is about
 // tools, so only what reads as a tool call or a tool list has to be exact.
 createInterface({ input: process.stdin }).on("line", (line) => {
@@ -271,6 +279,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     ({ judged: message, exact } = read);
     if (typeof message.method === "string" && misspellsToolMethod(message.method)) {
       return rejectRequest(exact.id, -32601, "Method not found");
+    }
+    if (TOOLS_ONLY && message.method !== undefined
+      && !(typeof message.method === "string" && (TOOL_METHODS.has(message.method) || message.method.startsWith("notifications/")))) {
+      // One that asks for no answer gets none.
+      return message.id === undefined ? undefined : rejectRequest(exact.id, -32601, "Method not found");
     }
   } else {
     try {
@@ -301,7 +314,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const target = callTarget(name, params?.arguments);
       pending.set(id, { id: exact?.id, kind: "call", tool: target ?? name, trim: target !== undefined });
     } else if (scope) {
-      pending.set(id, { id: exact?.id, kind: message.method === "tools/list" ? "list" : "other" });
+      pending.set(id, { id: exact?.id, kind: message.method === "tools/list" ? "list" : message.method === "initialize" ? "initialize" : "other" });
     }
   }
   child.stdin.write(`${scope ? mcpLine(exact) : line}\n`);
@@ -342,6 +355,10 @@ createInterface({ input: child.stdout }).on("line", (line) => {
     const listed = answer.result as { tools: Json[] };
     listed.tools = listed.tools.filter((tool) => (DIRECTORY && isDirectoryTool(tool.name))
       || allowsTool(scope, { kind: "mcp", server: NAME, name: tool.name as string }));
+  }
+  if (TOOLS_ONLY && request?.kind === "initialize" && isRecord(result) && isRecord(answer.result)) {
+    const offers = isRecord(answer.result.capabilities) ? answer.result.capabilities : {};
+    answer.result.capabilities = offers.tools === undefined ? {} : { tools: offers.tools };
   }
   if (request?.kind === "call" && request.trim && isRecord(result)) {
     try {

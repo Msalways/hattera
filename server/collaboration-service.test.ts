@@ -9,6 +9,7 @@ import { createCollaborationIdentity } from "./collaboration-ledger.ts";
 import { sealCollaboration } from "./collaboration-box.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import type { PrivateNetworkState } from "../shared/private-network.ts";
+import { hostTimeout } from "./testing/host-timeout.ts";
 
 const directories: string[] = [], services: CollaborationService[] = [], servers: Server[] = [];
 afterEach(async () => {
@@ -99,7 +100,7 @@ it("three HTTP peers join, synchronize without the creator, recover lost replies
   const packet = await sealCollaboration(stranger, owner.encryptionKey, group, { version: 1, groupId: group, nonce: randomUUID(), at: Date.now(), request: { action: "sync", grantId: group, cursors: {}, events: [] } });
   expect((await fetch(`${a.url}/api/collaboration/peer`, { method: "POST", body: JSON.stringify(packet) })).status).toBe(403);
   expect(a.service.ledger(group).events).toHaveLength(before);
-}, 20_000);
+}, hostTimeout(20_000));
 
 it("bootstraps membership before a large history and preserves pending join across restart", async () => {
   const a = await fixture("http://100.64.1.1"), b = await fixture("http://100.64.1.2");
@@ -124,4 +125,4 @@ it("bootstraps membership before a large history and preserves pending join acro
   expect(b.service.status()[0]).toMatchObject({ blocked: true, error: expect.stringMatching(/identity needs repair/) });
   await expect(b.service.synchronize(group, group)).rejects.toThrow(/paused/);
   await expect(b.service.share("other", "Other group", "Bob")).rejects.toThrow(/identity needs repair/);
-}, 20_000);
+}, hostTimeout(20_000));

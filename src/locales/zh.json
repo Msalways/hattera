@@ -2048,8 +2048,6 @@
   "schedule.nth.4": "第四个",
   "schedule.nth.5": "第五个",
   "schedule.nth.last": "最后一个",
-  "triggers.keepsSetup": "机器人会保留其模型、工具、权限和电脑设置。",
-  "triggers.requestInstruction": "每次请求发送的任务或消息会成为给机器人的指示。",
   "computer.tab.android": "Android",
   "computer.tab.browser": "浏览器",
   "computer.screenOf": "{name} 的屏幕",

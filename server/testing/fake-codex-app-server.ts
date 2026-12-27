@@ -34,6 +34,15 @@
 //                     empty omits it (P1-06 actual-model tests)
 //   FAKE_CODEX_RESUME_MODEL  a model thread/resume returns (default: none, as today)
 //   FAKE_CODEX_DUMP   path to write {pid, argv, env, calls, decision} as JSON
+//   FAKE_CODEX_PERSON_CONFIG  JSON of the person's own config.toml, which config/read
+//                     reports under the `-c` overrides
+//   FAKE_CODEX_PROJECT_SERVERS  JSON of the `mcp_servers` in the folder's own
+//                     .codex/config.toml, in a folder nobody has trusted yet
+//                     (FAKE_CODEX_PROJECT_TRUSTED "1": in one that is trusted)
+//   FAKE_CODEX_HIDE_PERSON_LAYER  "1": the layers do not say where the person's servers
+//                     come from
+//   FAKE_CODEX_MANAGED_SERVERS  JSON of the `mcp_servers` an administrator set
+//                     above every `-c`
 //   FAKE_CODEX_IGNORE_FEATURES  "1": config/read reports no `-c features.*` override
 //                     (a Codex that did not take them)
 //   FAKE_CODEX_SHELL_ENVIRONMENT_POLICY  JSON the config/read shell_environment_policy
@@ -124,11 +133,33 @@ if (process.argv[2] === "login" && process.argv[3] === "status") {
 }
 const calls: Array<{ method: string; params: unknown }> = [];
 // Opt-in config resolution for scope tests; mirror the native -c precedence.
-const mcpOverrides: Record<string, Record<string, unknown>> = {};
+const personServers: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_MCP_CONFIG ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {};
+const cliServers: Record<string, Record<string, unknown>> = {};
+const mcpOverrides: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_MCP_OVERRIDES === "1" && process.env.FAKE_CODEX_MCP_CONFIG
+  ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {};
 for (let index = 0; process.env.FAKE_CODEX_MCP_OVERRIDES === "1" && index < process.argv.length; index++) {
-  const match = process.argv[index - 1] === "-c" ? /^mcp_servers\.([^.]+)\.([^.]+)=(.*)$/.exec(process.argv[index]!) : null;
-  if (match) (mcpOverrides[match[1]!] ??= {})[match[2]!] = JSON.parse(match[3]!);
+  const match = process.argv[index - 1] === "-c" ? /^mcp_servers\.([^.]+)\.([^.=]+)=(.*)$/.exec(process.argv[index]!) : null;
+  if (!match) continue;
+  (mcpOverrides[match[1]!] ??= {})[match[2]!] = tomlValue(match[3]!);
+  (cliServers[match[1]!] ??= {})[match[2]!] = tomlValue(match[3]!);
 }
+const projectServers: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_PROJECT_SERVERS ? JSON.parse(process.env.FAKE_CODEX_PROJECT_SERVERS) : {};
+const projectTrusted = process.env.FAKE_CODEX_PROJECT_TRUSTED === "1";
+const managedServers: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_MANAGED_SERVERS ? JSON.parse(process.env.FAKE_CODEX_MANAGED_SERVERS) : {};
+/** Servers as Codex puts them together: each layer lies over the ones before it. */
+const layered = (...layers: Array<Record<string, Record<string, unknown>>>) => Object.fromEntries(
+  [...new Set(layers.flatMap((layer) => Object.keys(layer)))].map((name) => [name, Object.assign({}, ...layers.map((layer) => layer[name]))] as const));
+/** A `-c` value: JSON as far as tests go, except an inline table of strings. */
+function tomlValue(raw: string): unknown {
+  return raw.startsWith("{")
+    ? Object.fromEntries([...raw.matchAll(/("(?:[^"\\]|\\.)*")\s*=\s*("(?:[^"\\]|\\.)*")/g)].map((pair) => [JSON.parse(pair[1]!), JSON.parse(pair[2]!)]))
+    : JSON.parse(raw);
+}
+/** Settings from the person's own config.toml, under the `-c` overrides. */
+const personConfig: Record<string, any> = process.env.FAKE_CODEX_PERSON_CONFIG ? JSON.parse(process.env.FAKE_CODEX_PERSON_CONFIG) : {};
+/** The value of a `-c <key>=` override, as config/read reports it. */
+const override = (key: string): unknown => process.env.FAKE_CODEX_IGNORE_FEATURES === "1" ? undefined : process.argv.reduce<unknown>((found, arg, index) =>
+  process.argv[index - 1] === "-c" && arg.startsWith(`${key}=`) ? JSON.parse(arg.slice(key.length + 1)) : found, undefined);
 // codex-cli 0.160 config/read reports every shell_environment_policy field,
 // null when unset, even for an empty config.toml. A `-c
 // shell_environment_policy.exclude=[…]` override replaces the list and, as
@@ -196,11 +227,7 @@ const mcpMounts = (): Record<string, Record<string, unknown>> => {
   process.argv.forEach((arg, index) => {
     const match = process.argv[index - 1] === "-c" ? /^mcp_servers\.([^.]+)\.([^.=]+)=(.*)$/.exec(arg) : null;
     if (!match) return;
-    const raw = match[3]!;
-    const value = raw.startsWith("{")
-      ? Object.fromEntries([...raw.matchAll(/("(?:[^"\\]|\\.)*")\s*=\s*("(?:[^"\\]|\\.)*")/g)].map((pair) => [JSON.parse(pair[1]!), JSON.parse(pair[2]!)]))
-      : JSON.parse(raw);
-    (mounts[match[1]!] ??= {})[match[2]!] = value;
+    (mounts[match[1]!] ??= {})[match[2]!] = tomlValue(match[3]!);
   });
   return mounts;
 };
@@ -302,6 +329,18 @@ const writeDumpAtomic = (path: string, contents: string): void => {
     }
   }
 };
+/** The servers a thread gets, as in codex-cli 0.180: a `mcp_servers` table in
+ * the thread's own config takes the place of every `-c mcp_servers.*`, and
+ * the result lies over the person's config.toml. A new thread that may write
+ * in its folder trusts it, so the folder's own servers join in between. */
+const threadServers = () => {
+  const started = calls.findLast((call) => call.method === "thread/start" || call.method === "thread/resume");
+  if (!started) return undefined;
+  const params = started.params as { sandbox?: string; config?: { mcp_servers?: typeof cliServers } } | undefined;
+  const own = params?.config?.mcp_servers ?? cliServers;
+  const trusts = projectTrusted || (started.method === "thread/start" && params?.sandbox !== "read-only");
+  return Object.fromEntries(Object.entries(layered(personServers, trusts ? projectServers : {}, own, managedServers)).filter(([, server]) => server.enabled !== false));
+};
 const dump = () => {
   // Account probes run in a separate process with the same environment.
   // Turn-focused fixtures must not lose their transport evidence when a
@@ -311,7 +350,7 @@ const dump = () => {
   if (process.env.FAKE_CODEX_DUMP) {
     writeDumpAtomic(
       process.env.FAKE_CODEX_DUMP,
-      JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), env: process.env, calls, decision, ...(mcpStartup ? { mcpStartup } : {}) }, null, 2),
+      JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), env: process.env, calls, decision, threadServers: threadServers(), ...(mcpStartup ? { mcpStartup } : {}) }, null, 2),
     );
   }
 };
@@ -501,19 +540,29 @@ process.stdin.on("data", (chunk) => {
                   approval_policy: "never",
                   approvals_reviewer: "auto_review",
                   sandbox_mode: "read-only",
-                  mcp_servers: process.env.FAKE_CODEX_MCP_OVERRIDES === "1" ? mcpOverrides : process.env.FAKE_CODEX_MCP_CONFIG ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {
+                  mcp_servers: process.env.FAKE_CODEX_MCP_OVERRIDES === "1" ? layered(projectTrusted ? projectServers : {}, mcpOverrides, managedServers) : process.env.FAKE_CODEX_MCP_CONFIG ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {
                     harmless_name: { env: { DISPLAY_LABEL: "innocuous-config-secret-7a9c" } },
                   },
                 }),
               developer_instructions: process.env.FAKE_CODEX_INSTRUCTIONS ?? null,
               shell_environment_policy: shellEnvironmentPolicy(),
+              ...personConfig,
+              web_search: override("web_search") ?? personConfig.web_search ?? null,
+              agents: { ...personConfig.agents, ...(override("agents.enabled") === undefined ? {} : { enabled: override("agents.enabled") }) },
               // `-c features.<name>=<bool>` overrides, as the real config/read reports them.
-              features: Object.fromEntries(process.argv.flatMap((arg, index) => {
+              features: Object.fromEntries([...Object.entries(personConfig.features ?? {}), ...process.argv.flatMap((arg, index) => {
                 const match = process.argv[index - 1] === "-c" ? /^features\.(\w+)=(true|false)$/.exec(arg) : null;
-                return match && process.env.FAKE_CODEX_IGNORE_FEATURES !== "1" ? [[match[1], match[2] === "true"]] : [];
-              })),
+                return match && process.env.FAKE_CODEX_IGNORE_FEATURES !== "1" ? [[match[1]!, match[2] === "true"] as const] : [];
+              })]),
             },
             origins: {},
+            // Every layer from the highest down, one that does not count yet included.
+            ...(msg.params?.includeLayers ? { layers: [
+              { name: { type: "legacyManagedConfigTomlFromMdm" }, version: "1", config: { mcp_servers: managedServers } },
+              { name: { type: "sessionFlags" }, version: "1", config: { mcp_servers: cliServers } },
+              { name: { type: "project", dotCodexFolder: "/fixture/.codex" }, version: "1", config: { mcp_servers: projectServers }, ...(projectTrusted ? {} : { disabledReason: "not trusted" }) },
+              ...(process.env.FAKE_CODEX_HIDE_PERSON_LAYER === "1" ? [] : [{ name: { type: "user" }, version: "1", config: { mcp_servers: personServers } }]),
+            ] } : {}),
           },
         });
         break;
