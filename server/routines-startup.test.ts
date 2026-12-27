@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
-import { RoutineManager, type RoutineRun } from "./routines.ts";
+import type { RoutineRun } from "./routines.ts";
+import { PersonRoutines } from "./testing/person-routines.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { sealedNodePath } from "./testing/sealed-path.ts";
 
@@ -59,19 +60,21 @@ it("recovers queued/due work without resurrecting an interrupted routine after r
 
     // The original child is gone; only its owned temporary store is edited.
     const file = join(dataDir, "routines.json");
-    const scheduler = new RoutineManager({
-      file, botState: () => "busy", createTask: () => null, startTurn: async () => {},
+    let clock = Date.now;
+    const scheduler = new PersonRoutines({
+      file, now: () => clock(), botState: () => "busy", createTask: () => null, startTurn: async () => {},
     });
     const queued = scheduler.runNow(manual.id)!;
     await scheduler.tick();
     expect(scheduler.listRuns().find((run) => run.id === queued.id)?.status).toBe("queued");
-    const disk = JSON.parse(readFileSync(file, "utf8"));
     const dueAt = Date.now() - 1_000;
+    // Both were turned on a while ago, and came due while nothing ran.
+    clock = () => dueAt - 10 * 60_000;
+    scheduler.update(scheduled.id, { schedule: { type: "once", at: dueAt } });
+    scheduler.update(cron.id, { enabled: true });
+    const disk = JSON.parse(readFileSync(file, "utf8"));
     const cronDueAt = Math.floor(Date.now() / 60_000) * 60_000 - 5 * 60_000;
-    disk.routines.find((routine: { id: string }) => routine.id === cron.id).enabled = true;
     disk.routines.find((routine: { id: string }) => routine.id === cron.id).nextRunAt = cronDueAt;
-    disk.routines.find((routine: { id: string }) => routine.id === scheduled.id).schedule.at = dueAt;
-    disk.routines.find((routine: { id: string }) => routine.id === scheduled.id).nextRunAt = dueAt;
     disk.runs.push({
       id: "interrupted-run", routineId: interrupted.id, routineName: interrupted.name,
       prompt: interrupted.prompt, target: "bot", botId: interruptedBot.id, runOn: "maus",

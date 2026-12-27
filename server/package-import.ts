@@ -486,25 +486,20 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
       // Routines always arrive paused from a file. The organization channel
       // also pauses them for now; honouring enabledAfterInstall there is a
       // later, Admin-side decision.
+      const { key: _key, agent, room, enabledAfterInstall: _theirs, ...definition } = routine;
       let timeoutMinutes = routine.timeoutMinutes;
       if (timeoutMinutes !== undefined && (timeoutMinutes < 5 || timeoutMinutes > 240)) {
         timeoutMinutes = Math.min(240, Math.max(5, timeoutMinutes));
         skipped.push({ part: `routines[${routine.key}].timeoutMinutes`, reason: "run_limit_adjusted" });
       }
       const input: RoutineInput = {
-        name: routine.name,
-        prompt: routine.prompt,
-        botId: botIds.get(routine.agent)!,
-        ...(routine.room !== undefined ? { target: "room-goal" as const, groupId: groupIds.get(routine.room)! } : {}),
-        runOn: routine.runOn,
+        ...definition,
+        botId: botIds.get(agent)!,
+        ...(room !== undefined ? { target: "room-goal" as const, groupId: groupIds.get(room)! } : {}),
         enabled: false,
-        schedule: routine.schedule,
-        durationMinutes: routine.durationMinutes,
         ...(timeoutMinutes === undefined ? {} : { timeoutMinutes }),
-        ...(routine.overlap ? { overlap: routine.overlap } : {}),
-        ...(routine.continuity && routine.room === undefined ? { continuity: true } : {}),
       };
-      const created = deps.routines.create(input);
+      const created = deps.routines.create(input, { madeFrom: { by: "package", name: pkg!.name } });
       createdRoutines.push(created);
       if (org) {
         const local = {

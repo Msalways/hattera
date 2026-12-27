@@ -10,6 +10,7 @@ import { request } from "@/lib/api";
 import { searchRoutes } from "../../shared/api/search";
 import { rankByName, rankRoutines } from "@/lib/palette-rank";
 import { useShowThreads } from "@/lib/thread-preferences";
+import { routineState, STATE_NAMES } from "@/lib/routine-words";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
@@ -320,7 +321,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
                 <CalendarClock size={16} className="shrink-0 text-ink-secondary" />
                 <span className="truncate text-[14px] text-ink">{routine.name}</span>
                 <span className="min-w-0 truncate text-[12.5px] text-ink-secondary">
-                  {[botName(routine.botId), routine.enabled ? "" : t("palette.routinePaused")].filter(Boolean).join(" · ")}
+                  {[botName(routine.botId), routineState(routine) === "on" ? "" : t(STATE_NAMES[routineState(routine)])].filter(Boolean).join(" · ")}
                 </span>
               </>,
             ),

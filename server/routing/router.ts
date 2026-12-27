@@ -173,6 +173,10 @@ export interface RouteProfile {
    * of it is a note or a name that a person can change, and never work that
    * is handed on. Nothing else sets this (knowledge/extract-route.ts). */
   ownWork?: boolean;
+  /** The owner chose the level for this work themselves (a routine) and reads
+   * its results: it runs there or not at all, and says so. Nothing moves it
+   * to another level without them. */
+  only?: boolean;
 }
 
 /** A run of another role on the same slice, for diversity rules. */
@@ -413,7 +417,7 @@ function saidStart(role: RolePolicy, profile: RouteProfile): Start {
   const notes = [profile.level ? `${profile.levelBy === "owner" ? "the owner said the work is" : "the work was said to be"} ${levelName(said)}`
     : role.level && role.level !== DEFAULT_LEVEL ? `nobody said how hard the work is, so it counts as ${levelName(said)}, as the ${role.roleId} role's work does`
       : `nobody said how hard the work is, so it counts as ${levelName(said)}`];
-  const floor = profile.highRisk ? HIGH_RISK_LEVEL : profile.judged || profile.ownWork ? LEVELS.at(-1)! : DEFAULT_LEVEL;
+  const floor = profile.highRisk ? HIGH_RISK_LEVEL : profile.judged || profile.ownWork || profile.only ? LEVELS.at(-1)! : DEFAULT_LEVEL;
   const level = harder(said, floor);
   if (level !== said) {
     notes.push(profile.highRisk ? `it is high-risk, so it starts at ${levelName(level)}`
@@ -478,7 +482,7 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   afterFailures(pool, start, levels, constraints);
   // High-risk work goes to hard or above, else to normal, and never lower.
   const may = highRiskMay(pool, levels);
-  const order = levelsFrom(start.level).filter((level) => !profile.highRisk || may(level));
+  const order = (profile.only ? [start.level] : levelsFrom(start.level)).filter((level) => !profile.highRisk || may(level));
   const used = order.find((level) => levels[level].ready.length > 0) ?? null;
   // Open to a pick: the work's level and those below it, never below what the
   // work may go to, and the level that took the work when none of those can
@@ -487,7 +491,7 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   const told = order.filter((level, index) => open.includes(level) || used === null || index < order.indexOf(used));
   const ready = used === null ? [] : [used, ...open.filter((level) => level !== used)].flatMap((level) => levels[level].ready);
   const excluded = told.flatMap((level) => levels[level].excluded);
-  if (used === null) {
+  if (used === null && !profile.only) {
     // Nothing in any level: what stands in none, in the order it was found.
     const rest = readyOf(world, role, constraints, pool.entries.filter((entry) => !placed.has(entry)), null, engines);
     if (profile.highRisk) excluded.push(...[...LEVELS.filter((level) => !may(level)).flatMap((level) => levels[level].ready), ...rest.ready].map(tooEasy));

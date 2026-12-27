@@ -30,7 +30,7 @@ import { carriedSummaryText } from "./fresh-thread.ts";
 import { compactBudget, contextWindowFor, shouldCompact } from "./context-budget.ts";
 import { autoCompactWindow } from "./drivers/claude.ts";
 import { provenRequestPerson, SharedComputers, sharedComputerOperation, sharedComputerRegistration } from "./shared-computers.ts";
-import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversation, type CloudLendingTurn } from "./cloud-lending.ts";
+import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversation, pastVersionIsOwners, routineFingerprint as cloudRoutineFingerprint, type CloudLendingTurn } from "./cloud-lending.ts";
 import { botMemoryFiles, createLendingMemory } from "./lending-memory.ts";
 import { SharedComputerControl } from "./shared-computer-control.ts";
 import { handoffRowLine, RoomHandoffs, type RoomHandoff } from "./room-handoffs.ts";
@@ -525,7 +525,7 @@ import { LocalVmSeatPool, type LocalVmSeatHolder } from "./local-vm-seat-pool.ts
 import { RepeatDetector, callKey } from "./repeat-detector.ts";
 import { redactSecretsInText } from "./redact.ts";
 import * as vps from "./vps-computer.ts";
-import { ROUTINE_RESTARTED, RoutineManager, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
+import { pickedDuringRun, changeRoutineFromScreen, routineChangeAsked, ROUTINE_RESTARTED, RoutineManager, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
 import { CalendarCallManager, type CalendarCall } from "./calendar-calls.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import { BrowserRuntime, browserRuntimeEnv } from "./browser-runtime.ts";
@@ -597,7 +597,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun, missingMoneyYes, spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine, routingSpineIdle,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
-  chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
+  chooseLevelModel, chooseSessionModel, hasRoomOverride, levelProblem, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
 import { hatteraPorts } from "./workspaces/sandbox.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
@@ -729,6 +729,7 @@ import {
   pathSubject,
   roomFeeds,
   routineVisible,
+  visibleRoutine,
   sameAudience,
   SEES_EVERYTHING,
   VisibleSet,
@@ -787,6 +788,7 @@ import { createNeedsYouRoutes, createServerNeedsYou } from "./needs-you/server.t
 import type { SetupFacts } from "./needs-you/setup-notices.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
+import { createRoutineRoutes } from "./routes/routines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
@@ -4359,10 +4361,13 @@ function threadModelGivingWay(botId: string, threadId: string): ModelSelection |
   }) ? own : null;
 }
 
-/** The model a turn in this thread would run on now: the routing spine's
+/** The model a turn in this thread would run on now: that of the routine's run
+ * it belongs to, unless it is the `person`'s own, else the routing spine's
  * frozen pick (A6), else its own or its bot's (healThreadModel). */
-function turnSelection(botId: string, threadId: string): ModelSelection | undefined {
+function turnSelection(botId: string, threadId: string, person = false): ModelSelection | undefined {
+  const run = person ? null : activeRoutineRunForThread(threadId), atLevel = run?.models?.[botId];
   const pick = sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId);
+  if (atLevel && !pickedDuringRun(run, pick)) return { ...atLevel };
   if (pick) return { ...pick.selection };
   return threadModelGivingWay(botId, threadId) ? store.bot(botId)?.modelSelection : store.projectBotForTask(botId, threadId)?.modelSelection;
 }
@@ -9874,6 +9879,7 @@ ROUTES.push(createBrowserSignInRoutes({
   unavailable: () => SIGN_IN_ELSEWHERE,
   workingBots: workingBotNames,
 }));
+ROUTES.push(createRoutineRoutes({ routines: () => routines!, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 /** The last restart after an internal error, until the owner has seen it. */
 const errorRestarts = createErrorRestartReport(DATA_DIR);
@@ -13383,8 +13389,13 @@ async function startTurn(
   let leadTurn: LeadTurn | null;
   let sessionModel: ModelSelection | null = null;
   try {
-    leadTurn = leadTurnFor(botId, threadId);
-    if (!leadTurn || leadTurn.kind === "choose") sessionModel = sessionModelFor(botId, threadId, leadTurn !== null);
+    // A routine's run at a level its owner chose keeps to that level, the
+    // lead's too. What the person writes meanwhile in its conversation does not.
+    const ofRun = opts?.automationSource || opts?.cardContinuation || opts?.computerSelectionContinuation || opts?.peerAsk || opts?.userMessage?.peerAsk;
+    const atLevel = ofRun ? routineLevelModel(botId, threadId) : null;
+    leadTurn = atLevel ? null : leadTurnFor(botId, threadId);
+    if (atLevel) sessionModel = atLevel;
+    else if (!leadTurn || leadTurn.kind === "choose") sessionModel = sessionModelFor(botId, threadId, leadTurn !== null);
     // The bot's model is not this turn's: nothing gives way to it.
     if (!sessionModel) healThreadModel(botId, threadId);
   } catch (error) {
@@ -15283,6 +15294,17 @@ routines = new RoutineManager({
       handoffs.forget(threadId);
     }
   },
+  levelProblem: ({ who }) => {
+    if (!who.level) return null;
+    const ids = who.groupId ? store.group(who.groupId)?.memberIds ?? [] : [who.botId];
+    const bots = ids.flatMap((id) => store.bot(id) ?? []).filter((bot) => !bot.hidden);
+    return levelProblem(bots.map((bot) => ({ id: bot.id, approvalMode: approvalModeForTurn(bot) })), who.level, sessionRoute);
+  },
+  ownersMark: (routine) => cloudRoutineIsOwners(routine.id) ? cloudRoutineFingerprint(routine) : undefined,
+  onRoutineHeld: (routine, words) => {
+    const bot = store.bot(routine.botId);
+    if (bot) notify(buildNotification("routine-failed", bot, routine.resultsThreadId ?? bot.threadId, `${redactSecretsInText(routine.name)}: ${words}`));
+  },
   startTurn: async (botId, threadId, prompt, runOn, triggerSource, onDispatchError) => {
     await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError });
   },
@@ -15392,6 +15414,10 @@ if (CLOUD_HOME && CLOUD_OWNER_KEY && cloudRoutineAuthors) {
 // Whether an oldest thread is someone else's (frozenResultsThread) is known
 // only now: an earlier key of the owner's is theirs once settled.
 routines.clearFrozenResultsThreads();
+// The first start with versions: routines a bot had made with nobody's click
+// are shown to the person once.
+routines.settleOldRoutines((routine) => routine.sourceThreadId !== undefined && store.messagesFor(routine.sourceThreadId).some(({ card }) =>
+  card?.autoApplied === true && card.routineRequest?.operation.action === "create" && card.routineRequest.resultId === routine.id));
 orgLibrary = new OrgLibrary({
   dataDir: DATA_DIR,
   store,
@@ -20597,6 +20623,18 @@ function projectThread(botId: string, threadId: string): BotRecord | null {
   const pick = projected ? sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId) : undefined;
   return projected && pick ? { ...projected, modelSelection: { ...pick.selection } } : projected;
 }
+/** The model this bot works with in a run of a routine that has a level: one
+ * of that level, chosen at the run's first turn and kept. Null for any other
+ * thread. Throws as sessionModelFor does. */
+function routineLevelModel(botId: string, threadId: string): ModelSelection | null {
+  if (spineOwnsThread(threadId)) return null;
+  if (pickedDuringRun(activeRoutineRunForThread(threadId), sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId))) return null;
+  return routines?.runModel(threadId, botId, (level) => {
+    const bot = store.bot(botId);
+    if (!bot) throw Object.assign(new Error("no such bot"), { status: 404 });
+    return chooseLevelModel(botId, level, approvalModeForTurn(bot), sessionRoute);
+  }) ?? null;
+}
 /** P1-17: what a lead's turn runs on (its constant or a backup), or null
  * when the spine does not choose this turn's model. A store failure throws
  * SpineStoreError (recorded in the spine's health): startTurn fails the turn
@@ -20745,6 +20783,9 @@ function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | u
     // model and backups cannot run (P1-17): it waits, and the thread says
     // until when.
     try {
+      // Only a run at a level has something for the person's own choice to go before.
+      const atLevel = activeRoutineRunForThread(threadId)?.level && !hasRoomOverride(threadId, bot.id) ? routineLevelModel(bot.id, threadId) : null;
+      if (atLevel) return { ok: true, plan: { selection: atLevel, source: "router_top" } };
       return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute) };
     } catch (error) {
       if (error instanceof LeadWaitError) return { ok: false, error: error.message, ...(error.notice ? { notice: error.notice } : {}) };
@@ -24930,7 +24971,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const from = fromParam == null ? undefined : Number(fromParam);
       const to = toParam == null ? undefined : Number(toParam);
       return json(res, 200, {
-        routines: routines!.listRoutines().filter((routine) => routineVisible(routine, visible)),
+        routines: routines!.listRoutines().flatMap((routine) => visibleRoutine(routine, visible) ?? []),
         runs: routines!.listRuns(from != null && Number.isFinite(from) ? from : undefined, to != null && Number.isFinite(to) ? to : undefined)
           .filter((run) => routineVisible(run, visible)),
       });
@@ -24947,7 +24988,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const notYours = routineResultsRefusal(body);
       if (notYours) return json(res, 403, { error: notYours });
       const writer = auth.kind === "session" ? actorKey(auth) : CLOUD_NOBODY_KEY;
-      const routine = withRoutineWriter(writer, () => routines!.create(body));
+      const routine = withRoutineWriter(writer, () =>
+        routines!.create({ ...body, enabled: body?.enabled !== false }, { by: "person" }));
       // On a Cloud home, a routine the owner writes from their own device may
       // use their lent Mac when it runs (server/cloud-lending.ts).
       if (cloudRoutineAuthors && cloudOwnerSession(auth)) cloudRoutineAuthors.record(routine.id, routine);
@@ -24971,9 +25013,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     routineMatch = path.match(/^\/api\/routines\/([\w-]+)$/);
     if (routineMatch && method === "PATCH") {
       const body = await readBody(req);
-      const hidden = hiddenRoutineTarget(body, visible);
+      // Another version is checked as if the person had typed it in.
+      const change = routineChangeAsked(routines!, routineMatch[1], body);
+      const hidden = hiddenRoutineTarget(change, visible);
       if (hidden) return json(res, 404, { error: hidden });
-      const notYours = routineResultsRefusal(body);
+      const notYours = routineResultsRefusal(change);
       if (notYours) return json(res, 403, { error: notYours });
       const before = cloudRoutineAuthors ? routines!.listRoutines().find((candidate) => candidate.id === routineMatch![1]) : undefined;
       const wasOwners = Boolean(before && cloudRoutineAuthors?.authored(before.id, before));
@@ -24987,12 +25031,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // a fingerprint that no longer matches means someone else changed what
       // it runs, and only the owner rewriting its instructions renews it.
       const ownerWriterOnly = CLOUD_OWNER_KEY !== null && previous === CLOUD_OWNER_KEY && !cloudRoutineAuthors?.recorded(routineMatch[1]);
-      const ownerAuthors = cloudOwnerSession(auth) && (wasOwners || ownerWriterOnly ||
-        (body && typeof body === "object" && "prompt" in body));
+      // An earlier version is the owner's when it was while it was in use. A
+      // change that waited is approved here as on its card: the routine stays whose it was.
+      const goneBack = typeof body?.goBackTo === "number";
+      const ownerAuthors = cloudOwnerSession(auth) && (goneBack
+        ? pastVersionIsOwners(change, routines!.pastOwnersMark(routineMatch[1], body.goBackTo), wasOwners || ownerWriterOnly ? before : undefined)
+        : wasOwners || ownerWriterOnly || (body && typeof body === "object" && "prompt" in body));
       const writer = ownerAuthors && CLOUD_OWNER_KEY ? CLOUD_OWNER_KEY
         : auth.kind === "session" && !cloudOwnerSession(auth) ? actorKey(auth)
           : previous && !cloudOwnerPerson(previous) ? previous : CLOUD_NOBODY_KEY;
-      const routine = withRoutineWriter(writer, () => routines!.update(routineMatch![1], body));
+      const routine = withRoutineWriter(writer, () => changeRoutineFromScreen(routines!, routineMatch![1], body));
       // The owner's own edit keeps (or, when it rewrites the instructions,
       // makes) the routine theirs. Anyone else's edit, of any field (its
       // schedule, where its results go, whether it is on), makes it no longer
@@ -25002,7 +25050,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         else if (ownerAuthors) cloudRoutineAuthors.record(routine.id, routine);
         cloudRoutineAuthors.wrote(routine.id, writer);
       }
-      return routine ? json(res, 200, { routine }) : json(res, 404, { error: "no such routine" });
+      return routine ? json(res, 200, { routine: visibleRoutine(routine, visible) ?? routine }) : json(res, 404, { error: "no such routine" });
     }
     if (routineMatch && method === "DELETE") {
       const removed = routines!.remove(routineMatch[1]);
@@ -26750,7 +26798,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // (and the conversations they report into) are theirs.
         const ownersRoutines = CLOUD_OWNER_KEY && auth.kind === "session" && cloudOwnerSession(auth) ? CLOUD_OWNER_KEY : null;
         for (const routine of template.routines) {
-          const created = routines!.create({ ...routine, botId: bot.id, enabled: false });
+          const created = routines!.create({ ...routine, botId: bot.id, enabled: false }, { madeFrom: { by: "template" } });
           createdRoutines.push({ id: created.id, enabled: routine.enabled !== false });
           if (ownersRoutines) cloudRoutineAuthors?.wrote(created.id, ownersRoutines);
         }
@@ -26770,10 +26818,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           warnings.push("Bot created; review its Chief of Staff setting before delegating work.");
         }
       }
+      const turnedOn: string[] = [];
       for (const routine of createdRoutines) if (routine.enabled) {
-        try { routines!.update(routine.id, { enabled: true }); }
+        try { turnedOn.push(routines!.update(routine.id, { enabled: true }, { by: "person" })!.name); }
         catch { warnings.push(`Bot created; routine ${routine.id} could not be activated.`); }
       }
+      // The template brought them along: one line says which ones now run.
+      if (turnedOn.length) store.appendMessage(bot.threadId, { role: "bot", kind: "activity", tool: {
+        name: `notice: ${turnedOn.length === 1 ? "A routine is" : `${turnedOn.length} routines are`} on: ${turnedOn.map((name) => `“${redactSecretsInText(name)}”`).join(", ")}. They came with the template. Turn them off in Routines.`, ok: true,
+      } });
       return json(res, 201, {
         ...(warnings.length ? { warnings } : {}),
         bot: {
@@ -28293,7 +28346,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       // A thread's own model that can't run gives way to the bot's when the
       // rerun starts (healThreadModel), so check the model it will run on.
-      const rerunSelection = turnSelection(bot.id, bot.threadId) ?? bot.modelSelection;
+      const rerunSelection = turnSelection(bot.id, bot.threadId, true) ?? bot.modelSelection;
       if (modelChoiceNeeded(rerunSelection)) {
         const refusal = modelChoiceError(bot.name);
         return json(res, refusal.status, { error: refusal.message, code: refusal.code });

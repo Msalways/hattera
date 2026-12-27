@@ -1,0 +1,117 @@
+// What the form, the list and the details say about a routine, in one place,
+// so that the same routine never reads two ways.
+import { LEVEL_NAMES } from "@/components/model-groups/level-names";
+import type { LocaleKey } from "@/locales";
+import type { Bot, Group } from "@/state/store";
+import { changedFields, ROUTINE_FIELDS, type RoutineLine, type RoutineVersion } from "../../shared/routine-version";
+import type { Level } from "../../shared/routing";
+import { t } from "./i18n";
+import { routineDateTime } from "./routine-display";
+import type { Routine } from "./routines";
+import { durationLabel, scheduleLabel } from "./schedule-label";
+
+export const LINE_NAMES: Record<RoutineLine, LocaleKey> = {
+  name: "routines.line.name", when: "routines.line.when", who: "routines.line.who",
+  do: "routines.line.do", after: "routines.line.then", more: "routines.line.more",
+};
+const LINES = Object.keys(LINE_NAMES) as RoutineLine[];
+
+export type RoutineState = "on" | "off" | "missing" | "hold" | "finished";
+
+/** The one state a routine has. What is missing comes first: nothing else can
+ * be done about it before. */
+export function routineState(routine: Routine): RoutineState {
+  if (routine.schedule.type === "once" && routine.nextRunAt == null && routine.schedule.at <= Date.now()) return "finished";
+  if (routine.missing?.length) return "missing";
+  if (!routine.enabled) return "off";
+  return routine.hold ? "hold" : "on";
+}
+export const STATE_NAMES: Record<RoutineState, LocaleKey> = {
+  on: "routines.state.on", off: "routines.state.off", missing: "routines.state.missing", hold: "routines.state.hold", finished: "routines.state.finished",
+};
+
+/** Why it does not run, and what ends that. Empty when nothing is wrong. */
+export function routineTrouble(routine: Routine): string {
+  const state = routineState(routine);
+  if (state === "missing") return t(routine.missing?.includes("who.groupId") ? "routines.missing.room" : "routines.missing.bot");
+  if (state !== "hold" || !routine.hold) return "";
+  const level = routine.level ? t(LEVEL_NAMES[routine.level]) : "";
+  switch (routine.hold.reason) {
+    case "changed": {
+      const lines = new Set((routine.hold.fields ?? []).map((field) => ROUTINE_FIELDS[field].line ?? "more"));
+      return t("routines.hold.changed", { lines: LINES.filter((line) => lines.has(line)).map((line) => t(LINE_NAMES[line])).join(", ") });
+    }
+    case "needs-yes": return t("routines.hold.needsYes", { level });
+    case "no-model": return t("routines.hold.noModel", { level });
+    case "levels-off": return t("routines.hold.levelsOff", { level });
+  }
+}
+
+/** Where it comes from, unless the person made it here. */
+export function madeWords({ madeFrom }: Routine): string {
+  switch (madeFrom?.by) {
+    case undefined: case "person": return "";
+    case "bot": return t("routines.from.bot");
+    case "template": return t("routines.from.template");
+    case "backup": return t("routines.from.backup");
+    case "package": return madeFrom.name ? t("routines.from.package", { name: madeFrom.name }) : t("routines.from.somePackage");
+  }
+}
+
+/** Who turned it on. Empty for one that is off. */
+export function turnedOnWords(routine: Routine): string {
+  if (!routine.enabled || !routine.switchedOn) return "";
+  const date = routineDateTime(routine.switchedOn.at);
+  return routine.switchedOn.by === "before" ? t("routines.onBy.before") : t(routine.switchedOn.by === "person" ? "routines.onBy.person" : "routines.onBy.bot", { date });
+}
+
+export interface Names {
+  bots: readonly Pick<Bot, "id" | "name" | "tasks">[];
+  groups: readonly Pick<Group, "id" | "name">[];
+}
+
+export function whoWords({ botId, groupId, level }: { botId: string; groupId?: string | null; level?: Level | null }, names: Names): string {
+  const bot = names.bots.find((candidate) => candidate.id === botId);
+  const room = groupId ? names.groups.find((candidate) => candidate.id === groupId)?.name : undefined;
+  const name = bot && (bot.name || t("routines.who.bot"));
+  const who = groupId == null ? name : room && (name ? t("routines.who.roomLed", { room, name }) : room);
+  // A bot that is being made has no name yet.
+  if (who === undefined) return t("routines.who.nobody");
+  return level ? t("routines.who.atLevel", { who, level: t(LEVEL_NAMES[level]) }) : who;
+}
+
+export function thenWords(after: Omit<RoutineVersion["after"], "resultsThreadId"> & { resultsThreadId?: string | null }, who: { botId: string; groupId?: string | null }, names: Names): string {
+  const bot = names.bots.find((candidate) => candidate.id === who.botId);
+  const thread = after.resultsThreadId ? bot?.tasks?.find((task) => task.threadId === after.resultsThreadId)?.title : undefined;
+  const where = who.groupId != null ? t("routines.then.room", { room: names.groups.find((group) => group.id === who.groupId)?.name ?? "" })
+    : !after.resultsThreadId ? bot?.name ? t("routines.then.main", { name: bot.name }) : t("routines.then.mainOption")
+      : thread ? t("routines.then.thread", { thread }) : t("routines.then.gone");
+  return [where,
+    ...(after.continuity ? [t("routines.then.remembers")] : []),
+    ...(after.overlap === "queue" ? [t("routines.then.queues")] : []),
+    ...(after.timeoutMinutes ? [t("routines.then.limit", { time: durationLabel(after.timeoutMinutes) })] : []),
+  ].join(", ");
+}
+
+export const moreWords = ({ runOn, attachments = [] }: { runOn: string; attachments?: readonly unknown[] }): string => [
+  t(runOn === "cloud" ? "routines.more.cloud" : "routines.more.usual"),
+  ...(attachments.length ? [t(attachments.length === 1 ? "routines.more.oneFile" : "routines.more.files", { count: attachments.length })] : []),
+].join(", ");
+
+/** One line of a version, as the closed form shows it. */
+export function lineWords(version: RoutineVersion, line: RoutineLine, names: Names): string {
+  switch (line) {
+    case "name": return version.name;
+    case "when": return scheduleLabel(version.when[0]!.schedule);
+    case "who": return whoWords(version.who, names);
+    case "do": return version.do[0]!.text;
+    case "after": return thenWords(version.after, version.who, names);
+    case "more": return moreWords(version.more);
+  }
+}
+
+/** The lines in which two versions differ, in the order of the form. */
+export function changedLines(before: RoutineVersion, after: RoutineVersion): RoutineLine[] {
+  const changed = new Set(changedFields(before, after).map((field) => ROUTINE_FIELDS[field].line));
+  return LINES.filter((line) => changed.has(line));
+}

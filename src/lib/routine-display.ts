@@ -1,4 +1,4 @@
-import type { Routine, RoutineRun } from "./routines";
+import type { RoutineRun } from "./routines";
 import { activeLocale, t } from "./i18n";
 
 export function routineRunTime(run: RoutineRun): number {
@@ -25,17 +25,6 @@ export function routineRunTone(run: RoutineRun): string {
 
 export function routineDateTime(at: number): string {
   return new Date(at).toLocaleString(activeLocale(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-}
-
-export function routineScheduleState(routine: Routine): string {
-  // A consumed one-shot has no next date. It is not a paused recurring schedule.
-  if (routine.schedule.type === "once" && routine.nextRunAt == null && routine.schedule.at <= Date.now()) return t("routines.finishedSchedule");
-  return routine.enabled ? t("routines.activeSchedule") : t("routines.pausedSchedule");
-}
-
-export function routineNextLabel(routine: Routine): string {
-  if (!routine.enabled) return routineScheduleState(routine);
-  return routine.nextRunAt == null ? t("routines.noNextRun") : t("routines.nextRun", { time: routineDateTime(routine.nextRunAt) });
 }
 
 /** Where a routine runs, in the Computer panel's words. My Cloud is always

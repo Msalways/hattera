@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { spineHealth } from "./spine-health.ts";
 import {
-  chooseLeadTurn, chooseSessionModel, endRoomRun, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf,
+  chooseLeadTurn, chooseLevelModel, chooseSessionModel, endRoomRun, hasRoomOverride, levelProblem, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf,
   releaseSessionModel, setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine, turnRouteRefusedTool, type SessionRoute,
 } from "./spine.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
@@ -48,6 +48,9 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "session-models-read": "may",
   "session-model-set": "must",
   "session-model-release": "must",
+  "level-model": "must",
+  "level-problem": "may",
+  "room-override": "must",
   "run-tool-call": "may",
   "process-register": "may",
   "process-facts": "may",
@@ -104,6 +107,18 @@ describe("spine hooks over a failing hattera.db", () => {
     spine.sessionModels.setByPerson("thread-1", "bot-1", { instanceId: "instance-b", model: "model-b" }, "person");
     expect(planRoomTurn("thread-1", "bot-1", selection, route)).toEqual({ selection: { instanceId: "instance-b", model: "model-b" }, source: "owner_override" });
     expect(spineHealth()).toMatchObject({ status: "recovered", failures: 1, failingOperations: [] });
+  });
+
+  it("must: a routine's run at a level never passes over a room's own model, or its level, when they cannot be read", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spine = start();
+    spine.hdb.db.exec("ALTER TABLE room_thread_overrides RENAME TO room_thread_overrides_hidden");
+    expect(() => hasRoomOverride("thread-1", "bot-1")).toThrow(/could not choose the model of thread thread-1/);
+    const unreadable: SessionRoute = { ...route, world: () => { throw new Error("no such table"); } };
+    expect(() => chooseLevelModel("bot-1", "normal", "ask", unreadable)).toThrow(SpineStoreError);
+    // Asked before a start: it stays on hold, and nothing else is chosen.
+    expect(levelProblem([{ id: "bot-1", approvalMode: "ask" }], "normal", unreadable)).toBe("no-model");
+    expect(spineHealth()).toMatchObject({ status: "failing", failingOperations: ["level-model", "level-problem", "room-override"] });
   });
 
   it("must: runs that cannot be read fail the delegated, room run and routing reads", () => {
