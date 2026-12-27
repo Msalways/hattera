@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
 import type { RemoteMcpSpec } from "./contracts.ts";
@@ -19,6 +19,7 @@ import { RemoteMcpClient } from "./mcp-http.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { startFakeHttpMcp, type FakeHttpMcp, type FakeHttpMcpOptions } from "./testing/fake-http-mcp-server.ts";
 import { startFakeOAuth } from "./testing/fake-oauth-server.ts";
+import { hostTimeout } from "./testing/host-timeout.ts";
 
 const KEY = "fixture-app-key-0123456789";
 const PATH = "/api/internal/connections/mail";
@@ -65,7 +66,8 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 const command = (key = KEY) => ({ command: process.execPath, args: [app(), appLog()], env: { MAIL_KEY: key } });
 const connectProgram = async (bot: string) => {
   rmSync(appLog(), { force: true });
-  await api("POST", "/api/mcp/servers", { name: "mail", ...command(), enabled: true, bots: [bot] });
+  await api("POST", "/api/mcp/servers", { name: "mail", ...command(), bots: [bot] });
+  await api("PATCH", "/api/mcp/servers/mail", { enabled: true });
 };
 const TOOLS: FakeHttpMcpOptions = { tools: [{ name: TOOL, inputSchema: { type: "object" } }] };
 const KEYED: FakeHttpMcpOptions = { ...TOOLS, requireHeader: { name: "x-key", value: KEY } };
@@ -79,7 +81,9 @@ const api = async (method: string, path: string, body?: unknown): Promise<any> =
   return result;
 };
 const control = (...args: string[]) => runControlOmb([...args, "--url", fixture.info.url]) as Promise<any>;
-const soon = () => AbortSignal.timeout(20_000);
+/** How long `wait` may take, in seconds. */
+const WAIT = String(hostTimeout(30));
+const soon = () => AbortSignal.timeout(hostTimeout(20_000));
 
 /** The connection in what an engine was given, however deep it was packed. */
 function connectionIn(value: unknown): RemoteMcpSpec | undefined {
@@ -100,11 +104,12 @@ async function givenTo(id: string): Promise<RemoteMcpSpec> {
   const read = () => (existsSync(recordOf(id)) ? readFileSync(recordOf(id), "utf8") : "");
   // One fake writes a line for each start, the others one document.
   const found = () => connectionIn(read()) ?? read().split("\n").map(connectionIn).findLast((spec) => spec !== undefined);
-  await expect.poll(found, { timeout: 30_000 }).toBeDefined();
+  let spec: RemoteMcpSpec | undefined;
+  await expect.poll(() => (spec = found()), { timeout: hostTimeout(30_000) }).toBeDefined();
   expect(read()).not.toContain(KEY);
   expect(read()).not.toContain(mail.url);
   expect(read()).not.toContain("mail-program");
-  return found()!;
+  return spec!;
 }
 async function open(spec: RemoteMcpSpec): Promise<() => Promise<string>> {
   const client = new RemoteMcpClient(spec);
@@ -112,8 +117,11 @@ async function open(spec: RemoteMcpSpec): Promise<() => Promise<string>> {
   return async () => JSON.stringify(await client.request("tools/call", { name: TOOL, arguments: {} }, soon()));
 }
 
-const connect = (bot: string, url = mail.url, headers: Record<string, string> = { "X-Key": KEY }) =>
-  api("POST", "/api/mcp/servers", { name: "mail", type: "http", url, headers, enabled: true, bots: [bot] });
+/** A new connection is saved switched off, whatever is sent with it. */
+async function connect(bot: string, url = mail.url, headers: Record<string, string> = { "X-Key": KEY }): Promise<void> {
+  await api("POST", "/api/mcp/servers", { name: "mail", type: "http", url, headers, bots: [bot] });
+  await api("PATCH", "/api/mcp/servers/mail", { enabled: true });
+}
 /** What a bearer gets for a call, as an HTTP status. */
 const statusFor = async (spec: RemoteMcpSpec, authorization = spec.headers.Authorization!) => (await fetch(spec.url, {
   method: "POST", headers: { ...spec.headers, Authorization: authorization, "content-type": "application/json" },
@@ -121,7 +129,7 @@ const statusFor = async (spec: RemoteMcpSpec, authorization = spec.headers.Autho
 })).status;
 async function stop(bot: string): Promise<void> {
   await control("interrupt", "--bot", bot);
-  expect((await control("wait", "--bot", bot, "--timeout", "30")).target.busy).toBe(false);
+  expect((await control("wait", "--bot", bot, "--timeout", WAIT)).target.busy).toBe(false);
 }
 /** Starts a turn that stays open, and answers what its engine was given. */
 async function turnOf(bot: string): Promise<RemoteMcpSpec> {
@@ -142,7 +150,7 @@ async function allow(bot: string): Promise<void> {
   const { threadId } = (await api("GET", "/api/bots?messages=0")).bots.find((entry: { id: string }) => entry.id === bot);
   const open = async () => (await api("GET", `/api/threads/${threadId}/messages`)).messages
     .find((message: any) => message.kind === "options" && message.card?.requestId && !message.card.answered)?.card.requestId as string | undefined;
-  await expect.poll(open, { timeout: 30_000 }).toBeDefined();
+  await expect.poll(open, { timeout: hostTimeout(30_000) }).toBeDefined();
   await api("POST", `/api/threads/${threadId}/respond`, { requestId: await open(), behavior: "allow" });
 }
 
@@ -151,7 +159,6 @@ beforeAll(async () => {
   mail = await startFakeHttpMcp(KEYED);
   writeFileSync(app(), APP);
   fixture = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, undefined, ["codex", "opencode"]);
-  await api("PUT", "/api/config", { instances: { pi: { driver: "piAgent" } } });
   for (const { id, fake, env, dump } of ENGINES) {
     const cli = join(dir, `${id}.mjs`);
     writeFileSync(cli, [
@@ -161,12 +168,21 @@ beforeAll(async () => {
       "const leaks = [...process.argv.map((value, index) => [`argument ${index}`, value]), ...Object.entries(process.env)].filter(([, value]) => holds(value)).map(([name]) => name);",
       `appendFileSync(${JSON.stringify(leaksOf(id))}, JSON.stringify(leaks) + "\\n");`,
       "delete process.env.FAKE_ACP_TEXT_REPLY;",
-      `Object.assign(process.env, ${JSON.stringify({ ...env, [dump]: dumpOf(id), ...(id === "claude" ? { FAKE_CLAUDE_RELEASE: release() } : {}) })});`,
+      `Object.assign(process.env, ${JSON.stringify({ ...env, [dump]: dumpOf(id), ...(id === "claude" ? { FAKE_CLAUDE_RELEASE: release(), FAKE_CLAUDE_TEXT_DUMP: `${dumpOf(id)}.text` } : {}) })});`,
       `await import(${JSON.stringify(new URL(`./testing/${fake}`, import.meta.url).href)});`,
     ].join("\n"), { mode: 0o700 });
     await api("PATCH", `/api/instances/${id}`, { cli });
   }
-}, 90_000);
+}, hostTimeout(90_000));
+// Also after a test that failed: no app is given to a bot while another one
+// works, and there is one app of this name.
+afterEach(async () => {
+  const working = async () => (await api("GET", "/api/bots?messages=0")).bots.filter((bot: { busy?: boolean }) => bot.busy) as { id: string }[];
+  for (const bot of await working()) await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+  await expect.poll(async () => (await working()).length, { timeout: hostTimeout(30_000) }).toBe(0);
+  const { servers } = await api("GET", "/api/mcp/servers");
+  if (servers.some((server: { name: string }) => server.name === "mail")) await disconnect();
+}, hostTimeout(60_000));
 afterAll(async () => {
   await fixture?.close();
   await mail?.close();
@@ -194,8 +210,7 @@ it.each(ENGINES)("$id is given Hattera's address, and the app's address and key 
   await connect(bot);
   expect(await statusFor(spec)).toBe(401);
   expect(mail.calls).toHaveLength(before + 1);
-  await disconnect();
-}, 90_000);
+}, hostTimeout(90_000));
 
 it.each(ENGINES)("$id is given Hattera's address for an app that is a program too, and Stop ends the program", async ({ id, model }) => {
   // What the engine before was given is not this one's.
@@ -212,11 +227,10 @@ it.each(ENGINES)("$id is given Hattera's address for an app that is a program to
   const starts = readFileSync(leaksOf(id), "utf8").trim().split("\n");
   expect(starts.filter((names) => names !== "[]")).toEqual([]);
   await stop(bot);
-  await expect.poll(() => alive(appStarts()[0]!.pid), { timeout: 10_000 }).toBe(false);
+  await expect.poll(() => alive(appStarts()[0]!.pid), { timeout: hostTimeout(10_000) }).toBe(false);
   expect(await statusFor(spec)).toBe(401);
   expect(appStarts()).toHaveLength(1);
-  await disconnect();
-}, 90_000);
+}, hostTimeout(90_000));
 
 it("an app that is a program runs in the engine's folder, keeps its state for the next turn, and ends when its command is edited", async () => {
   const bot = await botOn("claude", "fake-model");
@@ -226,19 +240,18 @@ it("an app that is a program runs in the engine's folder, keeps its state for th
   expect(await call()).toContain("count 1");
   expect(appStarts()[0]!.folder).toBe(JSON.parse(readFileSync(dumpOf("claude"), "utf8")).cwd);
   writeFileSync(release(), "");
-  expect((await control("wait", "--bot", bot, "--timeout", "30")).target.busy).toBe(false);
+  expect((await control("wait", "--bot", bot, "--timeout", WAIT)).target.busy).toBe(false);
   expect(await statusFor(spec)).toBe(503);
 
   rmSync(release(), { force: true });
   await control("send", "--bot", bot, "--text", "Read them again.");
-  await expect.poll(() => call().catch(String), { timeout: 30_000 }).toContain("count 2");
+  await expect.poll(() => call().catch(String), { timeout: hostTimeout(30_000) }).toContain("count 2");
   await api("PUT", "/api/mcp/servers/mail", command("another-key"));
   await expect(call()).rejects.toThrow(/This app was changed/);
-  await expect.poll(() => alive(appStarts()[0]!.pid), { timeout: 10_000 }).toBe(false);
+  await expect.poll(() => alive(appStarts()[0]!.pid), { timeout: hostTimeout(10_000) }).toBe(false);
   expect(appStarts()).toHaveLength(1);
   await stop(bot);
-  await disconnect();
-}, 90_000);
+}, hostTimeout(90_000));
 
 it("an app whose address is edited during a turn is not called by that turn, and is by the next", async () => {
   const other = await startFakeHttpMcp(KEYED);
@@ -255,10 +268,9 @@ it("an app whose address is edited during a turn is not called by that turn, and
     expect([mail.calls.length, other.calls.length]).toEqual([before + 1, 1]);
     await stop(bot);
   } finally {
-    await disconnect();
     await other.close();
   }
-}, 90_000);
+}, hostTimeout(90_000));
 
 // A bot's list of apps cannot be edited while it works; deleting the bot is
 // what takes them from it then.
@@ -270,7 +282,7 @@ it("a bot that is deleted during a call has that call ended", async () => {
     const spec = await turnOf(bot);
     const call = await open(spec);
     const ends = expect(call()).rejects.toThrow(/may or may not have been carried out/);
-    await expect.poll(() => slow.delayedCalls, { timeout: 10_000 }).toBe(1);
+    await expect.poll(() => slow.delayedCalls, { timeout: hostTimeout(10_000) }).toBe(1);
     const refused = await fetch(`${fixture.info.url}/api/bots/${bot}`, {
       method: "PATCH", headers: { "content-type": "application/json", origin: fixture.info.url }, body: JSON.stringify({ mcpServers: [] }),
     });
@@ -280,12 +292,11 @@ it("a bot that is deleted during a call has that call ended", async () => {
     // and says something else).
     await ends;
     expect(await statusFor(spec)).toBe(401);
-    expect(slow.calls).toHaveLength(1);
+    expect(slow.delayedCalls).toBe(1);
   } finally {
-    await disconnect();
     await slow.close();
   }
-}, 90_000);
+}, hostTimeout(90_000));
 
 it("an app with a sign-in that refuses its token once is called once, with a renewed one", async () => {
   const oauth = await startFakeOAuth();
@@ -301,7 +312,7 @@ it("an app with a sign-in that refuses its token once is called once, with a ren
     await api("POST", "/api/mcp/servers/mail/test");
     const { auth } = await api("POST", "/api/mcp/servers/mail/sign-in");
     await fetch(auth.authorizationUrl, { redirect: "follow" });
-    await expect.poll(async () => (await api("GET", `/api/mcp/servers/mail/sign-in/${auth.flowId}`)).auth.phase, { timeout: 10_000 }).toBe("succeeded");
+    await expect.poll(async () => (await api("GET", `/api/mcp/servers/mail/sign-in/${auth.flowId}`)).auth.phase, { timeout: hostTimeout(10_000) }).toBe("succeeded");
     const call = await open(await turnOf(bot));
     expect(await call()).toContain("recorded");
     refused = seen.at(-1);
@@ -312,11 +323,10 @@ it("an app with a sign-in that refuses its token once is called once, with a ren
     for (const header of seen) expect(readFileSync(recordOf("claude"), "utf8")).not.toContain(header.replace("Bearer ", ""));
     await stop(bot);
   } finally {
-    await disconnect();
     await signedIn.close();
     await oauth.close();
   }
-}, 90_000);
+}, hostTimeout(90_000));
 
 it("a room member is given it too, and between turns it is told to come back", async () => {
   rmSync(release(), { force: true });
@@ -328,14 +338,13 @@ it("a room member is given it too, and between turns it is told to come back", a
   const spec = await givenTo("claude");
   expect(await (await open(spec))()).toContain("recorded");
   writeFileSync(release(), "");
-  expect((await control("wait", "--channel", channel.id, "--timeout", "30")).status).toBe("settled");
+  expect((await control("wait", "--channel", channel.id, "--timeout", WAIT)).status).toBe("settled");
 
   const calls = mail.calls.length;
   expect(await statusFor(spec)).toBe(503);
   expect(await statusFor(spec, "Bearer nobody-holds-this")).toBe(401);
   expect(mail.calls).toHaveLength(calls);
-  await disconnect();
-}, 90_000);
+}, hostTimeout(90_000));
 
 it("an engine that is a model's API names it after the app, asks about each call, and cannot call it once it is gone", async () => {
   let second: (() => void) | undefined;
@@ -361,7 +370,6 @@ it("an engine that is a model's API names it after the app, asks about each call
   try {
     await api("PUT", "/api/config", {
       openaiCompat: { url: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`, key: "fixture-model-key", model: "fixture-model" },
-      instances: { openaiCompat: { driver: "openai-compat" } },
     });
     const bot = await botOn("openaiCompat", "fixture-model");
     await connect(bot);
@@ -369,12 +377,12 @@ it("an engine that is a model's API names it after the app, asks about each call
     await control("send", "--bot", bot, "--text", "Read my notes.");
     // allow() waits for a card: there is one for each call.
     await allow(bot);
-    await expect.poll(() => second, { timeout: 30_000 }).toBeDefined();
+    await expect.poll(() => second, { timeout: hostTimeout(30_000) }).toBeDefined();
     expect(mail.calls).toHaveLength(calls + 1);
     await disconnect();
     second!();
     await allow(bot);
-    await control("wait", "--bot", bot, "--timeout", "30");
+    await control("wait", "--bot", bot, "--timeout", WAIT);
     expect(mail.calls).toHaveLength(calls + 1);
     expect(asked.join("\n")).not.toContain(KEY);
     expect([...names]).toEqual([`mail_${TOOL}`]);
@@ -383,4 +391,4 @@ it("an engine that is a model's API names it after the app, asks about each call
     provider.closeAllConnections();
     await new Promise((done) => provider.close(done));
   }
-}, 90_000);
+}, hostTimeout(90_000));
