@@ -408,45 +408,27 @@ function declinedFormNote(params: unknown): string {
 /** What a guest-driven turn's app-server starts with: the shell, unified
  * exec and image reads off (codex-cli 0.159.0 `features`), web search too.
  * ChatGPT apps, Codex's own plugins and helper agents too: each can bring
- * connections of its own, outside the `mcp_servers` that
- * codexUnaskedConnection reads. Helpers have two switches, since a model's
- * own entry can choose them over the feature. */
+ * connections of its own, outside the `mcp_servers` a turn checks. Helpers
+ * have two switches, since a model's own entry can choose them over the
+ * feature. And hooks: one can answer a request before the person sees it. */
 export const GUEST_CONFINED_CODEX_ARGS = [
   "-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", "features.view_image=false", "-c", 'web_search="disabled"',
   "-c", "features.apps=false", "-c", "features.plugins=false",
   "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false",
+  "-c", "features.hooks=false",
 ] as const;
 
 /** Codex's own memory, for a turn on text from outside: nothing of it is
  * read there, and nothing said there is kept in it. */
 const CODEX_MEMORY_OFF_ARGS = ["-c", "features.memories=false", "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false"] as const;
 
-/** The first connection a confined turn could use without asking, by the
- * effective config (config/read), or null when each one asks: its mode is
- * "prompt" (see McpApprovalMode) and none of its tools has another. `own` is
- * Hattera's server, which checks every call itself. */
-export function codexUnaskedConnection(config: unknown, mounted: ReadonlySet<string>, own: string | null): string | null {
-  const listed = plainRecord(config)?.mcp_servers ?? {};
-  const servers = plainRecord(listed);
-  if (!servers) return "a connection it did not name";
-  // A mount Codex does not report was not confirmed.
-  for (const name of mounted) if (!Object.hasOwn(servers, name)) return name;
-  for (const [name, entry] of Object.entries(servers)) {
-    const server = plainRecord(entry);
-    if (server?.enabled === false || name === own) continue;
-    if (server?.default_tools_approval_mode !== "prompt") return name;
-    const tools = server.tools == null ? {} : plainRecord(server.tools);
-    if (!tools || Object.values(tools).some((tool) => (plainRecord(tool)?.approval_mode ?? "prompt") !== "prompt")) return name;
-  }
-  return null;
-}
-
 /** Each feature those switches turn off, the older name Codex still takes for
- * it (applied after the new one), and what it is called on screen. */
+ * it, and what it is called on screen. */
 const CONFINED_OFF = [
   ["shell_tool", null, "shell"], ["unified_exec", "experimental_use_unified_exec_tool", "shell"], ["view_image", null, "shell"],
   ["apps", "connectors", "apps"], ["plugins", null, "plugins"],
   ["multi_agent", "collab", "helper agents"], ["multi_agent_v2", null, "helper agents"],
+  ["hooks", "codex_hooks", "hooks"],
 ] as const;
 
 /** What a confined turn needs off and the effective config (config/read)
@@ -460,7 +442,9 @@ export function codexStillOn(config: unknown): string | null {
   const set = (value: unknown) => value !== undefined && value !== null && value !== false;
   for (const [name, older, what] of CONFINED_OFF) {
     if (features?.[name] !== false || set(profileFeatures?.[name])) return what;
-    if (older !== null && (set(features[older]) || set(profileFeatures?.[older]) || set(profile?.[older]))) return what;
+    // Codex goes through one table's keys in the order of the alphabet, so
+    // there an older name counts only when it comes after the new one.
+    if (older !== null && ((older > name && set(features[older])) || set(profileFeatures?.[older]) || set(profile?.[older]))) return what;
   }
   if (plainRecord(root?.agents)?.enabled !== false) return "helper agents";
   const search = profile?.web_search ?? "disabled";
@@ -746,6 +730,25 @@ function namedApprovalParams(mode: Exclude<ApprovalMode, "custom">): CodexApprov
       sandboxPolicy: { type: "workspaceWrite" },
     },
   };
+}
+
+/** A confined turn asks like Ask and writes nowhere: it has no environment to
+ * write in, and Codex trusts a new folder, and loads the settings in it, as
+ * soon as a thread that may write starts there. */
+const CONFINED_APPROVAL: CodexApprovalParams = {
+  thread: { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "read-only" },
+  turn: { approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly" } },
+};
+
+/** The servers in settings Codex has read and does not count yet (the
+ * .codex/config.toml of a folder nobody has trusted), by name. */
+function waitingMcpServers(layers: unknown): Map<string, Record<string, unknown> | null> {
+  const waiting = new Map<string, Record<string, unknown> | null>();
+  for (const layer of Array.isArray(layers) ? layers.map(plainRecord) : []) {
+    if (typeof layer?.disabledReason !== "string") continue;
+    for (const [name, entry] of Object.entries(plainRecord(plainRecord(layer.config)?.mcp_servers) ?? {})) waiting.set(name, plainRecord(entry));
+  }
+  return waiting;
 }
 
 /** Keep the turn on the complete sandbox resolved by native start/resume. */
@@ -1198,13 +1201,28 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // success proves nothing about ChatGPT. No model means the catalog's
       // default, which is provider-qualified when config.toml picks another.
       const chatgptTurn = ownLogin && onOfficialProvider(turn.model);
+      let launched = false;
+      /** A launch that threw before its process was there to end the turn. */
+      const launchFailed = (error: unknown) => {
+        const held = active.get(key);
+        // Ended already, or another turn's.
+        if (launched ? held?.turnId !== turnId : held) return;
+        active.delete(key);
+        if (!launched) emit({ ...base(threadId, turnId), type: "turn.started" });
+        emit({ ...base(threadId, turnId), type: "runtime.error", message: `${error instanceof Error ? error.message : String(error)}${turn.confinedWhy ? ` ${turn.confinedWhy}` : ""}` });
+        emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "launch_failed", cost: null });
+      };
       const launchAttempt = async (attempt: number): Promise<void> => {
         const env = childEnv();
         if (planToken) env.OPENMAUSBOT_CHATGPT_TOKEN = planToken;
+        // Every connection stands behind Hattera's gate, and the thread's
+        // `mcp_servers` has no other: a tool selection, or a confined turn (which
+        // has each connection whole when the bot has no selection).
+        const gated = turn.toolScope !== undefined || turn.guestConfined === true;
         const appServerArgs = ["app-server", ...(plan ? chatgptPlanCodexArgs() : config.managed ? managedCodexArgs(config.managed) : codexLocalProviderArgs(env, turn.model)), ...codexToolSurfaceArgs(),
           // Native snapshots can restore inherited variables after the shell
           // policy has filtered them. Scoped MCP gate settings must stay private.
-          ...(turn.toolScope === undefined ? [] : ["-c", "features.shell_snapshot=false"]),
+          ...(gated ? ["-c", "features.shell_snapshot=false"] : []),
           // A guest-driven turn (SendTurnInput.guestConfined): no shell and
           // no file reads, whatever the person's own config says (-c wins
           // over config files). The turn also starts with no environment.
@@ -1239,13 +1257,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // Own-login and Company turns keep Codex's hosted tool_search, so
           // their catalog passes through whole.
           const directory = plan && "url" in server;
-          if (turn.toolScope === undefined && !("url" in server)) return server;
+          if (!gated && !("url" in server)) return server;
+          // One Hattera cannot mount is left out, unless it was selected.
+          if (turn.toolScope === undefined && !mcpStdioServer(server)) return null;
           const hash = createHash("sha256").update(mountName).digest("hex");
           // A proxy's network settings come from the environment Codex runs
           // with: Codex itself starts MCP children with only a few names.
-          const proxy = turn.toolScope === undefined
+          const proxy = !gated
             ? mcpStdioServer(server, { nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, ...(directory ? { directory: { name } } : {}), configEnvName: `OMB_REMOTE_MCP_CONFIG_${hash}`, sourceEnv: env })
-            : gateServer({ name, server, threadId, budget: 0, toolScope: turn.toolScope, nodeEnv: { ELECTRON_RUN_AS_NODE: "1" },
+            : gateServer({ name, server, threadId, budget: 0, toolScope: turn.toolScope ?? { allow: [`mcp:${name}:*`] }, toolsOnly: turn.guestConfined === true, nodeEnv: { ELECTRON_RUN_AS_NODE: "1" },
               configEnvName: `OMB_GATE_CONFIG_${hash}`, directory, sourceEnv: env });
           if (proxy && directory) directoryMounts.add(mountName);
           if (!proxy) return null;
@@ -1253,7 +1273,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // shell keeps the person's NO_PROXY and never gets the switch. A
           // gate already carries them inside its private record.
           const shared = { ...proxy.env };
-          if (turn.toolScope === undefined) {
+          if (!gated) {
             const literal = Object.fromEntries(Object.entries(shared).filter(([key]) => PROXY_LITERAL_ENV.includes(key)));
             for (const key of PROXY_LITERAL_ENV) delete shared[key];
             if (Object.keys(literal).length) literalEnvs.set(mountName, literal);
@@ -1268,7 +1288,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             selectedMcp.set(mountName, selected);
             selectedApprovals.set(mountName, approval);
             mountMcpServer(appServerArgs, env, mountName, selected, approval, literalEnvs.get(mountName), mountedNames);
-            if ((turn.toolScope !== undefined || turn.guestConfined) && approval === "prompt") appServerArgs.push("-c", `mcp_servers.${mountName}.default_tools_approval_mode="prompt"`);
+            // The person may have one of the same name, switched off.
+            if (gated) appServerArgs.push("-c", `mcp_servers.${mountName}.enabled=true`);
+            if (gated && approval === "prompt") appServerArgs.push("-c", `mcp_servers.${mountName}.default_tools_approval_mode="prompt"`);
           }
         };
         if (turn.integrations?.composio) {
@@ -1299,21 +1321,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // remote url is "invalid configuration" and kills the turn before the
         // model is asked. Such a server mounts under a name of its own.
         const declaredInCodexConfig = codexConfigMcpServerNames(env);
-        if (turn.toolScope !== undefined) {
-          for (const name of declaredInCodexConfig) appServerArgs.push("-c", `mcp_servers.${name}.enabled=false`);
-        } else if (turn.guestConfined) {
-          for (const name of declaredInCodexConfig) {
-            if (!selectedMcp.has(name)) appServerArgs.push("-c", `mcp_servers.${name}.default_tools_approval_mode="prompt"`);
-          }
-        }
         for (const [name, server] of Object.entries(turn.integrations?.custom ?? {})) {
           const mountName = mountedMcpServerName(name, declaredInCodexConfig);
           if (mountName !== name) noteRenamedMcpServer(name, mountName);
           mountSelected(name, mountName, server, "prompt");
         }
-        let phoneMounted = false;
         if (turn.integrations?.phone) {
-          if (turn.toolScope !== undefined) {
+          if (gated) {
             mountSelected("phone", "openmausbot_phone", turn.integrations.phone);
           } else {
           const bridge = turn.integrations.phone;
@@ -1324,10 +1338,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             "-c", `${prefix}.command=${JSON.stringify(bridge.command)}`,
             "-c", `${prefix}.args=${JSON.stringify(bridge.args)}`,
             "-c", `${prefix}.env_vars=${JSON.stringify(Object.keys(bridge.env))}`,
-            "-c", `${prefix}.default_tools_approval_mode="${turn.guestConfined ? "prompt" : "auto"}"`,
+            "-c", `${prefix}.default_tools_approval_mode="auto"`,
           );
-          phoneMounted = true;
           }
+        }
+
+        // After every mount, so none of them is switched off. A name with a
+        // dot cannot be written this way (Codex splits there); that server
+        // is found, and refused, below.
+        if (gated) {
+          for (const name of declaredInCodexConfig) if (!selectedMcp.has(name) && !/[.=]/.test(name)) appServerArgs.push("-c", `mcp_servers.${name}.enabled=false`);
         }
 
         // Codex hands its MCP children their variables from the one
@@ -1344,22 +1364,20 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const mountedEnv = [...mountedNames].filter((name) => env[name] !== undefined && !SHELL_ESSENTIALS.has(name) && !name.startsWith("LC_")
           && (name === "ELECTRON_RUN_AS_NODE" || baseEnv.get(name) !== env[name]));
         const privateEnv = [...new Set([
-          ...(turn.toolScope !== undefined ? ["OMB_GATE_CONFIG_*"] : []),
+          ...(gated ? ["OMB_GATE_CONFIG_*"] : []),
           ...PRIVATE_ENV_FAMILIES.filter((family) => mountedEnv.some((name) => name.startsWith(family))).map((family) => `${family}*`),
           ...mountedEnv.filter((name) => !PRIVATE_ENV_FAMILIES.some((family) => name.startsWith(family))).sort(),
         ])];
-        // Records this turn writes for a tool selection or a searched server
+        // Records this turn writes for the gate or a searched server
         // never run without proof that snapshots are off. The rest was there
         // before that guarantee, so a Codex that cannot say keeps working,
         // only with the exclusions.
-        const provenPrivateEnv = turn.toolScope !== undefined || directoryMounts.size > 0;
-        if (privateEnv.length && turn.toolScope === undefined) appServerArgs.push("-c", "features.shell_snapshot=false");
+        const provenPrivateEnv = gated || directoryMounts.size > 0;
+        if (privateEnv.length && !gated) appServerArgs.push("-c", "features.shell_snapshot=false");
 
-        const selectionConfig: { config?: Record<string, unknown> } = turn.toolScope === undefined ? {} : { config: { mcp_servers: Object.fromEntries(
-          [...selectedMcp].map(([name, server]) => [name, {
-            command: server.command, args: server.args, env_vars: Object.keys(server.env), env: {}, default_tools_approval_mode: selectedApprovals.get(name) ?? "prompt",
-          }]),
-        ) } };
+        // For a gated turn: the thread's own table of servers, filled once the
+        // effective configuration is known.
+        const selectionConfig: { config?: Record<string, unknown> } = {};
 
         const commandCwd = permissionLaunchCwd(turn.cwd ?? homedir());
         const child = spawnCli(config.cli, appServerArgs, {
@@ -2130,7 +2148,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             }
             await interruptibleDelay(Math.max(1, Math.round(delayMs * retryScale)), stopSignal.signal).promise;
             if (!stopRequested) {
-              void launchAttempt(attempt).catch(() => {});
+              void launchAttempt(attempt).catch(launchFailed);
             } else {
               await settle(false, "interrupted");
             }
@@ -2148,6 +2166,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       });
 
       active.set(key, { stop, turnId, asks, steer: steerActiveTurn });
+      launched = true;
       // Relaunching the app-server is still the same logical turn. Keep the
       // active process current on every attempt, but announce the turn once.
       if (attempt === 0) emit({ ...base(threadId, turnId), type: "turn.started" });
@@ -2168,12 +2187,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // config. Read it for every approval mode so existing rules survive.
         // request() already redacts config/read responses from native logs.
         let effectiveConfig: unknown;
+        let waitingServers = new Map<string, Record<string, unknown> | null>();
+        const why = turn.confinedWhy ? ` ${turn.confinedWhy}` : "";
         try {
           const configured = await request("config/read", {
             cwd: turn.cwd ?? homedir(),
-            includeLayers: false,
+            includeLayers: gated,
           });
           effectiveConfig = configured?.config;
+          waitingServers = waitingMcpServers(configured?.layers);
         } catch (error) {
           // Do not expose a possibly secret-bearing native config error or
           // overwrite unknown instructions with an empty fallback. A config
@@ -2186,10 +2208,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               : "Could not read Codex configuration; cannot safely update bot instructions. Retry after checking Codex.",
           );
         }
+        // Proven before the turn starts: a Codex that did not take the
+        // overrides runs nothing for a guest.
+        const stillOn = turn.guestConfined ? codexStillOn(effectiveConfig) : null;
+        if (stillOn !== null) {
+          throw new Error(`This Codex could not turn its ${stillOn} off, so it can't run this turn. Update Codex, check its own settings, or give this bot another model.${why}`);
+        }
         if (privateEnv.length) {
           const snapshot = (effectiveConfig as { features?: { shell_snapshot?: unknown } } | null)?.features?.shell_snapshot;
           if (provenPrivateEnv ? snapshot !== false : snapshot === true) {
-            throw new Error("Codex could not disable inherited shell snapshots. No prompt was sent.");
+            throw new Error(`Codex could not disable inherited shell snapshots. No prompt was sent.${why}`);
           }
         }
         if (privateEnv.length || plan) {
@@ -2199,39 +2227,50 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // them on every turn, mounts or none.
           const rawPolicy = (effectiveConfig as { shell_environment_policy?: unknown } | null)?.shell_environment_policy;
           if (rawPolicy !== undefined && (!rawPolicy || typeof rawPolicy !== "object" || Array.isArray(rawPolicy))) {
-            throw new Error("Codex could not confirm its shell environment policy. No prompt was sent.");
+            throw new Error(`Codex could not confirm its shell environment policy. No prompt was sent.${why}`);
           }
           selectionConfig.config = { ...selectionConfig.config,
             ...extendShellExclusions((rawPolicy ?? {}) as Record<string, unknown>, [...(plan ? ["OPENMAUSBOT_CHATGPT_TOKEN"] : []), ...privateEnv]) };
         }
-        if (turn.toolScope !== undefined) {
-          const catalog = (effectiveConfig as { mcp_servers?: unknown } | null)?.mcp_servers;
-          if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) throw new Error("Codex could not confirm its selected MCP configuration. No prompt was sent.");
-          for (const [name, entry] of Object.entries(catalog)) {
-            if (entry && typeof entry === "object" && (entry as { enabled?: unknown }).enabled === false) continue;
+        if (gated) {
+          const listed = plainRecord(effectiveConfig)?.mcp_servers;
+          const catalog = plainRecord(listed);
+          if (!catalog && (listed != null || turn.toolScope !== undefined || selectedMcp.size > 0)) throw new Error(`Codex could not confirm its selected MCP configuration. No prompt was sent.${why}`);
+          const refuse = (name: string) => new Error(turn.guestConfined
+            ? `Codex has settings of its own for ${name}, so it can't run this turn. Remove that connection from Codex's own settings, or give this bot another model.${why}`
+            : "Codex has an MCP server outside the selected configuration. Disable native MCP entries for this account before using tool selection. No prompt was sent.");
+          for (const [name, entry] of Object.entries(catalog ?? {})) {
+            const actual = plainRecord(entry);
             const expected = selectedMcp.get(name);
-            const actual = entry as { command?: unknown; args?: unknown; env_vars?: unknown; env?: unknown; default_tools_approval_mode?: unknown; tools?: unknown } | null;
+            if (!expected && actual?.enabled === false) continue;
+            const empty = (value: unknown) => value == null || Object.keys(plainRecord(value) ?? { malformed: true }).length === 0;
             if (!expected || actual?.command !== expected.command
-              || JSON.stringify(actual?.args ?? []) !== JSON.stringify(expected.args ?? [])
-              || !Array.isArray(actual?.env_vars) || JSON.stringify([...actual.env_vars].sort()) !== JSON.stringify(Object.keys(expected.env).sort())
+              || JSON.stringify(actual.args ?? []) !== JSON.stringify(expected.args ?? [])
+              || !Array.isArray(actual.env_vars) || JSON.stringify([...actual.env_vars].sort()) !== JSON.stringify(Object.keys(expected.env).sort())
               || actual.default_tools_approval_mode !== (selectedApprovals.get(name) ?? "prompt")
-              || (actual.env != null && (typeof actual.env !== "object" || Array.isArray(actual.env) || Object.keys(actual.env).length > 0))
-              || (actual.tools != null && (typeof actual.tools !== "object" || Array.isArray(actual.tools) || Object.keys(actual.tools).length > 0))) {
-              throw new Error("Codex has an MCP server outside the selected configuration. Disable native MCP entries for this account before using tool selection. No prompt was sent.");
-            }
+              || actual.enabled === false || !empty(actual.env) || !empty(actual.tools)) throw refuse(name);
           }
-        }
-        // Proven before the turn starts: a Codex that did not take the
-        // overrides runs nothing for a guest.
-        const stillOn = turn.guestConfined ? codexStillOn(effectiveConfig) : null;
-        if (stillOn !== null) {
-          throw new Error(`This Codex could not turn its ${stillOn} off, so it can't run this turn. Update Codex, check its own settings, or give this bot another model.${turn.confinedWhy ? ` ${turn.confinedWhy}` : ""}`);
-        }
-        if (turn.guestConfined) {
-          const unasked = codexUnaskedConnection(effectiveConfig, new Set([...selectedMcp.keys(), ...(phoneMounted ? ["openmausbot_phone"] : [])]), selectedMcp.has("agents") ? "agents" : null);
-          if (unasked !== null) {
-            throw new Error(`Codex would use ${unasked} without asking, so it can't run this turn. Set this connection to ask for every tool in Codex, or give this bot another model.${turn.confinedWhy ? ` ${turn.confinedWhy}` : ""}`);
+          for (const name of selectedMcp.keys()) {
+            // A confined thread writes nowhere, so that folder stays untrusted.
+            if (!turn.guestConfined && waitingServers.has(name)) throw new Error(`The folder this bot works in has Codex settings for a connection named ${name} too. Rename one of the two, or give the bot another folder. No prompt was sent.`);
+            // A mount Codex does not report was not confirmed.
+            if (turn.guestConfined && !Object.hasOwn(catalog ?? {}, name)) throw new Error(`Codex did not take up ${name}, so it can't run this turn. Update Codex, or give this bot another model.${why}`);
           }
+          // Codex puts this table in the place of every `-c mcp_servers.*`
+          // above, so it says of each server it knows whether it is there.
+          // One that is still waiting keeps its transport, without which
+          // Codex refuses the entry.
+          const off = new Map<string, Record<string, unknown>>([...declaredInCodexConfig, ...Object.keys(catalog ?? {})].map((name) => [name, { enabled: false }]));
+          for (const [name, server] of waitingServers) {
+            if (!off.has(name)) off.set(name, { ...(typeof server?.command === "string" ? { command: server.command } : typeof server?.url === "string" ? { url: server.url } : {}), enabled: false });
+          }
+          for (const name of selectedMcp.keys()) off.delete(name);
+          selectionConfig.config = { ...selectionConfig.config, mcp_servers: {
+            ...Object.fromEntries(off),
+            ...Object.fromEntries([...selectedMcp].map(([name, server]) => [name, {
+              command: server.command, args: server.args, env_vars: Object.keys(server.env), env: {}, enabled: true, default_tools_approval_mode: selectedApprovals.get(name) ?? "prompt",
+            }])),
+          } };
         }
         // Only the stable half of the prompt belongs in the developer slot:
         // it is the part that must survive compaction unchanged, and any
@@ -2256,7 +2295,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // on a resumed thread would keep the previous named mode sticky.
           approvalParams = customApprovalParams(effectiveConfig);
         } else {
-          approvalParams = namedApprovalParams(approvalMode);
+          approvalParams = turn.guestConfined ? CONFINED_APPROVAL : namedApprovalParams(approvalMode);
         }
         // Codex's `never` means "do not ask to escalate", not "grant every
         // requested permission". Only the user's explicit Hattera Full
@@ -2436,7 +2475,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           await interruptibleDelay(Math.max(1, Math.round(delayMs * retryScale)), stopSignal.signal).promise;
           if (!stopRequested) {
-            void launchAttempt(attempt).catch(() => {});
+            void launchAttempt(attempt).catch(launchFailed);
           } else {
             await settle(false, "interrupted");
           }
@@ -2457,7 +2496,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
     };
 
-    void launchAttempt(0).catch(() => {});
+    void launchAttempt(0).catch(launchFailed);
     return { turnId };
   };
 

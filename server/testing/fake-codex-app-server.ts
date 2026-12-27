@@ -36,6 +36,8 @@
 //   FAKE_CODEX_DUMP   path to write {pid, argv, env, calls, decision} as JSON
 //   FAKE_CODEX_PERSON_CONFIG  JSON of the person's own config.toml, which config/read
 //                     reports under the `-c` overrides
+//   FAKE_CODEX_PROJECT_SERVERS  JSON of the `mcp_servers` in the folder's own
+//                     .codex/config.toml, in a folder nobody has trusted yet
 //   FAKE_CODEX_IGNORE_FEATURES  "1": config/read reports no `-c features.*` override
 //                     (a Codex that did not take them)
 //   FAKE_CODEX_SHELL_ENVIRONMENT_POLICY  JSON the config/read shell_environment_policy
@@ -126,11 +128,15 @@ if (process.argv[2] === "login" && process.argv[3] === "status") {
 }
 const calls: Array<{ method: string; params: unknown }> = [];
 // Opt-in config resolution for scope tests; mirror the native -c precedence.
+const personServers: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_MCP_CONFIG ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {};
+const cliServers: Record<string, Record<string, unknown>> = {};
 const mcpOverrides: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_MCP_OVERRIDES === "1" && process.env.FAKE_CODEX_MCP_CONFIG
   ? JSON.parse(process.env.FAKE_CODEX_MCP_CONFIG) : {};
 for (let index = 0; process.env.FAKE_CODEX_MCP_OVERRIDES === "1" && index < process.argv.length; index++) {
   const match = process.argv[index - 1] === "-c" ? /^mcp_servers\.([^.]+)\.([^.=]+)=(.*)$/.exec(process.argv[index]!) : null;
-  if (match) (mcpOverrides[match[1]!] ??= {})[match[2]!] = tomlValue(match[3]!);
+  if (!match) continue;
+  (mcpOverrides[match[1]!] ??= {})[match[2]!] = tomlValue(match[3]!);
+  (cliServers[match[1]!] ??= {})[match[2]!] = tomlValue(match[3]!);
 }
 /** A `-c` value: JSON as far as tests go, except an inline table of strings. */
 function tomlValue(raw: string): unknown {
@@ -312,6 +318,20 @@ const writeDumpAtomic = (path: string, contents: string): void => {
     }
   }
 };
+/** The servers a thread gets, as in codex-cli 0.180: a `mcp_servers` table in
+ * the thread's own config takes the place of every `-c mcp_servers.*`, and
+ * the result lies over the person's config.toml. A new thread that may write
+ * in its folder trusts it, so the folder's own servers join in between. */
+const projectServers: Record<string, Record<string, unknown>> = process.env.FAKE_CODEX_PROJECT_SERVERS ? JSON.parse(process.env.FAKE_CODEX_PROJECT_SERVERS) : {};
+const threadServers = () => {
+  const started = calls.findLast((call) => call.method === "thread/start" || call.method === "thread/resume");
+  if (!started) return undefined;
+  const params = started.params as { sandbox?: string; config?: { mcp_servers?: typeof cliServers } } | undefined;
+  const own = params?.config?.mcp_servers ?? cliServers;
+  const project = started.method === "thread/start" && params?.sandbox !== "read-only" ? projectServers : {};
+  return Object.fromEntries([...new Set([...Object.keys(personServers), ...Object.keys(project), ...Object.keys(own)])]
+    .map((name) => [name, { ...personServers[name], ...project[name], ...own[name] }] as const).filter(([, server]) => server.enabled !== false));
+};
 const dump = () => {
   // Account probes run in a separate process with the same environment.
   // Turn-focused fixtures must not lose their transport evidence when a
@@ -321,7 +341,7 @@ const dump = () => {
   if (process.env.FAKE_CODEX_DUMP) {
     writeDumpAtomic(
       process.env.FAKE_CODEX_DUMP,
-      JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), env: process.env, calls, decision, ...(mcpStartup ? { mcpStartup } : {}) }, null, 2),
+      JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), env: process.env, calls, decision, threadServers: threadServers(), ...(mcpStartup ? { mcpStartup } : {}) }, null, 2),
     );
   }
 };
@@ -527,6 +547,9 @@ process.stdin.on("data", (chunk) => {
               })]),
             },
             origins: {},
+            // Every layer, one that does not count yet included.
+            ...(msg.params?.includeLayers ? { layers: Object.keys(projectServers).length ? [{ name: { type: "project", dotCodexFolder: "/fixture/.codex" }, version: "1",
+              config: { mcp_servers: projectServers }, disabledReason: "not trusted" }] : [] } : {}),
           },
         });
         break;

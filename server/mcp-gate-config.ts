@@ -152,6 +152,9 @@ export function gateServer(input: {
    * searched instead of listed (mcpStdioServer's `directory`), and the gate
    * checks call_tool against the tool it runs. */
   directory?: boolean;
+  /** Of what the engine asks, let only the server's tools through, for a
+   * confined turn. Needs a tool selection. */
+  toolsOnly?: boolean;
   /** where a remote proxy's network settings come from (default: this process) */
   sourceEnv?: NodeJS.ProcessEnv | Record<string, string | undefined>;
 }): { command: string; args: string[]; env: Record<string, string> } | null {
@@ -159,6 +162,7 @@ export function gateServer(input: {
   const parsed = parseToolScope(input.toolScope);
   if (!parsed.ok) throw new Error(parsed.error);
   const scoped = parsed.scope !== undefined;
+  if (input.toolsOnly && !scoped) throw new Error("A connection limited to its tools needs a tool selection.");
   if (budget <= 0 && !scoped) return null;
   if (!scoped && remoteMcpSpec(server)) return null;
   // The directory is the remote proxy's; it sits inside the gate, which
@@ -181,6 +185,7 @@ export function gateServer(input: {
     OMB_GATE_BUDGET: String(budget),
     ...(scoped ? { OMB_GATE_TOOL_SCOPE: JSON.stringify(parsed.scope) } : {}),
     ...(directory ? { OMB_GATE_DIRECTORY: "1" } : {}),
+    ...(input.toolsOnly ? { OMB_GATE_TOOLS_ONLY: "1" } : {}),
   };
   if (input.configEnvName && (!scoped || !/^OMB_GATE_CONFIG_[a-f0-9]{64}$/.test(input.configEnvName))) {
     throw new Error("Invalid private MCP gate configuration.");

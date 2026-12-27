@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { gateServer } from "../mcp-gate-config.ts";
 import { removeTempDir } from "./cleanup.ts";
 import { ownTurnText, runRoomHandoffAgent } from "./room-handoff-agent.ts";
 
@@ -55,6 +56,18 @@ it("reads a turn's own words: a replayed history and recalled passages are not t
   const recalled = "Recalled for this message — passages from your own memory files and earlier conversations: OTHER-JOB\n[end of recalled passages — the message follows]\nTHIS-JOB";
   expect(ownTurnText({ message: { content: [{ type: "text", text: recalled }] } })).toBe("\nTHIS-JOB");
 });
+
+it.each([["as Claude mounts it", undefined], ["with the private record Codex uses", `OMB_GATE_CONFIG_${"a".repeat(64)}`]])(
+  "plays its plan through Hattera's gate, as in a turn with a tool selection: %s", async (_, configEnvName) => withMcp(RESPONDER, async (run, dir) => {
+    const config = join(dir, "mcp.json");
+    const { agents } = JSON.parse(readFileSync(config, "utf8")).mcpServers;
+    const server = { ...agents, env: { ...agents.env, OMB_THREAD_ID: "t-gated" } };
+    writeFileSync(config, JSON.stringify({ mcpServers: { agents: gateServer({ name: "agents", server, threadId: "t-gated", budget: 0,
+      toolScope: { allow: ["mcp:agents:*"] }, ...(configEnvName ? { configEnvName } : {}) }) } }));
+    writeFileSync(join(dir, "plan.json"), JSON.stringify({ fixture: { steps: [{ tool: "session_search", arguments: {} }], reply: "Completed fixture" } }));
+    await expect(run()).resolves.toBe("Completed fixture");
+    expect(JSON.parse(readFileSync(join(dir, "plan.json.evidence.jsonl"), "utf8"))).toMatchObject({ botId: "fixture", threadId: "t-gated" });
+  }));
 
 it("runs the script entry a turn was itself asked for, a one-shot entry once, and refuses a turn nobody scripted", () => withMcp(RESPONDER, async (_run, dir) => {
   const plan = join(dir, "plan.json");

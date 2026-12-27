@@ -155,7 +155,8 @@ export interface SendTurnInput {
   confinedWhy?: string;
   /** The conversation holds text from outside (server/outside-text.ts), on
    * any setup. Sent with `guestConfined`, and tighter: no web search either,
-   * and nothing from the person's own set-up of the engine. */
+   * and none of the apps, servers or memory of the person's own set-up of the
+   * engine. (Codex still reads the AGENTS.md of its own home folder.) */
   outsideText?: boolean;
   /** Hattera's memory serves this bot, so the engine's own memory stays off
    * (owner decision: Hattera's memory replaces engine-native memory). A
