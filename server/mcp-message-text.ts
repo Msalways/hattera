@@ -115,16 +115,17 @@ export class JsonText {
   }
 }
 
-/** The texts of the messages in `text`: itself, or the parts of a list. */
+/** The texts of the objects in `text`: itself, or those in a list. Anything
+ * else in a list is passed over, and a broken one holds none. */
 function apart(text: string): string[] {
+  if (!isJson(text)) return [];
   let at = pastSpace(text, 0);
-  if (text.charCodeAt(at) !== OPEN_LIST) return isJson(text) ? [text] : [];
+  if (text.charCodeAt(at) !== OPEN_LIST) return [text];
   const messages: string[] = [];
   at = pastSpace(text, at + 1);
-  while (text.charCodeAt(at) === OPEN) {
+  while (text.charCodeAt(at) !== CLOSE_LIST) {
     const end = pastValue(text, at);
-    if (end < 0) return [];
-    messages.push(text.slice(at, end));
+    if (text.charCodeAt(at) === OPEN) messages.push(text.slice(at, end));
     at = pastSpace(text, end);
     if (text.charCodeAt(at) === COMMA) at = pastSpace(text, at + 1);
   }

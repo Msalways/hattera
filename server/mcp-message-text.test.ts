@@ -46,6 +46,9 @@ describe("the messages in a text", () => {
       { method: "notifications/progress", line: notice }, { id: "a", result: "1" }, { id: {}, error: { code: -32602, message: "no" } },
     ]);
     expect(textMessages('{"id":1,"error":"broken"}')).toEqual([{ id: 1, error: { code: undefined, message: undefined } }]);
+    // A list is read as JSON.parse reads it, and only its objects are messages.
+    expect(textMessages(`[7, "a", null, [${notice}], {"id":1,"result":2}, true]`)).toEqual([{ id: 1, result: "2" }]);
+    for (const broken of ['[{"id":1,"result":2},]', '[{"id":1,"result":2}', '[{"id":1,"result":2} {"id":2}]', '[{"id":1,"result":2}] 1', "[]"]) expect(textMessages(broken)).toEqual([]);
     for (const none of ["", "7", '"a"', '{"id":1,"result":[}]}', '{"id":1,"result":[1.]}']) expect(textMessages(none)).toEqual([]);
   });
 
