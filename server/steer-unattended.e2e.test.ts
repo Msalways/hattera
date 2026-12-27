@@ -1,13 +1,8 @@
-// A webhook turn must not be able to un-webhook itself.
+// A webhook's run stays what it is, whatever is sent into it.
 //
-// unattended.test.ts pins that a webhook turn on an Auto-mode bot keeps
-// asking a human. This pins the door that was left beside it: a message
-// POSTed into that running turn is steered into it, and the harness used to
-// treat any steer as "a person is here now" and lift the unattended mark. On
-// a headless server the bot's own shell is a loopback caller, so one
-// `curl -d '{"text":"continue"}'` from inside the turn laundered the rest of
-// it into ordinary auto-approval. Only a request that proves a person — a
-// paired session, or the desktop — may lift the mark now.
+// The bot is on Auto. A message POSTed into the running turn is steered into
+// it, and gives the turn no more than it had: the next thing it asks for ends
+// the run, and nobody is shown a card.
 //
 // Boots the real harness with the fake Claude CLI in `slow` mode (the turn
 // stays open behind a gate file) and drives the permission broker directly,
@@ -44,7 +39,7 @@ const api = async (method: string, path: string, body?: unknown): Promise<{ stat
   return { status: res.status, body: await res.json() };
 };
 const getBot = async (id: string) => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: { id: string }) => b.id === id);
-const threadMessages = async (threadId: string): Promise<Array<{ kind: string; card?: { requestId?: string; answered?: string } }>> =>
+const threadMessages = async (threadId: string): Promise<Array<{ kind: string; card?: { requestId?: string; answered?: string }; tool?: { name: string } }>> =>
   (await api("GET", `/api/threads/${threadId}/messages`)).body.messages ?? [];
 
 /** The broker's bind candidates, as server/drivers/claude.ts derives them —
@@ -103,7 +98,7 @@ posixOnly("a steered message does not lift the unattended mark on its own", () =
       instances: {
         claude: {
           driver: "claudeAgent",
-          environment: { FAKE_CLAUDE_MODE: "slow", FAKE_CLAUDE_SLOW_FINISH_GATE: finishGate },
+          environment: { FAKE_CLAUDE_VERSION: "2.1.284", FAKE_CLAUDE_MODE: "slow", FAKE_CLAUDE_SLOW_FINISH_GATE: finishGate },
           // acceptEdits: permission asks reach the broker, which is where a
           // real tool call's ask would arrive from
           config: { cli: FAKE_CLAUDE, permissionMode: "acceptEdits" },
@@ -147,7 +142,7 @@ posixOnly("a steered message does not lift the unattended mark on its own", () =
     await removeTempDir(home);
   });
 
-  it("keeps asking after the turn POSTs into itself with no session", async () => {
+  it("ends at its first request after a line was steered into it, with no card", async () => {
     const bot = (await api("GET", "/api/bots?messages=0")).body.bots[0];
     // auto mode ON: an attended turn would sail straight through
     expect((await api("PATCH", `/api/bots/${bot.id}`, {
@@ -169,37 +164,38 @@ posixOnly("a steered message does not lift the unattended mark on its own", () =
     expect(delivered.status).toBe(202);
     const { runId } = (await delivered.json()) as { runId: string };
 
-    // a webhook run activates its task, so the live turn and the default
-    // POST target are the same thread — the steer lands
     let runThreadId = "";
     await expect.poll(async () => {
       const run = ((await api("GET", "/api/routines")).body.runs ?? []).find((r: { id: string }) => r.id === runId);
       runThreadId = run?.threadId ?? "";
       return Boolean(runThreadId);
     }, { timeout: 20_000 }).toBe(true);
-    await expect.poll(async () => (await getBot(bot.id))?.busy === true && (await getBot(bot.id))?.threadId === runThreadId, {
-      timeout: 20_000,
-    }).toBe(true);
+    const runTask = async () => (await getBot(bot.id))?.tasks.find((task: { threadId: string }) => task.threadId === runThreadId);
+    await expect.poll(async () => (await runTask())?.busy, { timeout: 20_000 }).toBe(true);
+    // the chat the person has open stays theirs
+    expect((await getBot(bot.id))?.threadId).toBe(bot.threadId);
 
     const conn = await connectBroker(runThreadId, bot.id);
     try {
       // the bot's own loopback POST into its running turn — no session, no
       // desktop capability, the way a shell inside the turn would send it
-      const steer = await api("POST", `/api/bots/${bot.id}/messages`, { text: "continue" });
+      const steer = await api("POST", `/api/bots/${bot.id}/messages`, { text: "continue", threadId: runThreadId });
       expect(steer.status).toBe(202);
       expect(steer.body.steered).toBe(true);
 
-      // the next ask must still reach a person: a live card, no answer. An
-      // ordinary command, deliberately — the destructive guard would card
-      // `rm -rf` whatever the mark said, and this is about the mark.
-      const second = ask(conn, "ask-after-steer", "ls -la ./dist");
-      await expect.poll(
-        async () => (await threadMessages(runThreadId)).some((m) => m.kind === "options" && m.card?.requestId === "ask-after-steer"),
-        { timeout: 20_000 },
-      ).toBe(true);
-      const card = (await threadMessages(runThreadId)).find((m) => m.card?.requestId === "ask-after-steer");
-      expect(card?.card?.answered, "the steered turn auto-approved — the self-POST lifted the unattended mark").toBeUndefined();
-      expect(second.answered()).toBe(false);
+      // An ordinary command, deliberately: nothing about it is dangerous.
+      ask(conn, "ask-after-steer", "ls -la ./dist");
+      const why = "Stopped: the bot asked to run a command. A run started from outside cannot run commands.";
+      await expect.poll(async () => ((await api("GET", "/api/routines")).body.runs ?? []).find((r: { id: string }) => r.id === runId), { timeout: 20_000 })
+        .toMatchObject({ status: "failed", error: why });
+      await expect.poll(async () => (await runTask())?.busy, { timeout: 20_000 }).toBeFalsy();
+      const lines = await threadMessages(runThreadId);
+      expect(lines.filter((m) => m.card)).toEqual([]);
+      const said = lines.flatMap((m) => m.tool ? [m.tool.name] : []);
+      expect(said.filter((line) => line.includes(why))).toHaveLength(1);
+      expect(said.some((line) => line.startsWith("The bot asked: ") && line.includes("ls -la ./dist"))).toBe(true);
+      const row = ((await api("GET", "/api/decisions")).body.decisions as Array<Record<string, unknown>>).find((r) => r.requestId === "ask-after-steer");
+      expect(row).toMatchObject({ threadId: runThreadId, decision: "auto-denied", source: "outside-text", unattended: true });
     } finally {
       conn.destroy();
       writeFileSync(finishGate, "finish");

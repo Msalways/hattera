@@ -153,6 +153,10 @@ export interface SendTurnInput {
    * with (on a personal Cloud home, what came before it: a routine or a
    * conversation from before this update). */
   confinedWhy?: string;
+  /** The conversation holds text from outside (server/outside-text.ts), on
+   * any setup. Sent with `guestConfined`, and tighter: no web search either,
+   * and nothing from the person's own set-up of the engine. */
+  outsideText?: boolean;
   /** Hattera's memory serves this bot, so the engine's own memory stays off
    * (owner decision: Hattera's memory replaces engine-native memory). A
    * driver applies it through the engine's documented switch where it has

@@ -82,7 +82,8 @@ export type DecisionSource =
   | "auto-review"
   | "auto-review-shadow"
   | "lead-review"
-  | "kept-answer";
+  | "kept-answer"
+  | "outside-text";
 
 /** A lead's part in a decision (server/lead-review): its verdict and reason,
  * or why it gave none (failed), or that the request was one a lead may never

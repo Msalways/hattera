@@ -79,6 +79,8 @@ describe("independent bot tasks through the isolated control surface", () => {
       'const at = process.argv.indexOf("--model");',
       'const model = (at < 0 ? "probe" : process.argv[at + 1]).replace(/[^\\w-]/g, "_");',
       'process.env.FAKE_CLAUDE_MODE = "slow";',
+      // new enough to run a webhook's turn without commands
+      'process.env.FAKE_CLAUDE_VERSION = "2.1.284";',
       'process.env.OMB_FIXTURE_CWD = process.cwd();',
       `process.env.FAKE_CLAUDE_SLOW_FINISH_GATE = join(${JSON.stringify(session.info.dataDir)}, model + ".gate");`,
       `process.env.FAKE_CLAUDE_DUMP = join(${JSON.stringify(session.info.dataDir)}, model + ".json");`,
@@ -718,7 +720,7 @@ describe("independent bot tasks through the isolated control surface", () => {
     await control(["interrupt", "--bot", botId, "--task", taskA]);
   }, 45_000);
 
-  it("runs an unattended task in the bot's own level, still carding what the provider asks, while a sibling runs attended", async () => {
+  it("bounds a webhook's run and ends it when it asks for something, while a sibling keeps the bot's own level", async () => {
     const created = await tool("create_bot", { name: "Unattended fixture", instance_id: "claude", model: models[0] });
     const botId = created.bot.id;
     expect((await api("PATCH", `/api/bots/${botId}`, { approvalMode: "auto" })).status).toBe(200);
@@ -738,22 +740,21 @@ describe("independent bot tasks through the isolated control surface", () => {
     await control(["set-model", "--bot", botId, "--task", attendedTask, "--instance", "claude", "--model", models[1]]);
     await control(["send", "--bot", botId, "--task", attendedTask, "--text", "ATTENDED_ONLY"]);
     const attendedLaunch = await dump(models[1]);
-    // Approval levels are the provider's own modes, passed through: a turn a
-    // webhook started runs in the bot's level like any other, and a request
-    // Claude's reviewer leaves for a person is carded, not answered.
-    expect(unattendedLaunch.argv[unattendedLaunch.argv.indexOf("--permission-mode") + 1]).toBe("auto");
+    // Approval levels are the provider's own modes, passed through. A turn a
+    // webhook started is the exception: always Ask, with no commands, and a
+    // request ends it instead of waiting for a person.
+    expect(unattendedLaunch.argv[unattendedLaunch.argv.indexOf("--permission-mode") + 1]).toBe("default");
+    expect(unattendedLaunch.argv).toContain("--restricted");
+    expect(attendedLaunch.argv).not.toContain("--restricted");
     expect(attendedLaunch.argv[attendedLaunch.argv.indexOf("--permission-mode") + 1]).toBe("auto");
 
-    const unattendedAnswers = await permission(models[0], "unattended-permission");
-    expect((await control(["wait", "--bot", botId, "--task", unattendedTask, "--timeout", "5"])).status).toBe("needs-user");
-    const card = (await api("GET", `/api/threads/${unattendedTask}/messages`)).body.messages
-      .find((message: any) => message.card?.requestId === "unattended-permission");
-    expect(card.card.heldCode).toBe("approval.held.native");
-    expect(unattendedAnswers).toEqual([]);
+    await permission(models[0], "unattended-permission");
+    await expect.poll(async () => (await api("GET", "/api/routines")).body.runs.find((run: any) => run.id === runId), { timeout: 15_000 })
+      .toMatchObject({ status: "failed", error: "Stopped: the bot asked to run a command. A run started from outside cannot run commands." });
+    expect((await api("GET", `/api/threads/${unattendedTask}/messages`)).body.messages.some((message: any) => message.card)).toBe(false);
     expect((await botState(botId)).tasks.find((task: any) => task.taskId === attendedTask)?.activity).toBe("working");
     await control(["interrupt", "--bot", botId, "--task", attendedTask]);
-    expect((await botState(botId)).tasks.find((task: any) => task.taskId === unattendedTask)?.activity).toBe("waiting-on-you");
+    expect((await botState(botId)).tasks.find((task: any) => task.taskId === unattendedTask)?.activity).toBe("idle");
     await control(["messages", "--bot", botId, "--task", unattendedTask]);
-    await control(["interrupt", "--bot", botId, "--task", unattendedTask]);
   }, 45_000);
 });

@@ -173,9 +173,10 @@ into a conversation that is the owner's: the bot's main thread, which only
 a conversation the owner opened can be.
 
 A webhook is the owner's: only their own devices can create, edit or rotate
-one, so its runs work at the bot's own level, in its project folder, with its
-shell, as on the desktop. What a webhook brings in still never reaches the
-lent Mac, whether it starts a run or posts to chat (below).
+one. What it brings in is not, so its runs are confined here as on every other
+setup: in Ask, without commands, in a folder of their own, reporting into a
+conversation of the webhook's own (`docs/approval-levels.md`). It never reaches
+the lent Mac, whether it starts a run or posts to chat (below).
 
 The routines a revoked session wrote are paused at that start, and the
 conversations it opened lose their working folder: their next turn works in

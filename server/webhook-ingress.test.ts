@@ -81,7 +81,7 @@ describe("webhook-only ingress", () => {
     expect(retry.status).toBe(202);
     expect(await retry.json()).toMatchObject({ accepted: true, duplicate: true, runId: "run-1" });
     expect(queued).toHaveLength(1);
-    expect(queued[0]?.prompt).toContain("Event: push");
+    expect(queued[0]?.prompt).toContain('"event":"push"');
   });
 
   it("also accepts a bearer secret without putting it in the URL", async () => {
@@ -108,7 +108,7 @@ describe("webhook-only ingress", () => {
   });
 
   it("captures a verification event without queueing work", async () => {
-    const created = manager.create({ name: "Verify", prompt: "", botId: "maus-1", enabled: false, verificationPending: true });
+    const created = manager.create({ name: "Verify", prompt: "Handle it", botId: "maus-1", enabled: false, verificationPending: true });
     const before = queued.length;
     const response = await fetch(webhookCredential(ingress.baseUrl, created.webhook.endpointId, created.secret).url, {
       method: "POST",

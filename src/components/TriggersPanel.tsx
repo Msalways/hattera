@@ -127,7 +127,7 @@ export function TriggersPanel() {
   }, [dispatch]);
 
   const create = async () => {
-    if (!chosenBot || creating) return;
+    if (!chosenBot || creating || !prompt.trim()) return;
     setCreating(true);
     setError("");
     try {
@@ -221,7 +221,7 @@ export function TriggersPanel() {
               {bots.length === 0 ? <p className="text-[12px] text-warning">{t("triggers.noBots")}</p> : <span />}
               <button
                 type="submit"
-                disabled={creating || !chosenBot}
+                disabled={creating || !chosenBot || !prompt.trim()}
                 className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-40"
               >
                 {creating && <Loader2 size={14} className="animate-spin" />}
@@ -368,7 +368,7 @@ function TriggerRow({
         <summary className="cursor-pointer text-[12px] font-medium text-ink-secondary hover:text-ink">{t("triggers.advanced")}</summary>
         <div className="mt-3 space-y-3 pb-2 text-[11.5px] leading-relaxed text-ink-secondary">
           <div className="rounded-xl border border-accent-border/30 bg-inset/60 px-3 py-2.5">
-            {t("triggers.requestTask")} <code className="text-ink">{JSON.stringify({ task: t("triggers.sampleTask") })}</code>. {t("triggers.keepsSetup")}
+            {t("triggers.requestTask")} <code className="text-ink">{JSON.stringify({ message: t("triggers.sampleTask") })}</code>. {t("triggers.keepsSetup")}
           </div>
           {webhook.prompt ? <p><span className="font-medium text-ink">{t("triggers.defaultInstruction")}</span> {webhook.prompt}</p> : <p>{t("triggers.requestInstruction")}</p>}
           {webhook.eventTypes?.length ? <p><span className="font-medium text-ink">{t("triggers.acceptedEvents")}</span> {webhook.eventTypes.join(", ")}</p> : <p>{t("triggers.allEvents")}</p>}

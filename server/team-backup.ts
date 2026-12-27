@@ -78,6 +78,7 @@ export function createTeamBackup(store: Store, routines: Routine[], name: string
         ? { botId: task.closedBy.botId, name: task.closedBy.name, at: task.closedBy.at }
         : undefined,
       pinned: task.pinned === true ? true : undefined,
+      outsideText: "outsideText" in task && task.outsideText || undefined,
       turnTimeoutMinutes: "turnTimeoutMinutes" in task && typeof task.turnTimeoutMinutes === "number"
         ? task.turnTimeoutMinutes
         : undefined,
@@ -219,6 +220,7 @@ export function importTeamBackup(store: Store, routines: RoutineManager, input: 
         const closer = task.closedBy && botIds.get(task.closedBy.botId);
         if (task.closedBy && closer) record.closedBy = { botId: closer, name: task.closedBy.name, at: task.closedBy.at };
         if (task.pinned === true) record.pinned = true;
+        if (task.outsideText === true) record.outsideText = true;
         const newest = task.messages.reduce((max, message) => Math.max(max, message.at), task.createdAt);
         record.updatedAt = newest;
         return record;

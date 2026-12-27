@@ -1,11 +1,12 @@
 export type TurnOwner = {
   threadId: string;
   generation: string;
-  /** Set when a lazy computer-claim rejection was already reported for this
-   * generation; the turn.completed fold checks it so that failure settles as
-   * one incident, not two (Claude settles the follow-up interrupt as
-   * exit_before_result, which reads there like a fresh failure). */
-  lazyClaimFailureReported?: boolean;
+  /** Set when what ended this generation was already told: a lazy
+   * computer-claim rejection, or a stop on text from outside. The
+   * turn.completed fold checks it so that failure settles as one incident,
+   * not two (Claude settles the follow-up interrupt as exit_before_result,
+   * which reads there like a fresh failure). */
+  failureReported?: boolean;
   /** The computer resource this turn parked waiting for (#1651). Set at the
    * wait ceiling: the lazy-claim rejection path registers the resume from
    * it, and the completion fold settles the turn as parked, not failed. */

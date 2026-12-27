@@ -1344,6 +1344,8 @@ export class RoutineManager {
     runOn: RoutineRunOn;
     deliveryId: string;
     receivedAt: number;
+    /** The webhook's own thread, where its runs report. */
+    resultsThreadId?: string;
   }): { id: string } {
     this.assertWritable();
     const existing = this.webhookRunReceipt(input.webhookId, input.deliveryId);
@@ -1365,6 +1367,7 @@ export class RoutineManager {
       triggerSource: "webhook",
       webhookId: input.webhookId,
       deliveryId: input.deliveryId,
+      ...(input.resultsThreadId ? { resultsThreadId: input.resultsThreadId } : {}),
       attachments: [],
       createdAt: this.now(),
     };
@@ -1649,9 +1652,10 @@ export class RoutineManager {
           this.failRun(run, this.missingTargetMessage(run.target));
           continue;
         }
-        // A webhook is an incoming message, so make its task the bot's live
-        // chat immediately. Scheduled work stays in its own task unless the
-        // workspace has asked for runs to join the conversation they report to.
+        // A run stays in a task of its own, unless the workspace has asked
+        // for scheduled runs to join the conversation they report to. A
+        // webhook's never becomes the chat the person is in: what stands in
+        // it came from outside.
         const startedAt = this.now();
         const suffix = ` · ${new Date(startedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
         const title = `${run.routineName.slice(0, 80 - suffix.length).trimEnd()}${suffix}`;
@@ -1662,7 +1666,7 @@ export class RoutineManager {
           ? run.groupId
             ? this.options.createGoalTask?.(run.groupId, title) ?? null
             : null
-          : this.options.createTask(run.botId, title, run.triggerSource === "webhook", run);
+          : this.options.createTask(run.botId, title, false, run);
         if (!task) {
           this.failRun(run, run.target === "room-goal"
             ? "Could not create a room task for this goal"

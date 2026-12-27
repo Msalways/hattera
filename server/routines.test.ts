@@ -724,12 +724,14 @@ describe("persistent routine results destinations", () => {
 
   it("does not route webhook or room-goal executions through bot results tasks", async () => {
     const h = resultsHarness();
-    h.manager.enqueueWebhook({ webhookId: "hook", webhookName: "Hook", prompt: "Incoming", botId: "maus-1", runOn: "maus", deliveryId: "delivery", receivedAt: Date.now() });
+    h.manager.enqueueWebhook({ webhookId: "hook", webhookName: "Hook", prompt: "Incoming", botId: "maus-1", runOn: "maus", deliveryId: "delivery", receivedAt: Date.now(), resultsThreadId: "hook-results" });
     const goal = h.manager.create({ ...input(), target: "room-goal", groupId: "room" });
     h.manager.runNow(goal.id);
     await h.manager.tick();
     expect(h.created()).toBe(0);
-    expect(h.taskActivations).toEqual([true]);
+    // It reports to the webhook's own thread, given with the delivery.
+    expect(h.manager.listRuns().find((run) => run.triggerSource === "webhook")).toMatchObject({ resultsThreadId: "hook-results" });
+    expect(h.taskActivations).toEqual([false]);
     expect(h.startedGoals).toHaveLength(1);
   });
 });
@@ -2333,7 +2335,7 @@ describe("RoutineManager", () => {
     expect(h.manager.listRoutines()[0]).toMatchObject({ runOn: "maus" });
   });
 
-  it("opens webhook jobs in the assigned bot's live chat", async () => {
+  it("runs webhook jobs in a task of their own, never the chat the person is in", async () => {
     const h = harness();
     const receivedAt = new Date(2026, 7, 17, 8, 2).getTime();
     const queued = h.manager.enqueueWebhook({
@@ -2358,7 +2360,7 @@ describe("RoutineManager", () => {
     expect(h.started).toEqual([{ botId: "maus-webhook", threadId: "thread-1", prompt: "Handle ticket 42" }]);
     expect(h.runOns).toEqual(["cloud"]);
     expect(h.triggerSources).toEqual(["webhook"]);
-    expect(h.taskActivations).toEqual([true]);
+    expect(h.taskActivations).toEqual([false]);
   });
 
   it("defers webhook deliveries behind the same busy admission as scheduled runs", async () => {

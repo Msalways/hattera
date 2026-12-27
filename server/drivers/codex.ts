@@ -465,7 +465,8 @@ function extendShellExclusions(policy: Record<string, unknown>, patterns: readon
 const CODEX_REVIEW_ENGINE = "Codex";
 /** Far more stdout than one short review turn produces. */
 const CODEX_REVIEW_MAX_STDOUT_BYTES = 4 * 1024 * 1024;
-/** Tool surfaces a review turns off on top of GUEST_CONFINED_CODEX_ARGS. */
+/** Tool surfaces a review, and a turn on text from outside, turn off on top
+ * of GUEST_CONFINED_CODEX_ARGS. */
 const CODEX_REVIEW_ARGS = ["-c", "features.apps=false", "-c", "features.tool_search=false"] as const;
 /** Items a review may produce. Anything else is a tool and ends it. */
 const CODEX_REVIEW_ITEMS = new Set(["userMessage", "agentMessage", "reasoning"]);
@@ -1154,7 +1155,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // A guest-driven turn (SendTurnInput.guestConfined): no shell and
           // no file reads, whatever the person's own config says (-c wins
           // over config files). The turn also starts with no environment.
-          ...(turn.guestConfined ? GUEST_CONFINED_CODEX_ARGS : [])];
+          ...(turn.guestConfined ? GUEST_CONFINED_CODEX_ARGS : []),
+          // Text from outside (SendTurnInput.outsideText): none of the
+          // person's own Codex apps either, as for a review.
+          ...(turn.outsideText ? CODEX_REVIEW_ARGS : [])];
         // What the environment holds before any MCP mount writes to it, and
         // every name the mounts write.
         const baseEnv = new Map(Object.entries(env).filter(([, value]) => value !== undefined));

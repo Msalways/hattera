@@ -468,6 +468,9 @@ export const CLAUDE_FLAG_FLOORS = {
 const withWhy = (refusal: string, why: string | undefined) => why ? `${refusal} ${why}` : refusal;
 
 export const GUEST_CLAUDE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "WebSearch"] as const;
+/** In a conversation that holds text from outside (SendTurnInput.outsideText)
+ * no web search either: a search phrase goes to an outside service. */
+const OUTSIDE_CLAUDE_TOOLS = GUEST_CLAUDE_TOOLS.filter((tool) => tool !== "WebSearch");
 /** Tools a guest's session must never report in its init frame. */
 const GUEST_FORBIDDEN_TOOLS = new Set(["Bash", "PowerShell", "WebFetch", "BashOutput", "KillShell", "KillBash", "NotebookEdit", "Task", "Agent"]);
 /** The permission block a guest's session runs under, as a second layer. */
@@ -1938,7 +1941,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (turn.guestConfined && permissionMode !== "default") {
         throw new Error("A guest's turn on this Cloud runs only in Ask.");
       }
-      if (turn.guestConfined) args.push("--restricted", "--tools", GUEST_CLAUDE_TOOLS.join(","));
+      if (turn.guestConfined) args.push("--restricted", "--tools", (turn.outsideText ? OUTSIDE_CLAUDE_TOOLS : GUEST_CLAUDE_TOOLS).join(","));
       else if (config.tools !== undefined) args.push("--tools", config.tools.join(","));
       if (config.disallowedTools?.length) {
         args.push("--disallowedTools", config.disallowedTools.join(","));
@@ -1974,7 +1977,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // Codex reads its own config.toml — while skills, hooks and the
         // personal CLAUDE.md stay out.
         if (!turn.mcpFromUserConfig && claudeCliSupports(cliVersion, "--strict-mcp-config")) args.push("--strict-mcp-config");
-        if (claudeCliSupports(cliVersion, "--setting-sources")) args.push("--setting-sources", "project");
+        // A confined turn loads no settings from its folder: it can write
+        // there, and a settings file can name commands to run (hooks, a key
+        // helper). None at all is an empty list.
+        if (claudeCliSupports(cliVersion, "--setting-sources")) args.push("--setting-sources", turn.guestConfined ? "" : "project");
       }
       const compactWindow = autoCompactWindow(turnEnvironment);
       if (compactWindow && cliHasAutocompact === true) {
@@ -2525,8 +2531,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // A guest's session proves its tool set before it does anything:
               // a CLI that kept a command-running tool is stopped here.
               const tools: unknown[] = Array.isArray(o.tools) ? o.tools : [];
-              if (session.turn?.input.guestConfined && (o.permissionMode !== "default" || tools.some((tool) => typeof tool === "string" && GUEST_FORBIDDEN_TOOLS.has(tool)))) {
-                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: withWhy("This Claude Code kept its shell, so it can't run this turn. Update Claude Code.", session.turn?.input.confinedWhy) });
+              const confined = session.turn?.input.guestConfined ? session.turn.input : undefined;
+              const kept = (tool: unknown) => typeof tool === "string" && (GUEST_FORBIDDEN_TOOLS.has(tool) || (confined?.outsideText === true && tool === "WebSearch"));
+              if (confined && (o.permissionMode !== "default" || tools.some(kept))) {
+                emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: withWhy("This Claude Code kept its shell, so it can't run this turn. Update Claude Code.", confined.confinedWhy) });
                 session.closing = true;
                 stopSession(session);
                 break;

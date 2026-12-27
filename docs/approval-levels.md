@@ -33,9 +33,26 @@ Invalid input, unavailable services, or failed writes return errors, not a
 request to approve again. An expired native permission request is not turned
 into another Allow/Deny card.
 
-A turn a webhook, a routine, or another bot started runs in the bot's level
-like any other turn. The decision log records that nobody was at the keyboard
-when such a turn asked.
+A turn a routine or another bot started runs in the bot's level like any other
+turn. The decision log records that nobody was at the keyboard when such a turn
+asked.
+
+A conversation that holds text from outside (a webhook's run, its results, the
+messages a webhook posts) is the exception, on every setup and for good, also
+when a person writes there:
+
+- It runs in Ask whatever the bot's level is, without commands, the web,
+  connected apps, custom servers, computers, memory or other bots. Of Hattera's
+  own tools it has only those that read what came in, hand over a file, list
+  skills and search the bot's knowledge (`server/outside-text.ts` has the
+  list; a new tool is off there until someone decides about it).
+- It works in a folder of its own, never in the bot's project folder.
+- A request for more ends the run with a line that says why. No card is shown,
+  and no saved answer is used.
+- Its results go to a conversation of their own, and nothing said in either
+  is found by the bot's other conversations.
+- It needs Claude Code, Codex or an API model. Other engines run their own
+  commands, so the run is refused with a line that says so.
 
 ### A Chief of Staff's level covers the work it delegates
 

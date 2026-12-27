@@ -112,6 +112,11 @@ export interface TaskRecord extends Omit<WireTask, TaskWireDerivedKeys> {
    * one is the bot's main thread (server/main-thread.ts), which clients get
    * worked out (WireBot.mainThreadId). Absent until someone writes. */
   askedAt?: number;
+  /** The conversation holds text from outside Hattera: a webhook's run, its
+   * results or its messages. What the bot may do here is bounded for good
+   * (server/outside-text.ts); only markOutsideText sets it, and a person
+   * writing here does not clear it. */
+  outsideText?: true;
   /** ui-plan 8.2 Q2: the owner's per-chat switch "Work in its own
    * worktree"; undefined is the default (on, for a chat whose bot works in a
    * registered project). */
@@ -124,7 +129,7 @@ export interface TaskRecord extends Omit<WireTask, TaskWireDerivedKeys> {
  * the exactness assertion below fails to compile when either side drifts,
  * so a new server field forces a decision — wire-visible or private here. */
 export type TaskWirePrivateKeys = "resumeCursors" | "lastInstanceId" | "handedMessages" | "appliedCompactionId" | "contextFloor" | "lastContextModel" | "surfaceSource" | "askedAt"
-  | "ownWorktree" | "workspaceId";
+  | "ownWorktree" | "workspaceId" | "outsideText";
 /** WireTask fields computed by toWireTask and never stored on a TaskRecord. */
 export type TaskWireDerivedKeys = "surfaceAuto" | "followsBotModel" | "modelRouting";
 export type TaskWireProjection = Pick<TaskRecord, Exclude<keyof TaskRecord, TaskWirePrivateKeys>> & Pick<WireTask, TaskWireDerivedKeys>;
@@ -142,7 +147,7 @@ export const taskWireProjectionIsExact: TaskWireProjectionIsExact = true;
 export function toWireTask(task: TaskRecord, botModel: ModelSelection): WireTask {
   const { resumeCursors: _resumeCursors, lastInstanceId: _lastInstanceId, handedMessages: _handedMessages,
     appliedCompactionId: _appliedCompactionId, contextFloor: _contextFloor, lastContextModel: _lastContextModel,
-    surfaceSource, askedAt: _askedAt, ownWorktree: _ownWorktree, workspaceId: _workspaceId, ...stored } = task;
+    surfaceSource, askedAt: _askedAt, ownWorktree: _ownWorktree, workspaceId: _workspaceId, outsideText: _outsideText, ...stored } = task;
   const wire: WireTask = { ...stored, modelSelection: structuredClone(task.modelSelection ?? botModel), followsBotModel: task.modelSelection === undefined };
   // Who pinned stays private. A client learns only whether the pin is the
   // machine's own record, so it never presents one as the person's choice.
@@ -3058,6 +3063,25 @@ export class Store {
     this.saveBots();
     this.emit({ type: "bot", botId });
     return task;
+  }
+
+  /** This conversation holds text from outside from now on. One that ran
+   * before starts a new engine session in a folder of its own: the old one
+   * had other tools and another folder. Never reachable from the HTTP task
+   * PATCH: outsideText is not a TASK_PATCH_FIELD. */
+  markOutsideText(botId: string, threadId: string): boolean {
+    const task = this.taskByThread(botId, threadId);
+    if (!task) return false;
+    if (task.outsideText) return true;
+    task.outsideText = true;
+    task.resumeCursors = {};
+    delete task.cwd;
+    delete task.workspaceId;
+    delete task.surface;
+    delete task.surfaceSource;
+    this.saveBots();
+    this.emit({ type: "bot", botId });
+    return true;
   }
 
   /** Stamp or clear the closer record. `null` reopens: the next turn in a

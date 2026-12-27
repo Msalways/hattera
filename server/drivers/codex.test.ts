@@ -19,6 +19,7 @@ import { turnEngineProblem } from "../turn-engine-check.ts";
 import type { ProviderInstance, RuntimeEvent } from "../contracts.ts";
 import { DATA_DIR, NATIVE_DIR } from "../config.ts";
 import { ChatGptPlanAuthController } from "./chatgpt-plan-auth.ts";
+import { outsideToolScope } from "../outside-text.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import {
   CODEX_SIGN_IN_EXPIRED,
@@ -556,6 +557,20 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     const owner = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; calls: Array<{ method: string; params: any }> };
     expect(owner.argv).not.toContain("features.shell_tool=false");
     expect(owner.calls.find((call) => call.method === "turn/start")?.params).not.toHaveProperty("environments");
+  });
+
+  it("gives a turn on text from outside none of the person's own apps or servers", async () => {
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1" } });
+    const dump = join(scratch, "dump.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-outside", text: "hello", system: "You are Testy.", model: "gpt-5.6-sol", approvalMode: "ask", guestConfined: true, outsideText: true,
+      toolScope: outsideToolScope(undefined),
+      integrations: { agents: { command: process.execPath, args: ["fixture-agents"], env: {} }, browser: { command: process.execPath, args: ["fixture-browser"], env: {} } } });
+    await recorder.until((e) => e.type === "turn.completed");
+    const seen = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; calls: Array<{ method: string; params: any }> };
+    for (const override of ["features.shell_tool=false", 'web_search="disabled"', "features.apps=false", "features.tool_search=false"]) expect(seen.argv, override).toContain(override);
+    expect(Object.keys(seen.calls.find((call) => call.method === "thread/start")?.params.config.mcp_servers)).toEqual(["agents"]);
+    expect(recorder.events.find((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
   });
 
   it("refuses a guest's turn when Codex did not take the shell-off overrides", async () => {
