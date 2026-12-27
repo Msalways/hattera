@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { MAX_PAST_VERSIONS } from "../shared/routine-version.ts";
 import type { RoutineHoldReason, RoutineInput } from "../shared/routines.ts";
-import { changeRoutineFromScreen, previewRoutineTimes, routineChangeAsked, RoutineManager, type RoutineManagerOptions } from "./routines.ts";
+import { changeRoutineFromScreen, pickedDuringRun, previewRoutineTimes, routineChangeAsked, RoutineManager, type RoutineManagerOptions } from "./routines.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -18,21 +18,25 @@ function harness(seed?: string) {
   dirs.push(dir);
   const file = join(dir, "routines.json");
   if (seed) copyFileSync(seed, file);
-  let now = start, thread = 0, level: Exclude<RoutineHoldReason, "changed"> | null = null;
-  const missing = new Set<string>();
-  const started: string[] = [], held: string[] = [];
+  let now = start, thread = 0, own = 0, level: Exclude<RoutineHoldReason, "changed"> | null = null;
+  const missing = new Set<string>(), busy = new Set<string>();
+  const started: string[] = [], held: string[] = [], discarded: string[] = [];
   const options: RoutineManagerOptions = {
     file, now: () => now, emit: () => {},
-    botState: (id) => missing.has(id) ? "missing" : "ready",
+    botState: (id) => missing.has(id) ? "missing" : busy.has(id) ? "busy" : "ready",
     goalState: () => "ready",
     createTask: () => ({ threadId: `thread-${++thread}` }),
     startTurn: async (_bot, _thread, prompt) => { started.push(prompt); },
     levelProblem: () => level,
     onRoutineHeld: (routine, words) => held.push(`${routine.name}: ${words}`),
+    isResultsThread: (_bot, id) => id.startsWith("chosen"),
+    resolveResultsThread: (routine, forceNew) => !forceNew && routine.resultsThreadId ? { threadId: routine.resultsThreadId } : { threadId: `own-${++own}` },
+    discardResultsThread: (_bot, id) => discarded.push(id),
+    ownersMark: (routine) => routine.prompt.startsWith("Mine") ? routine.prompt : undefined,
   };
   const manager = new RoutineManager(options);
   return {
-    dir, file, options, manager, started, held, missing,
+    dir, file, options, manager, started, held, discarded, missing, busy,
     at: async (value: number, target = manager) => { now = value; await target.tick(); },
     level: (value: typeof level) => { level = value; },
     disk: () => JSON.parse(readFileSync(file, "utf8")),
@@ -104,6 +108,17 @@ describe("turning a routine on", () => {
     expect(h.manager.pastVersions("nothing")).toBeNull();
   });
 
+  it("remembers of an earlier version whose it was", () => {
+    const h = harness();
+    const { id } = h.manager.create(input({ enabled: true, prompt: "Mine 1" }), person);
+    h.manager.update(id, { prompt: "Someone's" }, person);
+    h.manager.update(id, { prompt: "Mine 2" }, person);
+    const reloaded = new RoutineManager(h.options);
+    const past = reloaded.pastVersions(id)!;
+    expect(past.map(({ until }) => reloaded.pastOwnersMark(id, until))).toEqual([undefined, "Mine 1"]);
+    expect(past[1]).not.toHaveProperty("owners");
+  });
+
   it(`keeps the last ${MAX_PAST_VERSIONS} that ran`, () => {
     const h = harness();
     const { id } = h.manager.create(input({ enabled: true, prompt: "0" }), person);
@@ -116,22 +131,155 @@ describe("turning a routine on", () => {
   it("is done in one place, for a fixed list of callers", () => {
     const sources = readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" })
       .filter((name) => name.endsWith(".ts") && !/\.test\.ts$|^testing[\\/]/.test(name))
-      .map((name) => ({ name: name.replaceAll("\\", "/"), text: readFileSync(join(import.meta.dirname, name), "utf8") }));
+      .map((name) => ({ name: name.replaceAll("\\", "/"), text: readFileSync(join(import.meta.dirname, name), "utf8") }))
+      .filter(({ text }) => /routines|RoutineManager/.test(text));
     const routines = sources.find(({ name }) => name === "routines.ts")!.text;
     const begin = routines.indexOf("  private switchOn("), end = routines.indexOf("\n  }\n", begin);
-    const elsewhere = routines.slice(0, begin) + routines.slice(end);
+    // Reading a saved one back is not turning it on.
+    const load = routines.indexOf("\nfunction loadRoutine("), loaded = routines.indexOf("\n}\n", load);
+    const elsewhere = routines.slice(0, load) + routines.slice(loaded, begin) + routines.slice(end);
     expect(routines.slice(begin, end)).toMatch(/routine\.active = version;\s+routine\.enabled = true;/);
-    expect(elsewhere).not.toMatch(/\.active = |\.enabled = (?!false)|\.switchedOn = |enabled: true/);
-    const callers = sources.flatMap(({ name, text }) => [...text.matchAll(/\{ by: "(person|bot)"(?:, request)?|"person"\)|, "person"/g)]
-      .filter(() => /routines|RoutineManager/.test(text)).map((match) => ({ name, match: match[0] })))
-      .filter(({ match }) => match.startsWith("{ by:"));
-    const count = (name: string) => callers.filter((caller) => caller.name === name).length;
-    expect({ files: [...new Set(callers.map(({ name }) => name))].sort(), requests: count("routine-requests.ts"), runtime: count("runtime.ts") })
-      .toEqual({ files: ["routine-requests.ts", "routines.ts", "runtime.ts"], requests: 5, runtime: 2 });
+    expect(elsewhere).not.toMatch(/\.active = |\.enabled = (?!false)|\.switchedOn = |Object\.assign\((?:routine|next)\b|\benabled: true|\bactive: |[{,] active[,\s}]/);
+    expect(elsewhere.match(/this\.switchOn\(/g)).toHaveLength(2);
+    // Whoever says "person" or "bot", as a field or as an argument.
+    const said = sources.flatMap(({ name, text }) => [...text.matchAll(/\bby: "(?:person|bot)"(?! \||;)|(?:create|update|goBack|settleProposed)\([^;]*?, "(?:person|bot)"\)/g)].map(() => name));
+    const count: Record<string, number> = {};
+    for (const name of said) count[name] = (count[name] ?? 0) + 1;
+    expect(count).toMatchObject({ "routine-requests.ts": 5, "runtime.ts": 2 });
+    expect(Object.keys(count).sort()).toEqual(["routine-requests.ts", "routines.ts", "runtime.ts"]);
+  });
+});
+
+describe("a change that waits", () => {
+  it("does not come into use, and is not shown as the routine, when it goes off and on again", async () => {
+    const h = harness();
+    const { id } = h.manager.create(input({ enabled: true }), person);
+    h.manager.update(id, { prompt: "Second" });
+    expect(h.manager.update(id, { enabled: false }, person)).toMatchObject({ enabled: false, prompt: "First", proposed: { do: [{ text: "Second" }] } });
+    h.manager.runNow(id);
+    await h.at(start + MINUTE);
+    expect(h.started).toEqual(["First"]);
+    expect(h.manager.update(id, { enabled: true }, person)).toMatchObject({ enabled: true, prompt: "First", proposed: { do: [{ text: "Second" }] } });
+    // Its words are not in the person's own change either.
+    h.manager.update(id, { enabled: false }, person);
+    expect(h.manager.update(id, { name: "Renamed" }, person)).toMatchObject({ name: "Renamed", prompt: "First", proposed: { do: [{ text: "Second" }] } });
+    expect(new RoutineManager(h.options).listRoutines()[0]).toMatchObject({ name: "Renamed", prompt: "First", proposed: { do: [{ text: "Second" }] } });
+    // Taken while off, it is what being turned on will use.
+    expect(changeRoutineFromScreen(h.manager, id, { proposed: "use" })).toMatchObject({ enabled: false, prompt: "Second" });
+    expect(h.one()).not.toHaveProperty("proposed");
+    expect(h.manager.update(id, { enabled: true }, person)).toMatchObject({ prompt: "Second" });
+  });
+
+  it("does not come into use when the routine has run its last time", async () => {
+    const h = harness();
+    const { id } = h.manager.create(input({ enabled: true, schedule: { type: "once", at: start + MINUTE } }), person);
+    h.manager.update(id, { prompt: "Second" });
+    await h.at(start + MINUTE);
+    expect(h.one()).toMatchObject({ enabled: false, prompt: "First" });
+    h.manager.runNow(id);
+    await h.at(start + 2 * MINUTE);
+    expect(h.started).not.toContain("Second");
+  });
+
+  it("leaves the running routine's results where they are", () => {
+    const h = harness();
+    const { id } = h.manager.create(input({ enabled: true, resultsThreadId: null }), person);
+    const { resultsThreadId } = h.one();
+    expect(resultsThreadId).toBe("own-1");
+    h.manager.update(id, { botId: "bot-b" });
+    expect(h.one()).toMatchObject({ botId: "bot-a", resultsThreadId, proposed: { who: { botId: "bot-b" } } });
+  });
+
+  it("that cannot be read stays on disk and does not stop the routine", async () => {
+    const h = harness();
+    const { id } = h.manager.create(input({ enabled: true }), person);
+    const disk = h.disk();
+    disk.routines[0].proposed = { later: "shape" };
+    writeFileSync(h.file, JSON.stringify(disk));
+    const reloaded = new RoutineManager(h.options);
+    expect(h.one(reloaded)).toMatchObject({ id, enabled: true });
+    await h.at(start + 60 * MINUTE, reloaded);
+    expect(h.started).toEqual(["First"]);
+    expect(h.disk().routines[0].proposed).toEqual({ later: "shape" });
+    reloaded.update(id, { prompt: "Second" });
+    expect(h.disk().routines[0].proposed).toMatchObject({ do: [{ text: "Second" }] });
+  });
+});
+
+describe("where the results go", () => {
+  it("comes back with an earlier version", () => {
+    const h = harness();
+    const { id } = h.manager.create(input({ enabled: true, resultsThreadId: "chosen-1" }), person);
+    expect(h.manager.update(id, { resultsThreadId: null }, person)).toMatchObject({ resultsThreadId: "own-1" });
+    const [{ until }] = h.manager.pastVersions(id)!;
+    expect(h.manager.goBack(id, until, "person")).toMatchObject({ resultsThreadId: "chosen-1" });
+  });
+
+  it("opens no conversation for a change that is refused", () => {
+    const h = harness();
+    const ended = { type: "interval" as const, everyMinutes: 60, anchorAt: start, endsAt: start + 30 * MINUTE };
+    expect(() => h.manager.create(input({ enabled: true, resultsThreadId: null, schedule: ended }), person)).toThrow(/no future runs/);
+    const { id } = h.manager.create(input({ enabled: true }), person);
+    expect(() => h.manager.update(id, { resultsThreadId: null, schedule: ended }, person)).toThrow(/no future runs/);
+    expect(h.discarded).toEqual(["own-1", "own-2"]);
   });
 });
 
 describe("a routine on hold", () => {
+  it("stays there until the person turns it on, whoever changes something else", async () => {
+    const h = harness();
+    const { id } = h.manager.create(input({ enabled: true }), person);
+    const disk = h.disk();
+    disk.routines[0].active.do[0].text = "Something else";
+    writeFileSync(h.file, JSON.stringify(disk));
+    const reloaded = new RoutineManager(h.options);
+    const changed = { hold: { reason: "changed", fields: ["do"] } };
+    expect(reloaded.update(id, { name: "Renamed" }, person)).toMatchObject({ name: "Renamed", ...changed });
+    expect(reloaded.update(id, { enabled: true }, { by: "bot" })).toMatchObject(changed);
+    reloaded.update(id, { enabled: false }, { by: "bot" });
+    expect(() => reloaded.runNow(id)).toThrow(/what it does changed/);
+    expect(reloaded.update(id, { enabled: true }, { by: "bot" })).toMatchObject(changed);
+    reloaded.update(id, { enabled: false }, { by: "bot" });
+    expect(reloaded.update(id, { enabled: true }, { by: "person", undo: true })).toMatchObject(changed);
+    await h.at(start + 60 * MINUTE, reloaded);
+    expect(h.started).toEqual([]);
+    // Written anew, those words are somebody's again.
+    expect(reloaded.update(id, { prompt: "Written by the person" }, person)).not.toHaveProperty("hold");
+  });
+
+  it("starts no run that waited and is not what was asked for any more", async () => {
+    for (const manual of [false, true]) {
+      const h = harness();
+      const { id } = h.manager.create(input({ enabled: true, schedule: { type: "once", at: start + MINUTE } }), person);
+      h.busy.add("bot-a");
+      if (manual) h.manager.runNow(id);
+      await h.at(manual ? start : start + MINUTE);
+      const [queued] = h.manager.listRuns();
+      expect(queued).toMatchObject({ status: "queued" });
+      expect(queued).not.toHaveProperty("check");
+      const disk = h.disk();
+      disk.runs[0].prompt = "Something else";
+      writeFileSync(h.file, JSON.stringify(disk));
+      const reloaded = new RoutineManager(h.options);
+      h.busy.clear();
+      await h.at(start + 2 * MINUTE, reloaded);
+      expect(reloaded.listRuns().find((run) => run.id === queued!.id)).toMatchObject({ status: "missed", error: expect.stringMatching(/changed while it waited/) });
+      expect(h.started).not.toContain("Something else");
+    }
+  });
+
+  it("starts no run asked for by hand while its level has no model", async () => {
+    const h = harness();
+    const { id } = h.manager.create(input({ level: "hard" }), person);
+    h.level("needs-yes");
+    h.manager.runNow(id);
+    await h.at(start + MINUTE);
+    expect(h.manager.listRuns()).toMatchObject([{ status: "missed", error: expect.stringMatching(/needs your yes first/) }]);
+    expect(h.started).toEqual([]);
+    expect(h.one()).not.toHaveProperty("hold");
+  });
+
+
   it("does not run what is not what was turned on, says so once, and runs again when turned on", async () => {
     const h = harness();
     const { id } = h.manager.create(input({ enabled: true }), person);
@@ -198,6 +346,12 @@ describe("a routine on hold", () => {
     h.manager.create(input({ enabled: true, level: "hard", schedule: { type: "once", at: start + 10 * MINUTE } }), person);
     await h.at(start + 10 * MINUTE);
     expect(h.manager.wakeHold(60 * MINUTE)).toEqual({ hold: false });
+    const often = harness();
+    often.level("no-model");
+    often.manager.create(input({ enabled: true, level: "hard" }), person);
+    await often.at(start + 60 * MINUTE);
+    expect(often.one()).toMatchObject({ hold: { reason: "no-model" }, nextRunAt: start + 120 * MINUTE });
+    expect(often.manager.wakeHold(60 * MINUTE)).toEqual({ hold: false });
   });
 
   it("gives every bot of a run one model of the level, kept for that run", async () => {
@@ -210,6 +364,17 @@ describe("a routine on hold", () => {
     expect(h.manager.runModel("thread-1", "bot-a", choose)).toEqual({ instanceId: "engine", model: "hard-1" });
     expect(h.manager.runModel("thread-1", "bot-b", choose)).toEqual({ instanceId: "engine", model: "hard-2" });
     expect(h.manager.runModel("elsewhere", "bot-a", choose)).toBeNull();
+  });
+
+  it("gives way to a model the person picks in the run's conversation, not to one from before it", async () => {
+    const h = harness();
+    h.manager.create(input({ enabled: true, level: "hard" }), person);
+    await h.at(start + 60 * MINUTE);
+    const run = h.manager.runForThread("thread-1");
+    expect(pickedDuringRun(run, { source: "person", setAt: run!.startedAt! + 1 })).toBe(true);
+    expect(pickedDuringRun(run, { source: "person", setAt: start })).toBe(false);
+    expect(pickedDuringRun(run, { source: "router", setAt: run!.startedAt! + 1 })).toBe(false);
+    expect(pickedDuringRun(null, { source: "person", setAt: start })).toBe(false);
   });
 
   it("names a bot that is gone as what is missing", () => {
@@ -263,7 +428,10 @@ describe("a file saved before routines had versions", () => {
     h.manager.settleOldRoutines(({ sourceThreadId }) => sourceThreadId !== undefined);
     const marked = () => new RoutineManager(h.options).listRoutines().filter(({ look }) => look).map(({ name }) => name);
     expect(marked()).toEqual(["Inbox check"]);
-    h.manager.markLooked();
+    // Those who cannot see it have not looked at it.
+    h.manager.markLooked(() => false);
+    expect(marked()).toEqual(["Inbox check"]);
+    h.manager.markLooked(() => true);
     expect(marked()).toEqual([]);
     new RoutineManager(h.options).settleOldRoutines(() => true);
     expect(marked()).toEqual([]);

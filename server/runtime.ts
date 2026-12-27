@@ -30,7 +30,7 @@ import { carriedSummaryText } from "./fresh-thread.ts";
 import { compactBudget, contextWindowFor, shouldCompact } from "./context-budget.ts";
 import { autoCompactWindow } from "./drivers/claude.ts";
 import { provenRequestPerson, SharedComputers, sharedComputerOperation, sharedComputerRegistration } from "./shared-computers.ts";
-import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversation, type CloudLendingTurn } from "./cloud-lending.ts";
+import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversation, pastVersionIsOwners, routineFingerprint as cloudRoutineFingerprint, type CloudLendingTurn } from "./cloud-lending.ts";
 import { botMemoryFiles, createLendingMemory } from "./lending-memory.ts";
 import { SharedComputerControl } from "./shared-computer-control.ts";
 import { handoffRowLine, RoomHandoffs, type RoomHandoff } from "./room-handoffs.ts";
@@ -524,7 +524,7 @@ import { LocalVmSeatPool, type LocalVmSeatHolder } from "./local-vm-seat-pool.ts
 import { RepeatDetector, callKey } from "./repeat-detector.ts";
 import { redactSecretsInText } from "./redact.ts";
 import * as vps from "./vps-computer.ts";
-import { changeRoutineFromScreen, previewRoutineTimes, routineChangeAsked, ROUTINE_RESTARTED, RoutineManager, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
+import { pickedDuringRun, changeRoutineFromScreen, previewRoutineTimes, routineChangeAsked, ROUTINE_RESTARTED, RoutineManager, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
 import { CalendarCallManager, type CalendarCall } from "./calendar-calls.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import { BrowserRuntime, browserRuntimeEnv } from "./browser-runtime.ts";
@@ -728,6 +728,7 @@ import {
   pathSubject,
   roomFeeds,
   routineVisible,
+  visibleRoutine,
   sameAudience,
   SEES_EVERYTHING,
   VisibleSet,
@@ -4247,12 +4248,13 @@ function threadModelGivingWay(botId: string, threadId: string): ModelSelection |
   }) ? own : null;
 }
 
-/** The model a turn in this thread would run on now: the routing spine's
+/** The model a turn in this thread would run on now: that of the routine's run
+ * it belongs to, unless it is the `person`'s own, else the routing spine's
  * frozen pick (A6), else its own or its bot's (healThreadModel). */
-function turnSelection(botId: string, threadId: string): ModelSelection | undefined {
-  const routine = activeRoutineRunForThread(threadId)?.models?.[botId];
-  if (routine) return { ...routine };
+function turnSelection(botId: string, threadId: string, person = false): ModelSelection | undefined {
+  const run = person ? null : activeRoutineRunForThread(threadId), atLevel = run?.models?.[botId];
   const pick = sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId);
+  if (atLevel && !pickedDuringRun(run, pick)) return { ...atLevel };
   if (pick) return { ...pick.selection };
   return threadModelGivingWay(botId, threadId) ? store.bot(botId)?.modelSelection : store.projectBotForTask(botId, threadId)?.modelSelection;
 }
@@ -13251,8 +13253,9 @@ async function startTurn(
   let sessionModel: ModelSelection | null = null;
   try {
     // A routine's run at a level its owner chose keeps to that level, the
-    // lead's too.
-    const atLevel = routineLevelModel(botId, threadId);
+    // lead's too. What the person writes meanwhile in its conversation does not.
+    const ofRun = opts?.automationSource || opts?.cardContinuation || opts?.computerSelectionContinuation || opts?.peerAsk || opts?.userMessage?.peerAsk;
+    const atLevel = ofRun ? routineLevelModel(botId, threadId) : null;
     leadTurn = atLevel ? null : leadTurnFor(botId, threadId);
     if (atLevel) sessionModel = atLevel;
     else if (!leadTurn || leadTurn.kind === "choose") sessionModel = sessionModelFor(botId, threadId, leadTurn !== null);
@@ -15154,6 +15157,7 @@ routines = new RoutineManager({
     const bots = ids.flatMap((id) => store.bot(id) ?? []).filter((bot) => !bot.hidden);
     return levelProblem(bots.map((bot) => ({ id: bot.id, approvalMode: approvalModeForTurn(bot) })), who.level, sessionRoute);
   },
+  ownersMark: (routine) => cloudRoutineIsOwners(routine.id) ? cloudRoutineFingerprint(routine) : undefined,
   onRoutineHeld: (routine, words) => {
     const bot = store.bot(routine.botId);
     if (bot) notify(buildNotification("routine-failed", bot, routine.resultsThreadId ?? bot.threadId, `${redactSecretsInText(routine.name)}: ${words}`));
@@ -20481,6 +20485,7 @@ function projectThread(botId: string, threadId: string): BotRecord | null {
  * thread. Throws as sessionModelFor does. */
 function routineLevelModel(botId: string, threadId: string): ModelSelection | null {
   if (spineOwnsThread(threadId)) return null;
+  if (pickedDuringRun(activeRoutineRunForThread(threadId), sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId))) return null;
   return routines?.runModel(threadId, botId, (level) => {
     const bot = store.bot(botId);
     if (!bot) throw Object.assign(new Error("no such bot"), { status: 404 });
@@ -24781,7 +24786,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const from = fromParam == null ? undefined : Number(fromParam);
       const to = toParam == null ? undefined : Number(toParam);
       return json(res, 200, {
-        routines: routines!.listRoutines().filter((routine) => routineVisible(routine, visible)),
+        routines: routines!.listRoutines().flatMap((routine) => visibleRoutine(routine, visible) ?? []),
         runs: routines!.listRuns(from != null && Number.isFinite(from) ? from : undefined, to != null && Number.isFinite(to) ? to : undefined)
           .filter((run) => routineVisible(run, visible)),
       });
@@ -24820,7 +24825,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, previewRoutineTimes((await readBody(req))?.schedule, Date.now()));
     }
     if (path === "/api/routines/looked" && method === "POST") {
-      routines!.markLooked();
+      routines!.markLooked((routine) => routineVisible(routine, visible));
       return json(res, 200, { ok: true });
     }
     let routineMatch = path.match(/^\/api\/routines\/([\w-]+)\/versions$/);
@@ -24828,7 +24833,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const versions = routines!.pastVersions(routineMatch[1]);
       if (!versions) return json(res, 404, { error: "no such routine" });
       // An earlier version may have been for a bot or a room this person cannot see.
-      return json(res, 200, { versions: versions.filter(({ version }) => !hiddenRoutineTarget(version.who, visible)) });
+      return json(res, 200, { versions: versions.filter(({ version }) => routineVisible(version.who, visible)) });
     }
     routineMatch = path.match(/^\/api\/routines\/([\w-]+)\/run$/);
     if (routineMatch && method === "POST") {
@@ -24857,11 +24862,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // a fingerprint that no longer matches means someone else changed what
       // it runs, and only the owner rewriting its instructions renews it.
       const ownerWriterOnly = CLOUD_OWNER_KEY !== null && previous === CLOUD_OWNER_KEY && !cloudRoutineAuthors?.recorded(routineMatch[1]);
-      // Another version keeps it the owner's only with the same instructions:
-      // the ones it brings back may be someone else's.
-      const otherWords = change !== body && change?.prompt !== before?.prompt;
-      const ownerAuthors = cloudOwnerSession(auth) && (((wasOwners || ownerWriterOnly) && !otherWords) ||
-        (body && typeof body === "object" && "prompt" in body));
+      // An earlier version is the owner's when it was while it was in use. A
+      // change that waited is approved here as on its card: the routine stays whose it was.
+      const goneBack = typeof body?.goBackTo === "number";
+      const ownerAuthors = cloudOwnerSession(auth) && (goneBack
+        ? pastVersionIsOwners(change, routines!.pastOwnersMark(routineMatch[1], body.goBackTo), wasOwners || ownerWriterOnly ? before : undefined)
+        : wasOwners || ownerWriterOnly || (body && typeof body === "object" && "prompt" in body));
       const writer = ownerAuthors && CLOUD_OWNER_KEY ? CLOUD_OWNER_KEY
         : auth.kind === "session" && !cloudOwnerSession(auth) ? actorKey(auth)
           : previous && !cloudOwnerPerson(previous) ? previous : CLOUD_NOBODY_KEY;
@@ -24875,7 +24881,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         else if (ownerAuthors) cloudRoutineAuthors.record(routine.id, routine);
         cloudRoutineAuthors.wrote(routine.id, writer);
       }
-      return routine ? json(res, 200, { routine }) : json(res, 404, { error: "no such routine" });
+      return routine ? json(res, 200, { routine: visibleRoutine(routine, visible) ?? routine }) : json(res, 404, { error: "no such routine" });
     }
     if (routineMatch && method === "DELETE") {
       const removed = routines!.remove(routineMatch[1]);
@@ -28174,7 +28180,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       // A thread's own model that can't run gives way to the bot's when the
       // rerun starts (healThreadModel), so check the model it will run on.
-      const rerunSelection = turnSelection(bot.id, bot.threadId) ?? bot.modelSelection;
+      const rerunSelection = turnSelection(bot.id, bot.threadId, true) ?? bot.modelSelection;
       if (modelChoiceNeeded(rerunSelection)) {
         const refusal = modelChoiceError(bot.name);
         return json(res, refusal.status, { error: refusal.message, code: refusal.code });

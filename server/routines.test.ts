@@ -242,7 +242,7 @@ describe("bounded scheduled overlap and run health", () => {
     h.manager.runNow(routine.id); await h.manager.tick();
     const disk = JSON.parse(readFileSync(h.options.file!, "utf8"));
     Object.assign(disk.routines[0], { failureStreak: 99, skippedRuns: -1, lastSkippedAt: 9e15 });
-    disk.routines[0].proposed.after.overlap = "invalid";
+    disk.routines[0].draft.after.overlap = "invalid";
     writeFileSync(h.options.file!, JSON.stringify(disk));
     for (let i = 0; i < 2; i++) {
       const saved = new PersonRoutines(h.options).listRoutines()[0];
@@ -587,7 +587,8 @@ describe("persistent routine results destinations", () => {
         const file = tempFile();
         writeFileSync(file, JSON.stringify(saved));
         const value = payload.kind === "routine" ? payload.routine : payload.run;
-        const records = payload.kind === "routine" ? new RoutineManager({ ...h.options, file }).listRoutines() : saved.runs;
+        const shown = new RoutineManager({ ...h.options, file });
+        const records = payload.kind === "routine" ? shown.listRoutines() : shown.listRuns();
         expect(JSON.parse(JSON.stringify(records.find((record: any) => record.id === value.id)))).toEqual(JSON.parse(JSON.stringify(value)));
       }
     });

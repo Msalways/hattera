@@ -447,7 +447,8 @@ export function frameForMember(payload: Record<string, unknown>, ctx: FrameConte
     }
     case "routine": {
       const routine = field("routine");
-      return routineVisible(routine, visible) ? payload : undefined;
+      const shown = visibleRoutine(routine, visible);
+      return shown && (shown === routine ? payload : { ...payload, routine: shown });
     }
     case "routine.run": {
       const run = field("run");
@@ -514,6 +515,14 @@ export function noteSeen(payload: Record<string, unknown>, seen: StreamSeen): vo
     case "group": if (id(payload.group)) seen.groups.add(id(payload.group)); break;
     case "group.deleted": if (typeof payload.groupId === "string") seen.groups.delete(payload.groupId); break;
   }
+}
+
+/** A routine as this person is shown it, or undefined: without the change that
+ * waits beside it when that is for a bot or a room they cannot see. */
+export function visibleRoutine<T extends { botId?: unknown; groupId?: unknown; proposed?: unknown }>(routine: T, visible: VisibleSet): T | undefined {
+  if (!routineVisible(routine, visible)) return undefined;
+  const { proposed, ...shown } = routine;
+  return !proposed || routineVisible((proposed as { who?: { botId?: unknown; groupId?: unknown } }).who ?? {}, visible) ? routine : shown as T;
 }
 
 /** A routine or run targets a bot, and may run in a room. */

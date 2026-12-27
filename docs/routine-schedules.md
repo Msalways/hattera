@@ -93,7 +93,9 @@ go back to an earlier one. Going back makes a new version with the old content.
 A routine can name a **level** (very easy to extra hard) instead of using its
 bot's own model. Each run then takes a model from your own group for that
 level, and every bot in the run keeps the one it was given. A run never moves
-to another level by itself.
+to another level by itself. A model you pick in the run's conversation while
+it is going is used instead, and what you write there yourself runs on that
+conversation's own model.
 
 A routine goes **On hold** instead of running when:
 
@@ -103,8 +105,9 @@ A routine goes **On hold** instead of running when:
 - it has a level and model routing is off.
 
 It says which, and you are told once. The first needs you to look at it and
-turn it on again. The others end by themselves once a model can run. A routine
-on hold keeps no backlog. One that runs a single time keeps that time, and
+turn it on again; changing something else in it does not do that. The others
+end by themselves once a model can run. A routine
+on hold keeps no backlog and does not keep the computer awake. One that runs a single time keeps that time, and
 counts as missed after twelve hours.
 
 ### The file

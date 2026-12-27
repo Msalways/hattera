@@ -1390,7 +1390,7 @@ export class RoutineRequestService {
           const patch = operation.action === "update"
             ? restorePatch(undo.before!, now)
             : { enabled: operation.action === "pause" };
-          if (!this.routines.update(routineId, patch, { by: "person" })) return stale;
+          if (!this.routines.update(routineId, patch, { by: "person", undo: true })) return stale;
           break;
         }
         case "delete": {
