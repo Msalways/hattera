@@ -268,7 +268,7 @@ describe("encrypted full workspace backups", () => {
       expect(storeFailure()).toBeNull();
     } finally { closeStore(); }
     // And the copy goes back in.
-    await restoreHdb({ dataDir: source, backupFile: copy, appVersion: "test", serverRunning: () => false });
+    await restoreHdb({ dataDir: source, backupFile: copy, appVersion: "test" });
     const back = openHdb({ dataDir: source, appVersion: "test" });
     expect(back.db.prepare("SELECT 1 AS n FROM boots WHERE id = ?").get(before.bootId)).toEqual({ n: 1 });
     back.close();

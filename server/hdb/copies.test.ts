@@ -18,7 +18,6 @@ import { closeStore, openStore, storeFailure } from "./store.ts";
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "omb-copies-"));
 const copies = (dataDir: string) => (existsSync(backupsDir(dataDir)) ? readdirSync(backupsDir(dataDir)).sort() : []);
-const serverRunning = () => false;
 const appVersion = "1.2.3";
 afterEach(() => {
   closeStore();
@@ -81,7 +80,7 @@ describe("a copy of hattera.db", () => {
     openHdb({ dataDir, appVersion }).close();
     const empty = join(dataDir, "empty.db");
     writeFileSync(empty, "");
-    await expect(restoreHdb({ dataDir, backupFile: empty, appVersion, serverRunning })).rejects.toThrow(/holds no records of Hattera/);
+    await expect(restoreHdb({ dataDir, backupFile: empty, appVersion })).rejects.toThrow(/holds no records of Hattera/);
     const hdb = openHdb({ dataDir, appVersion });
     const real = DatabaseSync.prototype.exec;
     vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
@@ -180,7 +179,7 @@ describe("a copy that a kill cut off", () => {
     const hdb = openHdb({ dataDir, appVersion });
     const good = takeScheduledBackup(hdb.db, dataDir, "daily", 1_000);
     hdb.close();
-    const restore = (backupFile: string) => restoreHdb({ dataDir, backupFile, appVersion, serverRunning });
+    const restore = (backupFile: string) => restoreHdb({ dataDir, backupFile, appVersion });
     const as = (name: string, bytes: Buffer) => {
       const file = join(tempDir(), name);
       writeFileSync(file, bytes);
@@ -272,7 +271,7 @@ describe("a hattera.db of a newer version", () => {
     expect(message).toContain('stop it and run "hattera db restore FILE"');
     expect(message.length).toBeLessThanOrEqual(NEEDS_YOU_TEXT_CHARS);
     // Restoring at once is refused with the same way.
-    const restore = () => restoreHdb({ dataDir, backupFile: copy, appVersion, serverRunning });
+    const restore = () => restoreHdb({ dataDir, backupFile: copy, appVersion });
     await expect(restore()).rejects.toThrow(/newer .* move hattera\.db, hattera\.db-wal and hattera\.db-shm out/s);
     const elsewhere = tempDir();
     for (const name of [HDB_FILE_NAME, `${HDB_FILE_NAME}-wal`, `${HDB_FILE_NAME}-shm`]) if (existsSync(join(dataDir, name))) renameSync(join(dataDir, name), join(elsewhere, name));
@@ -290,7 +289,7 @@ describe("a hattera.db of a newer version", () => {
     const copy = takeScheduledBackup(kept.db, dataDir, "daily", Date.now());
     kept.close();
     writeFileSync(join(dataDir, HDB_FILE_NAME), "not a database, only words");
-    const refused = await restoreHdb({ dataDir, backupFile: copy, appVersion, serverRunning }).catch((error: unknown) => error);
+    const refused = await restoreHdb({ dataDir, backupFile: copy, appVersion }).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(RestoreRefused);
     expect((refused as Error).message).toMatch(/hattera\.db is damaged\. Stop Hattera, move /);
   });

@@ -24,7 +24,8 @@ free (once, if an earlier try already took the copy). With less it starts
 without the file and says so in Needs you; make room and start Hattera again.
 A scheduled copy needs its own size and 8 MB, and is tried again every hour.
 
-To put a copy back, stop Hattera and run `hattera db restore FILE`. That needs
+To put a copy back, stop Hattera and run `hattera db restore FILE`. It is
+refused while a Hattera still has the data folder, also one that hangs. It needs
 a sound `hattera.db` to restore into. If the file is damaged, first move
 `hattera.db`, `hattera.db-wal` and `hattera.db-shm` out of the data folder,
 start Hattera once so that it makes a new one, and stop it. Do the same when

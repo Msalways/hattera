@@ -1,8 +1,8 @@
 // The store on a server with routing off, end to end: hattera.db is there and
 // closed cleanly at exit, nothing of routing answers or is recorded, and a
 // file this build cannot open stops nothing and is said once in Needs you.
-import { spawn } from "node:child_process";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -151,6 +151,24 @@ posixOnly("a server with routing off", () => {
     h.release(next.threadId);
     await vi.waitFor(async () => expect(await health()).toEqual([]), 20_000);
     expect(h.query("SELECT count(*) AS n FROM run_processes")[0].n).toBeGreaterThan(0);
+  }, 90_000);
+
+  it("is not restored under by the command while it does not answer", async () => {
+    let folder = "";
+    h = await start((data) => { folder = data; });
+    const copy = join(h.home, "copy.db");
+    const db = new DatabaseSync(join(folder, "hattera.db"));
+    db.exec(`VACUUM INTO '${copy}'`);
+    db.close();
+    const file = statSync(join(folder, "hattera.db")).ino;
+    process.kill(h.pid, "SIGSTOP");
+    const restored = await new Promise<{ failed: boolean; said: string }>((resolve) => {
+      execFile(process.execPath, [fileURLToPath(new URL("../hattera.ts", import.meta.url)), "db", "restore", copy, "--data-dir", folder],
+        { env: { PATH: process.env.PATH, HOME: h!.home, OMB_TEST_HARNESS: "1" }, timeout: 60_000 }, (error, stdout, stderr) => resolve({ failed: error !== null, said: stdout + stderr }));
+    });
+    process.kill(h.pid, "SIGCONT");
+    expect(restored).toEqual({ failed: true, said: expect.stringContaining(`already using this data directory (process ${h.pid})`) });
+    expect(statSync(join(folder, "hattera.db")).ino).toBe(file);
   }, 90_000);
 
   it("makes a full backup without a damaged store, and says what is missing", async () => {

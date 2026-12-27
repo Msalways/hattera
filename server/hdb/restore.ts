@@ -2,7 +2,8 @@
 // (P2-15, invariant 5): a restore rewinds the mutable tables to the backup
 // and never rewinds a ledger.
 //
-// Offline only: refused while a Hattera server holds the data folder. Steps:
+// Offline only: it holds the data folder's lock, as a server does from its
+// start to its end, so neither works beside the other. Steps:
 // 1. Check the backup (integrity) and its schema: a backup newer than this
 //    code is refused; an older one is migrated forward on a working copy.
 //    The current database must be at this code's schema (start Hattera once
@@ -26,6 +27,7 @@ import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { acquireDataDirLease, type DataDirLease } from "../data-dir-lease.ts";
 import { backupsDir, isUnderWay, vacuumInto } from "./backup.ts";
 import { assertSound, DAMAGED, isDamage, MOVE_ASIDE } from "./damage.ts";
 import { checkMigrationList, schemaVersion, type HdbMigration } from "./migrate.ts";
@@ -61,8 +63,6 @@ export interface RestoreOptions {
   dataDir: string;
   backupFile: string;
   appVersion: string;
-  /** Whether a Hattera server holds this data folder now. */
-  serverRunning: () => boolean | Promise<boolean>;
   migrations?: readonly HdbMigration[];
   now?: () => number;
 }
@@ -113,14 +113,38 @@ function removeCompanions(file: string): void {
   for (const suffix of ["-wal", "-shm", "-journal"]) rmSync(`${file}${suffix}`, { force: true });
 }
 
+/** The lock a start takes, with the same rules for one a crash left. */
+function holdDataDir(dataDir: string): DataDirLease {
+  try {
+    return acquireDataDirLease(dataDir);
+  } catch (error) {
+    throw new RestoreRefused(`Hattera has to be stopped first (hattera stop). ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 export async function restoreHdb(options: RestoreOptions): Promise<RestoreReport> {
+  if (!existsSync(options.backupFile)) throw new RestoreRefused(`there is no backup at ${options.backupFile}`);
+  if (!existsSync(join(options.dataDir, HDB_FILE_NAME))) throw new RestoreRefused(`there is no hattera.db in ${options.dataDir} to restore into; start Hattera once so that it makes one, stop it, then restore`);
+  const lease = holdDataDir(options.dataDir);
+  try {
+    return restoreHeld(options);
+  } finally {
+    try {
+      lease.release();
+    } catch (error) {
+      // What was done stands. The next start takes over the lock of a
+      // process that ended.
+      console.error(`The lock of ${options.dataDir} could not be released: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+/** The restore, while nothing else works on the data folder. */
+function restoreHeld(options: RestoreOptions): RestoreReport {
   const migrations = options.migrations ?? HDB_MIGRATIONS;
   const latest = checkMigrationList(migrations);
   const now = options.now ?? Date.now;
-  if (await options.serverRunning()) throw new RestoreRefused("Hattera is running on this data folder. Stop it (hattera stop), then restore.");
-  if (!existsSync(options.backupFile)) throw new RestoreRefused(`there is no backup at ${options.backupFile}`);
   const currentFile = join(options.dataDir, HDB_FILE_NAME);
-  if (!existsSync(currentFile)) throw new RestoreRefused(`there is no hattera.db in ${options.dataDir} to restore into; start Hattera once so that it makes one, stop it, then restore`);
 
   if (isUnderWay(options.backupFile)) throw new RestoreRefused(`${options.backupFile} was still being written when Hattera stopped, so it is not whole. Choose another copy.`);
   let backupSchema: number;
