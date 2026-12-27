@@ -264,7 +264,7 @@ import { clearObservedMetrics } from "./account-metrics.ts";
 import { GroupUsageReader } from "./group-thread-usage.ts";
 import { ledgerCost } from "./model-prices.ts";
 import type { PriceList } from "./prices.ts";
-import { authDenialBody, currentSignInWays, isAllowedOrigin, provesPerson, provideSignInWays, widenNeedsPerson, type RequestAuth, type SignInElsewhere } from "./request-auth.ts";
+import { authDenialBody, currentSignInWays, isAllowedOrigin, provesPerson, provideSignInWays, requiredCapabilityKind, widenNeedsPerson, type InternalCapabilityKind, type RequestAuth, type SignInElsewhere } from "./request-auth.ts";
 import { checkProviderKey, PROVIDER_KEY_KINDS, providerBaseUrl, type ProviderKeyKind } from "./provider-key-check.ts";
 import { forgetKey, noteKeyAccepted, noteKeyRejected, onKeyRejectionChange } from "./key-rejections.ts";
 import { assertWithinBudget, noteSpend, spendAlertText, spendState, takeSpendAlert } from "./spend.ts";
@@ -2723,7 +2723,7 @@ type InternalCapability = {
   threadId: string;
   generation: string;
   depth: number;
-  kind: "agents" | "connectors" | "connections" | "computer" | "browser" | "hooks" | "phone" | "data";
+  kind: InternalCapabilityKind;
   skillAuthoring: boolean;
   createdBots: number;
   createdRooms?: number;
@@ -22288,22 +22288,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if ((internalCapability.outsideText || holdsOutsideText(internalCapability.threadId)) && !outsideRouteAllowed(method, path)) {
         return json(res, 403, { error: OUTSIDE_ROUTE_REFUSAL });
       }
-      const requiredCapabilityKind = path === "/api/internal/hook"
-        ? "hooks"
-        : path === "/api/internal/browser/mcp"
-        ? "browser"
-        : path === DATA_INTERNAL_MCP_PATH
-        ? "data"
-        : path === "/api/internal/phone/claim"
-        ? "phone"
-        : path.startsWith("/api/internal/connectors/")
-        ? "connectors"
-        : path.startsWith("/api/internal/connections/")
-        ? "connections"
-        : path === "/api/internal/computer-control" || path === "/api/internal/computer/mcp"
-          ? "computer"
-          : "agents";
-      if (internalCapability.kind !== requiredCapabilityKind) {
+      if (internalCapability.kind !== requiredCapabilityKind(path)) {
         return json(res, 403, { error: "this internal capability cannot access that service" });
       }
       if (internalCapability.roomCoordination && method === "POST" && ["/api/internal/ask-bot", "/api/internal/delegate-bot"].includes(path)) {
