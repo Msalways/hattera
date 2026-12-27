@@ -329,13 +329,17 @@ function isAtHome(url: URL, home: URL): boolean {
 }
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** What a server listens on, which some name as their address. */
+const EVERY_ADDRESS = new Set(["0.0.0.0", "[::]"]);
 
 /** An address that a server reached at `from` names. A server may know itself
  * by another name than the one it was reached by: by http, behind a proxy that
- * ends TLS, or by another name of this computer. On the same port it means
+ * ends TLS, by another name of this computer, or by the address it listens
+ * on. On the same port it means
  * itself, and is reached as before. */
 function meantBy(named: URL, from: URL): URL {
-  const itself = named.port === from.port && (named.hostname === from.hostname || (LOOPBACK.has(named.hostname) && LOOPBACK.has(from.hostname)));
+  const itself = named.port === from.port && (named.hostname === from.hostname || EVERY_ADDRESS.has(named.hostname)
+    || (LOOPBACK.has(named.hostname) && LOOPBACK.has(from.hostname)));
   if (!itself || (named.protocol !== "http:" && named.protocol !== from.protocol)) return named;
   const meant = new URL(named);
   meant.protocol = from.protocol;
