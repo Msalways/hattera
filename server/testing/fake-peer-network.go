@@ -57,7 +57,7 @@ func main() {
 			select {
 			case peerSlots <- struct{}{}:
 			default:
-				emit(map[string]any{"id": request.ID, "error": "Fixture peer transport is busy"})
+				emit(map[string]any{"id": request.ID, "error": "Shared group transport is busy. Retry later."})
 				continue
 			}
 		}

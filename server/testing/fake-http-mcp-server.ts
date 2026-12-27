@@ -121,6 +121,8 @@ export interface FakeHttpMcp {
   url: string;
   seenHeaders: IncomingMessage["headers"][];
   calls: unknown[];
+  /** tools/call requests that began to wait out `callDelayMs` */
+  readonly delayedCalls: number;
   /** tools/list requests now waiting out `toolsDelayMs` */
   readonly delayedToolsLists: number;
   /** tools/list requests answered so far */
@@ -148,6 +150,7 @@ export async function startFakeHttpMcp(options: FakeHttpMcpOptions = {}): Promis
   const seenHeaders: FakeHttpMcp["seenHeaders"] = [];
   const streams = new Set<ServerResponse>();
   const calls: unknown[] = [];
+  let delayedCalls = 0;
   let delayedToolsLists = 0;
   let toolsLists = 0;
   let tools = options.tools;
@@ -243,6 +246,7 @@ export async function startFakeHttpMcp(options: FakeHttpMcpOptions = {}): Promis
       // hold the request open: the client's own timeout has to end it
       if (frame.method === "tools/list" && options.silentTools) return;
       if (frame.method === "tools/call" && options.callDelayMs) {
+        delayedCalls += 1;
         await new Promise((resolve) => setTimeout(resolve, options.callDelayMs));
       }
       if (frame.method === "tools/list" && options.toolsDelayMs) {
@@ -301,6 +305,7 @@ export async function startFakeHttpMcp(options: FakeHttpMcpOptions = {}): Promis
     url: `${options.tls ? "https" : "http"}://${host === "::1" ? "[::1]" : host}:${port}/${transport === "sse" ? "sse" : "mcp"}`,
     seenHeaders,
     calls,
+    get delayedCalls() { return delayedCalls; },
     get delayedToolsLists() { return delayedToolsLists; },
     get toolsLists() { return toolsLists; },
     replies,

@@ -735,7 +735,7 @@ function frameText(head: { id?: number; method: string }, params: unknown): stri
 
 // ── plain http:// through the person's HTTP_PROXY ──
 // Node's own env-proxy mode is kept off for an http:// server (Node 24's
-// fetch hangs on a plain request sent through it; mcp-gate-config.ts), yet
+// fetch hangs on a plain request sent through it; proxy-env.ts), yet
 // an internal http:// server may be reachable only through that proxy, as
 // it was for an engine's own client. So such a request is sent to the proxy
 // itself, in absolute form, the way curl and the engines do. https:// stays
