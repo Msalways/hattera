@@ -235,8 +235,8 @@ export interface FollowupPayload {
   unattended?: boolean;
   peerAsk?: Message["peerAsk"];
   mode?: "chat" | "goal";
-  /** "api": a room line sent through the local API with no session behind
-   * it. "call": a person's words relayed from a Live call. */
+  /** "api": a line sent through the local API with no session behind it.
+   * "call": a person's words relayed from a Live call. */
   via?: "api" | "call";
   /** Who queued these words. Absent on the owner's own sends and on every
    * row written before this existed; both read as the profile name. */
@@ -260,6 +260,9 @@ export interface FollowupPayload {
     /** Comms depth captured when the aside was queued, so a degraded
      * follow-up turn inherits the same one-hop chain limit. */
     commsDepth: number;
+    /** The asker's own turn did not start outside: the follow-up turn is
+     * unproven then, else outside (peer-provenance.ts). */
+    unproven?: true;
   };
 }
 export type FollowupStatus = "pending" | "dispatching" | "interrupted" | "cancelled";

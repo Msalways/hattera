@@ -25,6 +25,7 @@ const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const HOST = "omb-t-0123456789ab.fly.dev";
 const PERSONAL = "My Cloud is personal: only your own devices can connect.";
 const secret = randomBytes(32).toString("base64url");
+const TEST_CAPABILITY_KEY = "cloud-personal-fixture-capability";
 let home = "", dataDir = "", base = "", port = 0, log = "";
 let child: ChildProcess | undefined;
 let cloud = false;
@@ -33,12 +34,13 @@ const before = { device: "", deviceId: "", chatOnly: "", bot: { id: "", threadId
   lead: { id: "", threadId: "" }, member: { id: "", threadId: "" }, room: "", launch: "", plan: "", friends: "", routine: "", approved: "", full: { id: "", threadId: "" }, fullShared: "", stale: "", moved: "", fullOld: "", fullApproved: "" };
 const project = () => join(home, "projects", "site");
 
-async function api(method: string, path: string, options: { body?: unknown; token?: string } = {}) {
+async function api(method: string, path: string, options: { body?: unknown; token?: string; headers?: Record<string, string> } = {}) {
   const response = await fetch(`${base}${path}`, {
     method,
     headers: {
       ...(cloud ? { host: HOST, "x-forwarded-for": "203.0.113.9", "x-forwarded-proto": "https", origin: `https://${HOST}` } : {}),
       ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
+      ...options.headers,
       ...(options.body === undefined ? {} : { "content-type": "application/json" }),
     },
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -92,6 +94,7 @@ async function boot(asCloud: boolean) {
       ...(asCloud ? {
         OMB_CLOUD_ROLE: "home", OMB_CLOUD_MACHINE_ID: "3f9c2a4e-8b1d-4c6e-9a7f-2d5e8c1b0a93", OMB_CLOUD_ADMIN_URL: "https://cloud.example.test",
         OMB_CLOUD_BOOTSTRAP_SECRET: secret, OMB_PUBLIC_URL: `https://${HOST}`,
+        OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: TEST_CAPABILITY_KEY,
       } : {
         // The first run is an ordinary self-hosted server driven by its
         // owner over bare loopback. Self-hosted defaults to service trust
@@ -672,7 +675,7 @@ it("a follow-up from the same conversation continues the teammate's thread inste
   await settleAll(owner);
 }, 60_000);
 
-it("a turn in a conversation that is not the owner's keeps a card for the bot's own changes; in the owner's own they apply", async () => {
+it("a turn in a conversation that is not the owner's changes nothing for good; in the owner's own the same changes apply", async () => {
   const owner = await adminPairing();
   await settleAll(owner);
   const bot = () => api("GET", "/api/bots", { token: owner }).then(({ body }) => (body.bots as any[]).find((candidate) => candidate.id === before.roomBot.id));
@@ -688,16 +691,12 @@ it("a turn in a conversation that is not the owner's keeps a card for the bot's 
     ["propose_profile", { title: "Guest's title", reason: "asked" }],
   ] as const) {
     const result = JSON.stringify(await guestTools(name, args));
-    expect(result, name).not.toContain("isError\":true");
+    expect(result, name).toContain("isError\":true");
+    expect(result, name).toContain("Ask me with a new message in our own chat.");
   }
-  const guestCards = ((await api("GET", `/api/threads/${before.theirs}/messages`, { token: owner })).body.messages as any[])
-    .map((message) => message.card).filter((card) => card?.routineRequest || card?.skillRequest || card?.profileRequest);
-  expect(guestCards).toHaveLength(3);
-  for (const card of guestCards) {
-    expect(card.answered).toBeUndefined();
-    expect(card.autoApplied).toBeUndefined();
-    expect(card.options.length).toBeGreaterThan(0);
-  }
+  // Refused, not put to the owner: no card is left for them to answer.
+  expect(((await api("GET", `/api/threads/${before.theirs}/messages`, { token: owner })).body.messages as any[])
+    .filter((message) => message.card?.routineRequest || message.card?.skillRequest || message.card?.profileRequest)).toEqual([]);
   expect(((await api("GET", "/api/routines", { token: owner })).body.routines as any[]).some((routine) => routine.name === "Guest's check")).toBe(false);
   expect(await skills()).not.toContain("guest-links");
   expect((await bot()).title).not.toBe("Guest's title");
@@ -724,7 +723,7 @@ it("a turn in a conversation that is not the owner's keeps a card for the bot's 
   await idle(before.roomBot, owner);
 }, 90_000);
 
-it("a guest's skill card enables only the exact text the owner reviewed, holds a stale update, and leaves nothing behind", async () => {
+it("a skill card left in a guest's conversation enables only the exact text the owner reviewed, holds a stale update, and leaves nothing behind", async () => {
   const owner = await adminPairing();
   await settleAll(owner);
   const botId = before.roomBot.id;
@@ -736,10 +735,16 @@ it("a guest's skill card enables only the exact text the owner reviewed, holds a
     : api("POST", `/api/threads/${before.theirs}/respond`, { token: owner, body });
   const skillText = async (name: string) => (await api("GET", `/api/bots/${botId}/skills/${name}`, { token: owner })).body.text as string | undefined;
   await turn(async () => expect((await api("POST", `/api/bots/${botId}/messages`, { token: owner, body: { text: "Learn the link check.", threadId: before.theirs } })).status).toBe(202));
-  const tools = await agentTools();
+  // A guest's turn is refused such a change now, so the card stands for one
+  // from before: made as if the person had started this turn.
+  const minted = await api("POST", "/api/testing/internal-capability", { token: owner, headers: { "x-openmausbot-test-capability": TEST_CAPABILITY_KEY },
+    body: { botId, threadId: before.theirs, skillAuthoring: true, startedBy: "person" } });
+  expect(minted.status, JSON.stringify(minted.body)).toBe(201);
   const stage = async (name: string, body: string, action: "create" | "update" = "create") => {
-    const result = JSON.stringify(await tools("skill_manage", { action, ...(action === "update" ? { skill_name: name } : {}), skill_md: skillMd(name, body), source: "conversation" }));
-    expect(result).not.toContain("isError\":true");
+    const staged = await fetch(`${base}/api/internal/skills/stage`, { method: "POST",
+      headers: { authorization: `Bearer ${minted.body.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ fromBotId: botId, fromThreadId: before.theirs, action, ...(action === "update" ? { skill_name: name } : {}), skill_md: skillMd(name, body), source: "conversation" }) });
+    expect(staged.status, await staged.text()).toBe(201);
     const card = (await cards()).findLast((candidate) => candidate.skillRequest.name === name && candidate.skillRequest.action === action);
     expect(card).toMatchObject({ options: [action === "create" ? "Enable" : "Update", "Deny"] });
     expect(createHash("sha256").update(card.skillRequest.preview).digest("hex")).toBe(card.skillRequest.sha256);

@@ -48,6 +48,8 @@ export interface AsideItem {
     fromBotName: string;
     unattended?: boolean;
     commsDepth: number;
+    /** The asker's own turn did not start outside (peer-provenance.ts). */
+    unproven?: true;
   };
   /** Who the usage ledger books a degraded follow-up turn to. */
   trigger?: UsageTrigger;
@@ -60,7 +62,14 @@ interface AsideEntry {
 }
 
 /** The first waiting aside of a degraded batch: books the follow-up turn. */
-export type AsideHead = Pick<AsideItem, "trigger" | "aside">;
+export type AsideHead = Pick<AsideItem, "trigger" | "aside"> & {
+  /** None of the batch came from a turn that started outside. */
+  unproven?: true;
+};
+
+/** Hands the joined envelopes to the running turn; `from` is the bot whose
+ * words came last, for the turn's record (peer-provenance.ts). */
+export type AsideInjection = (botId: string, threadId: string, prompt: string, from: string) => Promise<SteerOutcome>;
 
 const asides = new Map<string, AsideEntry>(); // threadId → waiting asides
 
@@ -125,6 +134,7 @@ export function queueAsideMessage(
     fromBotName: string;
     unattended?: boolean;
     commsDepth: number;
+    unproven?: boolean;
     trigger?: UsageTrigger;
   },
 ): QueuedAside {
@@ -138,6 +148,7 @@ export function queueAsideMessage(
       fromBotName: options.fromBotName,
       ...(options.unattended ? { unattended: true } : {}),
       commsDepth: options.commsDepth,
+      ...(options.unproven ? { unproven: true as const } : {}),
     },
     trigger: options.trigger,
   };
@@ -226,7 +237,7 @@ export async function attemptAsideInjection(
   store: AsideStore,
   botId: string,
   threadId: string,
-  inject: (botId: string, threadId: string, prompt: string) => Promise<SteerOutcome>,
+  inject: AsideInjection,
 ): Promise<{ delivered: boolean; count: number } | null> {
   const entry = asides.get(threadId);
   if (!entry || entry.botId !== botId || entry.items.length === 0) return null;
@@ -238,7 +249,7 @@ export async function attemptAsideInjection(
   inFlight.add(threadId);
   let outcome: SteerOutcome;
   try {
-    outcome = await inject(botId, threadId, batch.map((item) => item.prompt).join("\n\n"));
+    outcome = await inject(botId, threadId, batch.map((item) => item.prompt).join("\n\n"), batch.at(-1)!.aside.fromBotName);
   } catch {
     outcome = "indeterminate";
   } finally {
@@ -276,7 +287,7 @@ export interface AsideDrainOptions {
   /** Fold the joined envelopes into the running turn. Returns the seam's
    * tri-state; "refused" means provably not delivered, so the asides stay
    * queued for the next boundary. */
-  inject: (botId: string, threadId: string, prompt: string) => Promise<SteerOutcome>;
+  inject: AsideInjection;
   /** Start the degraded follow-up turn (the seam is gone or the running
    * turn settled first). Mirrors the steer-queue drain contract. */
   run: (
@@ -339,7 +350,7 @@ export async function drainAsideMessages(options: AsideDrainOptions): Promise<vo
       items.map((item) => item.prompt).join("\n\n"),
       last,
       appended.map((message) => message.id),
-      { trigger: items[0]!.trigger, aside: items[0]!.aside },
+      { trigger: items[0]!.trigger, aside: items[0]!.aside, ...(items.every((item) => item.aside.unproven) ? { unproven: true as const } : {}) },
     );
     void Promise.resolve(running).then(
       () => settleChatFollowups(ids, null),

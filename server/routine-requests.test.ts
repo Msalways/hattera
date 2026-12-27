@@ -18,6 +18,7 @@ import {
 import { RoutineManager, type RoutineInput } from "./routines.ts";
 import type { JsonValue } from "./schema.ts";
 import { directApply, type DirectApplyCheck } from "./direct-apply.ts";
+import { mayChangeRoutine, type TurnStanding } from "./lasting-changes.ts";
 
 class MemoryStore implements RoutineRequestStore {
   readonly threads = new Map<string, RoutineRequestMessage[]>();
@@ -1939,6 +1940,101 @@ describe("a bot's own routine changes", () => {
       .toMatchObject({ state: "applied" });
     expect(await service.submit({ botId: "bot-a", threadId: "full-thread", proposal: createProposal({ instructions: "At Full access." }) }))
       .toMatchObject({ state: "applied", appliedBy: "full-access" });
+  });
+
+  describe("by who started the turn", () => {
+    const standing: { now: TurnStanding } = { now: { kind: "person" } };
+    const asker = (service: RoutineRequestService, threadId = "ask-thread") => (proposal: RoutineProposalInput) => service.submit({
+      botId: "bot-a", threadId, proposal,
+      mayChange: (action, isOff) => mayChangeRoutine(action, isOff, standing.now),
+      mixedBy: () => standing.now.by,
+    });
+
+    it("saves a routine made in a mixed turn, off, and starts it once the person says so again", async () => {
+      const { service, routines, store } = own();
+      const submit = asker(service);
+      standing.now = { kind: "mixed", by: "Nova" };
+      const saved = await submit(createProposal());
+      expect(saved).toMatchObject({ state: "applied", appliedBy: "self", nextRunAt: null });
+      expect(saved.note).toMatch(/saved and off: it does not run\. Nova's message came in meanwhile\..*Say it once more and I'll start it/);
+      expect(saved.summary).toContain("Saved, off");
+      expect(saved.detail).toContain("Next run: None, it is saved and off");
+      const routineId = saved.result!.resultId;
+      expect(routines.listRoutines()).toMatchObject([{ id: routineId, enabled: false }]);
+      expect(store.messagesFor("ask-thread")[0]?.card).toMatchObject({ autoApplied: true, answered: "allow" });
+
+      // still mixed: it may be changed as long as it stays off, and not started
+      expect(await submit({ action: "update", routineId, changes: { name: "Evening brief" } })).toMatchObject({ state: "applied", note: expect.stringContaining("still off") });
+      await expect(submit({ action: "resume", routineId })).rejects.toMatchObject({ status: 403, message: expect.stringContaining("Say it once more") });
+      await expect(submit({ action: "run_now", routineId })).rejects.toMatchObject({ status: 403 });
+      expect(routines.listRoutines()).toMatchObject([{ name: "Evening brief", enabled: false }]);
+
+      standing.now = { kind: "person" };
+      expect(await submit({ action: "resume", routineId })).toMatchObject({ state: "applied" });
+      expect(routines.listRoutines()).toMatchObject([{ id: routineId, enabled: true }]);
+      standing.now = { kind: "mixed", by: "Nova" };
+      for (const action of ["pause", "delete", "run_now"] as const) await expect(submit({ action, routineId })).rejects.toMatchObject({ status: 403 });
+      await expect(submit({ action: "update", routineId, changes: { instructions: "Something else." } })).rejects.toMatchObject({ status: 403 });
+      expect(routines.listRoutines()).toMatchObject([{ name: "Evening brief", enabled: true }]);
+    });
+
+    it("does not save the same one off a second time", async () => {
+      const { service, routines } = own();
+      const submit = asker(service);
+      standing.now = { kind: "mixed" };
+      const saved = await submit(createProposal());
+      await expect(submit(createProposal({ name: "Again" }))).rejects.toMatchObject({ status: 409, message: expect.stringContaining(`${saved.result!.resultId}, off`) });
+      expect(routines.listRoutines()).toHaveLength(1);
+    });
+
+    it.each(["ask-thread", "full-thread"])("changes nothing from a room, the local API or an outside run (%s)", async (threadId) => {
+      const { service, routines, store } = own();
+      const running = routines.create({ botId: "bot-a", name: "Digest", prompt: "Digest.", schedule: { type: "daily", time: "09:00", weekdays: [1] } });
+      const submit = asker(service, threadId);
+      for (const kind of ["unproven", "outside"] as const) {
+        standing.now = { kind };
+        await expect(submit(createProposal())).rejects.toMatchObject({ status: 403, message: expect.stringContaining("Ask me with a new message in our own chat") });
+        for (const action of ["pause", "resume", "run_now", "delete"] as const) {
+          await expect(submit({ action, routineId: running.id })).rejects.toMatchObject({ status: 403 });
+        }
+      }
+      expect(routines.listRoutines()).toMatchObject([{ id: running.id, enabled: true }]);
+      expect(store.messagesFor(threadId)).toHaveLength(0);
+    });
+
+    it("asks again as the change is written: words that come in during a cloud check keep it off", async () => {
+      standing.now = { kind: "person" };
+      const { service, routines } = harness(undefined, async () => {
+        standing.now = { kind: "mixed", by: "Nova" };
+        return { ready: true };
+      }, undefined, rule);
+      const submit = asker(service);
+      expect(await submit(createProposal({ runOn: "cloud" }))).toMatchObject({ state: "applied", note: expect.stringContaining("Nova") });
+      expect(routines.listRoutines()).toMatchObject([{ enabled: false }]);
+      standing.now = { kind: "person" };
+      await expect(submit({ action: "resume", routineId: routines.listRoutines()[0]!.id })).rejects.toMatchObject({ status: 403 });
+      expect(routines.listRoutines()).toMatchObject([{ enabled: false }]);
+    });
+
+    it("leaves a card as it is: confirming it on screen is the person's own act", async () => {
+      const { service, routines } = own();
+      standing.now = { kind: "mixed", by: "Nova" };
+      const proposal = createProposal();
+      if (proposal.action !== "create") throw new Error("Expected create");
+      const asked = await asker(service)({ ...proposal, forBot: { botId: "bot-b", name: "Peer" } });
+      expect(asked).toMatchObject({ state: "pending" });
+      expect(asked.note).toBeUndefined();
+      expect(service.resolve({ botId: "bot-a", threadId: "ask-thread", requestId: asked.requestId, behavior: "allow" })).toMatchObject({ state: "applied" });
+      expect(routines.listRoutines()).toMatchObject([{ botId: "bot-b", enabled: true }]);
+    });
+
+    it("can be undone like any other", async () => {
+      const { service, routines } = own();
+      standing.now = { kind: "mixed" };
+      const saved = await asker(service)(createProposal());
+      expect(undo(service, saved.requestId)).toMatchObject({ state: "undone", action: "create" });
+      expect(routines.listRoutines()).toHaveLength(0);
+    });
   });
 
   it("counts only the bot's own enabled routines, and allows the 20th", async () => {

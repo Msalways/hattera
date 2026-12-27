@@ -45,13 +45,18 @@ const REQUEST_QUOTE_MAX = 400;
 
 /** Where the work a bot hands on started, from the harness's records and
  * never from model text: the user's own request, quoted, or anything else.
- * Work handed on again keeps the origin of the work it came from. */
+ * Work handed on again keeps the origin of the work it came from.
+ * `unproven` is an outside that may still be the person: a room, or a line
+ * through the local API. To a reader of a note it is outside like any other;
+ * what the turn may change for good differs (lasting-changes.ts). A record
+ * without it is plain outside, the stricter of the two. */
 export const workOriginSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user"), request: z.string().min(1).max(REQUEST_QUOTE_MAX) }),
-  z.object({ kind: z.literal("outside") }),
+  z.object({ kind: z.literal("outside"), unproven: z.literal(true).optional() }),
 ]);
 export type WorkOrigin = z.infer<typeof workOriginSchema>;
 export const OUTSIDE: WorkOrigin = { kind: "outside" };
+export const UNPROVEN: WorkOrigin = { kind: "outside", unproven: true };
 
 /** Words a note quotes (the user's request, a Chief's retry note): one
  * line, secrets masked, at most `max` characters, and no bracket that could
@@ -65,10 +70,11 @@ type RequestLine = Pick<Message, "role" | "kind" | "text" | "peerAsk" | "relayed
 
 /** The origin of the work a line starts. Only a person's own line, typed or
  * spoken in a client, is the user's request. A line an external interface
- * relayed or a script sent through the local API, another bot's line or
- * aside, or no line at all is outside. */
+ * relayed, another bot's line or aside, or no line at all is outside; one
+ * sent through the local API is unproven, as nothing says who sent it. */
 export function workOrigin(line: RequestLine | undefined): WorkOrigin {
-  if (line?.role !== "user" || line.kind !== "text" || line.peerAsk || line.relayed || line.aside || line.via === "api" || line.shared?.remote) return OUTSIDE;
+  if (line?.role !== "user" || line.kind !== "text" || line.peerAsk || line.relayed || line.aside || line.shared?.remote) return OUTSIDE;
+  if (line.via === "api") return UNPROVEN;
   const request = quoteInNote(line.text ?? "", REQUEST_QUOTE_MAX);
   return request ? { kind: "user", request } : OUTSIDE;
 }
@@ -90,6 +96,79 @@ export function requestWorkOrigin({ trigger, guest, handed, continued, line }: {
 }): WorkOrigin {
   if (trigger || guest) return OUTSIDE;
   return handed ?? continued ?? workOrigin(line);
+}
+
+/** Where a room turn's work started. No room line is proven to be the
+ * person's, so a room is unproven at best. A guest's turn, a routine's run
+ * and a line that came from outside are outside. A thread nobody has written
+ * in yet counts as what the turn that opened it was (`opened`), and as
+ * outside when that is not known. */
+export function roomWorkOrigin({ guest, run, line, opened }: {
+  guest?: boolean;
+  /** A routine's run is under way here, or wrote the line. */
+  run?: boolean;
+  line?: RequestLine & Pick<Message, "sendId">;
+  opened?: "unproven" | "outside";
+}): WorkOrigin {
+  if (guest || run) return OUTSIDE;
+  if (!line) return opened === "unproven" ? UNPROVEN : OUTSIDE;
+  if (line.sendId?.startsWith(CALENDAR_SEND_PREFIX)) return OUTSIDE;
+  const origin = workOrigin(line);
+  return origin.kind === "user" ? UNPROVEN : origin;
+}
+
+/** How the send id of a line a calendar entry wrote into its room starts. */
+export const CALENDAR_SEND_PREFIX = "calendar_";
+
+/** Words that came into a request from someone other than its person. */
+export interface OtherWords {
+  /** The bot whose words they are, when one is known. */
+  by?: string;
+  /** A line nothing proves to be the person's. */
+  unproven?: true;
+}
+
+/** What else came into a request while its turn ran, oldest first. Never
+ * changed in place: a new list each time, so a reader can hold on to what it
+ * saw and tell what came in since. */
+export type RequestMix = readonly OtherWords[];
+
+/** The part of a request's record that other words change. */
+export interface RequestRecord {
+  origin?: WorkOrigin;
+  mix?: RequestMix;
+}
+
+/** Marks a request BEFORE other words reach its turn, so that the turn can
+ * never act on them unmarked. Returns how to take the mark back when the
+ * words provably never arrived; what else came in keeps its own mark. */
+export function mixInto(record: RequestRecord | undefined, words: OtherWords): () => void {
+  if (!record) return () => {};
+  const mark = { ...words };
+  record.mix = [...(record.mix ?? []), mark];
+  return () => { record.mix = without(record.mix, [mark]); };
+}
+
+function without(mix: RequestMix | undefined, gone: RequestMix): RequestMix | undefined {
+  const left = mix?.filter((words) => !gone.includes(words));
+  return left?.length ? left : undefined;
+}
+
+/** The bot whose words came in last, when one is known. */
+export function mixedBy(mix: RequestMix | undefined): string | undefined {
+  return mix?.findLast((words) => words.by)?.by;
+}
+
+/** The person's own line, folded into a running turn, makes the turn theirs
+ * again: `seen` is the mark as it stood before the line was handed over, so
+ * words that came in meanwhile keep theirs. A turn that started outside
+ * stays so; one a local API line started becomes the person's. */
+export function personSteered(record: RequestRecord | undefined, seen: RequestMix | undefined, line: RequestLine): void {
+  if (!record) return;
+  const origin = workOrigin(line);
+  if (origin.kind !== "user") return;
+  record.mix = without(record.mix, seen ?? []);
+  if (record.origin?.kind === "outside" && record.origin.unproven) record.origin = origin;
 }
 
 /** The one rule on consent, in every note that hands a bot work. */

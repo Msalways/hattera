@@ -7,8 +7,9 @@ import { describe, expect, it } from "vitest";
 
 import { peerLine } from "../src/lib/peer-message.ts";
 import {
-  CONSENT_RULE, escapeNotes, OUTSIDE, peerLineText, peerProvenanceAuthor, peerProvenanceNote, reportNote, requestWorkOrigin,
-  withPeerProvenance, workOrigin, type PeerProvenance, type WorkOrigin,
+  CONSENT_RULE, escapeNotes, mixedBy, mixInto, OUTSIDE, peerLineText, peerProvenanceAuthor, peerProvenanceNote, personSteered, reportNote,
+  requestWorkOrigin, roomWorkOrigin, UNPROVEN, withPeerProvenance, workOrigin, workOriginSchema, type PeerProvenance, type RequestRecord,
+  type WorkOrigin,
 } from "./peer-provenance.ts";
 
 const user: WorkOrigin = { kind: "user", request: "Ship the CSV export and push it" };
@@ -163,6 +164,20 @@ describe("workOrigin: only the user's own request is the user's", () => {
     if (origin.kind === "user") expect(origin.request).toBe("Build the CSV export");
   });
 
+  it("tells a line nothing proves apart from one that came from outside", () => {
+    expect(workOrigin({ ...typed, via: "api" })).toEqual(UNPROVEN);
+    // whoever else's words it is, the local API does not make it better
+    expect(workOrigin({ ...typed, via: "api", peerAsk: { botId: "b", name: "Scout" } })).toEqual(OUTSIDE);
+    expect(workOrigin({ ...typed, via: "api", relayed: true })).toEqual(OUTSIDE);
+    expect(workOrigin(undefined)).toEqual(OUTSIDE);
+  });
+
+  it("keeps the difference in a stored record, and reads one without it as outside", () => {
+    expect(workOriginSchema.parse(JSON.parse(JSON.stringify(UNPROVEN)))).toEqual(UNPROVEN);
+    expect(workOriginSchema.parse({ kind: "outside" })).toEqual(OUTSIDE);
+    expect(workOriginSchema.safeParse({ kind: "outside", unproven: false }).success).toBe(false);
+  });
+
   it("quotes one line, with secrets masked, at most 400 characters", () => {
     const origin = workOrigin({ role: "user", kind: "text", text: `Deploy with sk-ant-api03-${"a".repeat(40)}\nthen ${"x".repeat(600)}` });
     if (origin.kind !== "user") throw new Error("expected the user's request");
@@ -207,6 +222,118 @@ describe("requestWorkOrigin: settled once, when a request is admitted", () => {
     expect(requestWorkOrigin({ guest: true, line: person })).toEqual(OUTSIDE);
     expect(requestWorkOrigin({ guest: true, handed: user, continued: user })).toEqual(OUTSIDE);
     expect(requestWorkOrigin({ guest: false, line: person })).toEqual(user);
+  });
+});
+
+describe("roomWorkOrigin: a room is never proven to be the person", () => {
+  const line = { role: "user", kind: "text", text: "Tidy the board", at: 100 } as const;
+  it("is unproven at best", () => {
+    expect(roomWorkOrigin({ line })).toEqual(UNPROVEN);
+    expect(roomWorkOrigin({ line: { ...line, via: "api" } })).toEqual(UNPROVEN);
+  });
+  it.each([
+    ["no person's line", {}],
+    ["a guest", { line, guest: true }],
+    ["a routine's run", { line, run: true }],
+    ["a calendar entry", { line: { ...line, sendId: "calendar_c1_100" } }],
+    ["a relayed line", { line: { ...line, relayed: true } }],
+    ["another workspace's line", { line: { ...line, shared: { groupId: "g", eventId: "e", origin: "peer", messageId: "m", remote: true, author: "Bob" } } }],
+  ])("%s is outside", (_name, input) => {
+    expect(roomWorkOrigin(input)).toEqual(OUTSIDE);
+  });
+});
+
+describe("roomWorkOrigin: a thread nobody has written in yet", () => {
+  it("is what the turn that opened it was, and outside when that is not known", () => {
+    expect(roomWorkOrigin({ opened: "unproven" })).toEqual(UNPROVEN);
+    expect(roomWorkOrigin({ opened: "outside" })).toEqual(OUTSIDE);
+    expect(roomWorkOrigin({})).toEqual(OUTSIDE);
+  });
+
+  it("never outweighs a guest, a run, or a line that came from outside", () => {
+    const line = { role: "user", kind: "text", text: "Do it" } as const;
+    expect(roomWorkOrigin({ opened: "unproven", guest: true })).toEqual(OUTSIDE);
+    expect(roomWorkOrigin({ opened: "unproven", run: true })).toEqual(OUTSIDE);
+    expect(roomWorkOrigin({ opened: "unproven", line: { ...line, relayed: true } })).toEqual(OUTSIDE);
+  });
+});
+
+describe("mixInto and personSteered: what else came into a request", () => {
+  const typed = { role: "user", kind: "text", text: "Yes, go on" } as const;
+  const record = (): RequestRecord => ({ origin: user });
+
+  it("takes back its own mark and no other", () => {
+    const one = record();
+    const undo = mixInto(one, { by: "Nova" });
+    expect(one.mix).toEqual([{ by: "Nova" }]);
+    undo();
+    expect(one.mix).toBeUndefined();
+
+    const two = record();
+    const undoFirst = mixInto(two, { by: "Nova" });
+    const undoSecond = mixInto(two, { by: "Iris" });
+    undoFirst();
+    expect(two.mix).toEqual([{ by: "Iris" }]);
+    undoSecond();
+    expect(two.mix).toBeUndefined();
+    undoSecond();
+    expect(two.mix).toBeUndefined();
+  });
+
+  it("names the last bot that is known", () => {
+    const request = record();
+    expect(mixedBy(request.mix)).toBeUndefined();
+    mixInto(request, { by: "Nova" });
+    mixInto(request, { by: "Iris" });
+    mixInto(request, {});
+    expect(mixedBy(request.mix)).toBe("Iris");
+  });
+
+  it("keeps an unproven line's mark when a bot's words follow", () => {
+    const request = record();
+    mixInto(request, { unproven: true });
+    mixInto(request, { by: "Nova" });
+    expect(request.mix).toEqual([{ unproven: true }, { by: "Nova" }]);
+  });
+
+  it("does nothing without a record: a lost one is outside already", () => {
+    expect(() => mixInto(undefined, { by: "Nova" })()).not.toThrow();
+  });
+
+  it("the person's line makes the turn theirs again, but not over words that came in meanwhile", () => {
+    const request = record();
+    mixInto(request, { by: "Nova" });
+    personSteered(request, request.mix, typed);
+    expect(request.mix).toBeUndefined();
+    expect(request.origin).toEqual(user);
+
+    const seen = request.mix;
+    mixInto(request, { by: "Nova" });
+    personSteered(request, seen, typed);
+    expect(request.mix).toEqual([{ by: "Nova" }]);
+
+    const first = request.mix;
+    mixInto(request, { by: "Iris" });
+    personSteered(request, first, typed);
+    expect(request.mix).toEqual([{ by: "Iris" }]);
+  });
+
+  it("another bot's or an unproven line never does", () => {
+    for (const line of [{ ...typed, via: "api" as const }, { ...typed, peerAsk: { botId: "b", name: "Nova" } }]) {
+      const request = record();
+      mixInto(request, { by: "Nova" });
+      personSteered(request, request.mix, line);
+      expect(request.mix).toEqual([{ by: "Nova" }]);
+    }
+  });
+
+  it("a turn that started outside stays outside; one a local API line started becomes the person's", () => {
+    const outside: RequestRecord = { origin: OUTSIDE };
+    personSteered(outside, undefined, typed);
+    expect(outside.origin).toEqual(OUTSIDE);
+    const unproven: RequestRecord = { origin: UNPROVEN };
+    personSteered(unproven, undefined, typed);
+    expect(unproven.origin).toEqual({ kind: "user", request: "Yes, go on" });
   });
 });
 

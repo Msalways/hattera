@@ -45,7 +45,8 @@ try {
     `await import(${JSON.stringify(pathToFileURL(join(root, "server/testing/fake-claude-cli.ts")).href)});`,
   ].join("\n"), { mode: 0o700 });
   await api("PATCH", "/api/instances/claude", { cli: wrapper });
-  await control(["send", "--bot", pepper.id, "--text", "Please schedule a recurring inbox check. Show me the confirmation card."]);
+  // Typed in the app: only the person's own line may make a routine.
+  await api("POST", `/api/bots/${pepper.id}/messages`, { text: "Please schedule a recurring inbox check. Show me the confirmation card." });
   await until(() => existsSync(fixture.fixtureDumpPath));
   const captured = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).mcpConfig.mcpServers.agents;
   const proxy = spawn(process.execPath, ["--experimental-strip-types", join(root, "server/drivers/agents-proxy.ts")], {

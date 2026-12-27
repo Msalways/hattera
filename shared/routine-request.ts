@@ -81,7 +81,8 @@ export interface RoutineRequestTargetBot {
 }
 
 export type RoutineRequestOperation =
-  | { action: "create"; routine: RoutineRequestDefinition; forBot?: RoutineRequestTargetBot }
+  /** startsOff: saved, and off until the person says so. */
+  | { action: "create"; routine: RoutineRequestDefinition; forBot?: RoutineRequestTargetBot; startsOff?: true }
   | { action: "update"; routineId: string; expectedUpdatedAt: number; changes: RoutineRequestChanges; forBot?: RoutineRequestTargetBot }
   | { action: "pause"; routineId: string; expectedUpdatedAt: number; forBot?: RoutineRequestTargetBot }
   | { action: "resume"; routineId: string; expectedUpdatedAt: number; forBot?: RoutineRequestTargetBot }

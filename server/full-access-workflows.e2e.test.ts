@@ -35,16 +35,19 @@ it("applies requested Full Access workflows through MCP without duplicate approv
   const messages = async (threadId: string) => (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).messages as any[];
   const unanswered = async (threadId: string) => (await messages(threadId)).filter(message => message.card && !message.card.answered && !message.card.dismissed);
   const step = (tool: string, args: unknown, expectError = false) => ({ tool, arguments: args, expectError });
-  const run = async (bot: any, threadId: string, text: string, steps: any[], options: { pending?: boolean; resumeReply?: string; guarded?: "ask" | "full" } = {}) => {
+  const run = async (bot: any, threadId: string, text: string, steps: any[], options: { pending?: boolean; resumeReply?: string;
+    /** Follow the request by its send id. The person's own line, unless `guarded`: a line an external interface relays. */
+    tracked?: boolean; guarded?: "ask" | "full" } = {}) => {
     const before = providerTurns().length;
     const reply = `Fixture result ${before}: ${text}`;
     (plans[bot.id] ??= { turns: [] }).turns.push({ steps, reply });
     if (options.resumeReply) plans[bot.id].turns.push({ reply: options.resumeReply });
     writeFileSync(planPath, JSON.stringify(plans));
-    const guardedInput = options.guarded ? { threadId, text, sendId: randomUUID(), expectedApprovalMode: options.guarded,
-      expectedActiveLeafId: (await api("GET", `/api/threads/${threadId}/messages?limit=1`)).activeLeafId } : undefined;
-    const accepted = guardedInput ? await api("POST", `/api/bots/${bot.id}/messages/guarded`, guardedInput, 202)
-      : await cli("send", "--bot", bot.id, "--task", threadId, "--text", text);
+    const sendId = options.tracked || options.guarded ? randomUUID() : undefined;
+    const sendPath = `/api/bots/${bot.id}/messages${options.guarded ? "/guarded" : ""}`;
+    const input = { threadId, text, ...(sendId ? { sendId } : {}), ...(options.guarded ? { expectedApprovalMode: options.guarded,
+      expectedActiveLeafId: (await api("GET", `/api/threads/${threadId}/messages?limit=1`)).activeLeafId } : {}) };
+    const accepted = await api("POST", sendPath, input, 202);
     const expectedTurns = options.resumeReply ? 3 : 1; // caller, requested teammate, caller's one summary
     await expect.poll(() => providerTurns().length, { timeout: 25_000 }).toBe(before + expectedTurns);
     expect((await cli("wait", "--bot", bot.id, "--task", threadId, "--timeout", "25")).status).toBe(options.pending ? "needs-user" : "settled");
@@ -60,13 +63,13 @@ it("applies requested Full Access workflows through MCP without duplicate approv
     // A settled immediate tool result must not queue a later setup continuation.
     await new Promise(resolve => setTimeout(resolve, 150));
     expect(providerTurns()).toHaveLength(before + expectedTurns);
-    if (guardedInput) {
-      const route = `/api/bots/${bot.id}/requests/${guardedInput.sendId}?threadId=${threadId}`;
+    if (sendId) {
+      const route = `/api/bots/${bot.id}/requests/${sendId}?threadId=${threadId}`;
       guardedRoutes.set(threadId, route);
       const snapshot = await api("GET", route);
       expect(snapshot).toMatchObject({ messageId: accepted.message.id, phase: options.pending ? "waiting" : "settled" });
       expect(snapshot.messages.filter((message: any) => message.turnTerminal).every((message: any) => message.requestMessageId === accepted.message.id)).toBe(true);
-      expect((await api("POST", `/api/bots/${bot.id}/messages/guarded`, guardedInput, 202)).message.id).toBe(accepted.message.id);
+      expect((await api("POST", sendPath, input, 202)).message.id).toBe(accepted.message.id);
       expect(providerTurns()).toHaveLength(before + expectedTurns);
     }
     return caller;
@@ -152,7 +155,7 @@ it("applies requested Full Access workflows through MCP without duplicate approv
           specialist("Mira", "Research"), { action: "update", botId: chief.id, fields: { description: "Coordinates monthly fixture reports" } },
         ] }),
         step("create_bot", { name: "Theo", role: "Totals checker", instructions: "Check fixture totals before each report." }),
-      ], { guarded: "full" });
+      ], { tracked: true });
     expect(created.permissionMode).toBe("bypassPermissions");
     for (const entry of created.evidence.filter((item: any) => ["propose_profile", "propose_routine", "skill_manage", "propose_team_setup"].includes(item.step?.tool))) {
       expect(entry.response.result.content[0].text).toContain("No additional confirmation is needed");
@@ -218,7 +221,7 @@ it("applies requested Full Access workflows through MCP without duplicate approv
       step("propose_routine", { name: "Own Ask report", instructions: "Report from the Ask task.", schedule }),
       step("skill_manage", { action: "create", skill_md: skill("own-ask-review", "Applies at once as the bot's own skill."), source: "conversation" }),
       step("propose_team_setup", { reason: "Ask task specialist review", operations: [specialist("Pending specialist", "Operations")] }),
-    ], { pending: true, guarded: "ask" });
+    ], { pending: true, tracked: true });
     expect(askTurn.permissionMode).not.toBe("bypassPermissions");
     const askCards = await unanswered(ask.threadId);
     expect(askCards).toHaveLength(1);
@@ -241,7 +244,7 @@ it("applies requested Full Access workflows through MCP without duplicate approv
 
     const inverseTurn = await run(inverse, inverse.activeTaskId, "Apply my requested title in this Full Access task even though my bot default is Ask.", [
       step("propose_profile", { title: "Applied from Full task", reason: "User requested this title" }),
-    ], { guarded: "full" });
+    ], { tracked: true });
     expect(inverseTurn.permissionMode).toBe("bypassPermissions");
     expect((await bots()).find(bot => bot.id === inverse.id)).toMatchObject({ title: "Applied from Full task", approvalMode: "ask" });
     expect(await unanswered(chief.activeTaskId)).toHaveLength(0);
