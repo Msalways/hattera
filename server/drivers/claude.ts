@@ -1585,7 +1585,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     };
     // The models served came from the Models API (this process's last answer).
     let listedByApi = false;
-    type Listing = { listed: ClaudeListedCatalog } | { listed: null; reason: string; final: boolean };
+    /** `reason` beside a list: why the more reliable source did not give it. */
+    type Listing = { listed: ClaudeListedCatalog; reason: string | null } | { listed: null; reason: string; final: boolean };
     /** The models from the most reliable source this instance has (see
      * claude-models.ts): the Models API for an API key on Anthropic's own
      * API, else the installed CLI's own list. */
@@ -1601,7 +1602,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           const options = await listAnthropicApiModels({ apiKey, baseUrl: apiBase });
           if (options.length) {
             listedByApi = true;
-            return { listed: { options } };
+            return { listed: { options }, reason: null };
           }
           reasons.push("The Anthropic Models API listed no models for this key.");
         } catch (error) {
@@ -1618,7 +1619,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const key = listingKey(env);
       if (!force && key && cliListing?.key === key) {
         return cliListing.listed
-          ? { listed: cliListing.listed }
+          ? { listed: cliListing.listed, reason: reasons.join(" ") || null }
           : { listed: null, reason: [...reasons, cliListing.reason ?? ""].filter(Boolean).join(" "), final: true };
       }
       // The isolation a turn gets: no MCP server starts, and this machine's
@@ -1636,7 +1637,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ...(options.some((option) => option.id === CLAUDE_CLI_DEFAULT_MODEL) ? { default: CLAUDE_CLI_DEFAULT_MODEL } : {}),
         };
         if (key) cliListing = { key, listed, reason: null };
-        return { listed };
+        return { listed, reason: reasons.join(" ") || null };
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         const final = error instanceof ClaudeListingError && error.answered;
@@ -1651,7 +1652,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       try {
         if (listing.listed) {
           models = await mergeLocalInject(readClaudeModelCatalog(catalogEnv, listing.listed), catalogEnv);
-          catalogProbe = { state: "ok", reason: null, observedAt };
+          catalogProbe = { state: listing.reason ? "probe_failed" : "ok", reason: listing.reason, observedAt };
         } else {
           // A list Claude Code gave earlier stays through a failure that may
           // pass (a slow start, a timeout). A binary that answered it lists

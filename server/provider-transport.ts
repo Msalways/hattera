@@ -16,7 +16,7 @@ import type { LookupFunction } from "node:net";
 import { Readable } from "node:stream";
 
 import { addressScope, type AddressScope } from "../shared/custom-provider.ts";
-import { keyedFetch } from "./keyed-fetch.ts";
+import { keyedFetch, RedirectRefused } from "./keyed-fetch.ts";
 
 export interface ResolvedAddress { address: string; family: number }
 /** Every address a host name resolves to. Injected in tests: no real DNS. */
@@ -132,7 +132,7 @@ export function plainHttpFetch(reach: PlainHttpReach, resolve: HostResolver = sy
       if (status >= 300 && status < 400 && answer.headers.location) {
         answer.resume();
         request.destroy();
-        return fail(new TypeError("fetch failed: the provider redirected the request, which is never followed"));
+        return fail(new RedirectRefused());
       }
       const responseHeaders = new Headers();
       for (const [key, value] of Object.entries(answer.headers)) {

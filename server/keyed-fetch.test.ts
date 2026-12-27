@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { listCustomAuthConfigs } from "./composio.ts";
 import { listAnthropicApiModels } from "./drivers/claude-models.ts";
-import { keyedFetch } from "./keyed-fetch.ts";
+import { testCustomProvider } from "./custom-providers.ts";
+import { keyedFetch, RedirectRefused } from "./keyed-fetch.ts";
 import { listVoices, synthesize, verifyKey } from "./tts/elevenlabs.ts";
 
 const servers: Server[] = [];
@@ -40,7 +41,7 @@ describe("a request with a configured key", () => {
   it.each([301, 302, 303, 307, 308])("does not follow a %i", async (status) => {
     const { url, asked, reached } = await redirecting(status);
     for (const method of ["GET", "POST"]) {
-      await expect(keyedFetch(url, { method, headers: { "x-any-key": "test-key" }, redirect: "follow" })).rejects.toThrow();
+      await expect(keyedFetch(url, { method, headers: { "x-any-key": "test-key" }, redirect: "follow" })).rejects.toThrow(RedirectRefused);
     }
     expect(asked()).toBe(2);
     expect(reached).toEqual([]);
@@ -51,13 +52,28 @@ describe("a request with a configured key", () => {
     ["the model list of an API key", (url) => listAnthropicApiModels({ apiKey: "test-key", baseUrl: url })],
     ["the check of a voice key", () => verifyKey("test-key").then((result) => { if (!result.ok) throw new Error(result.message); })],
     ["the voice list", (url) => listVoices("test-key", url)],
+    ["the check of an own provider", (url) => testCustomProvider({
+      kind: "chat-completions", displayName: "Fixture", url, key: "test-key",
+      auth: { scheme: "header", header: "x-any-key" }, listModels: true, headers: [], models: [],
+    }).then((result) => { if (!result.ok) throw new Error(result.error); })],
     ["speech", (url) => synthesize("hello", "voice", "test-key", url)],
   ])("goes to its own address only: %s", async (_name, call) => {
     const { url, asked, reached } = await redirecting();
     vi.stubEnv("OMB_COMPOSIO_API", url);
     vi.stubEnv("OMB_ELEVENLABS_API", url);
-    await expect(call(url)).rejects.toThrow();
+    const failure = await call(url).then(() => null, (error: Error) => error);
+    // The person learns what happened; the text names no address, as a bot
+    // may read it too.
+    expect(failure?.message).toMatch(/redirect.*change the address in the settings/);
+    expect(failure?.message).not.toMatch(/127\.0\.0\.1|http/);
     expect(asked()).toBe(1);
     expect(reached).toEqual([]);
+  });
+
+  it("fails as fetch does for any other reason", async () => {
+    const url = await listen((request) => { request.socket.destroy(); });
+    const failure = await keyedFetch(url).then(() => null, (error: Error) => error);
+    expect(failure).toBeInstanceOf(TypeError);
+    expect(failure).not.toBeInstanceOf(RedirectRefused);
   });
 });

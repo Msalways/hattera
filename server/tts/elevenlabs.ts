@@ -16,7 +16,7 @@
 // its included token (included-services.ts). Only a key being saved is
 // verified, and that is always an own key.
 import { elevenLabsProviderApi } from "../included-services.ts";
-import { keyedFetch } from "../keyed-fetch.ts";
+import { keyedFetch, RedirectRefused } from "../keyed-fetch.ts";
 
 const MODEL = "eleven_flash_v2_5";
 // 64kbps mono is indistinguishable for speech and a third of the bytes
@@ -78,7 +78,8 @@ export async function verifyKey(key: string): Promise<VerifyResult> {
     });
     if (res.ok) return { ok: true };
     return { ok: false, message: message(res.status, "checking that key", await safeJson(res)) };
-  } catch {
+  } catch (error) {
+    if (error instanceof RedirectRefused) return { ok: false, message: error.message };
     return { ok: false, message: "Couldn't reach ElevenLabs to check that key — check your connection." };
   }
 }
