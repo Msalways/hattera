@@ -20,7 +20,8 @@ export type BotDefaultsProfile = Partial<Pick<WireBot,
   cwd?: string | null;
   peers?: string[] | null;
   browserProfile?: string | null;
-  mcpServers?: string[] | null;
+  /** The servers a new bot starts with; none when absent. */
+  mcpServers?: string[];
   toolScope?: ToolScope | null;
   parkDirectMessages?: boolean;
 };

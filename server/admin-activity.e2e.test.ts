@@ -174,6 +174,8 @@ posixOnly("admin activity log", () => {
     const botId = bot.body.bot.id as string;
     expect((await api("PATCH", `/api/bots/${botId}`, { visibility: { people: [ADA] } }, BOSS)).status).toBe(200);
     expect((await api("PATCH", `/api/bots/${botId}`, { approvePeerComms: true }, BOSS)).status).toBe(200);
+    // A bot chosen while adding a server is that bot's change, as on its own settings.
+    expect((await api("POST", "/api/mcp/servers", { name: "chosen", command: process.execPath, bots: [botId] }, BOSS)).status).toBe(201);
     // display-only and refused changes leave no row
     expect((await api("PATCH", `/api/bots/${botId}`, { pinned: true }, ADA)).status).toBe(200);
     expect((await api("PATCH", `/api/bots/${botId}`, { visibility: { people: ["nope"] } }, BOSS)).status).toBe(400);
@@ -191,12 +193,17 @@ posixOnly("admin activity log", () => {
     for (const action of ["mcp.update", "bot.create", "visibility.update", "bot.update", "webhook.create", "webhook.delete", "session.revoke", "pairing.create", "bot.delete"]) {
       expect(actions, action).toContain(action);
     }
-    expect(actions.filter((action) => action === "bot.update")).toHaveLength(1); // not the pin, not the refused audience
+    expect(actions.filter((action) => action === "bot.update")).toHaveLength(2); // not the pin, not the refused audience
+    expect(rows.find((entry) => entry.action === "bot.update" && entry.changed.includes("mcpServers")))
+      .toMatchObject({ who: BOSS, target: { kind: "bot", id: botId }, before: { mcpServers: [] }, after: { mcpServers: ["chosen"] } });
     expect(actions).not.toContain("engine.auth-sign-out"); // refused: nothing happened
     expect(actions.filter((action) => action === "visibility.update")).toHaveLength(1);
     const audience = rows.find((entry) => entry.action === "visibility.update");
     expect(audience).toMatchObject({ who: BOSS, target: { kind: "bot", id: botId, name: "Audit Owl" }, before: { visibility: "everyone" }, after: { visibility: { people: [ADA] } } });
-    const mcpRow = rows.find((entry) => entry.action === "mcp.update");
+    const serverRow = (name: string) => rows.find((entry) => entry.action === "mcp.update"
+      && entry.changed.some((path: string) => path.startsWith(`mcpServers.${name}.`)));
+    expect(serverRow("chosen")).toMatchObject({ who: BOSS, after: { "mcpServers.chosen.command": process.execPath, "mcpServers.chosen.enabled": false } });
+    const mcpRow = serverRow("fixture");
     expect(JSON.stringify(mcpRow)).not.toContain(MCP_SECRET);
     expect(JSON.stringify(mcpRow)).not.toContain(ARG_SECRET);
     expect(JSON.stringify(mcpRow)).toContain("--api-key");

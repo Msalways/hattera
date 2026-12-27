@@ -50,8 +50,8 @@ export type BotPatchRequest = Partial<Pick<WireBot,
   computer?: Surface | "off" | null;
   /** null or "" clears the named profile: the bot's own session again. */
   browserProfile?: string | null;
-  /** null clears the explicit list: every enabled MCP server again. */
-  mcpServers?: string[] | null;
+  /** Every MCP server this bot may use; an empty list is none. */
+  mcpServers?: string[];
   section?: string | null;
   /** SV-10: personal, code, or both (null is both too). */
   showsIn?: ShowsIn | null;

@@ -435,8 +435,8 @@ describe("bot patch queue", () => {
 
 describe("botStatePatch", () => {
   it("turns every clearing null into the absent field bot state keeps", () => {
-    expect(botStatePatch({ computer: null, connectorTools: null, connectorScopes: null, browserProfile: null, mcpServers: null, name: "Maus" }))
-      .toEqual({ computer: undefined, connectorTools: undefined, connectorScopes: undefined, browserProfile: undefined, mcpServers: undefined, name: "Maus" });
+    expect(botStatePatch({ computer: null, connectorTools: null, connectorScopes: null, browserProfile: null, name: "Maus" }))
+      .toEqual({ computer: undefined, connectorTools: undefined, connectorScopes: undefined, browserProfile: undefined, name: "Maus" });
   });
 
   it("keeps set values and drops the wire-only consent flags", () => {

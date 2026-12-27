@@ -63,6 +63,16 @@ describe("configured bot creation", () => {
     expect(f.bodies[1]).not.toHaveProperty("toolScope");
   });
 
+  it("creates the bot with exactly the MCP servers that were chosen, in the same request", async () => {
+    for (const mcpServers of [undefined, ["notes"]]) {
+      const f = fixture("ask");
+      if (mcpServers) f.draft.patch({ mcpServers });
+      await createConfiguredBot(f.draft, f.request, persistBotUpdate, f.approvals);
+      expect(f.bodies[0]).toMatchObject({ useDefaults: false, settings: { mcpServers: mcpServers ?? [] } });
+      expect(f.bodies[1]).not.toHaveProperty("mcpServers");
+    }
+  });
+
   it("keeps the server-completed workspace effort when applying draft settings", async () => {
     const selection = { instanceId: "claude", model: "sonnet", effort: "high" as const };
     const f = fixture("ask", 0, selection);

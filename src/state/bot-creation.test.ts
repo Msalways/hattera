@@ -2,7 +2,7 @@ import { createElement, type Dispatch } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { botRole, roleProfilePatch } from "@/lib/bot-roles";
-import { createBotWithRole, initialState, reducer, StoreProvider, useStore, type Action, type Bot } from "./store";
+import { createBotWithRole, duplicateBotSettings, initialState, reducer, StoreProvider, useStore, type Action, type Bot } from "./store";
 
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const deferred = () => {
@@ -23,6 +23,14 @@ function mount(request: typeof fetch) {
   return dispatch;
 }
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe("a copied bot", () => {
+  it("names the original's MCP servers, also when it has none", () => {
+    expect(duplicateBotSettings({ mcpServers: ["notes"] } as Bot)).toEqual({ mcpServers: ["notes"] });
+    expect(duplicateBotSettings({ mcpServers: [], toolScope: null } as unknown as Bot)).toEqual({ mcpServers: [], toolScope: null });
+    expect(duplicateBotSettings({} as Bot)).toEqual({ mcpServers: [] });
+  });
+});
 
 describe("bot presets", () => {
   const bot = { id: "created", name: "Scout", messages: [] };

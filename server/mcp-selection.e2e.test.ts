@@ -75,7 +75,7 @@ it("imports atomically and mounts the selected MCP servers in fresh direct and r
     expect((await api("GET", "/api/mcp/servers")).body).toEqual(before);
     expect((await api("POST", "/api/mcp/servers/notes/test")).body).toMatchObject({ ok: true, tools: [{ name: "read_notes" }] });
     const { bot } = await control(["new-bot", "--name", "MCP fixture"]) as { bot: Bot };
-    const selected = async (mcpServers: string[] | null) => {
+    const selected = async (mcpServers: string[]) => {
       expect((await api("PATCH", `/api/bots/${bot.id}`, { mcpServers })).status).toBe(200);
     };
     const turn = async (expected: string[]) => {
@@ -89,6 +89,8 @@ it("imports atomically and mounts the selected MCP servers in fresh direct and r
     // Import alone grants nothing, even when the source requested enabled.
     await turn([]);
     for (const name of ["notes", "constructor"]) expect((await api("PATCH", `/api/mcp/servers/${name}`, { enabled: true })).status).toBe(200);
+    // Nor does turning a server on: the person has to choose the bot.
+    await turn([]);
     await selected(["notes"]);
     const first = await turn(["notes"]);
     expect(first.systemPrompt).toContain('an MCP server for you: "notes"');
@@ -96,7 +98,7 @@ it("imports atomically and mounts the selected MCP servers in fresh direct and r
     const removed = await turn([]);
     expect(removed.pid).not.toBe(first.pid);
     expect(removed.systemPrompt).not.toContain("MCP server for you");
-    await selected(null);
+    await selected(["notes", "constructor"]);
     expect((await turn(["notes", "constructor"])).pid).not.toBe(removed.pid);
     await selected(["constructor"]);
     const { channel } = await control(["new-channel", "--name", "MCP room", "--members", bot.id]);
@@ -115,7 +117,7 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
   await withFixture("hang", async ({ api, control, dump, clearDump, url, evidence }) => {
     const { bot } = await control(["new-bot", "--name", "Working fixture"]) as { bot: Bot };
     const { bot: idle } = await control(["new-bot", "--name", "Idle fixture"]) as { bot: Bot };
-    for (const mcpServers of ["notes", [""], ["bad.name"], ["agents"], [1], Array.from({ length: 21 }, (_, i) => `server-${i}`)]) {
+    for (const mcpServers of [null, "notes", [""], ["bad.name"], ["agents"], [1], Array.from({ length: 21 }, (_, i) => `server-${i}`)]) {
       expect((await api("PATCH", `/api/bots/${bot.id}`, { mcpServers })).status).toBe(400);
     }
     expect((await api("PATCH", `/api/bots/${bot.id}`, { mcpServers: ["notes", "notes"] })).body.bot.mcpServers).toEqual(["notes"]);
@@ -137,7 +139,28 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
     await dump();
     expect((await api("PATCH", `/api/bots/${bot.id}`, { mcpServers: [] }, { origin: url })).status).toBe(409);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { mcpServers: ["notes"] }, { origin: url })).status).toBe(200);
-    expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: null })).status).toBe(409);
+    // Choosing bots while adding a server is the same grant, by any road.
+    const listed = async (id: string) => (await api("GET", "/api/bots?messages=0")).body.bots.find((row: Bot) => row.id === id)?.mcpServers;
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: [idle.id] })).status).toBe(409);
+    expect((await api("POST", "/api/mcp/servers/import", { json: JSON.stringify({ extra: command }), bots: [idle.id] })).status).toBe(409);
+    expect((await api("POST", "/api/bots", { name: "Not made", settings: { mcpServers: ["extra"] } })).status).toBe(409);
+    const defaults = (mcpServers: string[]) => ({ newBotDefaults: { profile: { mcpServers }, memory: {}, skills: [], routines: [] } });
+    expect((await api("PATCH", "/api/config", defaults(["extra"]))).status).toBe(409);
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: ["no-such-bot"] }, { authorization: `Bearer ${person.token}` })).status).toBe(400);
+    expect((await api("GET", "/api/mcp/servers")).body.servers).toEqual([]);
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: [idle.id] }, { authorization: `Bearer ${person.token}` })).status).toBe(201);
+    expect([await listed(idle.id), await listed(bot.id)]).toEqual([["extra"], ["notes"]]);
+    // Removed and added again under the same name, it reaches no one unasked:
+    // no bot, and no bot made later from the saved defaults.
+    expect((await api("PATCH", "/api/config", defaults(["extra"]), { authorization: `Bearer ${person.token}` })).status).toBe(200);
+    expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
+    expect(await listed(idle.id)).toEqual([]);
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command })).status).toBe(201);
+    expect(await listed(idle.id)).toEqual([]);
+    const later = await api("POST", "/api/bots", { name: "Made later" });
+    expect(later.status).toBe(201);
+    expect(await listed(later.body.bot.id)).toEqual([]);
+    expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
     // An Origin header proves nothing either: a bot's shell can send one.
     expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: ["notes"] }, { origin: url })).status).toBe(409);
     // A signed-in session proves the person, so it may grant an idle bot

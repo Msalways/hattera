@@ -2022,13 +2022,13 @@ function skipMcpEntry(name: string, why: string): void {
   console.error(`mcpServers.${JSON.stringify(name)} skipped — ${why}`);
 }
 
-/** The validated, normalized custom servers from config — or {}. */
-export function customMcpServers(cfg: AppConfig, only?: string[]): Record<string, CustomMcpServer> {
+/** The validated, normalized custom servers one bot may use: those on its own
+ * list that are switched on. No list means none. The argument is required so
+ * that a caller cannot leave it out and get every server. */
+export function customMcpServers(cfg: Pick<AppConfig, "mcpServers">, own: readonly string[] | undefined): Record<string, CustomMcpServer> {
   const out: Record<string, CustomMcpServer> = {};
   for (const [name, raw] of Object.entries(cfg.mcpServers ?? {})) {
-    // a bot with its own list gets exactly those names; a bot without one
-    // keeps getting every enabled server, as before this field existed
-    if (only && !only.includes(name)) continue;
+    if (!Array.isArray(own) || !own.includes(name)) continue;
     const parsed = parseStoredMcpServer(name, raw);
     if (!parsed.ok) {
       skipMcpEntry(name, `${parsed.error} Expected { "command": "npx", "args": [...], "env": { ... } } or { "type": "http", "url": "https://…", "headers": { ... } }`);
@@ -2040,4 +2040,25 @@ export function customMcpServers(cfg: AppConfig, only?: string[]): Record<string
       : { command: parsed.server.command, args: parsed.server.args, env: parsed.server.env };
   }
   return out;
+}
+
+/** The servers that are switched on now: what a bot saved before every bot had
+ * a list of its own could use. The store writes them down as that bot's list,
+ * once. Null when config.json is there but cannot be read: the bots then wait
+ * for a start that can read it, rather than lose their servers for good. A
+ * problem in another setting does not hide this section. */
+export function mcpServersForUnlistedBots(): string[] | null {
+  let text: string;
+  try {
+    text = readFileSync(join(DATA_DIR, "config.json"), "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
+  }
+  try {
+    const disk = jsonObjectSchema.parse(parseJson(text));
+    const saved = jsonObjectSchema.parse(disk.mcpServers ?? {});
+    return Object.keys(customMcpServers({ mcpServers: saved }, Object.keys(saved)));
+  } catch {
+    return null;
+  }
 }

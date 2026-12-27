@@ -307,8 +307,7 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
     // merge into an existing section (or replace its Chief).
     section = takeImportName(teamName, existingSections, 60);
 
-    // Connection slots first, so bots can be bound to exactly these servers.
-    const serverForKey = new Map<string, string>();
+    // Connection slots: added switched off, and given to no bot.
     const connections: PackageImportResult["connections"] = [];
     if (pkg?.connections?.length) {
       const next: Record<string, unknown> = { ...deps.mcp.servers() };
@@ -336,7 +335,6 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
         }
         next[serverName] = server;
         createdServers.push(serverName);
-        serverForKey.set(connection.key, serverName);
         connections.push({ key: connection.key, name: serverName, label: connection.label });
         if (org) {
           orgIndex.connections[connection.key] = { name: serverName, ...pair(connectionReleaseValue(connection), connectionLocalValue(server)) };
@@ -389,14 +387,16 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
           }
         : undefined;
       // composio: false — a shared persona never starts with reach into the
-      // person's connected apps (absence would mean allowed). Approval is
+      // person's connected apps (absence would mean allowed). The same for the
+      // servers its package brought: they are added, switched off, and the
+      // person chooses which bots may use them. Approval is
       // never set: every imported bot starts on Ask, whatever was suggested.
       store.patchBot(created.id, {
         composio: false,
         connectorTools: {},
+        mcpServers: [],
         ...(playbooks.length ? { playbooks } : {}),
         ...(installed ? { installedPackage: installed } : {}),
-        ...(agent?.connections ? { mcpServers: agent.connections.flatMap((key) => serverForKey.has(key) ? [serverForKey.get(key)!] : []) } : {}),
         ...avatar,
       });
       for (const skillName of agent?.skills ?? []) {

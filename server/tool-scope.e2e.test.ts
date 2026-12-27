@@ -176,7 +176,7 @@ it("carries the latest original tool selection into fresh direct and room MCP co
     expect((await api("PATCH", "/api/mcp/servers/notes", { enabled: true })).status).toBe(200);
     const { bot } = await control(["new-bot", "--name", "Scope dispatch fixture"]);
     const direct = { allow: ["native:*", "mcp:notes:read_notes"] };
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: direct })).status).toBe(200);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: direct, mcpServers: ["notes"] })).status).toBe(200);
     await control(["send", "--bot", bot.id, "--text", "Reply once."]);
     const first = await dump();
     expect(JSON.parse(first.mcpConfig.mcpServers.notes.env.OMB_GATE_TOOL_SCOPE)).toEqual(direct);

@@ -401,7 +401,8 @@ export interface WireBot {
    * tidies nightly. On unless explicitly false; every change is journaled
    * and can be undone. */
   memoryUpkeep?: boolean;
-  /** Which of the app-wide MCP servers this bot mounts, by name. */
+  /** Which of the app-wide MCP servers this bot mounts, by name. Absent
+   * means none, never all. */
   mcpServers?: string[];
   /** Owner-selected original tool identities. An empty allowlist permits none. */
   toolScope?: ToolScope;

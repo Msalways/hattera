@@ -15,7 +15,7 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { useModelNamesOf } from "@/state/model-names";
 import type { LocaleKey } from "@/locales";
-import { mcpServersForBot, useMcpServers } from "@/lib/mcp-servers";
+import { botHasMcpServer, useMcpServers, withMcpServer } from "@/lib/mcp-servers";
 import { placeFacts, placeViewFor, usePlaceSeat } from "@/lib/place-view";
 import { shortPath } from "@/lib/short-path";
 import { useDesktopCapabilities } from "../DesktopCapabilities";
@@ -121,20 +121,15 @@ function WorkingFolder({ bot }: { bot: Bot }) {
   );
 }
 
-/** Which app-wide MCP servers this bot mounts. Absent list = all enabled
- * (the pre-existing behavior); the first switch flip writes an explicit
- * list so later additions in Plugins do not silently reach this bot. */
-function McpServersCard({ bot, patch }: { bot: Bot; patch: (patch: { mcpServers: string[] | null }) => void }) {
+/** Which app-wide MCP servers this bot may use. The switch says whether the
+ * bot was given the server, on or off, as the server's own row does. */
+function McpServersCard({ bot, patch }: { bot: Bot; patch: (patch: { mcpServers: string[] }) => void }) {
   const { dispatch } = useStoreActions();
   const { servers, error, refresh } = useMcpServers();
-  const mounted = new Set((servers ? mcpServersForBot(servers, bot.mcpServers) : []).map((server) => server.name));
-  const usesAll = bot.mcpServers == null;
 
   const toggle = (name: string) => {
     if (!servers || bot.busy || error) return;
-    const current = usesAll ? servers.filter((server) => server.enabled).map((server) => server.name) : [...(bot.mcpServers ?? [])];
-    const next = current.includes(name) ? current.filter((item) => item !== name) : [...current, name];
-    patch({ mcpServers: next });
+    patch({ mcpServers: withMcpServer(bot.mcpServers, name, !botHasMcpServer(bot, name)) });
   };
   const openPlugins = () => {
     dispatch({ type: "toggleSettings", open: false });
@@ -170,8 +165,8 @@ function McpServersCard({ bot, patch }: { bot: Bot; patch: (patch: { mcpServers:
                 {!server.enabled && <div className="text-[11.5px] text-ink-secondary">{t("botAccess.mcpDisabled")}</div>}
               </div>
               <Switch
-                checked={mounted.has(server.name)}
-                disabled={!server.enabled || !!bot.busy || error}
+                checked={botHasMcpServer(bot, server.name)}
+                disabled={!!bot.busy || error}
                 aria-label={t("botAccess.mcpAllow", { name: server.name })}
                 onClick={() => toggle(server.name)}
                 className="disabled:cursor-not-allowed"
@@ -184,11 +179,6 @@ function McpServersCard({ bot, patch }: { bot: Bot; patch: (patch: { mcpServers:
         <button type="button" onClick={openPlugins} className="flex items-center gap-1.5 rounded-lg bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover">
           <Plus size={14} /> {t("botAccess.mcpAdd")}
         </button>
-        {!usesAll && servers && servers.length > 0 && (
-          <button type="button" disabled={!!bot.busy || error} onClick={() => { if (!bot.busy && !error) patch({ mcpServers: null }); }} className="rounded-lg px-2 py-2 text-[13px] text-ink-secondary hover:text-ink disabled:opacity-50">
-            {t("botAccess.mcpUseAll")}
-          </button>
-        )}
       </div>
       {bot.busy && <p className="mt-2 text-[12px] text-ink-secondary">{t("botAccess.mcpBusy")}</p>}
     </div>

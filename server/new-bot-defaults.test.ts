@@ -29,6 +29,14 @@ describe("new-bot templates", () => {
     ]) expect(newBotDefaultsSchema.safeParse({ profile }).success).toBe(false);
   });
 
+  it("reads an older build's null list of MCP servers as none", () => {
+    expect(newBotDefaultsSchema.parse({ profile: { mcpServers: null } }).profile.mcpServers).toEqual([]);
+    expect(resolveBotCreationDefaults(undefined, { name: "New", settings: { mcpServers: null } }).profile.mcpServers).toEqual([]);
+    const saved = newBotDefaultsSchema.parse({ profile: { mcpServers: ["notes"] } });
+    expect(resolveBotCreationDefaults(saved, { name: "New" }).profile.mcpServers).toEqual(["notes"]);
+    expect(resolveBotCreationDefaults(saved, { name: "Copy", settings: { mcpServers: [] } }).profile.mcpServers).toEqual([]);
+  });
+
   it("never permits memory paths to escape the new bot's memory folder", () => {
     const accepted = { "MEMORY.md": "Index", "memory/preferences.md": "Keep replies short" };
     expect(newBotDefaultsSchema.parse({ memory: accepted }).memory).toEqual(accepted);
