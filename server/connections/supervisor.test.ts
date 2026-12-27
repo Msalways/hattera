@@ -15,6 +15,7 @@ import type { RemoteMcpSpec } from "../contracts.ts";
 import { SERVER_ROOT, SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { startFakeHttpMcp, type FakeHttpMcp, type FakeHttpMcpOptions } from "../testing/fake-http-mcp-server.ts";
+import { SHORT_LIMITS } from "../testing/short-limits.ts";
 import { makeTestTls, TEST_TLS_HOST } from "../testing/test-tls.ts";
 import type { ToConnectionChild } from "./protocol.ts";
 import { createConnectionHelpers, forkConnectionChild, type ConnectionHelpersOptions } from "./supervisor.ts";
@@ -72,11 +73,22 @@ async function fakeApp(options: FakeHttpMcpOptions = {}): Promise<FakeHttpMcp & 
   return Object.assign(app, { spec: { type: options.transport ?? "http", url: app.url, headers: bearer(KEY) } as RemoteMcpSpec });
 }
 
+/** A helper whose deadlines, and fetch's own, come soon (short-limits.ts). */
+const hurried = (env: Record<string, string> = {}) => fork(SPAWNED_PROXIES.connection, [], {
+  execArgv: ["--experimental-strip-types", "--no-warnings", "--import", SHORT_LIMITS], env: { ...process.env, ...env }, serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"],
+});
+
 type Frame = { id?: number; method: string; params?: { name?: string; requestId?: number; _meta?: { progressToken?: unknown } } };
 interface Seen extends Frame { raw: string; session: string | undefined; authorization: string | undefined }
 /** An app that gives every handshake a session of its own, and answers
  * everything else as the test says. */
-async function app(answer: (seen: Seen, res: ServerResponse, req: IncomingMessage) => void) {
+async function app(answer: (seen: Seen, res: ServerResponse, req: IncomingMessage) => void, more: {
+  /** Answers a GET, for the stream of the app's own messages; without it there is none. */
+  stream?: (res: ServerResponse, req: IncomingMessage) => void;
+  /** Settles when a handshake may be answered. */
+  handshake?: () => Promise<void>;
+  capabilities?: object;
+} = {}) {
   const seen: Seen[] = [];
   const ended: (string | undefined)[] = [];
   let sessions = 0;
@@ -84,6 +96,7 @@ async function app(answer: (seen: Seen, res: ServerResponse, req: IncomingMessag
     void (async () => {
       const session = req.headers["mcp-session-id"] as string | undefined;
       if (req.method === "DELETE") { ended.push(session); return res.writeHead(204).end(); }
+      if (req.method === "GET") return more.stream ? more.stream(res, req) : res.writeHead(405).end();
       let raw = "";
       req.setEncoding("utf8");
       for await (const chunk of req) raw += chunk;
@@ -92,7 +105,9 @@ async function app(answer: (seen: Seen, res: ServerResponse, req: IncomingMessag
       if (at.method === "initialize") {
         sessions += 1;
         res.setHeader("mcp-session-id", `session-${sessions}`);
-        return reply(res, at, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: `opened ${sessions}`, version: "1" } });
+        const name = `opened ${sessions}`;
+        await more.handshake?.();
+        return reply(res, at, { protocolVersion: "2025-06-18", capabilities: more.capabilities ?? { tools: {} }, serverInfo: { name, version: "1" } });
       }
       if (at.id === undefined) return res.writeHead(202).end();
       answer(at, res, req);
@@ -228,11 +243,66 @@ describe("a call through a connection's helper", () => {
     const held = call(session, "held", controller.signal);
     await until("the call arrived", () => slow.count("tools/call") === 1);
     controller.abort();
-    expect(await failureOf(held)).toMatchObject({ kind: "cancelled", code: -32800 });
+    expect(await failureOf(held)).toMatchObject({ kind: "cancelled-after-sending", code: -32800, message: expect.stringContaining("check before making it again") });
     await until("the app was told", () => slow.count("notifications/cancelled") === 1);
     const sent = slow.seen.find((frame) => frame.method === "tools/call")!;
     expect(sent.params?.name).toBe("held");
     expect(slow.seen.at(-1)!.params?.requestId).toBe(sent.id);
+  });
+});
+
+describe("the moment a call goes out", () => {
+  it("is when its caller is asked, after the app's session was opened", async () => {
+    let open = () => {};
+    const handshake = new Promise<void>((resolve) => { open = resolve; });
+    const mail = await app((seen, res) => reply(res, seen, text("done")), { handshake: () => handshake });
+    const { helpers } = gateway({ mail: mail.spec });
+    const session = await helpers.session("mail", ATLAS);
+    let allowed = true;
+    const [send, notice] = ["request" as const, "notify" as const].map((kind) => (kind === "request"
+      ? session.request("tools/call", '{"name":"send"}', live(), () => allowed)
+      : session.notify("notifications/roots/list_changed", undefined, () => allowed))) as [Promise<string>, Promise<void>];
+    const given = new AbortController();
+    const givenUp = call(session, "given up", given.signal);
+    const kept = call(session, "kept");
+    const lost = Promise.all([send, notice, givenUp].map((one) => failureOf(one)));
+    await until("the handshake arrived", () => mail.count("initialize") === 1);
+    // The turn ends while the app still takes its time over the handshake.
+    allowed = false;
+    given.abort();
+    open();
+    for (const failed of await lost) expect(failed).toMatchObject({ kind: "cancelled", message: expect.stringContaining("never sent") });
+    expect(await kept).toContain("done");
+    // The app hears nothing of them, not even that they were cancelled.
+    expect(mail.seen.map((frame) => frame.params?.name ?? frame.method)).toEqual(["initialize", "notifications/initialized", "kept"]);
+  });
+
+  it("comes again before a call is sent a second time", async () => {
+    let refuse = 404;
+    const mail = await app((_seen, res) => res.writeHead(refuse).end());
+    const { helpers } = gateway({ mail: mail.spec }, { settings: async (_name, refused) => (refused ? { ...mail.spec, headers: bearer(FRESH) } : mail.spec) });
+    for (refuse of [404, 401]) {
+      let asked = 0;
+      const before = mail.count("resources/read");
+      const session = await helpers.session("mail", { botId: `bot-${refuse}`, threadId: "t" });
+      // It is asked when the call is handed over as well, so by what arrived.
+      const lost = session.request("resources/read", '{"uri":"a"}', live(), () => { asked += 1; return mail.count("resources/read") === before; });
+      expect(await failureOf(lost)).toMatchObject({ kind: "cancelled-after-sending" });
+      expect(mail.count("resources/read")).toBe(before + 1);
+      expect(asked).toBeGreaterThan(1);
+    }
+  });
+
+  it("has not come when a helper crashes over the handshake, so the next helper makes the call, once", async () => {
+    let opened = 0;
+    const mail = await app((seen, res) => reply(res, seen, text("done")), { handshake: () => ((opened += 1) === 1 ? new Promise(() => {}) : Promise.resolve()) });
+    const { helpers, started } = gateway({ mail: mail.spec });
+    const made = call(await helpers.session("mail", ATLAS));
+    await until("the handshake arrived", () => opened === 1);
+    started[0]!.kill("SIGKILL");
+    expect(await made).toContain("done");
+    expect(started).toHaveLength(2);
+    expect(mail.count("tools/call")).toBe(1);
   });
 });
 
@@ -257,21 +327,125 @@ describe("how long a call may take", () => {
   });
 
   it("is 30 seconds for the handshake and for anything but a tool call, which has no limit", async () => {
-    // The helper's own clock for deadlines runs a hundred times as fast.
-    const hurry = "data:text/javascript,const real=AbortSignal.timeout;AbortSignal.timeout=(ms)=>real.call(AbortSignal,ms/100)";
-    const spawn = () => fork(SPAWNED_PROXIES.connection, [], {
-      execArgv: ["--experimental-strip-types", "--no-warnings", "--import", hurry], serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"],
-    });
+    const spawn = () => hurried();
     const silent = createServer(() => {});
     await listen(silent);
     cleanups.push(() => shut(silent));
-    const mail = await app((seen, res) => { if (seen.method === "tools/call") setTimeout(() => reply(res, seen, text("slow")), 1_000); });
+    const mail = await app((seen, res) => { if (seen.method === "tools/call") setTimeout(() => reply(res, seen, text("slow")), 1_800); });
     const { helpers } = gateway({ mail: mail.spec, silent: { type: "http", url: `http://127.0.0.1:${(silent.address() as AddressInfo).port}/`, headers: {} } }, { spawn });
     const session = await helpers.session("mail", ATLAS);
     const slow = call(session);
     expect(await failureOf(session.request("tools/list", undefined, live()))).toMatchObject({ message: expect.stringContaining("none in 30 seconds") });
     expect(await slow).toContain("slow");
     expect(await failureOf(call(await helpers.session("silent", ATLAS)))).toMatchObject({ kind: "unavailable" });
+  });
+});
+
+describe("large calls and answers", () => {
+  const MB = 1024 * 1024;
+  const list = (item: string, bytes = 30 * MB) => `[${Array(Math.floor(bytes / (item.length + 1))).fill(item).join(",")}]`;
+
+  it("pass as text whatever is in them, and a call that cannot be read is never sent", async () => {
+    const files = await app((seen, res) => reply(res, seen, text(String(seen.raw.length))));
+    const { helpers, started } = gateway({ files: files.spec });
+    const session = await helpers.session("files", ATLAS);
+    const other = await helpers.session("files", NOVA);
+    const params = (content: string) => `{"name":"write","arguments":{"content":${content}}}`;
+    for (const content of [list("1.0"), list("[[],[1.0]]"), list(`${Array(9).fill("{}").join(",")},1.5`)]) {
+      const large = session.request("tools/call", params(content), live());
+      expect(await call(other)).toContain("content");
+      expect(Number(/\d{8}/.exec(await large)?.[0])).toBeGreaterThan(params(content).length);
+    }
+    const before = files.seen.length;
+    const deep = "[".repeat(15 * MB) + "]".repeat(15 * MB);
+    for (const content of [deep, "[1.0", '{"a":[}]}']) {
+      expect(await failureOf(session.request("tools/call", params(content), live()))).toMatchObject({ kind: "rpc", code: -32602, message: expect.stringContaining("nothing was sent") });
+    }
+    expect(files.seen).toHaveLength(before);
+    expect(await call(other)).toContain("content");
+    expect(started).toHaveLength(1);
+  }, 60_000);
+
+  it.each(["json", "event-stream"] as const)("of several bots at once leave the helper running for the others, as %s", async (kind) => {
+    const body = list(`${Array(9).fill("{}").join(",")},1.5`);
+    const files = await app((seen, res) => {
+      if (seen.params?.name !== "large") return reply(res, seen, text("small"));
+      const frame = `{"jsonrpc":"2.0","id":${seen.id},"result":{"content":${body}}}`;
+      res.writeHead(200, { "content-type": kind === "json" ? "application/json" : "text/event-stream" }).end(kind === "json" ? frame : `data: ${frame}\n\n`);
+    });
+    const { helpers, started } = gateway({ files: files.spec });
+    const bots = await Promise.all(Array.from({ length: 6 }, (_, bot) => helpers.session("files", { botId: `bot-${bot}`, threadId: "t" })));
+    const large = Promise.allSettled(bots.map((session) => call(session, "large")));
+    const small = await helpers.session("files", NOVA);
+    for (let more = 0; more < 5; more += 1) expect(await call(small)).toContain("small");
+    for (const one of await large) {
+      if (one.status === "fulfilled") expect(one.value.length).toBeGreaterThan(29 * MB);
+      else expect(one.reason).toMatchObject({ kind: "outcome-unknown", message: expect.stringContaining("too many large answers at once") });
+    }
+    // What was refused for want of room is not refused later.
+    expect((await call(bots[0]!, "large")).length).toBeGreaterThan(29 * MB);
+    expect(started).toHaveLength(1);
+  }, 60_000);
+});
+
+describe("what the app says by itself", () => {
+  const notice = 'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n';
+
+  it("is heard while no call runs, again after the stream ended, and does not keep the helper", async () => {
+    const streams: ServerResponse[] = [];
+    const sessions: unknown[] = [];
+    const wiki = await app((seen, res) => reply(res, seen, text("ok")), {
+      stream: (res, req) => {
+        streams.push(res);
+        sessions.push(req.headers["mcp-session-id"]);
+        res.writeHead(200, { "content-type": "text/event-stream" }).write(notice);
+      },
+    });
+    const { helpers, started } = gateway({ wiki: wiki.spec }, { idleMs: 2_500, lookMs: 100 });
+    const session = await helpers.session("wiki", ATLAS);
+    const heard: string[] = [];
+    session.onNotification((line) => heard.push(line));
+    await call(session);
+    await until("it was heard", () => heard.length === 1);
+    streams[0]!.end();
+    await until("it was heard again", () => heard.length === 2);
+    expect(heard[1]).toBe('{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}');
+    expect(sessions).toEqual(["session-1", "session-1"]);
+    const chatter = setInterval(() => streams[1]!.write(notice), 100);
+    try { await until("it stopped", () => exited(started[0]!)); } finally { clearInterval(chatter); }
+    expect(started[0]!.exitCode).toBe(0);
+  }, 20_000);
+
+  it("is asked for once where there is none, and again after a refused sign-in was replaced", async () => {
+    let asked = 0;
+    const plain = await app((seen, res) => reply(res, seen, text("ok")), { stream: (res) => { asked += 1; res.writeHead(405).end(); } });
+    let accepted = KEY;
+    const heard: string[] = [];
+    const crm = await app((seen, res) => (seen.authorization === `Bearer ${accepted}` ? reply(res, seen, text("ok")) : res.writeHead(401).end()), {
+      stream: (res, req) => {
+        if (req.headers.authorization !== `Bearer ${FRESH}`) return void res.writeHead(401).end();
+        res.writeHead(200, { "content-type": "text/event-stream" }).write(notice);
+      },
+    });
+    const { helpers } = gateway({}, { settings: async (name, refused) => (name === "plain" ? plain.spec : refused ? { ...crm.spec, headers: bearer(FRESH) } : crm.spec) });
+    const quiet = await helpers.session("plain", ATLAS);
+    for (let more = 0; more < 3; more += 1) await call(quiet);
+    expect(asked).toBe(1);
+    const session = await helpers.session("crm", ATLAS);
+    session.onNotification((line) => heard.push(line));
+    await call(session);
+    accepted = FRESH;
+    await call(session);
+    await until("it was heard", () => heard.length === 1);
+  });
+
+  it("offers only what reaches the engine through here", async () => {
+    const wiki = await app(() => {}, { capabilities: { experimental: { x: {} }, tools: { listChanged: true }, tasks: { list: {} }, resources: { subscribe: true }, logging: {}, extensions: {} } });
+    const { helpers } = gateway({ wiki: wiki.spec });
+    const answer = JSON.parse(await (await helpers.session("wiki", ATLAS)).request("initialize", undefined, live())) as object;
+    expect(answer).toEqual({
+      protocolVersion: "2025-06-18", capabilities: { tools: { listChanged: true }, resources: { subscribe: true }, logging: {} }, serverInfo: { name: "opened 1", version: "1" },
+    });
   });
 });
 
@@ -294,13 +468,14 @@ describe("what a failed call says", () => {
       dropped: (_seen, res) => res.destroy(),
       cut: (seen, res) => { res.writeHead(200, { "content-type": "application/json", "content-length": "1000" }).write(`{"id":${seen.id}`); setTimeout(() => res.destroy(), 20); },
       strange: (_seen, res) => res.writeHead(200, { "content-type": "text/html" }).end("<p>"),
+      moved: (_seen, res) => res.writeHead(303, { location: "/elsewhere" }).end(),
     };
     const shop = await app((seen, res) => answers[seen.params!.name!]!(seen, res));
     const { helpers } = gateway({ shop: shop.spec, closed: { type: "http", url: "http://127.0.0.1:9/mcp", headers: bearer(KEY) } });
     const session = await helpers.session("shop", ATLAS);
     const kinds: Record<string, string> = {};
     for (const name of Object.keys(answers)) kinds[name] = (await failureOf(call(session, name))).kind;
-    expect(kinds).toEqual({ forbidden: "unavailable", timeout: "outcome-unknown", broken: "outcome-unknown", dropped: "outcome-unknown", cut: "outcome-unknown", strange: "outcome-unknown" });
+    expect(kinds).toEqual({ forbidden: "unavailable", timeout: "outcome-unknown", broken: "outcome-unknown", dropped: "outcome-unknown", cut: "outcome-unknown", strange: "outcome-unknown", moved: "outcome-unknown" });
     expect(shop.count("tools/call")).toBe(Object.keys(answers).length);
     expect(await failureOf(call(await helpers.session("closed", ATLAS)))).toMatchObject({ kind: "unavailable", message: expect.stringContaining("nothing was sent") });
   });
@@ -312,11 +487,32 @@ describe("what a failed call says", () => {
     const session = await helpers.session("wiki", ATLAS);
     expect(await call(session)).toContain("session-1");
     alive.delete("session-1");
-    expect(await failureOf(call(session))).toMatchObject({ kind: "unavailable" });
+    // It may have ended the session while it was at work.
+    expect(await failureOf(call(session))).toMatchObject({ kind: "outcome-unknown", message: expect.stringContaining("check before making it again") });
     expect(wiki.count("tools/call")).toBe(2);
     // The next session is refused as well, once; the one after it answers.
     expect(await session.request("resources/read", '{"uri":"wiki://a"}', live())).toContain("session-3");
     expect(wiki.seen.filter((frame) => frame.method === "resources/read").map((frame) => frame.session)).toEqual(["session-2", "session-3"]);
+  });
+
+  it("leaves a session the app ended to the calls that still use it", async () => {
+    let finish = () => {};
+    const wiki = await app((seen, res) => {
+      if (seen.method === "tools/call") finish = () => reply(res, seen, text("kept"));
+      else if (seen.session === "session-1") res.writeHead(404).end();
+      else reply(res, seen, { contents: [] });
+    });
+    const { helpers } = gateway({ wiki: wiki.spec });
+    const session = await helpers.session("wiki", ATLAS);
+    const slow = call(session);
+    await until("the call arrived", () => wiki.count("tools/call") === 1);
+    await session.request("resources/read", '{"uri":"wiki://a"}', live());
+    await sleep(100);
+    expect(wiki.ended).toEqual([]);
+    finish();
+    expect(await slow).toContain("kept");
+    await until("it was closed", () => wiki.ended.length === 1);
+    expect(wiki.ended).toEqual(["session-1"]);
   });
 
   it("goes on after the older transport's stream ended while nothing was asked", async () => {
@@ -408,7 +604,7 @@ describe("a helper process", () => {
     expect(helpers.state("files")).toBe("running");
   });
 
-  it("waits longer after each crash, and after three the connection has failed until it is reset", async () => {
+  it("waits longer after each crash, and after three is tried again by itself after a while", async () => {
     let clock = 1_000;
     const mail = await app(() => {});
     const { helpers, started } = gateway({ mail: mail.spec }, { now: () => clock, backoffMs: [60, 300] });
@@ -428,15 +624,44 @@ describe("a helper process", () => {
     expect(waits[1]).toBeGreaterThanOrEqual(55);
     expect(waits[2]).toBeGreaterThanOrEqual(295);
     expect(helpers.state("mail")).toBe("failed");
-    expect(await failureOf(call(session))).toMatchObject({ kind: "unavailable", message: expect.stringContaining("crashed 3 times in 10 minutes") });
-    expect(started).toHaveLength(3);
+    /** One call that arrives, and the helper's end during it. */
+    const crash = async () => {
+      const arrived = mail.count("tools/call");
+      const lost = call(session);
+      await until("the call arrived", () => mail.count("tools/call") === arrived + 1);
+      started.at(-1)!.kill("SIGKILL");
+      expect(await failureOf(lost)).toMatchObject({ kind: "outcome-unknown" });
+    };
+    for (const minutes of [1, 2, 4, 8, 16, 30, 30]) {
+      const before = started.length;
+      expect(await failureOf(call(session))).toMatchObject({ kind: "unavailable", message: expect.stringContaining(`nothing was sent. It can be tried again in ${minutes === 1 ? "one minute" : `${minutes} minutes`}.`) });
+      clock += minutes * 60_000 - 1;
+      await failureOf(call(session));
+      expect(started).toHaveLength(before);
+      clock += 1;
+      expect(helpers.state("mail")).toBe("stopped");
+      await crash();
+      expect(started).toHaveLength(before + 1);
+      expect(helpers.state("mail")).toBe("failed");
+    }
+    // One that runs for ten minutes works again: its next crash is a first one.
+    clock += 30 * 60_000;
+    const arrived = mail.count("tools/call");
+    const long = call(session);
+    await until("the call arrived", () => mail.count("tools/call") === arrived + 1);
+    clock += 10 * 60_000;
+    started.at(-1)!.kill("SIGKILL");
+    await failureOf(long);
+    expect(helpers.state("mail")).toBe("stopped");
+    clock += 60;
+    await crash();
+    clock += 300;
+    await crash();
+    expect(helpers.state("mail")).toBe("failed");
     await helpers.reset("mail");
-    const controller = new AbortController();
-    const again = call(session, "read", controller.signal);
-    await until("the call arrived", () => mail.count("tools/call") === 4);
-    controller.abort();
-    await failureOf(again);
-  });
+    await crash();
+    expect(helpers.state("mail")).toBe("stopped");
+  }, 40_000);
 
   it("that crashes before it was handed a call costs that call nothing", async () => {
     const mail = await app((seen, res) => reply(res, seen, text("ok")));
@@ -482,7 +707,7 @@ describe("a helper process", () => {
 
   it("stops when idle, closes its sessions, and a later call starts another", async () => {
     const mail = await app((seen, res) => reply(res, seen, text(seen.session!)));
-    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 150, lookMs: 40 });
+    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 400, lookMs: 150 });
     const session = await helpers.session("mail", ATLAS);
     // Only listening does not keep it.
     session.onNotification(() => {});
@@ -499,12 +724,12 @@ describe("a helper process", () => {
 
   it("closes an idle conversation's session while another conversation is still waiting for its answer", async () => {
     const mail = await app((seen, res) => { if (seen.params?.name !== "held") reply(res, seen, text("ok")); });
-    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 150, lookMs: 40 });
+    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 400, lookMs: 150 });
     await call(await helpers.session("mail", NOVA));
     const controller = new AbortController();
     const held = call(await helpers.session("mail", ATLAS), "held", controller.signal);
     await until("the idle one was closed", () => mail.ended.length === 1);
-    await sleep(200);
+    await sleep(500);
     expect(mail.ended).toEqual([mail.seen.find((frame) => frame.method === "tools/call")!.session]);
     expect(exited(started[0]!)).toBe(false);
     controller.abort();
@@ -565,7 +790,9 @@ describe("the helper program", () => {
     await once(child, "message");
     tell({ type: "settings", spec: old.spec });
     tell({ type: "request", id: 1, session: "s", method: "tools/list" });
-    await once(child, "message");
+    expect((await once(child, "message"))[0]).toEqual({ type: "leaving", id: 1 });
+    tell({ type: "go", id: 1 });
+    expect((await once(child, "message"))[0]).toMatchObject({ type: "result", id: 1 });
     child.disconnect();
     expect((await once(child, "exit"))[0]).toBe(0);
   });
@@ -627,8 +854,8 @@ describe("the person's network settings", () => {
     expect(forwarded).toHaveLength(through);
   });
 
-  it.skipIf(!tls)("send an https:// app through the proxy's tunnel, and one on this computer past it", async () => {
-    const mail = await fakeApp({ tls });
+  it.skipIf(!tls).each([false, true])("send an https:// app through the proxy's tunnel, and one on this computer past it (a call that is long silent: %s)", async (silent) => {
+    const mail = await fakeApp({ tls, ...(silent ? { callDelayMs: 1_000 } : {}) });
     const port = Number(new URL(mail.url).port);
     const tunnels: string[] = [];
     const sockets = new Set<Socket>();
@@ -645,7 +872,9 @@ describe("the person's network settings", () => {
     await listen(proxy);
     cleanups.push(async () => { for (const socket of sockets) socket.destroy(); await shut(proxy); });
     network({ HTTPS_PROXY: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`, NODE_EXTRA_CA_CERTS: tls!.certPath });
-    const { helpers } = gateway({ away: { ...mail.spec, url: `https://${TEST_TLS_HOST}:${port}/mcp` }, here: mail.spec });
+    // As proxyMode has it for such an app.
+    const spawn = () => hurried({ NODE_USE_ENV_PROXY: "1", NO_PROXY: "localhost,127.0.0.1,::1,[::1]" });
+    const { helpers } = gateway({ away: { ...mail.spec, url: `https://${TEST_TLS_HOST}:${port}/mcp` }, here: mail.spec }, silent ? { spawn } : {});
     expect(await call(await helpers.session("away", ATLAS))).toContain("recorded");
     expect(new Set(tunnels)).toEqual(new Set([`${TEST_TLS_HOST}:${port}`]));
     const through = tunnels.length;

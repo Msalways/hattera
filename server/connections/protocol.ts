@@ -18,6 +18,9 @@ export type ToConnectionChild =
    * changes in a helper's life. */
   | { type: "settings"; spec: RemoteMcpSpec }
   | ConnectionCall
+  /** The answer to "leaving": the call may go out. */
+  | { type: "go"; id: number }
+  /** The call is given up on. The answer to "leaving" as well: it stays. */
   | { type: "cancel"; id: number }
   | { type: "close"; session: string }
   | { type: "ping" }
@@ -25,6 +28,9 @@ export type ToConnectionChild =
 
 export type FromConnectionChild =
   | { type: "ready" }
+  /** The app's session is open and the call is about to go out to it, for the
+   * first time or once more. It waits for "go". Only then has it been sent. */
+  | { type: "leaving"; id: number }
   | { type: "result"; id: number; result: string }
   | { type: "failed"; id: number; kind: ConnectionFailure; code: number; message: string }
   | { type: "notification"; session: string; line: string }

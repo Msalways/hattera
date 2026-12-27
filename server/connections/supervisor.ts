@@ -5,25 +5,25 @@
 //     conversation that is idle that long loses its session with the app, and
 //     its next call opens a new one.
 //   - After a crash it starts again with a growing wait; after MAX_CRASHES
-//     inside CRASH_WINDOW_MS the connection is marked failed, and every call
-//     says so until reset() or a changed address. The numbers are the
-//     embedder's, whose rules these are.
-//   - Calls the app may have received when its helper went away end as
-//     "outcome-unknown" and are never sent again. Calls still waiting for a
-//     helper to start were never sent, and wait for the next one.
+//     inside CRASH_WINDOW_MS (the embedder's numbers) the connection has
+//     failed, and every call is told when it may try again. The first call
+//     after that starts the helper once more; another crash doubles the wait.
+//   - A helper asks before a call goes out to the app, and from the answer on
+//     the call counts as sent. One that had been sent when its helper went
+//     away ends as "outcome-unknown" and is never sent again. One that had not
+//     waits for the next helper.
 //   - A helper that stops answering is killed, which counts as a crash.
 //
 // The settings, sign-in included, come from the function given at
 // construction. It is asked before every call, so a sign-in close to its end
 // is refreshed before the app refuses it, and a changed address or a removed
 // connection ends the helper that still has the old one.
-import { fork, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 
-import { NETWORK, childEnv } from "../child-env.ts";
 import type { RemoteMcpSpec } from "../contracts.ts";
 import { BACKOFF_MS, CRASH_WINDOW_MS, IDLE_MS, MAX_CRASHES } from "../knowledge/embedder/client.ts";
 import { remoteMcpSpec } from "../mcp-http.ts";
-import { SPAWNED_PROXIES } from "../proxy-paths.ts";
+import { forkConnectionChild } from "./fork.ts";
 import type { ConnectionCall, FromConnectionChild, ToConnectionChild } from "./protocol.ts";
 import { ConnectionCallError, type ConnectionFailure, type ConnectionHelpers, type ConnectionSession } from "./types.ts";
 
@@ -31,9 +31,10 @@ import { ConnectionCallError, type ConnectionFailure, type ConnectionHelpers, ty
 const LOOK_MS = 30_000;
 /** How long a helper may take to close its sessions when told to stop. */
 const STOP_MS = 5_000;
-/** One answer may be 32 MB of text, and is held several times over while it
- * is read and passed on. */
-const MEMORY_MB = 1_024;
+/** How long a connection that failed is left alone: at first, and at most
+ * after a doubling for each further crash. Long enough that an app's fault is
+ * not hammered, short enough that nobody has to switch anything on again. */
+const FAILED_MS = [60_000, 30 * 60_000] as const;
 
 export interface ConnectionHelpersOptions {
   /** The connection's address and headers as they are now, the sign-in among
@@ -48,6 +49,8 @@ export interface ConnectionHelpersOptions {
   now?: () => number;
 }
 
+export { forkConnectionChild };
+
 export type ConnectionState = "stopped" | "running" | "restarting" | "failed";
 
 export interface ConnectionSupervisor extends ConnectionHelpers {
@@ -58,41 +61,18 @@ export interface ConnectionSupervisor extends ConnectionHelpers {
 }
 
 const failure = (kind: ConnectionFailure, message: string, code = -32603) => new ConnectionCallError(kind, code, message);
-const cancelled = () => failure("cancelled", "MCP request cancelled", -32800);
+const cancelled = () => failure("cancelled", "MCP request cancelled. It was never sent to the app.", -32800);
+const cancelledAfterSending = () => failure("cancelled-after-sending", "MCP request cancelled after it had been sent to the app. "
+  + "The call may or may not have been carried out: check before making it again.", -32800);
 const interrupted = () => failure("outcome-unknown", "The connection to this app stopped before the app answered. "
   + "The call may or may not have been carried out: check before making it again.");
 const notStarted = () => failure("unavailable", "The connection to this app was stopped, so nothing was sent to it.");
 const notSetUp = () => failure("unavailable", "This app is not connected any more, or needs a new sign-in. Open Plugins → MCP servers.");
-const failed = () => failure("unavailable", `The connection to this app crashed ${MAX_CRASHES} times in ${CRASH_WINDOW_MS / 60_000} minutes and is switched off. `
-  + "Nothing was sent. Open Plugins → MCP servers to switch it on again.");
-
-/** What the helper needs to reach the internet the way the person's other
- * tools do: their proxy and certificates (NETWORK). Node's own proxy mode is
- * for https:// only: on Node 24 a plain http:// request sent through it hangs,
- * so the helper sends that one to the proxy itself (plainHttpProxyFetch). It
- * does not exempt this computer, so the exemption is added; Node matches an
- * IPv6 host in brackets. The same as networkEnv in mcp-gate-config.ts. */
-function proxyMode(url: string): Record<string, string> {
-  if (new URL(url).protocol !== "https:") return { NODE_USE_ENV_PROXY: "0" };
-  if (!process.env.HTTPS_PROXY && !process.env.https_proxy && !process.env.HTTP_PROXY && !process.env.http_proxy) return {};
-  const direct = [process.env.no_proxy, process.env.NO_PROXY, "localhost,127.0.0.1,::1,[::1]"].filter(Boolean).join(",");
-  return { NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY || "1", NO_PROXY: direct, no_proxy: direct };
-}
-
-/** Forks a helper for an app at `url`. The address itself is not handed over
- * here: it only decides how the network is reached. */
-export function forkConnectionChild(url: string): ChildProcess {
-  const entry = SPAWNED_PROXIES.connection;
-  return fork(entry, [], {
-    execPath: process.execPath,
-    // Not the server's own flags; type stripping only for a .ts entry (dev).
-    execArgv: [`--max-old-space-size=${MEMORY_MB}`, ...(entry.endsWith(".ts") ? ["--experimental-strip-types", "--no-warnings"] : [])],
-    // In the desktop app process.execPath is Electron.
-    env: childEnv({ pass: NETWORK, set: { ...proxyMode(url), ELECTRON_RUN_AS_NODE: "1" } }),
-    serialization: "advanced",
-    stdio: ["ignore", "ignore", "inherit", "ipc"],
-  });
-}
+const failed = (waitMs: number) => {
+  const minutes = Math.ceil(waitMs / 60_000);
+  return failure("unavailable", "The connection to this app stopped several times in a row, so nothing was sent. "
+    + `It can be tried again in ${minutes === 1 ? "one minute" : `${minutes} minutes`}.`);
+};
 
 /** Settles with `promise`, or as cancelled as soon as `signal` fires: a call
  * that waits for settings or a sign-in can be given up as well. */
@@ -109,9 +89,19 @@ function unlessCancelled<T>(promise: Promise<T>, signal: AbortSignal | undefined
 const sameAddress = (a: RemoteMcpSpec, b: RemoteMcpSpec) => a.type === b.type && a.url === b.url;
 const sameHeaders = (a: RemoteMcpSpec, b: RemoteMcpSpec) => JSON.stringify(a.headers) === JSON.stringify(b.headers);
 
+/** How a call is watched while it is under way. */
+interface Watch {
+  signal?: AbortSignal | undefined;
+  /** Whether the call may still go out, by its caller. */
+  allowed?: (() => boolean) | undefined;
+  /** It has gone out, at least once. */
+  left?: boolean;
+}
+
 interface Waiting {
   call: ConnectionCall;
-  /** Handed to the helper, so the app may have it. */
+  watch: Watch;
+  /** Let out to the app by this helper, so a crash leaves it unknown. */
   sent: boolean;
   resolve(result: string): void;
   reject(error: ConnectionCallError): void;
@@ -136,6 +126,9 @@ class Helper {
   private looking: ReturnType<typeof setInterval> | undefined;
   private restarting: ReturnType<typeof setTimeout> | undefined;
   private crashes: number[] = [];
+  /** Crashes since the connection failed, that one included; 0 while it works. */
+  private failures = 0;
+  private startedAt = 0;
   private startAt = 0;
   private lastUse = 0;
   private nextId = 1;
@@ -149,8 +142,9 @@ class Helper {
   }
 
   get state(): ConnectionState {
-    if (this.crashes.length >= MAX_CRASHES) return "failed";
-    return this.child ? "running" : this.restarting ? "restarting" : "stopped";
+    if (this.child) return "running";
+    if (this.failures && this.startAt > this.options.now()) return "failed";
+    return this.restarting ? "restarting" : "stopped";
   }
 
   use(spec: RemoteMcpSpec): void {
@@ -159,9 +153,10 @@ class Helper {
     if (this.ready) this.tell({ type: "settings", spec });
   }
 
-  run(body: Omit<ConnectionCall, "id">, signal?: AbortSignal): Promise<string> {
+  run(body: Omit<ConnectionCall, "id">, watch: Watch): Promise<string> {
+    const { signal } = watch;
     if (this.retired) return Promise.reject(notStarted());
-    if (this.state === "failed") return Promise.reject(failed());
+    if (this.state === "failed") return Promise.reject(failed(this.startAt - this.options.now()));
     return new Promise<string>((resolve, reject) => {
       const call = { ...body, id: this.nextId++ };
       const cancel = () => this.cancel(call.id);
@@ -171,14 +166,15 @@ class Helper {
         this.touch(call.session);
       };
       const waiting: Waiting = {
-        call, sent: false,
+        call, watch, sent: false,
         resolve: (result) => { settled(); resolve(result); },
         reject: (error) => { settled(); reject(error); },
       };
       signal?.addEventListener("abort", cancel, { once: true });
       this.calls.set(call.id, waiting);
       this.touch(call.session);
-      if (this.ready) this.pass(waiting);
+      if (signal?.aborted) cancel();
+      else if (this.ready) this.pass(waiting);
       else this.start();
     });
   }
@@ -226,16 +222,26 @@ class Helper {
     this.child?.send(message, () => {});
   }
 
+  /** Hands a call to the helper, which asks again before it goes out. */
   private pass(waiting: Waiting): void {
-    waiting.sent = true;
-    this.tell(waiting.call);
+    if (waiting.watch.allowed?.() ?? true) this.tell(waiting.call);
+    else this.cancel(waiting.call.id);
+  }
+
+  /** The app's session is open and the call would leave now. */
+  private leaving(id: number): void {
+    const waiting = this.calls.get(id);
+    if (!waiting) return this.tell({ type: "cancel", id });
+    if (!(waiting.watch.allowed?.() ?? true)) return this.cancel(id);
+    waiting.sent = waiting.watch.left = true;
+    this.tell({ type: "go", id });
   }
 
   private cancel(id: number): void {
     const waiting = this.calls.get(id);
     if (!waiting) return;
-    if (waiting.sent) this.tell({ type: "cancel", id });
-    waiting.reject(cancelled());
+    if (this.ready) this.tell({ type: "cancel", id });
+    waiting.reject(waiting.watch.left ? cancelledAfterSending() : cancelled());
   }
 
   private gone(): void {
@@ -259,6 +265,7 @@ class Helper {
     // Node throws some failures to start a process, and emits the others.
     try { child = this.options.spawn(this.spec.url); } catch { return this.crashed(); }
     this.child = child;
+    this.startedAt = this.options.now();
     this.silent = 0;
     this.looking = setInterval(() => this.look(), this.options.lookMs);
     this.looking.unref();
@@ -269,14 +276,19 @@ class Helper {
   }
 
   private crashed(): void {
-    this.gone();
     const now = this.options.now();
+    // One that ran for as long as crashes are counted works again.
+    if (this.child && now - this.startedAt >= CRASH_WINDOW_MS) this.failures = 0;
+    this.gone();
     this.crashes = [...this.crashes.filter((at) => now - at < CRASH_WINDOW_MS), now];
-    this.startAt = now + (this.options.backoffMs[Math.min(this.crashes.length, this.options.backoffMs.length) - 1] ?? 0);
-    const off = this.state === "failed";
+    if (this.failures || this.crashes.length >= MAX_CRASHES) this.failures += 1;
+    const wait = this.failures
+      ? Math.min(FAILED_MS[0] * 2 ** (this.failures - 1), FAILED_MS[1])
+      : this.options.backoffMs[Math.min(this.crashes.length, this.options.backoffMs.length) - 1] ?? 0;
+    this.startAt = now + wait;
     for (const waiting of this.calls.values()) {
       if (waiting.sent) waiting.reject(interrupted());
-      else if (off) waiting.reject(failed());
+      else if (this.failures) waiting.reject(failed(wait));
     }
     if (this.calls.size) this.start();
   }
@@ -287,7 +299,8 @@ class Helper {
       this.ready = true;
       this.tell({ type: "settings", spec: this.spec });
       for (const waiting of this.calls.values()) this.pass(waiting);
-    } else if (message.type === "result") this.calls.get(message.id)?.resolve(message.result);
+    } else if (message.type === "leaving") this.leaving(message.id);
+    else if (message.type === "result") this.calls.get(message.id)?.resolve(message.result);
     else if (message.type === "failed") this.calls.get(message.id)?.reject(failure(message.kind, message.message, message.code));
     else if (message.type === "notification") this.options.onNotification(message.session, message.line);
   }
@@ -375,19 +388,24 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
     return helpers.get(connection) === helper && !sameHeaders(helper.spec, refused);
   }
 
-  async function call(connection: string, body: Omit<ConnectionCall, "id">, signal?: AbortSignal): Promise<string> {
-    const helper = await unlessCancelled(helperFor(connection), signal);
+  async function call(connection: string, body: Omit<ConnectionCall, "id">, watch: Watch): Promise<string> {
+    const helper = await unlessCancelled(helperFor(connection), watch.signal);
     const { spec } = helper;
     try {
-      return await helper.run(body, signal);
+      return await helper.run(body, watch);
     } catch (error) {
       // Safe to send again, once: this is the app's HTTP answer to the request
       // itself, and 401 means the request "has not been applied because it
       // lacks valid authentication credentials" (RFC 9110, 15.5.2). No other
       // answer promises that, so nothing else is repeated here.
       if (!(error instanceof ConnectionCallError) || error.kind !== "credentials") throw error;
-      if (!await unlessCancelled(refresh(connection, helper, spec), signal)) throw error;
-      return helper.run(body, signal);
+      try {
+        if (!await unlessCancelled(refresh(connection, helper, spec), watch.signal)) throw error;
+        return await helper.run(body, watch);
+      } catch (again) {
+        // "cancelled" says that it never went out.
+        throw watch.left && again instanceof ConnectionCallError && again.kind === "cancelled" ? cancelledAfterSending() : again;
+      }
     }
   }
 
@@ -399,12 +417,12 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
       const body = (type: ConnectionCall["type"], method: string, params: string | undefined) =>
         ({ type, session: key, method, ...(params === undefined ? {} : { params }) });
       const session: ConnectionSession = {
-        request: (method, params, signal) => call(connection, body("request", method, params), signal),
-        async notify(method, params) {
+        request: (method, params, signal, allowed) => call(connection, body("request", method, params), { signal, allowed }),
+        async notify(method, params, allowed) {
           // The handshake is the helper's own, and so are the ids of its
           // requests: a call is cancelled by its signal.
           if (method === "notifications/initialized" || method === "notifications/cancelled") return;
-          await call(connection, body("notify", method, params));
+          await call(connection, body("notify", method, params), { allowed });
         },
         onNotification(listener) {
           const heard = listeners.get(key) ?? new Set();
