@@ -362,10 +362,12 @@ export class McpOAuthManager {
     const record = this.store.get(name, url);
     this.store.delete(name);
     this.onChange(name);
-    const token = record?.tokens?.refresh ?? record?.tokens?.access;
-    if (record?.revocationEndpoint && token) {
-      await postForm(record.revocationEndpoint, { token }, this.recordClient(name, record) ?? undefined).catch(() => undefined);
-    }
+    if (record?.tokens) await this.revoke(record, record.tokens, this.recordClient(name, record) ?? undefined);
+  }
+
+  /** Tells the server that these tokens are not used any more (best effort). */
+  private async revoke(record: McpOAuthRecord, tokens: NonNullable<McpOAuthRecord["tokens"]>, client: Parameters<typeof postForm>[2]): Promise<void> {
+    if (record.revocationEndpoint) await postForm(record.revocationEndpoint, { token: tokens.refresh ?? tokens.access }, client).catch(() => undefined);
   }
 
   /** Drop everything for a server that was removed or pointed elsewhere. */
@@ -410,21 +412,23 @@ export class McpOAuthManager {
       this.markNeedsSignIn(name, record.url);
       return null;
     }
-    let answer: Awaited<ReturnType<typeof postForm>>;
-    try {
-      answer = await postForm(record.tokenEndpoint, {
-        grant_type: "refresh_token",
-        refresh_token: tokens.refresh,
-        resource: record.url,
-      }, client);
-    } catch {
-      // offline or the server is down: keep what still works, retry next turn
-      return stillValid ? tokens.access : null;
-    }
+    const answer = await postForm(record.tokenEndpoint, {
+      grant_type: "refresh_token",
+      refresh_token: tokens.refresh,
+      resource: record.url,
+    }, client).catch(() => undefined);
     // Removed, re-pointed or signed in anew while this was in flight: what is
-    // there now is newer than any answer to the old token.
+    // there now is newer than any answer to the old token, or than none.
     const now = this.store.get(name, record.url);
-    if (now?.tokens?.access !== tokens.access) return now?.state === "signed-in" ? now.tokens?.access ?? null : null;
+    if (now?.tokens?.access !== tokens.access) {
+      // Signed out: nobody is to hold what came too late either. Not after a
+      // new sign-in, which some servers would end along with the old one.
+      const late = !now?.tokens && answer && answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body, tokens) : null;
+      if (late) void this.revoke(record, late, client);
+      return now?.state === "signed-in" ? now.tokens?.access ?? null : null;
+    }
+    // offline or the server is down: keep what still works, retry next turn
+    if (!answer) return stillValid ? tokens.access : null;
     const next = answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body, tokens) : null;
     if (!next) {
       // Only a refused grant or client means the sign-in is over; a rate

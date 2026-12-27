@@ -218,9 +218,25 @@ describe("McpOAuthManager tokens", () => {
       writeFileSync(file, JSON.stringify(data));
       expect(await refreshing).toBe("from-a-new-sign-in");
       expect(await manager.accessToken("docs", mcp.url)).toBe("from-a-new-sign-in");
+      expect(oauth.counts.revoke).toBe(0);
       manager.dispose();
       await Promise.all([mcp.close(), oauth.close()]);
     }
+  });
+
+  it("a sign-out during a refresh is final, whether the refresh succeeds or cannot be answered", async () => {
+    await signedIn({ expiresIn: 60 });
+    oauth.options.beforeRefreshAnswer = () => manager.signOut("docs", mcp.url);
+    expect(await manager.accessToken("docs", mcp.url)).toBeNull();
+    // Those it had, and those that came too late.
+    await expect.poll(() => oauth.counts.revoke).toBe(2);
+    manager.dispose();
+    await Promise.all([mcp.close(), oauth.close()]);
+
+    await signedIn({ expiresIn: 60 });
+    oauth.options.beforeRefreshAnswer = async () => { await manager.signOut("docs", mcp.url); await oauth.close(); };
+    expect(await manager.accessToken("docs", mcp.url)).toBeNull();
+    expect(manager.authState("docs", mcp.url)).toBe("none");
   });
 
   it("says when someone has signed in or out, and is signed out before the server has answered", async () => {
