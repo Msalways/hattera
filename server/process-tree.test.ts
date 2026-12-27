@@ -13,7 +13,7 @@ function system(listed: ListedProcess[]) {
   return {
     state,
     list: async () => state.all,
-    kill: async (pid: number) => {
+    kill: (pid: number) => {
       state.killed.push(pid);
       if (!state.deaf.has(pid)) state.all = state.all?.filter((one) => one.pid !== pid);
     },
@@ -33,7 +33,8 @@ describe("what a program started", () => {
     runs = false;
     windows.state.all = [OTHER, BROWSER, APP];
     expect(await tree.end(1_000)).toBe(true);
-    expect(windows.state.killed.sort()).toEqual([11, 12]);
+    // Children first.
+    expect(windows.state.killed).toEqual([12, 11]);
     expect(windows.state.all).toEqual([OTHER]);
   });
 
@@ -75,9 +76,43 @@ describe("what a program started", () => {
     expect(windows.state.all).toEqual(later);
   });
 
-  it("is read from the system's list, without the lines that say nothing", () => {
-    expect(parseProcessList(`0|0|\r\n4|0|${at(0)}\r\n10|4|${at(1)}\r\nan error\r\n`)).toEqual([{ pid: 4, parent: 0, started: at(0) }, { pid: 10, parent: 4, started: at(1) }]);
-    expect(parseProcessList("")).toBeUndefined();
+  it("is not known when one that may be its own has no start time", async () => {
+    const windows = system([WRAPPER, APP]);
+    let runs = true;
+    const tree = new ProcessTree(10, () => runs, windows);
+    await tree.look();
+    runs = false;
+    windows.state.all = [OTHER, { ...BROWSER, started: "" }];
+    expect(await tree.end(1_000)).toBe(false);
+    windows.state.all = [OTHER, { ...APP, started: "" }];
+    expect(await tree.end(1_000)).toBe(false);
+    expect(windows.state.killed).toEqual([]);
+  });
+
+  const WHOLE = `0|0|\r\n4|0|${at(0)}\r\n10|4|${at(1)}\r\nwhole\r\n`;
+  it("is read from the system's list", () => {
+    expect(parseProcessList(WHOLE)).toEqual([{ pid: 0, parent: 0, started: "" }, { pid: 4, parent: 0, started: at(0) }, { pid: 10, parent: 4, started: at(1) }]);
+  });
+
+  it.each([
+    ["was cut off after a line", WHOLE.replace("whole\r\n", "")],
+    ["was cut off in a line", WHOLE.slice(0, -20)],
+    ["has a line that says something else", WHOLE.replace("10|4|", "an error\r\n10|4|")],
+    ["is empty", ""],
+    ["has nothing in it", "whole\r\n"],
+  ])("is not known from a list that %s", async (_, printed) => {
+    expect(parseProcessList(printed)).toBeUndefined();
+  });
+
+  it("is not said to be gone when the list is cut off while it is ended", async () => {
+    const print = (all: ListedProcess[]) => all.map((one) => `${one.pid}|${one.parent}|${one.started}\r\n`).join("");
+    let printed = `${print([OTHER, WRAPPER, APP])}whole\r\n`;
+    const killed: number[] = [];
+    const tree = new ProcessTree(10, () => true, { list: async () => parseProcessList(printed), kill: (pid) => { killed.push(pid); } });
+    await tree.look();
+    printed = print([OTHER]);
+    expect(await tree.end(1_000)).toBe(false);
+    expect(killed).toEqual([]);
   });
 
   it.runIf(process.platform === "win32")("is ended on a real Windows", async () => {

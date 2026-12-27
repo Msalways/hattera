@@ -11,32 +11,47 @@ import { childEnv, DIRECT } from "./child-env.ts";
 export interface ListedProcess {
   pid: number;
   parent: number;
-  /** Compared as text: of two, the later one is the greater. */
+  /** Compared as text: of two, the later one is the greater. Empty when the
+   * system does not say it. */
   started: string;
 }
 
 export interface ProcessTreeSystem {
   /** Every process there is now, or undefined when that could not be read. */
   list(): Promise<ListedProcess[] | undefined>;
-  /** Ends this one, and what it started. */
-  kill(pid: number): Promise<void>;
+  /** Ends this one, and nothing else. */
+  kill(pid: number): void;
 }
 
-const LIST = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)|$($_.ParentProcessId)|$($_.CreationDate.ToUniversalTime().ToString('o'))\" }";
+/** The last line, so a list that was cut off is told from a whole one. */
+const WHOLE = "whole";
+const LIST = "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)|$($_.ParentProcessId)|$(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') })\" }; "
+  + `'${WHOLE}'`;
 const LIST_MS = 5_000;
 
 const run = (file: string, args: string[]) => new Promise<string>((resolve) => {
   execFile(file, args, { windowsHide: true, timeout: LIST_MS, maxBuffer: 16 * 1024 * 1024, encoding: "utf8", env: childEnv({ pass: DIRECT }) }, (_error, stdout) => resolve(stdout));
 });
 
+/** Undefined unless all of it can be read: what is missing in a list counts as
+ * ended. */
 export function parseProcessList(text: string): ListedProcess[] | undefined {
-  const found = [...text.matchAll(/^(\d+)\|(\d+)\|(\d{4}-\S+Z)\r?$/gm)].map(([, pid, parent, started]) => ({ pid: Number(pid), parent: Number(parent), started: started! }));
+  const lines = text.trimEnd().split(/\r?\n/);
+  if (lines.pop() !== WHOLE) return undefined;
+  const found: ListedProcess[] = [];
+  for (const line of lines) {
+    const [, pid, parent, started] = /^(\d+)\|(\d+)\|(\d{4}-\S+Z)?$/.exec(line) ?? [];
+    if (pid === undefined) return undefined;
+    found.push({ pid: Number(pid), parent: Number(parent), started: started ?? "" });
+  }
   return found.length ? found : undefined;
 }
 
 const windows: ProcessTreeSystem = {
   list: async () => parseProcessList(await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", LIST])),
-  kill: async (pid) => { await run("taskkill", ["/PID", String(pid), "/T", "/F"]); },
+  // Not taskkill with its tree: that goes by the parent's id alone, and so
+  // would end what is left alone here.
+  kill: (pid) => { try { process.kill(pid, "SIGKILL"); } catch { /* it has ended, or the next look finds it */ } },
 };
 
 export class ProcessTree {
@@ -71,8 +86,8 @@ export class ProcessTree {
       }
     }
     // Its parent has ended. One that has that id now, and is older than it,
-    // is its real parent.
-    const unsure = all.some((one) => fromOurs(one) && !((now.get(one.parent) ?? "~") <= one.started));
+    // is its real parent. Without a start time nothing can be told.
+    const unsure = all.some((one) => (one.started ? fromOurs(one) && !((now.get(one.parent) ?? "~") <= one.started) : this.own.has(one.pid) || this.own.has(one.parent)));
     return { running: [...this.own.keys()].filter(runs), unsure };
   }
 
@@ -83,7 +98,8 @@ export class ProcessTree {
       if (!seen) return false;
       if (!seen.running.length) return !seen.unsure;
       if (Date.now() > until) return false;
-      await Promise.all(seen.running.map((pid) => this.system.kill(pid)));
+      // What it started was noted after it, and goes first.
+      for (const pid of seen.running.reverse()) this.system.kill(pid);
     }
   }
 }

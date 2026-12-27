@@ -7,6 +7,7 @@
 // A program is started once per conversation, in that conversation's folder.
 // It is not started again here: when it ends, `streamEnded` says so, and the
 // helper makes another for the next call.
+import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 
@@ -26,7 +27,9 @@ export type AppClient = Pick<RemoteMcpClient, "streamEnded" | "initialize" | "re
 
 /** How long a program that was told to stop has to end by itself, and then to
  * obey SIGTERM. With the second killCliTree waits after SIGKILL that is less
- * than a helper has to stop (STOP_MS in supervisor.ts). */
+ * than a helper has to stop (STOP_MS in supervisor.ts). On Windows the looks
+ * at the list of processes come on top, so a helper may be ended before it is
+ * done: then nobody knows what its programs had started. */
 const LEAVE_MS = 1_000;
 const TERM_MS = 2_000;
 /** What a program has written before it ended is read for this long. */
@@ -40,6 +43,18 @@ const TEST_IT = "Open Plugins → MCP servers and use Test there to check its co
 const FOLDER_GONE = "The folder this conversation works in is not there any more, so this app's program could not be started in it. Nothing was sent to it.";
 const NOT_STARTED = `This app's program could not be started, so nothing was sent to it. ${TEST_IT}`;
 const ENDED_EARLY = `This app's program stopped before it was ready, so nothing was sent to it. ${TEST_IT}`;
+
+/** Ends this process alone. Whether it has ended. */
+async function ownEnd(child: ChildProcess): Promise<boolean> {
+  const over = () => child.exitCode !== null || child.signalCode !== null;
+  if (over()) return true;
+  await new Promise<void>((done) => {
+    const timer = setTimeout(done, TERM_MS);
+    child.once("exit", () => { clearTimeout(timer); done(); });
+    child.kill("SIGKILL");
+  });
+  return over();
+}
 
 const ended = (neverSent: boolean) => new McpHttpError("network", "its program stopped", undefined, undefined, neverSent);
 
@@ -213,8 +228,13 @@ export class ProgramClient implements AppClient {
           child.once("exit", () => { clearTimeout(timer); done(); });
         });
       }
-      if (!await killCliTree(child, TERM_MS)) return;
-      this.options.onProcess?.(child.pid!, !this.tree || await this.tree.end(TERM_MS) ? "gone" : "not known");
+      if (!this.tree) {
+        if (await killCliTree(child, TERM_MS)) this.options.onProcess?.(child.pid!, "gone");
+        return;
+      }
+      const treeGone = await this.tree.end(TERM_MS);
+      // Itself is ended also when it is in no list.
+      if (await ownEnd(child)) this.options.onProcess?.(child.pid!, treeGone ? "gone" : "not known");
     })();
     return this.stopping;
   }
