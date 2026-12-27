@@ -728,6 +728,28 @@ describe.sequential("Composio Sessions", () => {
     }
   });
 
+  it("passes an answer on without the key, and with every other byte as it came", async () => {
+    const token = "0a1b".repeat(16);
+    setManagedBrokerAccess({ url: "https://broker.example.test", token });
+    const body = (key: string) => Buffer.from(`{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"${key} may not, ü ${key}"},"n":12345678901234567890}`);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body(token), { headers: { "content-type": "application/json" } }));
+    try {
+      const { bytes } = await relayMcp({}, { jsonrpc: "2.0", id: 7, method: "tools/list" });
+      expect(Buffer.from(bytes).equals(body("[redacted]"))).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+      setManagedBrokerAccess(null);
+    }
+  });
+
+  it("says that a key cannot be one, without repeating it", async () => {
+    for (const key of ["ak_first\nsecond", "ak_f\u2028s"]) {
+      const failed = await prepareProjectSession(key).then(() => null, (error: Error) => error);
+      expect(failed?.message).toContain("Enter it again.");
+      expect(failed?.message).not.toContain("ak_f");
+    }
+  });
+
   it("accepts the legacy x alias but authorizes Composio's twitter toolkit", async () => {
     const cfg: AppConfig = {
       composio: { apiKey: "ak_test", userId: "openmausbot_existing", sessionId: "trs_test" },

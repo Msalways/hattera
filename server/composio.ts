@@ -352,7 +352,7 @@ async function brokerRequest(path: string, init?: RequestInit): Promise<Response
   const broker = brokerAccess();
   if (!broker) throw new Error("The connected-apps service is unavailable");
   const headers = new Headers(init?.headers);
-  headers.set("authorization", `Bearer ${broker.token}`);
+  setKey(headers, "authorization", broker.token);
   if (init?.body) headers.set("content-type", "application/json");
   return serviceFetch(`${broker.url}${path}`, {
     ...init,
@@ -361,14 +361,32 @@ async function brokerRequest(path: string, init?: RequestInit): Promise<Response
   });
 }
 
+/** The platform refuses a key with, say, a line break inside, and quotes it. */
+function setKey(headers: Headers, name: "x-api-key" | "authorization", key: string): void {
+  try {
+    headers.set(name, name === "authorization" ? `Bearer ${key}` : key);
+  } catch {
+    throw Object.assign(new Error("The key for connected apps holds a character that no key can have, such as a line break. Enter it again."), { status: 400, lasting: true, keyRefused: name === "x-api-key" });
+  }
+}
+
 function projectHeaders(apiKey: string, json = false) {
-  const headers = new Headers({ "x-api-key": apiKey });
+  const headers = new Headers();
+  setKey(headers, "x-api-key", apiKey);
   if (json) headers.set("content-type", "application/json");
   return headers;
 }
 
 function withoutKeys(text: string, keys: readonly string[]): string {
   return redactSecretsInText(keys.reduce((rest, key) => rest.split(key).join("«redacted»"), text));
+}
+
+/** The same for an answer that is passed on as it came. Every other byte stays. */
+function bytesWithoutKeys(bytes: Uint8Array, keys: readonly string[]): Uint8Array {
+  let rest = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (!keys.some((key) => rest.includes(key))) return bytes;
+  for (const key of keys) rest = Buffer.from(rest.toString("latin1").split(key).join("[redacted]"), "latin1");
+  return new Uint8Array(rest);
 }
 
 /** What the service says went wrong, when it says so in its own form. Any
@@ -734,13 +752,13 @@ export async function relayMcp(
   if (apiKey) {
     const session = await ensureProjectSession(cfg);
     url = session.mcp.url;
-    headers.set("x-api-key", apiKey);
+    setKey(headers, "x-api-key", apiKey);
     identity = backendFingerprint("project-mcp", url, apiKey);
   } else {
     const broker = brokerAccess();
     if (!broker) throw new Error("Connected apps are unavailable");
     url = `${broker.url}/v1/mcp`;
-    headers.set("authorization", `Bearer ${broker.token}`);
+    setKey(headers, "authorization", broker.token);
     identity = backendFingerprint("managed-mcp", url, broker.token);
   }
   const knownIdentity = transportSessionId
@@ -764,8 +782,9 @@ export async function relayMcp(
   });
   const declared = Number(response.headers.get("content-length") ?? "0");
   if (declared > 20 * 1024 * 1024) throw new Error("Connected-app response exceeded 20 MB");
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > 20 * 1024 * 1024) throw new Error("Connected-app response exceeded 20 MB");
+  const received = new Uint8Array(await response.arrayBuffer());
+  if (received.byteLength > 20 * 1024 * 1024) throw new Error("Connected-app response exceeded 20 MB");
+  const bytes = bytesWithoutKeys(received, sentKeys.get(response) ?? []);
   if (forwardedTransportSessionId) rememberTransportSession(forwardedTransportSessionId, identity);
   const nextTransportSessionId = response.headers.get("mcp-session-id") ?? undefined;
   if (nextTransportSessionId) rememberTransportSession(nextTransportSessionId, identity);
@@ -1540,7 +1559,7 @@ export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard
         if (cursor) params.set("cursor", cursor);
         const res = backendKey
           ? await serviceFetch(`${toolkitBase()}/toolkits?${params}`, {
-              headers: { "x-api-key": backendKey },
+              headers: projectHeaders(backendKey),
               signal: AbortSignal.timeout(15_000),
             })
           : await brokerRequest(cursor ? `/v1/catalog?cursor=${encodeURIComponent(cursor)}` : "/v1/catalog", {
