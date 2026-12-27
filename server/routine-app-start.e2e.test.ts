@@ -42,7 +42,7 @@ it.skipIf(!process.env.CI)("keeps a routine that starts from an app off without 
     await expect.poll(async () => (await runOf())?.status, { timeout: 40_000 }).toBe("completed");
     const run = await runOf(), [ran] = providerTurns();
     expect(ran.threadId).toBe(run.threadId);
-    expect(ran.prompt).toContain("[USER-CONFIGURED ROUTINE INSTRUCTIONS]\nSort the bills.");
+    expect(JSON.stringify(ran.prompt)).toContain("[USER-CONFIGURED ROUTINE INSTRUCTIONS]\\nSort the bills.");
     expect(ran.system).toContain("This conversation holds text from outside Hattera.");
     const allowed = ["attach_file", "knowledge_get", "knowledge_search", "skills_list", "tool_result_read"];
     expect(ran.evidence[0].result.tools.map((tool: any) => tool.name).filter((name: string) => !allowed.includes(name))).toEqual([]);
