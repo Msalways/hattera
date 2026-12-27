@@ -204,7 +204,8 @@ jobs:
           docker rm -f omb >/dev/null
           docker tag hattera:ci ghcr.io/msalways/hattera:latest
           printf 'DOMAIN=localhost\nENGINES=\n' > deploy/.env
-          docker compose -f deploy/docker-compose.yml up -d --no-build
+          # Port 443 is sometimes taken on GitHub's machine: say by whom.
+          docker compose -f deploy/docker-compose.yml up -d --no-build || { sudo ss -tanp '( sport = :80 or sport = :443 )'; docker ps -a; exit 1; }
           for i in $(seq 1 45); do
             curl -sk -o /dev/null --max-time 2 https://localhost/.well-known/openmausbot/environment && break
             sleep 2
