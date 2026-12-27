@@ -143,7 +143,7 @@ const optionalId = (value: unknown, message: string): string | undefined => {
 const readLimit = (value: unknown): number | undefined => {
   if (value == null) return undefined;
   if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= START_LIMITS.max) return value;
-  return wrong("invalid", `Use a whole number from 1 to ${START_LIMITS.max.toLocaleString("en-US")} for how often events may start it`);
+  return wrong("invalid", `Use a whole number from 1 to ${START_LIMITS.max.toLocaleString("en-US")} for how often it may start`);
 };
 
 export function readAttachments(value: unknown): RoutineContextAttachment[] {

@@ -833,6 +833,18 @@ describe("the free look at the past", () => {
     expect(past.events.map(({ key, own, cut }) => [key, own, cut])).toEqual([["long", undefined, ["subject"]], ["mine", true, undefined], ["first", undefined, undefined]]);
     await h.watcher.tick();
     expect([h.post.begun, h.runs(), h.store.watches()]).toEqual([[], [], []]);
+    // Nor for a routine that is on and watches the same start.
+    h.post.items = [];
+    const id = await h.on();
+    h.post.items = [mail("new", start + 1)];
+    await h.watcher.past(mailStart);
+    expect([h.runs(), h.store.list(id, 10)]).toEqual([[], []]);
+  });
+
+  it("counts one's own when it is ahead, as a watch does", async () => {
+    const h = await ready();
+    h.post.items = [{ ...mail("meeting", start + HOUR), dueAt: start + HOUR / 2, own: true }];
+    expect((await h.watcher.past(mailStart)).events[0]).not.toHaveProperty("own");
   });
 
   it("asks two apps the same way, and says when there was more", async () => {

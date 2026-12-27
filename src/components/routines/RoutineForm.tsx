@@ -1,7 +1,7 @@
 // The one form of a routine, for a new one, a change, and what a bot prepared.
 // It opens as the lines of its card, and each line opens in place. Saving
 // goes through the shared reader (routine-draft.ts), as every other way does.
-import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ChevronDown, X } from "lucide-react";
 import { useBotEditor } from "@/components/bot-settings/BotEditorContext";
 import { useModalDialog } from "@/hooks/use-modal-dialog";
@@ -24,7 +24,8 @@ import { MoreFields } from "./MoreFields";
 import { NextRuns } from "./NextRuns";
 import { fieldsFor, OnlyIfFields } from "./OnlyIfFields";
 import { PastVersions, VersionLines } from "./PastVersions";
-import { draftOf, INTERVAL_LIMIT_MINUTES, newDraft, readDraft, readFormWhen, rebase, withoutStart, withStart, withTime, type RoutineDraft } from "./routine-draft";
+import { MAX_CONDITIONS } from "../../../shared/routine-conditions";
+import { canPin, draftOf, INTERVAL_LIMIT_MINUTES, leavesBehind, newDraft, readDraft, readFormWhen, rebase, withoutStart, withStart, withTime, type RoutineDraft } from "./routine-draft";
 import { ThenFields } from "./ThenFields";
 import { missingSettings, offerOf, useLately, useOfferedStarts } from "./use-app-starts";
 import { useFilePicker } from "./use-file-picker";
@@ -50,7 +51,7 @@ export interface RoutineFormProps {
 }
 
 const offer = "rounded-lg bg-card px-3 py-1.5 text-[12.5px] font-medium text-accent-text hover:bg-raised disabled:opacity-40";
-const add = "rounded-lg border border-hairline/50 px-3 py-1.5 text-[12.5px] font-medium text-ink hover:bg-raised";
+const add = "rounded-lg border border-hairline/50 px-3 py-1.5 text-[12.5px] font-medium text-ink hover:bg-raised disabled:opacity-40";
 const quiet = "rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-40";
 
 function Notice({ tone = "calm", ref, children }: { tone?: "calm" | "warning"; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
@@ -111,11 +112,12 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
   const schedule = "schedule" in when ? when.schedule ?? null : null;
   const { starts, onlyIf } = draft, fromApp = starts.length > 0;
   // A bot that is being made gets its routines from apps once it is there.
-  const offers = useOfferedStarts(!creatingBot);
-  const lately = useLately(starts, offers);
+  const offered = useOfferedStarts(!creatingBot), { offers } = offered;
+  const { lately, lookAgain } = useLately(starts, offers);
   const needed = starts.flatMap((start) => { const offer = offerOf(offers, start); return offer ? missingSettings(offer, start).map(({ words }) => words) : []; })[0];
-  // On, it would run at once: its only time is behind it.
-  const passed = !live?.enabled && schedule?.type === "once" && schedule.at <= now;
+  // On, it would run at once: its only time is behind it. One that starts
+  // from an app goes on for that alone.
+  const passed = !live?.enabled && !fromApp && schedule?.type === "once" && schedule.at <= now;
   const problems = [...(tried && "problems" in read ? read.problems : []), ...(tried === "on" && passed ? [{ line: "when" as const, words: t("routines.when.problem.past") }] : []),
     ...(tried === "on" && needed !== undefined ? [{ line: "when" as const, words: t("routines.start.fillIn", { setting: needed }) }] : [])];
   const problemOf = (line: RoutineLine) => problems.filter((problem) => problem.line === line).map((problem) => problem.words).join(" ") || undefined;
@@ -124,9 +126,15 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
   /** What a start says, to be named in the text: the run gets its value beside
    * the text, marked as what someone outside wrote. */
   const named = fromApp ? starts.flatMap(({ id }) => fieldsFor(draft, offers, id)).filter((field, place, all) => all.findIndex(({ key }) => key === field.key) === place) : [];
+  const caret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (caret.current !== null) doing.current?.setSelectionRange(caret.current, caret.current);
+    caret.current = null;
+  }, [draft.text]);
   const putIn = (key: string) => {
     const at = doing.current?.selectionStart ?? draft.text.length, end = doing.current?.selectionEnd ?? at;
     const before = draft.text.slice(0, at), name = `${before && !/\s$/.test(before) ? " " : ""}{${key}}`;
+    caret.current = before.length + name.length;
     change({ text: before + name + draft.text.slice(end) });
     doing.current?.focus();
   };
@@ -145,6 +153,12 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
 
   // A button that goes away with what it did leaves the keys with the page.
   useEffect(() => { if (!document.activeElement || document.activeElement === document.body) dialog.current?.focus(); }, [busy, base, live]);
+  // So does one of a part of the form that draws itself anew.
+  useEffect(() => {
+    const seen = new MutationObserver(() => { if (document.activeElement === document.body) dialog.current?.focus(); });
+    seen.observe(dialog.current!, { childList: true, subtree: true });
+    return () => seen.disconnect();
+  }, []);
 
   /** Sends one change of the routine and takes the answer as the new start. */
   const act = async (change: object, done: (routine: Routine) => void) => {
@@ -222,11 +236,13 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
               when: next,
               ...(!live && !limitTouched && next.repeat !== draft.when.repeat ? { timeoutMinutes: next.repeat === "interval" ? INTERVAL_LIMIT_MINUTES : null } : {}),
             })} />}
-            {starts.map((start) => <AppStartFields key={start.id} start={start} offers={offers} onChange={(next) => change({ starts: starts.map((one) => one.id === start.id ? next : one) })} onRemove={() => change(withoutStart(draft, start.id))} />)}
+            {starts.map((start) => <AppStartFields key={start.id} start={start} offers={offered} onChange={(next) => change({ starts: starts.map((one) => one.id === start.id ? next : one) })} onRemove={() => change(withoutStart(draft, start.id))} />)}
             {(fromApp || offers.length > 0) && <div className="flex flex-wrap items-center gap-2">
-              {offers.length > 0 && draft.groupId === null && starts.length + (draft.timed ? 1 : 0) < MAX_STARTS && <button type="button" className={add} onClick={() => change(withStart(draft, draft.timed && (Boolean(live) || fromApp || draft.when !== firstWhen)))}>{t("routines.start.add")}</button>}
-              {fromApp && !draft.timed && starts.length < MAX_STARTS && <button type="button" className={add} onClick={() => change(withTime(draft))}>{t("routines.start.addTime")}</button>}
+              {offers.length > 0 && draft.groupId === null && starts.length + (draft.timed ? 1 : 0) < MAX_STARTS && <button type="button" className={add} disabled={!canPin(draft)} onClick={() => change(withStart(draft, draft.timed && (Boolean(live) || fromApp || pointedAt !== undefined || draft.when !== firstWhen)))}>{t("routines.start.add")}</button>}
+              {fromApp && !draft.timed && starts.length < MAX_STARTS && <button type="button" className={add} disabled={!canPin(draft)} onClick={() => change(withTime(draft))}>{t("routines.start.addTime")}</button>}
               {fromApp && draft.timed && <button type="button" className={quiet} onClick={() => change({ timed: false })}>{t("routines.start.removeTime")}</button>}
+              {fromApp && !canPin(draft) && <p className="w-full text-[12px] text-ink-secondary">{t("routines.start.noRoom", { count: MAX_CONDITIONS })}</p>}
+              {leavesBehind(draft) && <p className="w-full text-[12px] text-warning">{t("routines.start.leaves")}</p>}
               {draft.groupId !== null && <p className="text-[12px] text-ink-secondary">{t("routines.start.botsOnly")}</p>}
             </div>}
           </div>)}
@@ -245,7 +261,7 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
 
         <div className="space-y-3 rounded-xl bg-inset/60 px-4 py-3">
           <NextRuns schedule={schedule} off={!on} />
-          {fromApp && <LatelyList starts={starts} onlyIf={onlyIf} offers={offers} lately={lately} />}
+          {fromApp && <LatelyList starts={starts} onlyIf={onlyIf} offers={offers} lately={lately} perHour={draft.perHour} perDay={draft.perDay} onLookAgain={lookAgain} />}
           <p className="text-[12px] leading-relaxed text-ink-secondary">{fromApp ? t("routines.form.fromApp", { name: bot?.name || t("routines.who.bot") }) : draft.groupId === null ? t("routines.form.rights", { name: bot?.name || t("routines.who.bot") }) : t("routines.form.rightsRoom")}</p>
           <RoutineScheduleNote />
         </div>
