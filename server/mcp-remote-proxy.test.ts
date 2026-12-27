@@ -262,6 +262,52 @@ describe("scoped remote MCP subprocess", () => {
     expect(fixture.calls).toEqual(["read", "read"]);
   });
 
+  it.each([true, false])("sends a call again, once, in a new session when the server does not know the old one, with a directory: %s", async (directory) => {
+    let opened = 0;
+    let known = "";
+    let open = true;
+    const calls: unknown[] = [];
+    const app = createServer((req, res) => {
+      let body = "";
+      req.on("data", (piece) => { body += piece; }).on("end", () => {
+        if (req.method !== "POST") return void res.writeHead(204).end();
+        const frame = JSON.parse(body) as Frame;
+        const given = req.headers["mcp-session-id"];
+        if (frame.method === "initialize") {
+          if (!open) return void res.writeHead(503).end();
+          known = `session-${++opened}`;
+          res.setHeader("mcp-session-id", known);
+        } else {
+          if (frame.method === "tools/call") calls.push(given);
+          if (given !== known) return void res.writeHead(404).end();
+          if (frame.id === undefined) return void res.writeHead(202).end();
+        }
+        const result = frame.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "disposable", version: "1" } }
+          : frame.method === "tools/list" ? { tools: [{ name: "read", inputSchema: { type: "object" } }] } : { content: [{ type: "text", text: given }] };
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
+    try {
+      start(mcpStdioServer({ type: "http", url: `http://127.0.0.1:${(app.address() as AddressInfo).port}/mcp`, headers: {} }, directory ? { directory: { name: "notes" } } : {})!);
+      await initialize();
+      // The server was started again.
+      known = "";
+      send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect(await answer()).toMatchObject({ id: 2, result: { content: [{ text: "session-2" }] } });
+      expect(calls).toEqual(["session-1", "session-2"]);
+      // And is not back yet: it did not take the call, and is asked again later.
+      known = "";
+      open = false;
+      send({ id: 3, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect((await answer()).error).toEqual({ code: -32603, message: "Remote MCP request failed" });
+      open = true;
+      send({ id: 4, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect(await answer()).toMatchObject({ id: 4, result: { content: [{ text: "session-3" }] } });
+      expect(calls).toEqual(["session-1", "session-2", "session-2", "session-3"]);
+    } finally { app.closeAllConnections(); app.close(); }
+  });
+
   it("waits for a tool however long it is silent", async () => {
     const app = await startFakeHttpMcp({ tools: [{ name: "read" }], callDelayMs: 1_500 });
     try {

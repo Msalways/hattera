@@ -88,6 +88,8 @@ async function app(answer: (seen: Seen, res: ServerResponse, req: IncomingMessag
   /** Settles when a handshake may be answered. */
   handshake?: () => Promise<void>;
   capabilities?: object;
+  /** It knows no sessions. */
+  stateless?: boolean;
 } = {}) {
   const seen: Seen[] = [];
   const ended: (string | undefined)[] = [];
@@ -104,7 +106,7 @@ async function app(answer: (seen: Seen, res: ServerResponse, req: IncomingMessag
       seen.push(at);
       if (at.method === "initialize") {
         sessions += 1;
-        res.setHeader("mcp-session-id", `session-${sessions}`);
+        if (!more.stateless) res.setHeader("mcp-session-id", `session-${sessions}`);
         const name = `opened ${sessions}`;
         await more.handshake?.();
         return reply(res, at, { protocolVersion: "2025-06-18", capabilities: more.capabilities ?? { tools: {} }, serverInfo: { name, version: "1" } });
@@ -518,19 +520,35 @@ describe("what a failed call says", () => {
     expect(elsewhere.seen).toEqual([]);
   });
 
-  it("opens a new session when the app ended the old one, and repeats only what reads", async () => {
-    const alive = new Set(["session-1", "session-3"]);
+  it("opens a new session when the app does not know the old one, and sends the call again, once", async () => {
+    const alive = new Set(["session-1", "session-2", "session-4"]);
     const wiki = await app((seen, res) => (alive.has(seen.session!) ? reply(res, seen, text(seen.session!)) : res.writeHead(404).end()));
     const { helpers } = gateway({ wiki: wiki.spec });
     const session = await helpers.session("wiki", ATLAS);
+    const calls = () => wiki.seen.filter((frame) => frame.method === "tools/call").map((frame) => frame.session);
     expect(await call(session)).toContain("session-1");
     alive.delete("session-1");
-    // It may have ended the session while it was at work.
+    expect(await call(session)).toContain("session-2");
+    expect(calls()).toEqual(["session-1", "session-1", "session-2"]);
+    // The next session is refused as well: the call was not taken, and the
+    // bot is told so. The one after it answers.
+    alive.delete("session-2");
+    expect(await failureOf(call(session))).toMatchObject({ kind: "unavailable", message: "The app refused the request (HTTP 404)." });
+    expect(calls().slice(3)).toEqual(["session-2", "session-3"]);
+    expect(await call(session)).toContain("session-4");
+  });
+
+  it("repeats only what reads when an app without sessions answers 404", async () => {
+    let refused = 0;
+    const wiki = await app((seen, res) => (++refused % 2 ? res.writeHead(404).end() : reply(res, seen, text("found"))), { stateless: true });
+    const { helpers } = gateway({ wiki: wiki.spec });
+    const session = await helpers.session("wiki", ATLAS);
+    // It may have done something before it said so.
     expect(await failureOf(call(session))).toMatchObject({ kind: "outcome-unknown", message: expect.stringContaining("check before making it again") });
-    expect(wiki.count("tools/call")).toBe(2);
-    // The next session is refused as well, once; the one after it answers.
-    expect(await session.request("resources/read", '{"uri":"wiki://a"}', live())).toContain("session-3");
-    expect(wiki.seen.filter((frame) => frame.method === "resources/read").map((frame) => frame.session)).toEqual(["session-2", "session-3"]);
+    expect(wiki.count("tools/call")).toBe(1);
+    refused = 0;
+    expect(await session.request("resources/read", '{"uri":"wiki://a"}', live())).toContain("found");
+    expect(wiki.count("resources/read")).toBe(2);
   });
 
   it("leaves a session the app ended to the calls that still use it", async () => {

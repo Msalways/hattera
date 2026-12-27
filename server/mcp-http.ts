@@ -33,6 +33,16 @@ export class McpHttpError extends Error {
   }
 }
 
+/** The server does not know the session this request belonged to: the
+ * protocol's meaning of a 404 to a request that carried one. It asks for a new
+ * session, and did not take the request. */
+export class McpSessionGoneError extends McpHttpError {
+  constructor() {
+    super("status", "HTTP 404", 404);
+    this.name = "McpSessionGoneError";
+  }
+}
+
 /** The server sent a request on to an address the configured headers are not
  * for, so they did not go there, and nothing came of it. */
 export class McpMovedError extends McpHttpError {
@@ -380,12 +390,16 @@ function sentOnTo(response: Response, from: URL): URL | undefined {
 /** Said to a bot about a call that went out and has no answer. */
 export const OUTCOME_UNKNOWN = "The call may or may not have been carried out: check before making it again.";
 
-/** Whether this HTTP status refuses a request, so that nothing came of it. Not
- * every 4xx does: 408 says only that the app gave up, and 404 that a session
- * ended, perhaps while it was working (`reads`: with a request that changes
- * nothing that is no matter). */
-export const refusesRequest = (status: number | undefined, reads = false): boolean =>
-  status !== undefined && status >= 400 && status < 500 && status !== 408 && (status !== 404 || reads);
+/** Whether this failure is an HTTP status that refuses the request, so that
+ * nothing came of it. Not every 4xx does: 408 says only that the app gave up,
+ * and a 404 to a request without a session may be of the app's own making,
+ * after it did something (`reads`: with a request that changes nothing that is
+ * no matter). */
+export function refusesRequest(failure: unknown, reads = false): boolean {
+  if (!(failure instanceof McpHttpError) || failure.status === undefined) return false;
+  const { status } = failure;
+  return status >= 400 && status < 500 && status !== 408 && (status !== 404 || reads || failure instanceof McpSessionGoneError);
+}
 
 export type BeforeSending = () => Promise<void>;
 
@@ -401,6 +415,8 @@ interface Reached {
   /** Who gave it: another address than the one asked for after a redirect. */
   url: URL;
   elsewhere: Elsewhere | undefined;
+  /** Whether it belonged to a session. */
+  inSession: boolean;
 }
 
 /** How long to wait before the stream for a server's own messages is opened
@@ -509,7 +525,8 @@ export class RemoteMcpClient {
     for (let redirects = 0; ; redirects += 1) {
       const headers = new Headers(own ? this.target.headers : {});
       headers.set("accept", accept);
-      if (this.sessionId && this.sessionOrigin === url.origin) headers.set("mcp-session-id", this.sessionId);
+      const inSession = this.sessionId !== null && this.sessionOrigin === url.origin;
+      if (inSession) headers.set("mcp-session-id", this.sessionId!);
       if (this.protocolVersion) headers.set("mcp-protocol-version", this.protocolVersion);
       if (body !== undefined) headers.set("content-type", "application/json");
       await before?.();
@@ -531,7 +548,7 @@ export class RemoteMcpClient {
           this.sessionOrigin = url.origin;
         }
         const origin = next && next.origin !== url.origin ? next.origin : configured && !own ? url.origin : undefined;
-        return { response, url, elsewhere: origin === undefined ? undefined : { origin, unencrypted } };
+        return { response, url, elsewhere: origin === undefined ? undefined : { origin, unencrypted }, inSession };
       }
       drain(response);
       url = next;
@@ -542,9 +559,10 @@ export class RemoteMcpClient {
   /** The same, for a request that must succeed. */
   private async sendOk(...request: Parameters<RemoteMcpClient["send"]>): Promise<Reached> {
     const reached = await this.send(...request);
-    const { response, elsewhere } = reached;
+    const { response, elsewhere, inSession } = reached;
     if (response.ok) return reached;
     drain(response);
+    if (response.status === 404 && inSession) throw new McpSessionGoneError();
     if (elsewhere) throw new McpMovedError(elsewhere, response.status);
     throw new McpHttpError("status", `HTTP ${response.status}`, response.status, response.headers.get("www-authenticate") ?? undefined);
   }

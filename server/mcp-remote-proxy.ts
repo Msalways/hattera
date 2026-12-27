@@ -32,6 +32,7 @@ import {
   MAX_REMOTE_MCP_BYTES,
   McpHttpError,
   McpRpcError,
+  McpSessionGoneError,
   OUTCOME_UNKNOWN,
   REMOTE_MCP_CONFIG_ENV,
   REMOTE_MCP_STARTUP_MS,
@@ -151,23 +152,39 @@ const connect = () => new RemoteMcpClient(spec, {
 const NAME = "Hattera tool proxy";
 let client = connect();
 let opened: Promise<unknown> = Promise.resolve();
-/** The server's session as it is now. The older transport carries every answer
- * on one stream; when that has ended, the session went with it, and the next
- * request opens another, as an engine's own client would. */
+/** Whose session the server does not know any more, or could not be opened. */
+let gone: RemoteMcpClient | undefined;
+/** The server's session as it is now. It ends with the older transport's one
+ * stream, which carries every answer, or when the server says that it does not
+ * know it: the next request opens another, as an engine's own client would. */
 async function session(): Promise<RemoteMcpClient> {
-  if (client.streamEnded) {
+  if (client.streamEnded || client === gone) {
     void client.close();
     const next = client = connect();
     opened = next.initialize(NAME, AbortSignal.timeout(REMOTE_MCP_STARTUP_MS));
-    // One that could not be opened is closed, which ends its stream as well.
-    opened.catch(() => next.close());
+    opened.catch(() => {
+      gone = next;
+      return next.close();
+    });
   }
   await opened;
   return client;
 }
+/** A request in that session. A server that does not know it did not take the
+ * request, so that is sent once more in a new one. */
+async function ask(method: string, params: unknown, signal: AbortSignal, before?: BeforeSending): Promise<unknown> {
+  const current = await session();
+  try { return await current.request(method, params, signal, before); }
+  catch (failure) {
+    if (!(failure instanceof McpSessionGoneError)) throw failure;
+    if (client === current) gone = current;
+    const next = await session().catch(() => { throw failure; });
+    return next.request(method, params, signal, before);
+  }
+}
 /** The engine's own handshake. */
 function initialize(signal: AbortSignal): Promise<unknown> {
-  if (client.streamEnded) client = connect();
+  if (client.streamEnded || client === gone) client = connect();
   return client.initialize(NAME, signal);
 }
 const pending = new Map<string, AbortController>();
@@ -183,7 +200,7 @@ async function readCatalog(): Promise<CatalogTool[]> {
   const cursors = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < CATALOG_PAGES; page += 1) {
-    const result = await (await session()).request("tools/list", cursor === undefined ? {} : { cursor }, signal);
+    const result = await ask("tools/list", cursor === undefined ? {} : { cursor }, signal);
     if (!isRecord(result) || !Array.isArray(result.tools)) throw new Error("invalid tool catalog");
     for (const tool of result.tools) {
       if (isRecord(tool) && typeof tool.name === "string" && tool.name.trim()) tools.push(tool as CatalogTool);
@@ -265,11 +282,11 @@ async function callTool(params: unknown, exact: unknown, signal: AbortSignal, be
     if ("answer" in call) return call.answer;
     // The catalog holds only selected tools; checked again all the same.
     if (!allowed(call.name)) return { content: [{ type: "text", text: SELECTION_EXCLUDES }], isError: true };
-    return (await session()).request("tools/call", { ...(isRecord(params._meta) ? { _meta: params._meta } : {}), name: call.name, arguments: exactArguments(exact) }, signal, before);
+    return ask("tools/call", { ...(isRecord(params._meta) ? { _meta: params._meta } : {}), name: call.name, arguments: exactArguments(exact) }, signal, before);
   }
   // A tool listed while the catalog was small stays callable by its name.
   if (!allowed(params.name)) throw new Refusal(-32602, SELECTION_EXCLUDES);
-  return (await session()).request("tools/call", exact, signal, before);
+  return ask("tools/call", exact, signal, before);
 }
 
 /** The arguments inside call_tool's own, with every number as written. */
@@ -296,7 +313,7 @@ async function directed(message: Json, exact: Json, signal: AbortSignal, before:
     return { tools: searched ? tools.listed(context) : tools.tools };
   }
   if (message.method === "tools/call") return callTool(message.params, exact.params, signal, before);
-  return (await session()).request(message.method as string, exact.params, signal);
+  return ask(message.method as string, exact.params, signal);
 }
 
 async function handle(message: McpRequest, exact: Json): Promise<void> {
@@ -335,7 +352,7 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
       ? await directed(message, exact, signal, before)
       : message.method === "initialize"
         ? await initialize(signal)
-        : await (await session()).request(message.method, exact.params, signal, before);
+        : await ask(message.method, exact.params, signal, before);
     if (message.method === "initialize") initialized = true;
     send({ jsonrpc: "2.0", id: exact.id, result });
   } catch (failure) {
@@ -343,7 +360,7 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
     // server's own JSON-RPC error is its answer (a bad argument, an unknown
     // id), relayed with its code once nothing configured or secret is left.
     const elsewhere = addressProblem(failure);
-    const unsure = sent && !(failure instanceof McpHttpError && (failure.neverSent || refusesRequest(failure.status)));
+    const unsure = sent && !(failure instanceof McpHttpError && (failure.neverSent || refusesRequest(failure)));
     if (failure instanceof Refusal) error(exact.id, failure.code, failure.message);
     else if (failure instanceof McpRpcError) error(exact.id, failure.code ?? -32603, remoteErrorText(failure.detail));
     else if (elsewhere) error(exact.id, unsure ? OUTCOME_UNKNOWN_CODE : -32603, unsure ? `${elsewhere} ${OUTCOME_UNKNOWN}` : elsewhere);

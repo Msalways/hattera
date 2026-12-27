@@ -15,7 +15,7 @@
 import { homedir } from "node:os";
 
 import type { McpServerSpec } from "../contracts.ts";
-import { AnswerRoom, McpHttpError, McpRpcError, OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch, refusesRequest } from "../mcp-http.ts";
+import { AnswerRoom, McpHttpError, McpRpcError, McpSessionGoneError, OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch, refusesRequest } from "../mcp-http.ts";
 import { JsonText, oneLine, textField } from "../mcp-message-text.ts";
 import { CREDENTIALS_REFUSED, addressProblem, remoteErrorCleaner } from "../mcp-remote-errors.ts";
 import { sweepSpill, trimCallResult } from "../mcp-result-trim.ts";
@@ -195,12 +195,13 @@ async function perform(call: ConnectionCall, params: JsonText | undefined, one: 
       return "";
     } catch (error) {
       if (deadline?.aborted) throw new McpHttpError("network", `none in ${ANSWER_MS / 1_000} seconds`);
-      // 404 is how an app says it ended this session, and asks for a new one.
-      // An app may also answer it for another reason, after doing something,
-      // so only a request that changes nothing is sent a second time.
+      // The app does not know this session, and asks for a new one: it was
+      // started again, or let the session lapse. It did not take the request.
+      // Without a session 404 may have another reason, after the app did
+      // something, so then only what reads is sent a second time.
       if (!(error instanceof McpHttpError) || error.status !== 404) throw error;
       leave(call.session, session);
-      if (again || !READS.test(call.method)) throw error;
+      if (again || !(error instanceof McpSessionGoneError || READS.test(call.method))) throw error;
       again = true;
     } finally {
       session.uses -= 1;
@@ -223,7 +224,7 @@ function describe(error: unknown, method: string, words: (text: string) => strin
   const elsewhere = addressProblem(failure);
   if (status === 401 && !elsewhere) return { kind: "credentials", code: -32603, message: CREDENTIALS_REFUSED };
   const unavailable = (message: string) => ({ kind: "unavailable" as const, code: -32603, message });
-  const refused = refusesRequest(status, READS.test(method));
+  const refused = refusesRequest(failure, READS.test(method));
   if (elsewhere && (notSent || refused || (failure as McpHttpError).neverSent)) return unavailable(elsewhere);
   if (elsewhere) return { kind: "outcome-unknown", code: -32603, message: `${elsewhere} ${OUTCOME_UNKNOWN}` };
   if (status !== undefined && (notSent || refused)) return unavailable(`The app refused the request (HTTP ${status}).`);
