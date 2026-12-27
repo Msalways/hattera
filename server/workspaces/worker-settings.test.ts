@@ -240,7 +240,7 @@ describe("no program a worker's git settings name is started by Hattera", () => 
     // A stand-in that confines nothing, so the setup gets as far as it can.
     const sandboxedSetup = createSandboxedSetup({ env: () => ({ PATH: dirname(process.execPath) }), sandbox: { installed: () => undefined,
       open: async ({ env }) => ({ start: (argv) => ({ file: argv[0]!, args: argv.slice(1) }), env, ended: async () => ({ programs: [], planted: [] }), close: async () => undefined }) } });
-    const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: "setup", hooksFolder: temp("omb-hooks-"), ownGitFolder: temp("omb-own-"), sandboxedSetup });
+    const gitKind = createGitKind({ projects, workspaces, root, manifestDir, instanceId: "setup", hooksFolder: temp("omb-hooks-"), ownGitFolder: temp("omb-own-"), sandboxedSetup, ownerSetup: null });
     fixture.programs.clear();
     const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "hattera/set-up", sliceKey: "set-up" });
     expect(workspace).toMatchObject({ state: "setup-failed", stateReason: expect.stringMatching(/is not as Hattera made it: its \.git file names/) });
