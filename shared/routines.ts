@@ -206,6 +206,8 @@ export interface RoutineRun {
   deliveryId?: string;
   /** The events it was started for, by id (server/routine-events/store.ts). */
   events?: string[];
+  /** The start they came from, as it was then. */
+  start?: AppStart;
   /** What Hattera reads for it before it starts. */
   reads?: ExtraRead[];
   /** What of those reads it did not get, said above its report. */

@@ -10817,7 +10817,7 @@ bus.subscribe((received: RuntimeEvent) => {
           // the frame carries the bot's avatar so every desktop client can
           // show the notification under that bot's own face
           const completionDetail = routineRun
-            ? reply || routineRun.output || routineRun.routineName
+            ? [...(routineRun.cuts ?? []).map(cutWords), reply || routineRun.output || routineRun.routineName].join("\n")
             : outsideStopped ?? reply;
           const notificationBot = (routineRun && routineSourceOwner(routineRun)?.bot) || bot;
           notify(buildNotification("done", notificationBot, routineReportThread ?? event.threadId, completionDetail, { avatarUrl: notificationBot.avatarUrl }));
@@ -15382,7 +15382,7 @@ const routineWatcher = new RoutineWatcher({
 });
 /** What Hattera reads from an app for a run. Nothing can yet: such a source
  * has to call an app the way every other call to one goes. */
-const routineReader = new RoutineReader({ sources: [], offerOf: (start) => routineWatcher.offerOf(start) });
+const routineReader = new RoutineReader({ sources: [], offerOf: (start) => routineWatcher.offerOf(start), askStarts: () => routineWatcher.readOffers() });
 routines = new RoutineManager({
   emit: broadcast,
   hasPendingDelegations: (threadId) => pendingThreads().includes(threadId) ||
@@ -15502,7 +15502,7 @@ routines = new RoutineManager({
   },
   getReads: async (run) => {
     const id = run.events?.[0];
-    const event = id === undefined ? null : routineEventStore()?.event(id), start = id === undefined ? null : routineEventStore()?.startOf(id);
+    const event = id === undefined ? null : routineEventStore()?.event(id), { start } = run;
     if (id !== undefined && !(event && start)) throw new Error("What started this run is not kept any more");
     return routineReader.get(run.reads ?? [], event && start ? { start, fields: event.fields } : null);
   },
@@ -15510,7 +15510,9 @@ routines = new RoutineManager({
     const events = (run.events ?? []).map((id) => routineEventStore()?.event(id) ?? null);
     return events.some((event) => !event) ? null : outsideRunPrompt(prompt, events.flatMap((event) => event ?? []), got);
   },
-  startTurn: async (botId, threadId, prompt, runOn, triggerSource, onDispatchError, confined) => {
+  startTurn: async (botId, threadId, prompt, runOn, triggerSource, onDispatchError, confined, cuts) => {
+    // Said by Hattera, above whatever the bot reports there.
+    for (const cut of cuts ?? []) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: cutWords(cut), ok: false } });
     await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError, ...(confined ? { confined } : {}) });
   },
   startGoal: async (groupId, threadId, prompt, coordinatorBotId, runId, _onDispatchError) => {

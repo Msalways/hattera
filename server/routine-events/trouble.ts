@@ -1,9 +1,15 @@
 // What went wrong while Hattera asked an app something, in the few forms the
 // screen has words for, and never in the app's own words.
 import type { WatchTrouble } from "../../shared/routine-starts.ts";
+import { redactSecretsInText } from "../redact.ts";
 import { WatchProblem } from "./source.ts";
 
 const LOOK_TIME_MS = 60_000;
+
+/** What an app calls something, as one short line: it is shown outside the
+ * marked data, in the form, on a card and in a notice. */
+export const appWords = (text: unknown, otherwise: string): string =>
+  (typeof text === "string" ? redactSecretsInText(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim().slice(0, 120).trimEnd() : "") || otherwise;
 
 export const troubleOf = (error: unknown): WatchProblem => {
   if (error instanceof WatchProblem) return error;

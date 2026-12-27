@@ -227,7 +227,7 @@ describe("a stop in between", () => {
     const [watch] = h.store.watches();
     h.store.save(watch!, watch!.since, { events: [mail("saved", start + MINUTE)] }, start + MINUTE);
     const [event] = h.store.waiting(id, start + MINUTE);
-    const made = h.manager.startFromEvent(id, event!.id)!;
+    const made = h.manager.startFromEvent(id, event!.id, mailStart)!;
     h.close();
     h.open();
     await h.watcher.readOffers();
@@ -243,7 +243,7 @@ describe("a stop in between", () => {
     const [watch] = h.store.watches();
     h.store.save(watch!, watch!.since, { events: [mail("saved", start + MINUTE)] }, start + MINUTE);
     const [event] = h.store.waiting(id, start + MINUTE);
-    const { runId } = h.manager.startFromEvent(id, event!.id)!;
+    const { runId } = h.manager.startFromEvent(id, event!.id, mailStart)!;
     h.close();
     // It ended, and so many came after it that the next save drops it.
     const saved = JSON.parse(readFileSync(h.file, "utf8"));
@@ -408,9 +408,8 @@ describe("conditions and limits", () => {
     await h.at(start + 5 * MINUTE);
     const said = Object.fromEntries(h.store.list(id, 10).map((event) => [event.outcome, h.store.event(event.id)?.fields]));
     expect(said).toEqual({ filtered: { subject: "Lunch" }, started: { subject: "Invoice", from: ["eve@outside.example"] }, own: undefined });
-    // A read for its run needs to know which start the event came from.
-    expect(h.store.startOf(h.store.list(id, 10)[0]!.id)).toEqual(mailStart);
-    expect(h.store.startOf("no such event")).toBeNull();
+    // A read for its run needs to know what it came from, also when the routine has changed since.
+    expect(h.manager.listRuns().find(({ routineId }) => routineId === id)!.start).toEqual(mailStart);
   });
 
   it("do not take a word for absent that may stand in the part that was cut off", async () => {

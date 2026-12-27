@@ -6,7 +6,7 @@ import type { AppStart, OfferedStart } from "../../shared/routine-starts.ts";
 import { outsideJson } from "../../shared/outside-data.ts";
 import { appStarts, readsOf, type RoutineVersion } from "../../shared/routine-version.ts";
 import { sourceOf, WatchProblem } from "../routine-events/source.ts";
-import { inTime, troubleOf, watchTroubleWords } from "../routine-events/trouble.ts";
+import { appWords, inTime, troubleOf, watchTroubleWords } from "../routine-events/trouble.ts";
 import type { ReadAnswer, ReadCall, ReadSource } from "./source.ts";
 
 /** One read as the run gets it. */
@@ -22,6 +22,8 @@ export interface RoutineReaderOptions {
   sources: readonly ReadSource[];
   /** What a start gives, to know which of its fields name one thing. */
   offerOf(start: AppStart): OfferedStart | undefined;
+  /** Asks again which starts there are. */
+  askStarts(): Promise<unknown>;
   wait?: (ms: number) => Promise<void>;
 }
 
@@ -38,7 +40,13 @@ export class RoutineReader {
    * takes nothing from the others. */
   async readOffers(): Promise<OfferedRead[]> {
     const lists = await Promise.all(this.options.sources.map(async (source) => {
-      try { return await inTime((signal) => source.reads(signal)); }
+      try {
+        return (await inTime((signal) => source.reads(signal))).map((offer) => ({
+          ...offer, appName: appWords(offer.appName, offer.app), words: appWords(offer.words, offer.read), items: appWords(offer.items, "items"),
+          ...(offer.account === undefined ? {} : { account: appWords(offer.account, offer.connection) }),
+          settings: offer.settings.map((one) => ({ ...one, words: appWords(one.words, one.key) })),
+        }));
+      }
       catch { return this.offered.filter((offer) => sourceOf([source], offer)); }
     }));
     return this.offered = lists.flat();
@@ -82,6 +90,11 @@ export class RoutineReader {
     if (!reads.length) return [];
     // What is offered now, not what was when it was turned on.
     const offers = await this.readOffers();
+    if (from && reads.some(usesFields) && !this.options.offerOf(from.start)) {
+      await this.options.askStarts();
+      // Not known is not the same as not the name of one thing.
+      if (!this.options.offerOf(from.start)) throw new Error(`Hattera could not get everything for this run: ${watchTroubleWords({ why: "unreachable", app: from.start.app }, "read")}`);
+    }
     return Promise.all(reads.map(async (read): Promise<GotRead> => {
       const offer = offers.find((one) => this.isFor(one, read));
       const problem = this.readProblem(read, from ? [from.start] : []);
@@ -105,6 +118,7 @@ export class RoutineReader {
       try {
         const answer = await inTime((signal) => source.get(call, signal));
         if (!Array.isArray(answer?.items) || (answer.of !== undefined && !(Number.isInteger(answer.of) && answer.of >= 0))) throw new WatchProblem("changed");
+        if (!answer.items.every(canBeTold)) throw new WatchProblem("changed");
         return answer;
       } catch (error) {
         const { why, retryAfterMs } = troubleOf(error);
@@ -123,12 +137,19 @@ export class RoutineReader {
   private appName({ app }: ExtraRead): string { return this.offered.find((offer) => offer.app === app)?.appName ?? app; }
 }
 
+/** Something that is not JSON would make the whole list unreadable. */
+function canBeTold(item: unknown): boolean {
+  try { return JSON.stringify(item) !== undefined; } catch { return false; }
+}
+
 /** As many whole things as there is room for. One that is too long on its own
  * is left out, and those after it still come. */
 function fitted(offer: OfferedRead, { items, of, more }: ReadAnswer): Pick<GotRead, "items" | "cut"> {
-  let room = READ_CHARS;
+  // Counted as they stand in the list the run is told: each line indented once
+  // more, with a comma and a line break, between two brackets.
+  let room = READ_CHARS - 4;
   const kept = items.filter((item) => {
-    const size = outsideJson(item, 2).length;
+    const text = outsideJson(item, 2), size = text.length + 2 * text.split("\n").length + 2;
     if (size > room) return false;
     room -= size;
     return true;
