@@ -186,6 +186,26 @@ describe("routing switched on, off and on again", () => {
     await clock.advance(DAY_MS);
     expect(scheduledBackups(dataDir, "daily")).toHaveLength(1);
     expect(kinds.map((kind) => store.timers.history(kind, "mine").map((timer) => timer.state))).toEqual(kinds.map(() => ["pending"]));
+    // What it had set for the engines is gone: that reads the store, which
+    // an engine in a folder would do when it is long closed.
+    closeStore();
+    const engine = spawnCli(process.execPath, ["-e", ""], { env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"], cwd: tempDir() }, {});
+    await new Promise((resolve) => engine.once("exit", resolve));
+    expect(engine.exitCode).toBe(0);
+  });
+
+  it("a spine that stops no longer asks for hourly copies", async () => {
+    const clock = movingClock();
+    const dataDir = tempDir();
+    const store = openStore({ dataDir, appVersion: "1.2.3", timerAlarm: clock.alarm });
+    const spine = startRoutingSpine({ store, dataDir });
+    spine.runs.create({ kind: "delegation", requested: selection, selectionSource: "lead", botId: "worker", threadId: "t", sessionKey: "t" });
+    await startSpineTimers();
+    await clock.advance(2 * 3_600_000);
+    expect(scheduledBackups(dataDir, "hourly")).toHaveLength(2);
+    stopRoutingSpine();
+    await clock.advance(3 * 3_600_000);
+    expect(scheduledBackups(dataDir, "hourly")).toHaveLength(2);
   });
 });
 
