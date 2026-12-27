@@ -37,7 +37,8 @@ describe("an answer that holds from now on", () => {
       expect(name({ [field]: text }), field).toBeUndefined();
       expect(name({ [field]: { anyOf: [text, { type: "null" }] } }), field).toBeUndefined();
       expect(name({ steps: { type: "array", items: input({ [field]: { type: "array", items: text } }) } }), field).toBeUndefined();
-      expect(name({ [field]: { type: "boolean" } }), field).toBe("file_card");
+      // As a switch it is no text; one with a word that does more is named.
+      expect(name({ [field]: { type: "boolean" } }), field).toBe(["sql", "eval_text"].includes(field) ? `["file_card",["${field}",null]]` : "file_card");
     }
     expect(name({ step: { $ref: "#/$defs/step" } }, {}, { $defs: { step: input({ sql: text, next: { $ref: "#/$defs/step" } }) } })).toBeUndefined();
     expect(name({ step: { allOf: [input({ title: text }), input({ sql: text })] } })).toBeUndefined();
@@ -158,6 +159,35 @@ describe("what a call says it does", () => {
     }
     expect(does("get_data", { query: "late" }, { query: { ...text, description: "A SQL query" } })).toBe("");
     expect(does("search_records", { mode: "delete" }, { mode: { enum: ["search", "delete"] } })).toBe("");
+  });
+
+  it("takes a request method for the operation it is, in whatever field", () => {
+    for (const [method, rights] of [["POST", "send"], ["DELETE", "delete"], ["PUT", ""], [" PATCH ", ""]] as const) {
+      for (const field of ["http_verb", "verb", "kind", "method"]) expect(does("fetch", { url: "https://a.example.com", [field]: method }), `${field} ${method}`).toBe(rights);
+      expect(does("get_data", { options: [{ how: method }] }), method).toBe(rights);
+    }
+    // In small letters it is also an ordinary word, unless there is an address to send to.
+    for (const args of [{ url: "a", verb: "post" }, { page: "https://a.example.com", verb: "post" }, { endpoint: "/cards/1", verb: "Post" }]) expect(does("fetch", args), JSON.stringify(args)).toBe("send");
+    for (const args of [{ type: "post" }, { query: "patch" }, { query: "DELETE key" }, { url: "a", verb: "GET" }, { url: "a", method: "HEAD" }, { url: "a", method: "options" }, { url: "a", verb: "HEAD" }]) expect(does("fetch", args), JSON.stringify(args)).toBe("read");
+    const takes = { url: text, verb: text };
+    expect(answerKey("call_service", input(takes), { url: "a", verb: "PUT" })).toBeUndefined();
+    expect(answerKey("call_service", input(takes), { url: "a", verb: "fast" })?.name).toBe("call_service");
+    // Where the input says that it is one, an answer is about that one.
+    expect(name({ method: text }, { method: "PUT" })).toBe('["file_card",["method","PUT"]]');
+    const verb = { enum: ["GET", "DELETE"] };
+    expect(name({ verb }, { verb: "DELETE" })).toBe('["file_card",["verb","DELETE"]]');
+    expect(name({ verb, url: text }, { verb: "GET" })).toBeUndefined();
+  });
+
+  it("hears the same words in a switch as in a name", () => {
+    for (const field of ["place_order", "submit", "cancelOrder", "run", "buy_now", "checkOut"]) {
+      expect(does("get_quote", { symbol: "A", [field]: true }), field).toBe("");
+      expect(does("get_quote", { symbol: "A", [field]: false }), field).toBe("read");
+      expect(name({ [field]: { type: "boolean" } }, { [field]: true }), field).toBe(`["file_card",["${field}","${field}"]]`);
+    }
+    // What is to be shown as well is not done.
+    for (const field of ["include_order", "includeWorkflowRun"]) expect(does("get_quote", { [field]: true }), field).toBe("read");
+    for (const field of ["include_and_submit", "include_send"]) expect(does("get_quote", { [field]: true }), field).toBe("");
   });
 
   it("is sending or deleting when the operation says so", () => {

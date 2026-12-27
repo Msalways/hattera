@@ -4851,6 +4851,7 @@
   "mcp.auth.openFailed": "Could not open the sign-in page. Try again.",
   "mcp.auth.waiting": "Finish signing in in your browser…",
   "mcp.auth.done": "Signed in to {name}. Test it, then turn it on.",
+  "mcp.auth.startedOver": "Signed in to {name}. The saved sign-ins were damaged, so Hattera set them aside and started new ones. Your other apps need a new sign-in.",
   "mcp.auth.failed": "Sign-in didn't finish. Try again.",
   "mcp.auth.required": "This server needs you to sign in. Sign in opens it in your browser.",
   "mcp.probe.toolsOne": "· 1 tool: {names}",

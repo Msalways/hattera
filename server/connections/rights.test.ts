@@ -335,6 +335,8 @@ describe("what a tool does", () => {
       expect(judged(bot(), tool("get_data", { args }), routine), JSON.stringify(args)).toBe("refuse: unclear");
     }
     expect(judged(bot(), tool("fetch", { args: { url: "a", method: "DELETE" } }), routine)).toBe("refuse: sends-or-deletes");
+    expect(judged(bot(), tool("fetch", { args: { url: "a", http_verb: "POST", body: "b" } }), routine)).toBe("refuse: sends-or-deletes");
+    expect(judged(bot(), tool("get_quote", { args: { symbol: "A", place_order: true } }), routine)).toBe("refuse: unclear");
     // What was said of one operation is not said of the next, under whatever name.
     const card = (mode: string) => tool("manage_card", { input: takes({ mode: { enum: ["create", "archive", "delete"] } }), args: { mode } });
     const said = { onlyChanges: onlyChanges(card("create")) };

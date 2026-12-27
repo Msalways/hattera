@@ -11,6 +11,8 @@ export interface McpSignInStatus {
   authorizationUrl: string | null;
   expiresAt?: string;
   message?: string;
+  /** The saved sign-ins were damaged: every other app needs a new one. */
+  startedOver?: true;
   /** The browser ends on a page on the server's own machine that cannot
    * load here: the person pastes its address instead. */
   pasteBack?: boolean;

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -313,6 +313,103 @@ describe("McpOAuthManager tokens", () => {
     expect(oauth.counts.revoke).toBeGreaterThan(0);
     expect(manager.authState("docs", mcp.url)).toBe("none");
     expect(await manager.accessToken("docs", mcp.url)).toBeNull();
+  });
+
+  /** The file of the sign-ins out of reach, until the function is called. */
+  const outOfReach = () => {
+    const file = join(dir, "mcp-oauth.json");
+    renameSync(file, `${file}.elsewhere`);
+    mkdirSync(file);
+    return () => { rmdirSync(file); renameSync(`${file}.elsewhere`, file); };
+  };
+
+  it("uses a renewed token that cannot be saved, and saves it when that is possible again", async () => {
+    await signedIn({ expiresIn: 60 });
+    let back = () => {};
+    oauth.options.beforeRefreshAnswer = async () => { back = outOfReach(); };
+    const renewed = await manager.accessToken("docs", mcp.url);
+    expect(oauth.isValid(`Bearer ${renewed}`)).toBe(true);
+    await new Promise((passed) => setTimeout(passed, 100));
+    expect(oauth.counts).toMatchObject({ refresh: 1, revoke: 0 });
+    expect(manager.fingerprint("docs", { type: "http", url: mcp.url, headers: {} })).toBeUndefined();
+    back();
+    oauth.options.beforeRefreshAnswer = undefined;
+    // The one in the file was spent: only the newer one can be renewed.
+    const next = await manager.accessToken("docs", mcp.url);
+    expect(oauth.isValid(`Bearer ${next}`)).toBe(true);
+    expect(oauth.counts.refresh).toBe(2);
+    const restarted = new McpOAuthManager({ file: join(dir, "mcp-oauth.json") });
+    expect(oauth.isValid(`Bearer ${await restarted.accessToken("docs", mcp.url)}`)).toBe(true);
+  });
+
+  it("gives an unsaved token up for a sign-out or a newer sign-in", async () => {
+    for (const newer of [false, true]) {
+      await signedIn({ expiresIn: 60 });
+      let back = () => {};
+      oauth.options.beforeRefreshAnswer = async () => { back = outOfReach(); };
+      await manager.accessToken("docs", mcp.url);
+      back();
+      oauth.options.beforeRefreshAnswer = undefined;
+      if (newer) {
+        const file = join(dir, "mcp-oauth.json");
+        const data = JSON.parse(readFileSync(file, "utf8")) as { servers: { docs: { tokens: { access: string; expiresAt?: number } } } };
+        data.servers.docs.tokens = { access: "from-a-new-sign-in" };
+        writeFileSync(file, JSON.stringify(data));
+        expect(await manager.accessToken("docs", mcp.url)).toBe("from-a-new-sign-in");
+      } else {
+        await manager.signOut("docs", mcp.url);
+        expect(await manager.accessToken("docs", mcp.url)).toBeNull();
+        expect(oauth.counts.revoke).toBe(1);
+      }
+      manager.dispose();
+      await Promise.all([mcp.close(), oauth.close()]);
+    }
+  });
+
+  it("goes on when a refusal or a removal cannot be written down, and says so for a sign-out", async () => {
+    await signedIn();
+    const changed: string[] = [];
+    manager = new McpOAuthManager({ file: join(dir, "mcp-oauth.json"), onChange: (name) => changed.push(name) });
+    const back = outOfReach();
+    expect(() => manager.markNeedsSignIn("docs", mcp.url)).not.toThrow();
+    expect(() => manager.forget("docs")).not.toThrow();
+    expect(changed).toEqual(["docs"]);
+    await expect(manager.signOut("docs", mcp.url)).rejects.toThrow(/cannot be read, so nothing was changed/);
+    back();
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
+  });
+
+  it("starts a new file for a person who signs in while the old one is damaged, and for nothing else", async () => {
+    await setup();
+    const file = join(dir, "mcp-oauth.json");
+    writeFileSync(file, "{not json");
+    manager.fingerprint("docs", { type: "http", url: mcp.url, headers: {} });
+    manager.markNeedsSignIn("docs", mcp.url);
+    manager.forget("docs");
+    expect(await manager.accessToken("docs", mcp.url)).toBeNull();
+    expect(readdirSync(dir)).toEqual(["mcp-oauth.json"]);
+    expect(readFileSync(file, "utf8")).toBe("{not json");
+
+    const started = await manager.start("docs", mcp.url);
+    const page = await approve(started);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toMatch(/^Signed in\. .*damaged.*other apps need a new sign-in/);
+    expect(await settled("docs", started.flowId)).toMatchObject({ phase: "succeeded", startedOver: true });
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
+    expect(readdirSync(dir).filter((name) => name.startsWith("mcp-oauth.json.damaged-"))).toHaveLength(1);
+    const again = await manager.start("docs", mcp.url);
+    expect(await (await approve(again)).text()).toBe("Signed in. You can close this tab and return to Hattera.");
+    expect(await settled("docs", again.flowId)).not.toHaveProperty("startedOver");
+  });
+
+  it("says why a sign-in could not be saved, and gives its tokens back", async () => {
+    await setup();
+    mkdirSync(join(dir, "mcp-oauth.json"));
+    const started = await manager.start("docs", mcp.url);
+    await approve(started);
+    expect(await settled("docs", started.flowId)).toMatchObject({ phase: "failed", message: "The saved sign-ins cannot be read, so nothing was changed." });
+    await expect.poll(() => oauth.counts.revoke).toBe(1);
+    expect(readdirSync(dir)).toEqual(["mcp-oauth.json"]);
   });
 
   it("remembers a server that needs sign-in until it is forgotten", async () => {

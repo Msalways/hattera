@@ -3,11 +3,11 @@
 // per server, the URL it was signed in for (a token never follows the
 // entry to another address), the client it signed in as, and its tokens.
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
 
-import { writeFileAtomic } from "./atomic.ts";
+import { renameWithRetry, writeFileAtomic } from "./atomic.ts";
 
 const tokensSchema = z.object({
   access: z.string().min(1),
@@ -45,10 +45,14 @@ export type McpOAuthTokens = z.infer<typeof tokensSchema>;
 export type McpOAuthRecord = z.infer<typeof recordSchema>;
 type StoreFile = z.infer<typeof fileSchema>;
 
-/** The file is there but cannot be read. Nothing is written over it. */
+/** The file is there but cannot be read. Nothing is written over it. `damaged`:
+ * it could be opened, and what is in it is no file of sign-ins. */
 export class UnreadableSignIns extends Error {
-  constructor() {
+  readonly damaged: boolean;
+
+  constructor(damaged = false) {
     super("The saved sign-ins cannot be read, so nothing was changed.");
+    this.damaged = damaged;
   }
 }
 
@@ -63,17 +67,39 @@ export class McpOAuthStore {
 
   /** The record for this server, only while it is still for this URL. */
   get(name: string, url: string): McpOAuthRecord | undefined {
-    const record = recordFrom(this.read()?.servers[name]);
+    const record = recordFrom(this.readable()?.servers[name]);
     return record?.url === url ? record : undefined;
   }
 
   /** Whether somebody is signed in under this name, at whatever URL. */
   holdsTokens(name: string): boolean {
-    return recordFrom(this.read()?.servers[name])?.tokens !== undefined;
+    return recordFrom(this.readable()?.servers[name])?.tokens !== undefined;
+  }
+
+  /** Whether there is anything to go by; a missing file is empty, not that. */
+  isReadable(): boolean {
+    return this.readable() !== undefined;
+  }
+
+  /** Keeps the sign-in a person has just made. For that, and for nothing else,
+   * a damaged file is set aside and a new one started; true when it was. */
+  signIn(name: string, record: McpOAuthRecord): boolean {
+    let setAside = false;
+    try {
+      this.read();
+    } catch (error) {
+      if (!(error instanceof UnreadableSignIns) || !error.damaged) throw error;
+      // It may still hold tokens. workspace-backup-policy.ts knows this name.
+      chmodSync(this.file, 0o600);
+      renameWithRetry(this.file, `${this.file}.damaged-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+      setAside = true;
+    }
+    this.put(name, record);
+    return setAside;
   }
 
   put(name: string, record: McpOAuthRecord): void {
-    const data = this.toChange();
+    const data = this.read();
     data.servers[name] = recordSchema.parse(record);
     this.write(data);
   }
@@ -81,7 +107,7 @@ export class McpOAuthStore {
   /** The number of the sign-in there is now; one from before they had numbers
    * gets its own here. Undefined when nobody is signed in. */
   signInNumber(name: string, url: string): string | undefined {
-    const { servers } = this.toChange();
+    const { servers } = this.read();
     const record = recordFrom(servers[name]);
     if (!record && Object.hasOwn(servers, name)) throw new UnreadableSignIns();
     if (!record?.tokens || record.url !== url) return undefined;
@@ -92,7 +118,7 @@ export class McpOAuthStore {
   }
 
   salt(): string {
-    const data = this.toChange();
+    const data = this.read();
     if (data.salt) return data.salt;
     const salt = randomBytes(32).toString("base64url");
     this.write({ ...data, salt });
@@ -100,7 +126,7 @@ export class McpOAuthStore {
   }
 
   delete(name: string): void {
-    const data = this.toChange();
+    const data = this.read();
     if (!Object.hasOwn(data.servers, name)) return;
     delete data.servers[name];
     this.write(data);
@@ -108,19 +134,28 @@ export class McpOAuthStore {
 
   // Read through on every call: the file is small, and another process
   // (the config CLI, a second window's server) may have changed it.
-  // Undefined when it is there but cannot be read; only a missing one is empty.
-  private read(): StoreFile | undefined {
+  // Throws when it is there but cannot be read; only a missing one is empty.
+  private read(): StoreFile {
+    let text: string;
     try {
-      return fileSchema.safeParse(JSON.parse(readFileSync(this.file, "utf8"))).data;
+      text = readFileSync(this.file, "utf8");
     } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ENOENT" ? { servers: {} } : undefined;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { servers: {} };
+      throw new UnreadableSignIns();
+    }
+    try {
+      return fileSchema.parse(JSON.parse(text));
+    } catch {
+      throw new UnreadableSignIns(true);
     }
   }
 
-  private toChange(): StoreFile {
-    const data = this.read();
-    if (!data) throw new UnreadableSignIns();
-    return data;
+  private readable(): StoreFile | undefined {
+    try {
+      return this.read();
+    } catch {
+      return undefined;
+    }
   }
 
   private write(data: StoreFile): void {

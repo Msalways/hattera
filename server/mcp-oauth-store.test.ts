@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -50,6 +50,30 @@ describe("McpOAuthStore", () => {
     rmSync(file);
     mkdirSync(file);
     expect(() => new McpOAuthStore(file).salt()).toThrow(UnreadableSignIns);
+  });
+
+  it("sets a damaged file aside for a new sign-in, and only for that", () => {
+    const record = { url: URL_A, state: "signed-in" as const, tokens: { access: "at" } };
+    for (const broken of ["{not json", "", "[]", '{"servers":{},"salt":7}']) {
+      rmSync(file, { force: true });
+      writeFileSync(file, broken, { mode: 0o644 });
+      const store = new McpOAuthStore(file);
+      expect(store.signIn("docs", record), broken).toBe(true);
+      expect(store.get("docs", URL_A)).toEqual(record);
+      const aside = readdirSync(dir).filter((name) => name !== "mcp-oauth.json");
+      expect(aside).toEqual([expect.stringMatching(/^mcp-oauth\.json\.damaged-\d{4}-\d\d-\d\dT[\d-]+Z$/)]);
+      expect(readFileSync(join(dir, aside[0]!), "utf8")).toBe(broken);
+      if (process.platform !== "win32") expect(statSync(join(dir, aside[0]!)).mode & 0o777).toBe(0o600);
+      // The next one finds a file that is in order.
+      expect(store.signIn("desk", record)).toBe(false);
+      expect(store.get("docs", URL_A)).toEqual(record);
+      rmSync(join(dir, aside[0]!));
+    }
+    // It may only be out of reach, so it stays where it is.
+    rmSync(file);
+    mkdirSync(file);
+    expect(() => new McpOAuthStore(file).signIn("docs", record)).toThrow(UnreadableSignIns);
+    expect(readdirSync(dir)).toEqual(["mcp-oauth.json"]);
   });
 
   it("loses one record it does not know, and keeps it as it was", () => {

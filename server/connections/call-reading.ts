@@ -74,6 +74,10 @@ const WHICH: ReadonlySet<string> = new Set(["ID", "VERSION", "NUMBER"]);
 const QUERY_LANGUAGE = /\b(?![JC]QL\b)\w*QL\b/;
 const QUERY_TEXT = /(?:^|;)\s*(?:select\b[^;]*\bfrom\b|with\b[^;]*\bas\s*\(|insert\s+into\b|update\s+\S+\s+set\b|(?:delete|merge)\s+(?:from|into)\b|(?:drop|alter|create|truncate)\s+(?:table|database|schema)\b|(?:mutation|subscription)\b[^;{]*\{)/i;
 
+/** The methods of a web request that do more than look, wherever they stand. */
+const REQUEST = /^\s*(?:POST|PUT|PATCH|DELETE)\s*$/;
+const LOOKS = /^(?:GET|HEAD|OPTIONS)$/i;
+
 export const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const hasAny = (words: readonly string[], set: ReadonlySet<string>) => words.some((word) => set.has(word));
 
@@ -106,10 +110,13 @@ const isOpen = (field: Field) => field.schemas.some((schema) => !fixed(schema)
   && ((can(schema, "object") && schema.items === undefined && (!isRecord(schema.properties) || takesMore(schema))) || (can(schema, "array") && schema.type !== undefined && schema.items === undefined)));
 
 const acts = (name: string) => { const words = wordsOf(name); return hasAny(words, SEND_VERBS) || hasAny(words, DELETING); };
+/** The same for a switch, by all the words that do more in a name. An order or
+ * a run that is included is only shown. */
+const switchActs = (name: string) => { const words = wordsOf(name); return acts(name) || words.some((word) => MORE.has(word) && !(words[0] === "INCLUDE" && THINGS.has(word))); };
 /** A field that says which operation the call is without being called so: one
  * of its fixed values sends or deletes, or it is a switch that does. */
 const choosesOperation = (field: Field) => field.schemas.some((schema) => fixed(schema)?.some((value) => typeof value === "string" && acts(value)));
-const switchesOperation = (field: Field) => acts(field.name) && field.schemas.some((schema) => schema.type !== undefined && can(schema, "boolean"));
+const switchesOperation = (field: Field) => switchActs(field.name) && field.schemas.some((schema) => schema.type !== undefined && can(schema, "boolean"));
 
 /** Whether free text in this field is code, a command or a query that can do
  * more than look. `value` is what the call gives, where it gives any. */
@@ -189,7 +196,8 @@ function shapeOf(value: unknown, names = false): unknown {
 function keyOf(tool: string, input: Schema, fields: readonly Field[], values: Schema, runs: boolean): AnswerKey | undefined {
   if (takesMore(input) || Object.keys(values).some((name) => !Object.hasOwn(input.properties as Schema, name))) return undefined;
   const open = fields.filter(isOpen);
-  const byMethod = fields.some(({ name }) => namesOperation(name) && nameWords(name).includes("METHOD"));
+  const byMethod = fields.some(({ name, schemas }) => (namesOperation(name) && nameWords(name).includes("METHOD"))
+    || schemas.some((schema) => fixed(schema)?.some((value) => typeof value === "string" && REQUEST.test(value))));
   const hasVariables = fields.some(({ name }) => nameWords(name).includes("VARIABLES"));
   const chosen: Array<[string, string | null]> = [];
   for (const field of fields) {
@@ -239,15 +247,18 @@ export function readCall(app: string, tool: string, takes: unknown, args: unknow
 
   const texts = given.filter((one): one is { field: string; value: string } => typeof one.value === "string");
   const switches = given.filter(({ value }) => value === true).map(({ field }) => field);
-  const operations = texts.filter(({ field }) => namesOperation(field));
+  // In small letters "post" is an ordinary word too, unless there is an address.
+  const hasAddress = texts.some(({ field, value }) => ADDRESSES.has(nameWords(field).at(-1) ?? "") || /^(?:https?:\/)?\//i.test(value));
+  const isRequest = (value: string) => REQUEST.test(hasAddress ? value.toUpperCase() : value);
+  const operations = texts.filter(({ field, value }) => namesOperation(field) || isRequest(value));
   /** What the fields that are not called so say is done. */
-  const aside = [...texts.filter(({ field, value }) => acts(value) && named(field).some(choosesOperation)).map(({ value }) => value), ...switches.filter(acts)].map(wordsOf);
+  const aside = [...texts.filter(({ field, value }) => acts(value) && named(field).some(choosesOperation)).map(({ value }) => value), ...switches.filter(switchActs)].map(wordsOf);
   const instructed = texts.some(({ field, value }) => {
     const known = named(field);
     return (!known.length || known.some(freeText)) && instructs({ name: field, schemas: known.flatMap(({ schemas }) => schemas) }, runs, value);
   });
 
-  const reads = nameReads && !instructed && !aside.length && operations.every(({ value }) => /^[A-Za-z][\w.-]*$/.test(value) && onlyReads(wordsOf(value)));
+  const reads = nameReads && !instructed && !aside.length && operations.every(({ value }) => LOOKS.test(value) || (/^[A-Za-z][\w.-]*$/.test(value) && onlyReads(wordsOf(value))));
   // Beside a name that reads, a word aside may be what is read: that is unclear.
   const said = [...operations.map(({ value }) => wordsOf(value)), ...(nameReads ? [] : aside)];
   // A place is named in a few words; a longer text is about something.
@@ -258,7 +269,9 @@ export function readCall(app: string, tool: string, takes: unknown, args: unknow
   if ([words, tool.match(/[A-Z]{3,}/g) ?? [], ...said].some((some) => hasAny(some, DELETING)) || (!reads && inBin)) rights.push("delete");
   if (!rights.length && reads) rights.push("read");
 
-  const key = isRecord(input) && fields && isRecord(args) && !instructed ? keyOf(tool, input, fields, values, runs) : undefined;
+  // A request in free text says nothing of the next one.
+  const freeRequest = texts.some(({ field, value }) => isRequest(value) && !namesOperation(field) && !named(field).some(choosesOperation));
+  const key = isRecord(input) && fields && isRecord(args) && !instructed && !freeRequest ? keyOf(tool, input, fields, values, runs) : undefined;
   return {
     rights,
     ...(operations.length === 1 && values[operations[0]!.field] === operations[0]!.value ? { operation: operations[0]!.value } : {}),
