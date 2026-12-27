@@ -298,7 +298,7 @@ import {
 } from "./mcp-registry.ts";
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
 import { notPerformed } from "./routes/connections.ts";
-import { missingAppsNotice, missingAppsPrompt } from "./connections/missing.ts";
+import { missingAppsNotice, missingAppsPrompt, openingApps } from "./connections/missing.ts";
 import { MCP_OAUTH_CALLBACK_PATH, McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
 import {
@@ -3178,16 +3178,19 @@ async function openConnections(bot: BotRecord, threadId: string, wanted: readonl
   place: { cwd: string | undefined; confined: boolean }, current: () => boolean): Promise<string> {
   connections.worksIn({ botId: bot.id, threadId }, place.cwd, place.confined);
   if (!wanted.length) return "";
-  const { missing, news } = await connections.open({ botId: bot.id, threadId }, wanted, integrations.custom ?? {});
+  const from = { botId: bot.id, name: bot.name, color: bot.color };
+  let waits: Message | undefined;
+  const { missing, news } = await connections.open({ botId: bot.id, threadId }, wanted, integrations.custom ?? {}, {
+    // `ok` stays undefined while it waits, so the live label says it.
+    waits: (names) => { waits = store.appendMessage(threadId, { role: "bot", kind: "activity", from, tool: openingApps(names) }); },
+  });
+  if (waits?.tool) store.patchMessage(threadId, waits.id, { tool: { ...waits.tool, ok: true } });
   if (!missing.length || !current()) return "";
   const custom = Object.fromEntries(Object.entries(integrations.custom ?? {}).filter(([name]) => !missing.some((app) => app.name === name)));
   if (Object.keys(custom).length) integrations.custom = custom;
   else delete integrations.custom;
   if (news.length) {
-    store.appendMessage(threadId, {
-      role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color },
-      tool: { name: `notice: ${missingAppsNotice(news)}`, ok: true },
-    });
+    store.appendMessage(threadId, { role: "bot", kind: "activity", from, tool: { name: `notice: ${missingAppsNotice(news)}`, ok: true } });
   }
   return missingAppsPrompt(missing);
 }

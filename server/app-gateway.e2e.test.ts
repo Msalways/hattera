@@ -258,6 +258,28 @@ it.each(ENGINES)("$id goes on without an app that does not start: the bot reads 
   }
 }, hostTimeout(90_000));
 
+it("the chat says which app a turn waits for, and that the wait is over", async () => {
+  let open = (): void => {};
+  const slow = createServer((_req, res) => { open = () => res.writeHead(500).end(); });
+  await new Promise<void>((ready) => slow.listen(0, "127.0.0.1", ready));
+  try {
+    const bot = await botOn("claude", "fake-model");
+    await connect(bot, `http://127.0.0.1:${(slow.address() as AddressInfo).port}/mcp`);
+    rmSync(release(), { force: true });
+    await control("send", "--bot", bot, "--text", "What is two and two?");
+    const row = async () => (await api("GET", `/api/threads/${await threadOf(bot)}/messages`)).messages.map((message: any) => message.tool).find((tool: any) => tool?.spoken === "Waiting for mail to answer");
+    await expect.poll(row, { timeout: hostTimeout(30_000) }).toBeDefined();
+    expect((await row()).ok).toBeUndefined();
+    open();
+    await expect.poll(async () => (await row()).ok, { timeout: hostTimeout(30_000) }).toBe(true);
+    await expect.poll(async () => noticesOf(await threadOf(bot)), { timeout: hostTimeout(30_000) }).toEqual([MISSING]);
+    await stop(bot);
+  } finally {
+    slow.closeAllConnections();
+    await new Promise((done) => slow.close(done));
+  }
+}, hostTimeout(90_000));
+
 it("a room member goes on without an app that does not start as well", async () => {
   rmSync(release(), { force: true });
   rmSync(dumpOf("claude"), { force: true });

@@ -19,6 +19,12 @@ export function missingAppsPrompt(missing: readonly MissingApp[]): string {
     + "Do not act as if you had used a missing app, and do not make up what it would have said. If the request needs one, say which one is missing; the user has been told what to do about it.";
 }
 
+/** Shown in the chat while a turn waits for its apps to open. */
+export function openingApps(names: readonly string[]): { name: string; spoken: string } {
+  const words = `Waiting for ${names.join(", ")} to answer`;
+  return { name: words, spoken: words };
+}
+
 const WHY: Record<MissingApp["why"], string> = {
   "sign-in": "did not accept Hattera without a new sign-in or key. Open Plugins → MCP servers and set it there.",
   unreachable: "did not start or could not be reached. Open Plugins → MCP servers and use Test there to see why.",

@@ -91,6 +91,7 @@ beforeEach(async () => {
   gateway = createConnectionGateway({
     origin, signIn, serversOf: (botId) => (botId === "ada" ? serversOf() : configured), server: (name) => configured[name], onChange: (name) => told.push(name),
     working: ({ threadId }) => working.has(threadId),
+    openingMs: { first: 1_500, again: 400, noted: 200 },
     log: { db: () => null, keepDays: () => 180 },
     helpers: { lookMs: 500, now: () => Date.now() + ahead, spawn: (url) => { const child = forkConnectionChild(url); children.push(child); return child; } },
   });
@@ -178,23 +179,84 @@ describe("the apps a turn goes on without", () => {
     expect((await open()).news).toEqual([{ name: "docs", why: "unreachable" }]);
   });
 
-  it("does not hold a turn for one that never answers after the first time, nor one that is stopped", async () => {
-    let asked = 0;
-    const silent = createServer(() => { asked += 1; });
-    await new Promise<void>((ready) => silent.listen(0, "127.0.0.1", ready));
-    closing.push(() => new Promise<void>((done) => { silent.closeAllConnections(); silent.close(() => done()); }));
-    configured = { mail: http(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`) };
-    const given = await mount();
-    const stopped = gateway.open(ada, ["mail"], given);
-    await expect.poll(() => asked).toBe(1);
+  /** An app that answers its handshake after `state.after`, or never. */
+  async function slowApp(after: number | undefined) {
+    const state = { after, asked: 0 };
+    const slow = createServer((req, res) => {
+      if (req.method !== "POST") return void res.writeHead(405).end();
+      void readBody(req).then((frame: { id?: number }) => {
+        if (frame.id === undefined) return void res.writeHead(202).end();
+        state.asked += 1;
+        const result = { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "slow", version: "1" } };
+        if (state.after !== undefined) setTimeout(() => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result })), state.after);
+      });
+    });
+    await new Promise<void>((ready) => slow.listen(0, "127.0.0.1", ready));
+    closing.push(() => new Promise<void>((done) => { slow.closeAllConnections(); slow.close(() => done()); }));
+    configured = { mail: http(`http://127.0.0.1:${(slow.address() as AddressInfo).port}`) };
+    return state;
+  }
+  let chats = 0;
+  /** A new conversation's turn: what it goes without, and after how long. */
+  async function turn(waits?: (names: string[]) => void) {
+    const before = Date.now();
+    const { missing, news } = await gateway.open({ ...ada, threadId: `chat-${++chats}` }, Object.keys(configured), await mount(), { waits });
+    return { missing: missing.length, news: news.length, ms: Date.now() - before };
+  }
+
+  it("does not hold a turn that is stopped", async () => {
+    const slow = await slowApp(undefined);
+    const stopped = gateway.open(ada, ["mail"], await mount());
+    await expect.poll(() => slow.asked).toBe(1);
     gateway.endPrograms("thread");
     // Nobody is told of what a stopped turn did not wait for.
     expect(await stopped).toEqual({ missing: [{ name: "mail", why: "unreachable" }], news: [] });
-    expect((await gateway.open(ada, ["mail"], given)).news).toHaveLength(1);
-    const before = Date.now();
-    await gateway.open(ada, ["mail"], given);
-    expect(Date.now() - before).toBeLessThan(15_000);
-  }, 60_000);
+    // Nor does it say anything of the app.
+    expect((await turn()).ms).toBeGreaterThan(1_400);
+  });
+
+  it("does not hold any conversation's turn as long as the first one, until it was opened or changed", async () => {
+    const slow = await slowApp(undefined);
+    const first = await turn();
+    expect([first.missing, first.news]).toEqual([1, 1]);
+    expect(first.ms).toBeGreaterThan(1_400);
+    // Everybody is told in their own conversation.
+    const second = await turn();
+    expect([second.missing, second.news]).toEqual([1, 1]);
+    expect(second.ms).toBeLessThan(1_200);
+    slow.after = 0;
+    expect((await turn()).missing).toBe(0);
+    slow.after = undefined;
+    expect((await turn()).ms).toBeGreaterThan(1_400);
+    expect((await turn()).ms).toBeLessThan(1_200);
+    configured.mail = { ...configured.mail, headers: { "X-Changed": "yes" } } as McpServerSpec;
+    expect((await turn()).ms).toBeGreaterThan(1_400);
+  }, 30_000);
+
+  it("counts one that opened after the turn had stopped waiting for it", async () => {
+    const slow = await slowApp(undefined);
+    await turn();
+    slow.after = 700;
+    expect((await turn()).missing).toBe(1);
+    // It takes no less now, and there is time for it again.
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect((await turn()).missing).toBe(0);
+  }, 30_000);
+
+  it("are named while a turn waits for them, when that takes a while", async () => {
+    const slow = await slowApp(0);
+    const quick = await app();
+    configured.docs = http(quick.url);
+    // With both helpers running, so that only the app is slow.
+    await turn();
+    const said: string[][] = [];
+    slow.after = 700;
+    expect((await turn((names) => said.push(names))).missing).toBe(0);
+    expect(said).toEqual([["mail"]]);
+    slow.after = 0;
+    await turn((names) => said.push(names));
+    expect(said).toHaveLength(1);
+  });
 
   it("are opened in the session the engine gets", async () => {
     const mail = await app();

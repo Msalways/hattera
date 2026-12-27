@@ -38,6 +38,13 @@ export interface ConnectionGatewayOptions {
   working?(caller: ConnectionCaller): boolean;
   log: ConnectionCallLogDeps;
   helpers?: Omit<ConnectionHelpersOptions, "settings" | "place" | "working">;
+  openingMs?: typeof OPENING_MS;
+}
+
+/** What a turn hears of while its apps are opened. */
+export interface OpeningNews {
+  /** It has waited for a while, and still waits for these. */
+  waits?(connections: string[]): void;
 }
 
 export interface ConnectionGateway {
@@ -50,7 +57,7 @@ export interface ConnectionGateway {
    * starts: which of the bot's connections (`wanted`) the turn has to go
    * without. `news` are those the person has not been told of in this
    * conversation. Settles early when the conversation is stopped. */
-  open(caller: ConnectionCaller, wanted: readonly string[], given: Record<string, McpServerSpec>): Promise<{ missing: MissingApp[]; news: MissingApp[] }>;
+  open(caller: ConnectionCaller, wanted: readonly string[], given: Record<string, McpServerSpec>, tell?: OpeningNews): Promise<{ missing: MissingApp[]; news: MissingApp[] }>;
   /** What the bot's connection is now (connectionIdentity), as an engine would
    * be given it; undefined when the bot does not have it. */
   identity(connection: string, botId: string): string | undefined;
@@ -79,9 +86,9 @@ export interface ConnectionGateway {
 const byAddress = (server: McpServerSpec | undefined): server is RemoteMcpSpec => server !== undefined && "url" in server;
 
 /** How long a turn waits for an app: as long as the handshake may take, but not
- * again in each turn for one that was missing in the last. */
-const OPENING_MS = REMOTE_MCP_STARTUP_MS;
-const STILL_MISSING_MS = 5_000;
+ * (`again`) for one that could not be opened the last time, whoever's turn it
+ * was. The person is told that it waits after `noted`. */
+const OPENING_MS = { first: REMOTE_MCP_STARTUP_MS, again: 5_000, noted: 2_000 };
 
 interface Without {
   edition: string;
@@ -91,6 +98,7 @@ interface Without {
 const NOT_RENEWED = "This app's sign-in could not be renewed just now, so the call was not carried out. Try again later.";
 
 export function createConnectionGateway(options: ConnectionGatewayOptions): ConnectionGateway {
+  const openingMs = options.openingMs ?? OPENING_MS;
   /** Each connection that was given out, as it was configured when last looked
    * at (undefined: not there). It stays here when that changes, so the next
    * change is seen as well. */
@@ -120,6 +128,9 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
   /** The connections each conversation went without in its last turn, and their
    * edition then: a person is told once, and again after a change. */
   const without = new Map<string, Map<string, Without>>();
+  /** The connections that could not be opened the last time, by anybody, and
+   * their edition then. */
+  const down = new Map<string, string>();
   /** What waits for apps to open, by thread. */
   const openings = new Map<string, Set<AbortController>>();
 
@@ -133,6 +144,19 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
   });
   const hasConnection = (connection: string, { botId }: { botId: string }) => Object.hasOwn(options.serversOf(botId), connection);
   const route = createConnectionRoutes({ helpers, log: createConnectionCallLog(options.log), hasConnection, edition });
+
+  const keyOf = ({ botId, threadId }: ConnectionCaller) => JSON.stringify([botId, threadId]);
+
+  /** Opens the session that the engine gets. Why the app cannot be used, if so. */
+  async function openedFor(connection: string, caller: ConnectionCaller, signal: AbortSignal): Promise<MissingApp["why"] | undefined> {
+    try {
+      const session = await helpers.session(connection, caller);
+      await session.request("initialize", undefined, signal);
+      return undefined;
+    } catch (error) {
+      return error instanceof ConnectionCallError && error.kind === "credentials" ? "sign-in" : "unreachable";
+    }
+  }
 
   const configured = (connection: string) => JSON.stringify(options.server(connection)) as string | undefined;
 
@@ -171,26 +195,40 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
       for (const name of Object.keys(servers)) if (Object.hasOwn(usable, name)) given[name] = inPlaceOf(name, current.get(name)!, headers);
       return given;
     },
-    async open(caller, wanted, given) {
-      const key = JSON.stringify([caller.botId, caller.threadId]);
+    async open(caller, wanted, given, tell = {}) {
+      const key = keyOf(caller);
       const told = without.get(key) ?? new Map<string, Without>();
       const stop = new AbortController();
-      const waiting = openings.get(caller.threadId) ?? new Set();
-      openings.set(caller.threadId, waiting.add(stop));
+      const stops = openings.get(caller.threadId) ?? new Set();
+      openings.set(caller.threadId, stops.add(stop));
+      const waiting = new Set<string>();
+      const noted = setTimeout(() => { if (waiting.size && !stop.signal.aborted) tell.waits?.([...waiting]); }, openingMs.noted);
       const opened = await Promise.all(wanted.map(async (name): Promise<MissingApp | undefined> => {
         // Left out by mount: no sign-in, or one that could not be renewed.
         if (!Object.hasOwn(given, name)) return { name, why: "sign-in" };
-        const limit = AbortSignal.timeout(told.get(name)?.edition === edition(name) ? STILL_MISSING_MS : OPENING_MS);
-        try {
-          // The engine gets this same session.
-          await (await helpers.session(name, caller)).request("initialize", undefined, AbortSignal.any([stop.signal, limit]));
-          return undefined;
-        } catch (error) {
-          return { name, why: error instanceof ConnectionCallError && error.kind === "credentials" ? "sign-in" : "unreachable" };
-        }
+        const id = edition(name);
+        const opening = openedFor(name, caller, stop.signal).then((why) => {
+          // Also when the turn no longer waits for it.
+          if (stop.signal.aborted || edition(name) !== id) return why;
+          if (why) down.set(name, id);
+          else down.delete(name);
+          return why;
+        });
+        let limit: ReturnType<typeof setTimeout> | undefined;
+        waiting.add(name);
+        const why = await Promise.race([opening, new Promise<"unreachable">((resolve) => {
+          limit = setTimeout(() => {
+            down.set(name, id);
+            resolve("unreachable");
+          }, down.get(name) === id ? openingMs.again : openingMs.first);
+        })]);
+        clearTimeout(limit);
+        waiting.delete(name);
+        return why && { name, why };
       }));
-      waiting.delete(stop);
-      if (!waiting.size && openings.get(caller.threadId) === waiting) openings.delete(caller.threadId);
+      clearTimeout(noted);
+      stops.delete(stop);
+      if (!stops.size && openings.get(caller.threadId) === stops) openings.delete(caller.threadId);
       const missing = opened.filter((app) => app !== undefined);
       if (stop.signal.aborted) return { missing, news: [] };
       const now = new Map(missing.map(({ name, why }) => [name, { edition: edition(name), why }]));

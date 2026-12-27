@@ -1,12 +1,16 @@
 import { expect, it } from "vitest";
 
-import { missingAppsNotice, missingAppsPrompt } from "./missing.ts";
+import { missingAppsNotice, missingAppsPrompt, openingApps } from "./missing.ts";
 
 it("tells the bot which apps are missing, and not to act as if it had them", () => {
   expect(missingAppsPrompt([])).toBe("");
   const words = missingAppsPrompt([{ name: "wiki", why: "unreachable" }, { name: "mail", why: "sign-in" }]);
   expect(words).toMatch(/^ Missing apps: "wiki", "mail"\./);
   expect(words).toContain("Do not act as if you had used a missing app");
+});
+
+it("says which apps a turn waits for", () => {
+  expect(openingApps(["wiki", "mail"]).spoken).toBe("Waiting for wiki, mail to answer");
 });
 
 it("tells the person which app it was, and what to do", () => {

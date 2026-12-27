@@ -212,8 +212,9 @@ seconds. One that does not start, cannot be reached or needs a new sign-in
 never stops the turn, on any engine: the turn goes on without it. The bot reads
 which server is missing and that it must not act as if it had used it. The chat
 says once which server it was and what to do, and says it again only after
-something changed. A server that was missing in the last turn gets five
-seconds in the next.
+something changed. A server that could not be opened the last time, in any
+chat, gets five seconds until it was opened or changed. When a turn waits longer
+than two seconds, the chat says for which server.
 
 A bot on an API model also goes on without a server whose tools its model
 cannot take, for one because all of them together would be more than 128.
