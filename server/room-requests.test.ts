@@ -1,6 +1,7 @@
 // Rooms a Chief makes or changes where the change is checked first.
 import { describe, expect, it, vi } from "vitest";
 
+import type { AsideReason } from "../shared/change-aside.ts";
 import type { RoomFields } from "../shared/room-request.ts";
 import type { OptionCardData } from "../shared/wire.ts";
 import { RoomRequestService } from "./room-requests.ts";
@@ -9,6 +10,7 @@ function harness() {
   const rooms = new Map([["r1", { id: "r1", name: "Release", bulletin: "Ship it.", memberIds: ["chief", "ada"] }]]);
   const messages: Array<{ id: string; card?: OptionCardData }> = [];
   const refusal = vi.fn((): string | null => null);
+  const personOnly = vi.fn((): AsideReason | null => null);
   const used = vi.fn(() => false);
   const service = new RoomRequestService({
     store: {
@@ -17,7 +19,7 @@ function harness() {
       patchMessage: (_thread, id, { card }) => Object.assign(messages.find((message) => message.id === id)!, { card }),
       group: (id) => rooms.get(id), bot: (id) => ({ name: id }),
     },
-    refusal, used,
+    refusal, used, personOnly,
     create: (_chief, fields) => { const room = { id: `r${rooms.size + 1}`, ...fields }; rooms.set(room.id, room); return room; },
     update: (id, fields) => Object.assign(rooms.get(id)!, fields),
     remove: (id) => { rooms.delete(id); },
@@ -25,7 +27,7 @@ function harness() {
   });
   const place = { botId: "chief", threadId: "t" };
   const lay = (changes: RoomFields, roomId?: string) => service.layAside({ ...place, changes, ...(roomId ? { roomId } : {}) });
-  return { service, rooms, messages, refusal, used, lay, place, card: () => messages.at(-1)!.card! };
+  return { service, rooms, messages, refusal, personOnly, used, lay, place, card: () => messages.at(-1)!.card! };
 }
 
 describe("a room change that is checked first", () => {
@@ -78,6 +80,20 @@ describe("a room change that is checked first", () => {
     h.rooms.get("r1")!.name = "Mine";
     expect(h.service.undo({ ...h.place, requestId: proposal.requestId })).toMatchObject({ state: "invalid", stale: true });
     expect(h.rooms.get("r1")!.name).toBe("Mine");
+    const both = h.lay({ name: "Launch", bulletin: "Faster." }, "r1");
+    await both.use();
+    Object.assign(h.rooms.get("r1")!, { name: "Mine again" });
+    expect(h.service.undo({ ...h.place, requestId: both.requestId })).toMatchObject({ state: "undone", partly: true });
+    expect(h.rooms.get("r1")).toMatchObject({ name: "Mine again", bulletin: "Ship it." });
+    expect(h.card()).toMatchObject({ undone: true, undonePartly: true });
+  });
+
+  it("asks the fixed rules anew each time", () => {
+    const h = harness();
+    const proposal = h.lay({ memberIds: ["chief", "ada", "max"] }, "r1");
+    expect(proposal.personOnly()).toBeNull();
+    h.personOnly.mockReturnValue("room-level");
+    expect(proposal.personOnly()).toBe("room-level");
   });
 
   it("can be taken up or refused by the person later, once", () => {

@@ -21,6 +21,8 @@ import { PROFILE_REQUEST_FIELDS, type ProfileRequestField } from "../../shared/p
 import type { RoutineRequestSchedule } from "../../shared/routine-request";
 import { ASIDE_REASONS, quotedWords, visibleText, type AsideReason } from "../../shared/change-aside";
 import { reviewedSkillSha256 } from "../../shared/skill-request";
+import { roomRoutes } from "../../shared/api/rooms";
+import { request } from "@/lib/api";
 
 interface ToolLabels {
   [tool: string]: LocaleKey;
@@ -230,8 +232,8 @@ function AsideChangeLine({ card, name, threadId, change }: { card: OptionCardDat
     if (!threadId || !card.requestId || sending) return;
     setSending(true);
     setError(undefined);
-    api(`/api/threads/${threadId}/respond`, { method: "POST", body: JSON.stringify({ requestId: card.requestId, behavior: "allow",
-      ...(card.skillRequest ? { reviewedSha256: reviewedSkillSha256(card.skillRequest) } : {}) }) })
+    request(roomRoutes.respond, { params: { threadId }, body: { requestId: card.requestId, behavior: "allow",
+      ...(card.skillRequest ? { reviewedSha256: reviewedSkillSha256(card.skillRequest) } : {}) } })
       .catch((failure: unknown) => setError(t("approval.aside.useFailed", { error: failure instanceof Error ? failure.message : String(failure) })))
       .finally(() => setSending(false));
   };
@@ -314,7 +316,7 @@ function AppliedChangeLine({
         {undone ? <Undo2 size={14} className="shrink-0" /> : <Check size={14} className="shrink-0 text-success" />}
         <span className="min-w-0 break-words">
           {summary.line}
-          {card.modelCameBack ? <span> {t("approval.applied.modelCameBack")}</span> : undone && <span> · {t("approval.applied.undone")}</span>}
+          {card.modelCameBack ? <span> {t("approval.applied.modelCameBack")}</span> : undone && <span> · {t(card.undonePartly ? "approval.applied.undonePartly" : "approval.applied.undone")}</span>}
         </span>
         {!undone && summary.canUndo && threadId && (
           <button

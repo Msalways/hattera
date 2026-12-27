@@ -691,6 +691,8 @@ export interface OptionCardData {
   autoApplied?: boolean;
   /** A person undid that change. */
   undone?: boolean;
+  /** What was changed since stayed as it is. */
+  undonePartly?: boolean;
   /** Saved, but not in use: the check before it did not pass it, or it is
    * one the person makes. Nobody is waited for (`dismissed` is set too), and
    * the person can still take it up, by answering the card. */

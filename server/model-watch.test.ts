@@ -41,6 +41,14 @@ describe("a bot's first run on a new model", () => {
     expect(putBack).not.toHaveBeenCalled();
   });
 
+  it("watches another variant of the same model", () => {
+    const fast = { ...old, variant: "fast" };
+    const variant: ModelOnTrial = { ...trial, to: fast };
+    watch.changed("nova", variant);
+    watch.neverStarted("t1", "nova", fast);
+    expect(putBack).toHaveBeenCalledExactlyOnceWith("nova", variant);
+  });
+
   it("keeps the new model once it did something, whatever happens later", () => {
     watch.sent("t1", "nova", next);
     watch.worked("t1");

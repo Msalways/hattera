@@ -597,6 +597,26 @@ describe("a setup that is checked before it is used", () => {
     h.peer.title = "Mine again";
     expect(undo(h, second.requestId)).toMatchObject({ state: "invalid", stale: true });
     expect(h.peer.title).toBe("Mine again");
+
+    // Value by value, and a new bot someone changed since stays.
+    const third = lay(h, [{ action: "update", botId: h.peer.id, fields: { title: "Checker", soul: "Check." } }, specialist("Theo", "Work"), specialist("Una", "Work")]);
+    await third.use();
+    h.peer.title = "Mine once more";
+    h.store.bots.find((bot) => bot.name === "Theo")!.soul = "The person's words.";
+    expect(undo(h, third.requestId)).toMatchObject({ state: "undone", partly: true });
+    expect(h.peer).toMatchObject({ title: "Mine once more", soul: "" });
+    expect(h.archiveBot).toHaveBeenCalledExactlyOnceWith(h.store.bots.find((bot) => bot.name === "Una")!.id);
+    expect(h.messages.at(-1)?.card).toMatchObject({ undonePartly: true });
+  });
+
+  it("archives a new bot on Undo although it is working", async () => {
+    const h = harness();
+    const proposal = lay(h, [specialist("Theo", "Work")]);
+    await proposal.use();
+    const theo = h.store.bots.find((bot) => bot.name === "Theo")!;
+    theo.busy = true;
+    expect(undo(h, proposal.requestId)).toMatchObject({ state: "undone" });
+    expect(h.archiveBot).toHaveBeenCalledExactlyOnceWith(theo.id);
   });
 
   it("leaves to the person who leads, which teams there are, what costs, and what cannot be undone", () => {
@@ -641,5 +661,12 @@ describe("a setup that is checked before it is used", () => {
     expect(h.messages.at(-1)?.card?.modelCameBack).toBe(true);
     expect(undo(h, proposal.requestId)).toMatchObject({ state: "undone" });
     expect(h.peer).toMatchObject({ title: "", modelSelection: { model: "sonnet" } });
+
+    // The model was all it changed: nothing is left to put back.
+    const only = lay(h, [{ action: "update", botId: h.peer.id, fields: { modelSelection: { instanceId: "claude", model: "opus" } } }]);
+    await only.use();
+    h.peer.modelSelection = { instanceId: "claude", model: "sonnet" };
+    h.service.modelCameBack({ threadId: h.chief.threadId, requestId: only.requestId, targetBotId: h.peer.id });
+    expect(undo(h, only.requestId)).toEqual({ claimed: true, state: "undone" });
   });
 });

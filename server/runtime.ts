@@ -78,7 +78,7 @@ import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
 import { ONCE, reachOfYes } from "../shared/lasting-allow.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
-import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, isLowerLevel, levelChangeVerdict } from "./auto-approve.ts";
+import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict, mayDoMore } from "./auto-approve.ts";
 import { engineMemoryOff } from "./engine-memory.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate, commandMayBeSaved } from "./command-allowlist.ts";
 import { createTurnApprovalRoutes } from "./routes/turn-approvals.ts";
@@ -324,6 +324,7 @@ import { chiefForBot, INCIDENTS_THREAD_TITLE, IncidentLedger, incidentChip, inci
 const SESSION_READ_MAX_CHARS = 8_000;
 import {
   attemptAsideInjection,
+  cancelAsidesOf,
   drainAsideMessages,
   queueAsideMessage,
   restoreAsideMessages,
@@ -335,6 +336,7 @@ import { admit, DRAIN_COALESCE_MAX_ITEMS } from "./admission.ts";
 import { _loadPending, buildDelegationFailurePrompt, cancelQueuedHandoffsInto, buildDelegationRevivalPrompt, DELEGATION_TTL_MS, DelegationWakeBudget, discardDelegations, drainDelegations, expireStaleDelegations, findDelegationReceipt, pendingDelegationInfo, pendingDelegationSnapshot, pendingThreads, queueDelegation, recordDelegationReceipt, releaseDelegationsWaitingOn, summarizeDelegatedActivity, type DelegationReceipt, type DelegationRunner, type QueueResult } from "./delegations.ts";
 import {
   cancelSteeredMessage,
+  cancelSteeredMessagesOf,
   drainSteeredMessages,
   hasQueuedSteeredMessages,
   holdSteeredQueue,
@@ -561,7 +563,7 @@ import { createChangeChecks, leadingWords, type AsideProposal } from "./checked-
 import type { CheckEngine } from "./change-check.ts";
 import { createModelWatch } from "./model-watch.ts";
 import { ASIDE_REASONS, quotedWords, takenUp, type AsideReason } from "../shared/change-aside.ts";
-import type { RoomFields } from "../shared/room-request.ts";
+import type { RoomFields, RoomRequestCardData } from "../shared/room-request.ts";
 import { estimateTokens } from "./knowledge/pack.ts";
 import { ModelRequestService } from "./model-requests.ts";
 import { TeamSetupError, TeamSetupRequestService } from "./team-setup-requests.ts";
@@ -11048,6 +11050,9 @@ function routineDelegationCanResume(threadId: string, routineRunId?: string): bo
 function dispatchDelegationWake(botId: string, threadId: string, targetName: string, failureReason?: string, routineRunId?: string, budgetAcquired = false): void {
   if (!store.taskByThread(botId, threadId)) return;
   if (!routineDelegationCanResume(threadId, routineRunId)) return;
+  // An archived bot does not go on by itself: the result stands in its
+  // conversation. A routine that waits for the result still ends.
+  if (store.bot(botId)?.hidden && !routineRunId) return;
   if (!budgetAcquired && !delegationWakeBudget.tryAcquire(threadId)) {
     routines?.failThread(threadId, "Delegation follow-up limit reached; review the run before retrying");
     return;
@@ -16093,9 +16098,46 @@ function widerLevel(botId: string, targetBotId: string, threadId: string): boole
   const target = store.bot(targetBotId);
   if (!target || botId === targetBotId) return false;
   const level = sourceApprovalMode(botId, threadId);
-  return [target, ...(target.tasks ?? [])].some((one) => {
-    const theirs = approvalModeFor(one);
-    return theirs === "custom" || isLowerLevel(theirs, level);
+  return [target, ...(target.tasks ?? [])].some((one) => mayDoMore(approvalModeFor(one), level));
+}
+
+/** Why only the person makes this change to a room, or null. The brief and
+ * the name reach every member, and joining gives a bot what is said there:
+ * so nothing goes to a member that may do more without asking there than the
+ * bot that asks. And a room's own level holds for whoever joins it, so
+ * joining does not raise a bot above the level it has. */
+function roomChangeForPerson({ botId, threadId, roomId, changes }: RoomRequestCardData): AsideReason | null {
+  const room = roomId === undefined ? undefined : store.group(roomId);
+  const level = room && roomApprovalMode(room);
+  const asking = sourceApprovalMode(botId, threadId);
+  const toAll = changes.name !== undefined || changes.bulletin !== undefined;
+  for (const id of changes.memberIds ?? room?.memberIds ?? []) {
+    const member = store.bot(id), joins = !room?.memberIds.includes(id);
+    if (!member || id === botId || !(toAll || joins)) continue;
+    const own = approvalModeFor(member);
+    const there = level === undefined ? own : roomMemberLevel(level, (mode) => supportsApprovalMode(member.modelSelection, mode)).mode;
+    if (mayDoMore(there, asking)) return "wider-member";
+    if (joins && there !== own && mayDoMore(there, own)) return "room-level";
+  }
+  return null;
+}
+
+/** Undo of a new bot: it is archived, what it is doing stops, what waits
+ * for it is dropped, and its routines and webhooks are switched off. They
+ * stay off when the bot is restored. A teammate it had already given work goes on with that. */
+function archiveUndoneBot(botId: string): void {
+  const bot = store.patchBot(botId, { hidden: true });
+  if (!bot) return;
+  const stops = (routines?.listRuns() ?? []).filter((run) => run.botId === botId && ["queued", "running", "waiting"].includes(run.status))
+    .map((run) => routines!.cancelRun(run.id) as Promise<unknown>);
+  routines?.disableForBot(botId);
+  webhooks.disableForBot(botId);
+  // Before the stop: a turn that ends starts on what waits.
+  cancelSteeredMessagesOf(botId);
+  cancelAsidesOf(botId);
+  stops.push(interruptAllDirectThreads(botId), stopGroupTurnsForBot(bot));
+  void Promise.allSettled(stops).then((results) => {
+    for (const result of results) if (result.status === "rejected") console.error(`undo of a new bot: could not stop all of its work: ${redactSecretsInText(result.reason instanceof Error ? result.reason.message : String(result.reason))}`);
   });
 }
 
@@ -16122,7 +16164,7 @@ const teamSetupTeams = () => [...new Set(["", ...readSections(), ...store.bots.m
 const teamSetupRequests = new TeamSetupRequestService({
   store, teams: teamSetupTeams, canAccessTeam, canPersist: proposalPersistence, maxBots: MAX_WORKSPACE_BOTS,
   autoApply: fullAccessForSource,
-  archiveBot: (botId) => { store.patchBot(botId, { hidden: true }); },
+  archiveBot: archiveUndoneBot,
   validateChange: (before, fields) => assertTeamComputerChangeIdle(before, { ...before, ...fields }),
   ownsThread: (botId, threadId) => Boolean(connectorThread(botId, threadId)),
   targetBusy: (botId, sourceThreadId) => {
@@ -16149,6 +16191,7 @@ const teamSetupRequests = new TeamSetupRequestService({
 const roomRequests = new RoomRequestService({
   store,
   canPersist: proposalPersistence,
+  personOnly: roomChangeForPerson,
   refusal: (request) => {
     const chief = store.bot(request.botId);
     if (!chief || chief.hidden || !chief.chiefOfStaff || !connectorThread(chief.id, request.threadId)) return "Only an active section Chief of Staff can manage rooms";
@@ -16601,7 +16644,7 @@ async function resolveAndSendModel(
 
 type UndoResult =
   | { claimed: false }
-  | { claimed: true; state: "already_undone" | "undone" }
+  | { claimed: true; state: "already_undone" | "undone"; partly?: true }
   | { claimed: true; state: "invalid"; error: string; status: number; stale?: true };
 
 /** Undo for a learned skill a bot wrote without a person (undoSkillWrite). */
@@ -16687,7 +16730,7 @@ function undoAppliedChange(res: ServerResponse, threadId: string, requestId: str
       tool: card.tool, summary: card.subtitle, decision: "user-undone", source: "user",
     });
   }
-  json(res, 200, { ok: true, undone: true, ...(result.state === "already_undone" ? { alreadyUndone: true } : {}) });
+  json(res, 200, { ok: true, undone: true, ...(result.state === "already_undone" ? { alreadyUndone: true } : {}), ...(result.partly ? { partly: true } : {}) });
 }
 
 // Webhook definitions are independent from calendar schedules, but every

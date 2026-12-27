@@ -22,7 +22,9 @@ export const ASIDE_REASONS = {
   lead: "Who leads a team is for you to say.",
   team: "A new team, or a move to another one, is for you to say.",
   deletion: "Deleting a bot cannot be undone, so it needs your yes.",
-  "wider-level": "That bot does more without asking than the one that wants to change it, so it needs your yes.",
+  "wider-level": "That bot may do more without asking than the one that wants to change it, so it needs your yes.",
+  "wider-member": "A bot in this room may do more without asking than the one that wants the change, so it needs your yes.",
+  "room-level": "In this room that bot may do more without asking than elsewhere, so it needs your yes.",
   "pays-per-use": "This model charges for each use, so it needs your yes.",
   suggestion: "Nobody asked for this bot. It is a suggestion.",
   // It passed, but could not be put in use.

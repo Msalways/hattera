@@ -57,6 +57,12 @@ export function isLowerLevel(from: ApprovalMode, to: ApprovalMode): boolean {
   return before === undefined || after === undefined || after < before;
 }
 
+/** Whether a bot on one level may do more without asking than on another.
+ * Ask never does; Custom cannot be compared, so it may. */
+export function mayDoMore(level: ApprovalMode, than: ApprovalMode): boolean {
+  return level !== "ask" && (level === "custom" || isLowerLevel(level, than));
+}
+
 /** The level work a bot hands to a teammate starts at, or null to keep the
  * teammate's own. A Chief of Staff's level flows down: the person set it on
  * the Chief so the team's work runs that way, and switching every thread the

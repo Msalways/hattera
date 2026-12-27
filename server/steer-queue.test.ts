@@ -20,6 +20,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { saveChatFollowup } from "./message-db.ts";
 import {
   cancelSteeredMessage,
+  cancelSteeredMessagesOf,
   drainSteeredMessages,
   hasQueuedSteeredMessages,
   holdSteeredQueue,
@@ -107,6 +108,16 @@ describe("steer-queue module", () => {
     expect(hasQueuedSteeredMessages(botId, "other-thread")).toBe(false);
     expect(cancelSteeredMessage(botId, queued.id, threadId)).toBe(true);
     expect(hasQueuedSteeredMessages(botId, threadId)).toBe(false);
+  });
+
+  it("drops all that waits for one bot, and nothing of another", () => {
+    queueSteeredMessage("gone", "gone-1", "one");
+    queueSteeredMessage("gone", "gone-1", "two");
+    queueSteeredMessage("gone", "gone-2", "three");
+    const kept = queueSteeredMessage("stays", "stays-1", "four");
+    cancelSteeredMessagesOf("gone");
+    expect([_queuedCount("gone-1"), _queuedCount("gone-2"), _queuedCount("stays-1")]).toEqual([0, 0, 1]);
+    cancelSteeredMessage("stays", kept.id);
   });
 
   it("places a thread in line whether it waits on a slot or a room turn, not on its own turn", () => {

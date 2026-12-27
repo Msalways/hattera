@@ -8,6 +8,7 @@
 // another reason (its place, a stop, a wait for a computer) says nothing
 // about the model, and the watch goes on. The watch is kept on the bot, so a
 // restart does not end it.
+import { sameModelSelection } from "../shared/thread-model.ts";
 import type { ModelSelection } from "./contracts.ts";
 
 export interface ModelOnTrial {
@@ -45,8 +46,9 @@ export function createModelWatch(deps: ModelWatchDeps) {
     changed: (botId: string, trial: ModelOnTrial, before?: ModelOnTrial): void => {
       for (const [threadId, id] of runs) if (id === botId) runs.delete(threadId);
       const from = before && same(before.to, trial.from) ? before.from : trial.from;
-      // Back on the model it last worked with: nothing is on trial.
-      deps.setTrial(botId, same(from, trial.to) ? undefined : { ...trial, from });
+      // Back on what it last worked with: nothing is on trial. Another
+      // variant of the same model is, since a run can fail on that alone.
+      deps.setTrial(botId, sameModelSelection(from, trial.to) ? undefined : { ...trial, from });
     },
     /** A run is sent to its engine. */
     sent: (threadId: string, botId: string, model: Model): void => {

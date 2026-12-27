@@ -4,7 +4,7 @@
 //
 // The rules of who may be in which room stay where they are: the server
 // passes `refusal`, which is asked again at every write.
-import { quotedWords, takenUp, visibleText } from "../shared/change-aside.ts";
+import { quotedWords, takenUp, visibleText, type AsideReason } from "../shared/change-aside.ts";
 import type { RoomFields, RoomRequestCardData } from "../shared/room-request.ts";
 import type { OptionCardData } from "../shared/wire.ts";
 import { newId } from "./contracts.ts";
@@ -27,6 +27,8 @@ export interface RoomRequestDeps {
     group(id: string): Room | null | undefined;
     bot(id: string): { name: string } | null | undefined;
   };
+  /** Why only the person makes this change, or null. */
+  personOnly(request: RoomRequestCardData): AsideReason | null;
   /** Why this Chief may not make this change now, or null. */
   refusal(request: RoomRequestCardData): string | null;
   create(chiefId: string, fields: Required<RoomFields>): Room;
@@ -94,7 +96,7 @@ export class RoomRequestService {
     });
     const shown = (fields: RoomFields) => JSON.stringify({ ...fields, ...(fields.memberIds ? { memberIds: this.names(fields.memberIds) } : {}) }, null, 1);
     return {
-      requestId: request.requestId, messageId: message.id, title, summary: title, detail, personOnly: () => null,
+      requestId: request.requestId, messageId: message.id, title, summary: title, detail, personOnly: () => this.deps.personOnly(request),
       change: { what: room ? `the room "${room.name}"` : "a new room", before: room ? shown(before) : null, after: shown(changes) },
       use: () => ({ result: this.write(args.threadId, request.requestId, "check") }),
     };
@@ -147,7 +149,8 @@ export class RoomRequestService {
    * fields, or, for a new room, no room, while nobody has written in it. */
   undo(args: { botId: string; threadId: string; requestId: string }):
     | { claimed: false }
-    | { claimed: true; state: "already_undone" | "undone" }
+    /** `partly`: what was changed since stays as it is. */
+    | { claimed: true; state: "already_undone" | "undone"; partly?: true }
     | { claimed: true; state: "invalid"; error: string; status: number; stale?: true } {
     const found = this.find(args.threadId, args.requestId);
     if (!found) return { claimed: false };
@@ -158,12 +161,16 @@ export class RoomRequestService {
     if (request.botId !== args.botId || request.threadId !== args.threadId) return cannot("This room change belongs to another conversation", 403);
     if (!request.exactBefore) return cannot("This change can't be undone here.");
     const room = this.deps.store.group(request.roomId);
-    if (!room || !this.holds(room, request.changes)) return { ...cannot(UNDO_STALE), stale: true };
+    const changed = FIELDS.filter((field) => request.changes[field] !== undefined);
+    // Only what still reads as this change left it goes back.
+    const mine = room ? changed.filter((field) => this.holds(room, { [field]: request.changes[field] })) : [];
+    const partly = mine.length < changed.length;
+    if (!room || !mine.length || (partly && request.action === "create")) return { ...cannot(UNDO_STALE), stale: true };
     if (request.action === "create") {
       if (this.deps.used(room.id)) return cannot("Someone has written in this room, so it stays. You can delete it from the room itself.");
       this.deps.remove(room.id);
-    } else this.deps.update(room.id, request.before!);
-    this.deps.store.patchMessage(args.threadId, messageId, { card: { ...card, undone: true } });
-    return { claimed: true, state: "undone" };
+    } else this.deps.update(room.id, Object.fromEntries(mine.map((field) => [field, request.before![field]])));
+    this.deps.store.patchMessage(args.threadId, messageId, { card: { ...card, undone: true, ...(partly ? { undonePartly: true } : {}) } });
+    return { claimed: true, state: "undone", ...(partly ? { partly } : {}) };
   }
 }

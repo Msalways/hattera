@@ -7,7 +7,7 @@
 // a card can sit open for days.
 import { soulDiffLines } from "../shared/line-diff.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
-import { PROFILE_REQUEST_FIELDS, type ProfileRequestCardData, type ProfileRequestChanges } from "../shared/profile-request.ts";
+import { PROFILE_REQUEST_FIELDS, type ProfileRequestCardData, type ProfileRequestChanges, type ProfileRequestField } from "../shared/profile-request.ts";
 import { parseBotProfilePatch, type BotProfilePatchInput } from "./bot-profile.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import { newId } from "./contracts.ts";
@@ -48,6 +48,7 @@ export interface OptionCardLike {
   held?: string;
   autoApplied?: boolean;
   undone?: boolean;
+  undonePartly?: boolean;
   aside?: ChangeAside;
   profileRequest?: ProfileRequestCardData;
 }
@@ -109,7 +110,8 @@ export type UndoProfileRequestResult =
   | { claimed: false }
   | { claimed: true; state: "already_undone" }
   | { claimed: true; state: "invalid"; error: string; status: number; stale?: true }
-  | { claimed: true; state: "undone"; targetBotId: string };
+  /** `partly`: what was changed since stays as it is. */
+  | { claimed: true; state: "undone"; targetBotId: string; partly?: true };
 
 interface ProfileCardCopy {
   title: string;
@@ -239,6 +241,9 @@ export function profileCardCopy(
   const summary = `${title} · ${fields.join(", ")}`;
   return { title, summary, detail };
 }
+
+const only = (values: ProfileRequestChanges, fields: readonly ProfileRequestField[]): ProfileRequestChanges =>
+  Object.fromEntries(Object.entries(values).filter(([field]) => fields.includes(field as ProfileRequestField)));
 
 /** Whether the fields a change that lay aside replaces still read as they
  * did when it was made. Other fields may have changed: it does not touch
@@ -452,24 +457,30 @@ export class ProfileRequestService {
     }
     if (!payload.undo) return cannot("This change can't be undone here.");
     const target = this.store.bot(payload.targetBotId);
-    if (!target || profileRevision(target) !== payload.undo.appliedRevision) {
+    const changed = PROFILE_REQUEST_FIELDS.filter((field) => payload.changes[field] !== undefined);
+    // Only a value that is still the one this change made goes back.
+    const now = target && profileSnapshot(target);
+    const mine = !target || !now ? [] : profileRevision(target) === payload.undo.appliedRevision ? changed
+      : changed.filter((field) => now[field] === payload.changes[field]);
+    if (!target || !mine.length) {
       return { claimed: true, state: "invalid", error: UNDO_STALE, status: 409, stale: true };
     }
+    const partly = mine.length < changed.length;
     const { cwd, ...rest } = payload.before;
     const patch: Parameters<ProfileRequestStore["patchBotProfile"]>[1] = {};
-    for (const field of PROFILE_REQUEST_FIELDS) {
-      if (field === "cwd" || payload.changes[field] === undefined) continue;
+    for (const field of mine) {
+      if (field === "cwd") continue;
       (patch as Record<string, unknown>)[field] = rest[field];
     }
-    if (payload.changes.cwd !== undefined) {
+    if (mine.includes("cwd")) {
       const checked = validateBotCwd(cwd || null);
       if (!checked.ok) return cannot(checked.error);
       patch.cwd = checked.cwd ?? undefined;
     }
     if (!this.store.patchBotProfile(target.id, patch)) return cannot(NO_SUCH_BOT, 404);
-    recordProfileChange(target.id, "user", `undo:${message.id}`, payload.changes, payload.before);
-    this.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true } });
-    return { claimed: true, state: "undone", targetBotId: target.id };
+    recordProfileChange(target.id, "user", `undo:${message.id}`, only(payload.changes, mine), only(payload.before, mine));
+    this.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true, ...(partly ? { undonePartly: true } : {}) } });
+    return { claimed: true, state: "undone", targetBotId: target.id, ...(partly ? { partly } : {}) };
   }
 
   /** Claims a profile card even after it was settled, so a duplicate click

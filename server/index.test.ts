@@ -10882,10 +10882,11 @@ describe("harness HTTP API", () => {
       const latestHistory = (await api("GET", `/api/bots/${bot.id}/history`)).body;
       expect((await api("POST", `/api/bots/${bot.id}/history/rollback`, { id: "missing", expectedRevision: latestHistory.revision })).status).toBe(400);
 
-      // The rollback moved the profile, so the first change's Undo refuses.
-      const stale = await api("POST", `/api/threads/${bot.threadId}/undo`, { requestId: proposed.requestId });
-      expect(stale).toMatchObject({ status: 409, body: { code: "changed-since" } });
-      expect((await api("GET", "/api/bots")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id).name).toBe("Kiwi");
+      // The rollback wrote the instructions anew: Undo leaves them alone,
+      // puts the name back and says so.
+      const partly = await api("POST", `/api/threads/${bot.threadId}/undo`, { requestId: proposed.requestId });
+      expect(partly).toMatchObject({ status: 200, body: { undone: true, partly: true } });
+      expect((await api("GET", "/api/bots")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id)).toMatchObject({ name: bot.name, soul: "" });
 
       // A fresh change undoes once, back to exactly what it replaced.
       const againResponse = await fetch(`${BASE}/api/internal/profile-requests`, {
@@ -11041,7 +11042,9 @@ describe("harness HTTP API", () => {
       })).status).toBe(200);
 
       rmSync(fakeClaudeDump, { force: true });
-      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "prepare a skill" })).status).toBe(202);
+      // Typed in the app: what a script asks for is checked first.
+      expect((await fetch(`${BASE}/api/bots/${bot.id}/messages`, { method: "POST", headers: { "content-type": "application/json", origin: BASE },
+        body: JSON.stringify({ text: "prepare a skill" }) })).status).toBe(202);
       const dump = await readJsonFileWhenReady<{
         mcpConfig: { mcpServers: { agents: { env: { OMB_COMMS_TOKEN: string } } } };
       }>(fakeClaudeDump);

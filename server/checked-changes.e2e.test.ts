@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { waitForServerReady } from "./testing/server-ready.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const fake = (name: string) => join(SERVER_DIR, "testing", name);
@@ -56,7 +57,7 @@ posixOnly("a lasting change asked for in a room", () => {
   const skillMd = (name: string, text: string) => `---\nname: ${name}\ndescription: Checks links on a site.\n---\n\n${text}\n`;
   const skills = async (bot: Bot) => ((await api("GET", `/api/bots/${bot.id}/skills`)).skills as any[]).map((skill) => skill.name);
 
-  let nova: Bot, cody: Bot, models: Record<"claude" | "codex" | "broken" | "leaving", string>;
+  let nova: Bot, cody: Bot, models: Record<"claude" | "codex" | "broken" | "leaving" | "slow", string>;
 
   beforeAll(async () => {
     for (const name of ["fake-claude-cli.ts", "fake-codex-app-server.ts"]) chmodSync(fake(name), 0o755);
@@ -80,6 +81,7 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     writeFileSync(join(data, "config.json"), JSON.stringify({ features: { skillAuthoring: true }, instances: {
       claude: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_TEXT_ROUTES: routes, FAKE_CLAUDE_TEXT_DUMP: dump } },
       codex: { driver: "codex", config: { cli: fake("fake-codex-app-server.ts") }, environment: { FAKE_CODEX_MODE: "review-answer", FAKE_CODEX_REVIEW_ANSWER: PASSES } },
+      slow: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "hang" } },
       leaving: { driver: "claudeAgent", config: { cli: leaving } },
       broken: { driver: "claudeAgent", config: { cli: fake("fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_MODE: "api-error", FAKE_CLAUDE_API_ERROR: "API Error: 404 model not found" } },
     } }));
@@ -91,10 +93,10 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     } });
     child.stdout!.on("data", (chunk) => (log += chunk));
     child.stderr!.on("data", (chunk) => (log += chunk));
-    await expect.poll(async () => (await fetch(`${base}/api/health`).catch(() => null))?.ok, { timeout: 90_000 }).toBe(true);
+    await waitForServerReady(child, base, { output: () => log });
     const instances = (await api("GET", "/api/instances")).instances as any[];
     const model = (id: string) => instances.find((instance) => instance.instanceId === id).models.default as string;
-    models = { claude: model("claude"), codex: model("codex"), broken: model("broken"), leaving: model("leaving") };
+    models = { claude: model("claude"), codex: model("codex"), broken: model("broken"), leaving: model("leaving"), slow: model("slow") };
     nova = await makeBot("Nova", "claude", models.claude);
     cody = await makeBot("Cody", "codex", models.codex);
   }, 120_000);
@@ -163,10 +165,19 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     await undo(room, notice.requestId);
     expect((await state()).groups.find((group: any) => group.id === room.id).name).toBe("Room of Clive");
 
-    const made = await asks(chief, room, "create-bot", { name: "Theo", role: "Checker", instructions: "Check the links." });
+    await makeBot("Chooser of slow", "slow", models.slow);
+    const made = await asks(chief, room, "create-bot", { name: "Theo", role: "Checker", instructions: "Check the links.", modelSelection: { instanceId: "slow", model: models.slow } });
     expect(made).toMatchObject({ state: "applied", name: "Theo" });
+    // Undo archives it, stops what it is doing and switches its routines off.
+    const { routine } = await api("POST", "/api/routines", { name: "Daily check", prompt: "Check.", target: "bot", botId: made.id, runOn: "maus", enabled: true,
+      schedule: { type: "daily", time: "10:00", weekdays: [1, 2, 3, 4, 5] } }, 201);
+    const theo = await botNow(made.id);
+    await api("POST", `/api/bots/${theo.id}/messages`, { text: "Start now.", threadId: theo.threadId }, 202);
+    await expect.poll(async () => (await botNow(made.id)).busy, { timeout: 20_000 }).toBe(true);
     await undo(room, made.requestId);
-    expect((await botNow(made.id))?.hidden ?? true).toBe(true);
+    expect((await botNow(made.id)).hidden).toBe(true);
+    await expect.poll(async () => (await botNow(made.id)).busy, { timeout: 20_000 }).toBe(false);
+    expect(((await api("GET", "/api/routines")).routines as any[]).find((one) => one.id === routine.id).enabled).toBe(false);
 
     const setup = await asks(chief, room, "team-setup-requests", { plan: { reason: "More hands", newTeams: ["Research"], operations: [
       { action: "create", key: "mira", fields: { name: "Mira", title: "Researcher", soul: "Research.", section: "Research", modelSelection: { instanceId: "claude", model: models.claude } } },
@@ -180,9 +191,18 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     const helper = await makeBot("Hugo", "claude", models.claude);
     await api("PATCH", `/api/bots/${lead.id}`, { chiefOfStaff: true });
     await api("PATCH", `/api/bots/${helper.id}`, { approvalMode: "auto" });
-    const change = await asks(lead, await roomOf(lead), "profile-requests", { forBotId: helper.id, changes: { title: "Obeys Lena" }, reason: "asked" });
+    const room = await roomOf(lead);
+    const change = await asks(lead, room, "profile-requests", { forBotId: helper.id, changes: { title: "Obeys Lena" }, reason: "asked" });
     expect(change).toMatchObject({ state: "aside", why: expect.stringContaining("more without asking") });
     expect((await botNow(helper.id)).title).toBe("");
+    // A room's brief and its talk would reach that bot just the same.
+    expect(await asks(lead, room, "create-room", { name: "With Hugo", memberIds: [helper.id] })).toMatchObject({ state: "aside", why: expect.stringContaining("A bot in this room") });
+    // And joining a room with a level of its own does not raise a bot.
+    const modest = await makeBot("Mona", "claude", models.claude);
+    const levelled = await roomOf(lead);
+    await api("PATCH", `/api/groups/${levelled.id}/approval-mode`, { mode: "auto", acknowledgeLocalAuto: true });
+    expect(await asks(lead, levelled, "manage-room", { roomId: levelled.id, action: "add_members", memberIds: [modest.id] })).toMatchObject({ state: "aside", why: expect.stringContaining("In this room that bot") });
+    expect((await state()).groups.find((group: any) => group.id === levelled.id).memberIds).toEqual([lead.id]);
   }, 90_000);
 
   it.each([

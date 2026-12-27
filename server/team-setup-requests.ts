@@ -77,6 +77,12 @@ export function teamSetupRevision(bot: BotRecord, fields?: TeamSetupFields): str
   return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
 
+/** What a setup can change on a bot, as it is now. */
+function valuesOf(bot: BotRecord): TeamSetupFields {
+  const { name, title, description, soul } = profileSnapshot(bot);
+  return { name, title, description, soul, section: section(bot.section), modelSelection: structuredClone(bot.modelSelection), chiefOfStaff: Boolean(bot.chiefOfStaff) };
+}
+
 interface SetupStore {
   bots: BotRecord[];
   bot(id: string): BotRecord | null | undefined;
@@ -353,9 +359,7 @@ export class TeamSetupRequestService {
     const bot = operation.action === "update" ? this.options.store.bot(operation.botId) : undefined;
     if (!bot) return null;
     const { fields } = operation;
-    const { name, title, description, soul } = profileSnapshot(bot);
-    const now: TeamSetupFields = { name, title, description, soul, section: section(bot.section), modelSelection: structuredClone(bot.modelSelection), chiefOfStaff: Boolean(bot.chiefOfStaff) };
-    return Object.fromEntries(Object.entries(now).filter(([key]) => fields[key as keyof TeamSetupFields] !== undefined));
+    return Object.fromEntries(Object.entries(valuesOf(bot)).filter(([key]) => fields[key as keyof TeamSetupFields] !== undefined));
   }
 
   /** The notice of a setup the check let through, with what Undo needs. The
@@ -378,7 +382,8 @@ export class TeamSetupRequestService {
    * changed, and the bots it made into the archive. All of it or nothing. */
   undo(args: { botId: string; threadId: string; requestId: string }):
     | { claimed: false }
-    | { claimed: true; state: "already_undone" | "undone" }
+    /** `partly`: what was changed since stays as it is. */
+    | { claimed: true; state: "already_undone" | "undone"; partly?: true }
     | { claimed: true; state: "invalid"; error: string; status: number; stale?: true } {
     const message = this.options.store.messagesFor(args.threadId).find((item) => item.card?.requestId === args.requestId && item.card.teamSetupRequest);
     const card = message?.card, request = card?.teamSetupRequest;
@@ -389,12 +394,27 @@ export class TeamSetupRequestService {
     if (request.botId !== args.botId || request.threadId !== args.threadId) return cannot("This setup belongs to another conversation", 403);
     if (!request.undo) return cannot("This change can't be undone here.");
     const operations: TeamSetupOperation[] = [];
-    for (const { botId, before, appliedRevision } of request.undo.bots) {
+    const madeBots: string[] = [];
+    // Only what is still as this setup made it goes back.
+    let partly = false;
+    for (const { botId, before: old, appliedRevision } of request.undo.bots) {
       const bot = this.options.store.bot(botId);
-      const fields = before ?? request.operations.find((operation) => operation.botId === botId)?.fields;
-      if (!bot || bot.hidden || !fields || teamSetupRevision(bot, fields) !== appliedRevision) return { ...cannot(UNDO_STALE), stale: true };
+      const made = request.operations.find((operation) => operation.botId === botId)?.fields;
+      const whole = bot && !bot.hidden && made && teamSetupRevision(bot, old ?? made) === appliedRevision;
+      if (!old) {
+        if (whole && !bot.chiefOfStaff) madeBots.push(botId);
+        else partly = true;
+        continue;
+      }
+      const now: TeamSetupFields = bot && !bot.hidden ? valuesOf(bot) : {};
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+      // A setup also names values it leaves as they are.
+      const keys = (Object.keys(old) as Array<keyof TeamSetupFields>).filter((key) => !same(old[key], made?.[key]));
+      const mine = whole ? keys : keys.filter((key) => made?.[key] !== undefined && same(now[key], made[key]));
+      if (mine.length < keys.length) partly = true;
+      if (!bot || !mine.length) continue;
+      const before = Object.fromEntries(Object.entries(old).filter(([key]) => mine.includes(key as keyof TeamSetupFields))) as TeamSetupFields;
       if (this.options.targetBusy(botId)) return cannot(`Stop @${bot.name}'s work first.`);
-      if (!before) continue;
       const refused = before.modelSelection && JSON.stringify(before.modelSelection) !== JSON.stringify(bot.modelSelection)
         ? this.options.validateModel(before.modelSelection, bot) : null;
       if (refused) return cannot(refused);
@@ -402,10 +422,12 @@ export class TeamSetupRequestService {
         && other.name.trim().toLowerCase() === before.name!.trim().toLowerCase())) return cannot(`Another bot is called @${before.name} now.`);
       operations.push({ action: "update", botId, fields: before });
     }
+    // Nothing is left when its one change went back by itself (modelCameBack).
+    if (partly && !operations.length && !madeBots.length) return { ...cannot(UNDO_STALE), stale: true };
     if (operations.length) this.options.store.applyTeamSetup({ ...request, requestId: newId(), operations, newTeams: [], result: undefined, undo: undefined });
-    for (const { botId, before } of request.undo.bots) if (!before) this.options.archiveBot?.(botId);
-    this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true } });
-    return { claimed: true, state: "undone" };
+    for (const botId of madeBots) this.options.archiveBot?.(botId);
+    this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true, ...(partly ? { undonePartly: true } : {}) } });
+    return { claimed: true, state: "undone", ...(partly ? { partly } : {}) };
   }
 
   /** Notes on the setup's notice that a bot has its old model back. Undo
