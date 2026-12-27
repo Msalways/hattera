@@ -241,6 +241,7 @@ import {
   EVENTS_DIR,
   NATIVE_DIR,
   customMcpServers,
+  mcpServersForUnlistedBots,
   roomHandoffLimits,
   onConfigSaved,
   CLAUDE_API_INSTANCE,
@@ -4488,6 +4489,7 @@ const store = new Store(
   () => bootSelection,
   (selection) => withNewBotEffort(selection, cfg.newBots?.effort, registry.get(selection.instanceId)?.adapter.capabilities.effortLevels),
   (instanceId) => registry.cliTarget(instanceId)?.driverKind,
+  mcpServersForUnlistedBots,
 );
 // Rooms opened before their openers were kept by room id name the person of
 // the thread each opened with, its oldest (once; see ThreadStarters).
@@ -19700,13 +19702,35 @@ function engineMcpServers(bot: BotRecord) {
   return withoutPendingSignIn(managedPolicy.filterMcp(customMcpServers(cfg, bot.mcpServers)), mcpOAuth);
 }
 
-function persistMcpServers(next: Record<string, unknown>): void {
+/** Save the servers. A new one is given to `botIds` only: any other bot still
+ * holding its name from an earlier server of that name loses it first. */
+function persistMcpServers(next: Record<string, unknown>, botIds: readonly string[] = []): void {
+  const before = cfg.mcpServers ?? {};
+  const added = Object.keys(next).filter((name) => !Object.hasOwn(before, name));
+  const removed = Object.keys(before).filter((name) => !Object.hasOwn(next, name));
+  store.assignMcpServers(added, []);
   saveConfig({ mcpServers: next });
   // Do not reload the provider fleet: integrations are assembled from cfg at
   // the next turn boundary. Updating this property directly also correctly
   // clears the final entry; Object.assign(loadConfig()) would leave it stale
   // when an empty section is omitted by an older config file.
   cfg.mcpServers = next;
+  store.assignMcpServers(removed, []);
+  store.assignMcpServers(added, botIds);
+}
+
+/** The bots a person chose while adding a server (`bots`, by id). Giving a bot
+ * a server widens what it may do, so it needs the same proof as on the bot's
+ * own Access settings. A new server is saved switched off, so a bot that is
+ * working may be chosen: its running turn does not change. */
+function botsForNewMcpServer(body: unknown, auth: RequestAuth): { ok: true; botIds: string[] } | { ok: false; status: number; body: object } {
+  const chosen = (body as { bots?: unknown } | null | undefined)?.bots;
+  if (chosen === undefined) return { ok: true, botIds: [] };
+  if (!Array.isArray(chosen) || chosen.some((id) => typeof id !== "string" || !store.bot(id))) {
+    return { ok: false, status: 400, body: { error: "bots must be a list of existing bot ids." } };
+  }
+  if (chosen.length && widenRefused(auth)) return { ok: false, status: 409, body: widenNeedsPerson(workingBotNames()) };
+  return { ok: true, botIds: [...new Set(chosen as string[])] };
 }
 
 async function describeInstances() {
@@ -26481,6 +26505,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (settings.mcpServers?.some(name => mcpServerNameError(name) !== null) || (settings.mcpServers?.length ?? 0) > MAX_MCP_SERVERS) {
         return json(res, 400, { error: "Invalid MCP server selection" });
       }
+      // Servers beyond the saved defaults are the caller's own choice: the
+      // same proof as giving them to a bot that already exists.
+      if (settings.mcpServers?.some(name => !cfg.newBotDefaults?.profile.mcpServers?.includes(name)) && widenRefused(auth)) {
+        return json(res, 409, widenNeedsPerson(workingBotNames()));
+      }
       if (settings.managedSections?.length) {
         if (!settings.chiefOfStaff || settings.managedSections.some(name => name !== "" && !store.sections.includes(name))) {
           return json(res, 400, { error: "Only a Chief may manage existing additional teams" });
@@ -26545,7 +26574,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           mascotExpression: ordinary.mascotExpression ?? undefined,
           avatarUrl: ordinary.avatarUrl || undefined,
           computer: ordinary.computer ?? undefined, cwd: checkedCwd.cwd ?? undefined,
-          peers: ordinary.peers ?? undefined, mcpServers: ordinary.mcpServers ?? undefined,
+          peers: ordinary.peers ?? undefined, mcpServers: ordinary.mcpServers ?? [],
           browserProfile: ordinary.browserProfile || undefined,
           autoApprove: ordinary.approvalMode === "auto",
         });
@@ -26976,7 +27005,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         patch.parkDirectMessages = body.parkDirectMessages;
       }
       // Per-bot selection of app-wide MCP servers. Omitted keeps the current
-      // selection; null restores all enabled servers; [] explicitly mounts none.
+      // selection; [] mounts none. There is no value that means all of them.
       let requestedMcpServers = existingBot?.mcpServers;
       if (Object.hasOwn(body, "toolScope")) {
         const parsed = parseToolScope(body.toolScope === null ? undefined : body.toolScope);
@@ -26987,15 +27016,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
           return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
-        if (body.mcpServers === null) {
-          requestedMcpServers = undefined;
-        } else if (!Array.isArray(body.mcpServers) || body.mcpServers.some((t: unknown) => typeof t !== "string" || mcpServerNameError(t) !== null)) {
-          return json(res, 400, { error: "mcpServers must be a list of server names, or null" });
-        } else {
-          requestedMcpServers = [...new Set(body.mcpServers as string[])];
-          if (requestedMcpServers.length > MAX_MCP_SERVERS) {
-            return json(res, 400, { error: `Select at most ${MAX_MCP_SERVERS} MCP servers.` });
-          }
+        if (!Array.isArray(body.mcpServers) || body.mcpServers.some((t: unknown) => typeof t !== "string" || mcpServerNameError(t) !== null)) {
+          return json(res, 400, { error: "mcpServers must be a list of server names. An empty list gives the bot none." });
+        }
+        requestedMcpServers = [...new Set(body.mcpServers as string[])];
+        if (requestedMcpServers.length > MAX_MCP_SERVERS) {
+          return json(res, 400, { error: `Select at most ${MAX_MCP_SERVERS} MCP servers.` });
         }
         patch.mcpServers = requestedMcpServers;
       }
@@ -27268,8 +27294,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (Array.isArray(patch.alwaysAllow) && patch.alwaysAllow.some((key) => !(existingBot?.alwaysAllow ?? []).includes(key))) {
         loosened.push("alwaysAllow");
       }
-      if (body.mcpServers !== undefined && Array.isArray(existingBot?.mcpServers) &&
-          (requestedMcpServers === undefined || requestedMcpServers.some((name) => !existingBot.mcpServers!.includes(name)))) {
+      if (body.mcpServers !== undefined && requestedMcpServers?.some((name) => !existingBot?.mcpServers?.includes(name))) {
         loosened.push("mcpServers");
       }
       if (Object.hasOwn(body, "toolScope") && toolScopeWidens(existingBot?.toolScope, patch.toolScope)) loosened.push("toolScope");
@@ -27320,13 +27345,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
           return json(res, 401, { error: "unauthorized: this session has expired or was revoked", code: "session_ended" });
         }
-        if (Array.isArray(freshBrowserBot?.mcpServers) &&
-            (requestedMcpServers === undefined || requestedMcpServers.some((name) => !freshBrowserBot.mcpServers!.includes(name))) &&
+        if (requestedMcpServers?.some((name) => !freshBrowserBot?.mcpServers?.includes(name)) &&
             auth.kind === "loopback" && !provesPerson(auth, DESKTOP_MANAGED) && store.bots.some((candidate) => candidate.busy)) {
           return json(res, 409, { error: "A bot is working right now, so this change has to come from the desktop app or a paired device. Try again once every bot is idle." });
         }
         if (freshBrowserBot &&
-            JSON.stringify(requestedMcpServers?.toSorted()) !== JSON.stringify(freshBrowserBot.mcpServers?.toSorted()) &&
+            JSON.stringify(requestedMcpServers?.toSorted()) !== JSON.stringify((freshBrowserBot.mcpServers ?? []).toSorted()) &&
             (freshBrowserBot.busy || activeGroupTurnForBot(freshBrowserBot.id))) {
           return json(res, 409, { error: "Stop this bot's turns before changing its MCP servers." });
         }
@@ -29962,7 +29986,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!parsed.ok) return json(res, 400, { error: parsed.error });
         const refusal = mcpPolicyRefusal(name, parsed.server);
         if (refusal) return json(res, 403, { error: refusal, code: "managed_policy" });
-        persistMcpServers({ ...current, [name]: parsed.server });
+        const chosen = botsForNewMcpServer(body, auth);
+        if (!chosen.ok) return json(res, chosen.status, chosen.body);
+        persistMcpServers({ ...current, [name]: parsed.server }, chosen.botIds);
         return json(res, 201, mcpServerResponse());
       } finally {
         mcpConfigBusy = false;
@@ -29997,7 +30023,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const refused = names.filter(name => mcpPolicyRefusal(name, parsed.servers[name] as object));
         if (refused.length) return json(res, 403, { error: `${mcpPolicyRefusal(refused[0]!, parsed.servers[refused[0]!] as object)} Not approved: ${refused.join(", ")}.`, code: "managed_policy" });
-        persistMcpServers({ ...current, ...parsed.servers });
+        const chosen = botsForNewMcpServer(body, auth);
+        if (!chosen.ok) return json(res, chosen.status, chosen.body);
+        persistMcpServers({ ...current, ...parsed.servers }, chosen.botIds);
         return json(res, 201, { ...mcpServerResponse(), added: names });
       } finally {
         mcpConfigBusy = false;

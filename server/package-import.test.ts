@@ -105,8 +105,8 @@ describe("importing a whole team", () => {
     expect(result.connections).toEqual([{ key: "crm", name: "crm-2", label: "CRM" }]);
     expect(app.mcp.servers["crm-2"]).toEqual({ type: "http", url: "https://mcp.example.com/crm", headers: { Authorization: "" }, enabled: false });
     expect(app.mcp.servers.crm).toMatchObject({ headers: { Authorization: "Bearer mine" } });
-    expect(lead.mcpServers).toEqual(["crm-2"]);
-    expect(byKey.get("writer")!.mcpServers).toBeUndefined();
+    // Added switched off, and given to no bot: the person chooses.
+    expect([...byKey.values()].map((bot) => bot.mcpServers)).toEqual([[], [], []]);
     expect(app.workspace.readMemoryFile(lead.id).text).toContain("short summaries");
     expect(app.workspace.readMemoryTopic(lead.id, "pricing.md")).toContain("49 per seat");
     expect(result.notes).toBe(2);

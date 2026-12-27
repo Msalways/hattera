@@ -42,7 +42,9 @@ export const botDefaultsProfileSchema = profilePatchSchema.extend({
   composio: z.boolean().optional(),
   browser: z.boolean().optional(),
   browserProfile: z.string().max(100).nullable().optional(),
-  mcpServers: strings(100, 100).nullable().optional(),
+  // Defaults saved by an older build may hold null, which then meant every
+  // server. A new bot starts with the ones named here and no others.
+  mcpServers: strings(100, 100).nullable().transform((names) => names ?? []).optional(),
   toolScope: z.custom<ToolScope>((value) => value !== undefined && parseToolScope(value).ok, "Invalid tool selection")
     .transform((value) => { const parsed = parseToolScope(value); return parsed.ok ? parsed.scope! : value; }).nullable().optional(),
   parkDirectMessages: z.boolean().optional(),

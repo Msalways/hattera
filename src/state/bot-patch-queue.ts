@@ -40,8 +40,8 @@ export type BotUpdatePatch = Partial<
   /** null clears the named browser profile: the bot's own session again.
    * Bot state keeps that as an absent field. */
   browserProfile?: Bot["browserProfile"] | null;
-  /** null clears the explicit list: every enabled MCP server again. */
-  mcpServers?: Bot["mcpServers"] | null;
+  /** Every MCP server this bot may use; an empty list is none. */
+  mcpServers?: Bot["mcpServers"];
   /** null is the wire representation for clearing an explicit destination
    * and returning to Auto. Bot state itself keeps Auto as an absent field. */
   computer?: Bot["computer"] | null;
@@ -66,13 +66,12 @@ export type BotUpdatePatch = Partial<
 /** A wire patch after clear-only values have been normalized for Bot state. */
 export type BotStatePatch = Omit<
   BotUpdatePatch,
-  "computer" | "connectorTools" | "connectorScopes" | "browserProfile" | "mcpServers" | "acknowledgeLocalAuto" | "confirmFullAccess" | "applyToAllThreads"
+  "computer" | "connectorTools" | "connectorScopes" | "browserProfile" | "acknowledgeLocalAuto" | "confirmFullAccess" | "applyToAllThreads"
 > & {
   computer?: Bot["computer"];
   connectorTools?: Bot["connectorTools"];
   connectorScopes?: Bot["connectorScopes"];
   browserProfile?: Bot["browserProfile"];
-  mcpServers?: Bot["mcpServers"];
 };
 
 interface BotPatchQueueEntry {
@@ -134,7 +133,6 @@ export function botStatePatch(patch: BotUpdatePatch): BotStatePatch {
     connectorTools,
     connectorScopes,
     browserProfile,
-    mcpServers,
     ...fields
   } = patch;
   const normalized: BotStatePatch = { ...fields };
@@ -142,7 +140,6 @@ export function botStatePatch(patch: BotUpdatePatch): BotStatePatch {
   if (connectorTools !== undefined) normalized.connectorTools = connectorTools ?? undefined;
   if (connectorScopes !== undefined) normalized.connectorScopes = connectorScopes ?? undefined;
   if (browserProfile !== undefined) normalized.browserProfile = browserProfile ?? undefined;
-  if (mcpServers !== undefined) normalized.mcpServers = mcpServers ?? undefined;
   return normalized;
 }
 

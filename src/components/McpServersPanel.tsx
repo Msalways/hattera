@@ -21,9 +21,12 @@ import { claudeUserMcpEnabled } from "@/lib/feature-flags";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { updateMcpServers } from "@/lib/mcp-servers";
+import { errorText } from "@/lib/widen-refusal";
 import { completeMcpSignIn, mcpSignInLink, runMcpSignIn, type McpSignInStatus } from "@/lib/mcp-sign-in";
+import type { BotUpdatePatch } from "@/state/bot-patch-queue";
 import { api, useStore, type ConfigStatus } from "@/state/store";
 
+import { McpBotPicker, McpServerBots } from "./McpServerBots";
 import { Switch } from "./SettingsPrimitives";
 import { WhopIcon } from "./WhopIcon";
 import { WHOP_MCP_URL, isWhopServer, whopServerName } from "@/lib/whop-integration";
@@ -227,6 +230,10 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
   const [completingSignIn, setCompletingSignIn] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
+  /** the bots ticked in the open add form or paste box */
+  const [chosenBots, setChosenBots] = useState<string[]>([]);
+  const bots = store.bots ?? [];
+  const patchBot = (botId: string, patch: BotUpdatePatch) => dispatch({ type: "updateBot", botId, patch });
   const loadGeneration = useRef(0);
   const mounted = useRef(true);
   const whopServer = servers?.find((server) => isRemoteMcpListing(server) && isWhopServer(server));
@@ -244,7 +251,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
     try {
       const result = await api("/api/mcp/servers/import", {
         method: "POST",
-        body: JSON.stringify({ json: importText }),
+        body: JSON.stringify({ json: importText, bots: chosenBots }),
       });
       updateMcpServers(result.servers ?? []);
       if (generation !== loadGeneration.current) return;
@@ -252,8 +259,9 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
       setNotice({ key: "mcp.imported", params: { names: (result.added ?? []).join(", ") } });
       setImportText("");
       setImportOpen(false);
+      setChosenBots([]);
     } catch (cause) {
-      if (generation === loadGeneration.current) setError(cause instanceof Error ? cause.message : String(cause));
+      if (generation === loadGeneration.current) setError(errorText(cause));
     } finally {
       if (generation === loadGeneration.current) setBusy(null);
     }
@@ -287,6 +295,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
   const closeEditor = () => {
     setEditing(null);
     setDraft(EMPTY_DRAFT);
+    setChosenBots([]);
   };
 
   /** The request body for the draft, or the message that stops it. */
@@ -330,7 +339,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
         {
           method: editing === "new" ? "POST" : "PUT",
           body: JSON.stringify({
-            ...(editing === "new" ? { name } : {}),
+            ...(editing === "new" ? { name, bots: chosenBots } : {}),
             ...prepared.body,
             ...(existing ? { enabled: existing.enabled } : {}),
           }),
@@ -341,7 +350,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
       setNotice({ key: editing === "new" ? "mcp.saved" : "mcp.updated", params: { name } });
       closeEditor();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
     } finally {
       setBusy(null);
     }
@@ -607,11 +616,11 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
       <div className="ps-[52px]">
       {failed && <p role="alert" className="mt-1.5 text-[12px] text-danger">{typeof failed === "string" ? failed : t(failed.key, failed.params)}</p>}
       {whopServer && renderSignIn(whopServer)}
+      {whopServer?.enabled && <McpServerBots bots={bots} server={whopServer.name} label="Whop" onPatch={patchBot} />}
       <details className="mt-1 text-[12px] text-ink-secondary">
         <summary className="cursor-pointer">{t("whop.access")}</summary>
         <p className="mt-2 leading-relaxed">{t("whop.notice")}</p>
         <p className="mt-2 leading-relaxed">{t("whop.accessHint")}</p>
-        <div className="mt-2 flex flex-wrap gap-2">{(store.bots ?? []).filter((bot) => !bot.hidden).map((bot) => <button key={bot.id} type="button" onClick={() => { dispatch({ type: "togglePlugins", open: false }); dispatch({ type: "toggleSettings", open: true, section: "access", botId: bot.id }); }} className="rounded-lg bg-control px-2.5 py-1.5 text-ink hover:bg-raised-hover">{t("whop.botSettings", { name: bot.name })}</button>)}</div>
       </details>
       </div>
     </div>;
@@ -651,6 +660,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
               title={restricted && policy ? t("policy.managedBy", { organization: policy.organizationName }) : undefined}
               onClick={() => {
                 setImportOpen((open) => !open);
+                closeEditor();
                 setError(null);
                 setNotice(null);
               }}
@@ -665,6 +675,8 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
               onClick={() => {
                 setEditing("new");
                 setDraft(EMPTY_DRAFT);
+                setImportOpen(false);
+                setChosenBots([]);
                 setError(null);
                 setNotice(null);
               }}
@@ -692,6 +704,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
               placeholder={'{\n  "mcpServers": {\n    "notes": { "command": "npx", "args": ["-y", "@example/notes-mcp"], "env": { "NOTES_TOKEN": "…" } },\n    "docs": { "type": "http", "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer …" } }\n  }\n}'}
               className="mt-3 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] leading-relaxed text-ink outline-none focus:border-accent"
             />
+            <McpBotPicker bots={bots} chosen={chosenBots} disabled={busy !== null} onChange={setChosenBots} />
             <div className="mt-3 flex items-center justify-end gap-2">
               <button
                 type="button"
@@ -699,6 +712,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                 onClick={() => {
                   setImportOpen(false);
                   setImportText("");
+                  setChosenBots([]);
                 }}
                 className="rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:text-ink"
               >
@@ -878,6 +892,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                 </>
               )}
             </div>
+            {editing === "new" && <McpBotPicker bots={bots} chosen={chosenBots} disabled={busy !== null} onChange={setChosenBots} />}
             <div className="mt-4 flex justify-end gap-2">
               <button type="button" onClick={closeEditor} className="rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:bg-raised">{t("mcp.cancel")}</button>
               <button
@@ -967,9 +982,9 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                     <details className="mt-2">
                       <summary className="cursor-pointer font-medium text-ink">{t("whop.access")}</summary>
                       <p className="mt-2">{t("whop.accessHint")}</p>
-                      <div className="mt-2 flex flex-wrap gap-2">{(store.bots ?? []).filter((bot) => !bot.hidden).map((bot) => <button key={bot.id} type="button" onClick={() => { dispatch({ type: "togglePlugins", open: false }); dispatch({ type: "toggleSettings", open: true, section: "access", botId: bot.id }); }} className="rounded-lg bg-control px-2.5 py-1.5 text-ink hover:bg-raised-hover">{t("whop.botSettings", { name: bot.name })}</button>)}</div>
                     </details>
                   </div>}
+                  <McpServerBots bots={bots} server={server.name} {...(whop ? { label: "Whop" } : {})} onPatch={patchBot} />
                   {renderSignIn(server)}
                   {result && signingIn !== server.name && (
                     <div role="status" className={cn("mt-3 rounded-lg px-3 py-2 text-[12px]", result.ok ? "bg-success/10 text-success" : result.auth === "required" ? "bg-warning/10 text-warning" : "bg-danger/10 text-danger")}>

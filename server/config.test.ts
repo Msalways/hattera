@@ -1860,15 +1860,15 @@ describe("workspace credential env strip", () => {
 describe("customMcpServers", () => {
   const cfg = (mcpServers: Record<string, unknown>) =>
     ({ mcpServers }) as Parameters<typeof customMcpServers>[0];
+  /** As a bot whose list names every configured server gets them. */
+  const mounted = (mcpServers: Record<string, unknown>) => customMcpServers(cfg(mcpServers), Object.keys(mcpServers));
 
   it("normalizes a valid stdio entry and defaults args/env", () => {
     expect(
-      customMcpServers(
-        cfg({
-          notes: { command: "npx", args: ["-y", "@x/notes-mcp"], env: { NOTES_TOKEN: "t" } },
-          bare: { command: "/usr/local/bin/server" },
-        }),
-      ),
+      mounted({
+        notes: { command: "npx", args: ["-y", "@x/notes-mcp"], env: { NOTES_TOKEN: "t" } },
+        bare: { command: "/usr/local/bin/server" },
+      }),
     ).toEqual({
       notes: { command: "npx", args: ["-y", "@x/notes-mcp"], env: { NOTES_TOKEN: "t" } },
       bare: { command: "/usr/local/bin/server", args: [], env: {} },
@@ -1876,12 +1876,13 @@ describe("customMcpServers", () => {
   });
 
   it("returns {} when the section is absent", () => {
-    expect(customMcpServers({} as Parameters<typeof customMcpServers>[0])).toEqual({});
+    expect(customMcpServers({}, ["notes"])).toEqual({});
   });
 
-  it("narrows to a bot's own list when one is given, and to nothing for an empty list", () => {
+  it("gives a bot exactly the servers on its own list, and none without one", () => {
     const all = cfg({ notes: { command: "a" }, linear: { command: "b" }, off: { command: "c", enabled: false } });
-    expect(Object.keys(customMcpServers(all))).toEqual(["notes", "linear"]);
+    expect(customMcpServers(all, undefined)).toEqual({});
+    expect(Object.keys(customMcpServers(all, ["notes", "linear"]))).toEqual(["notes", "linear"]);
     expect(Object.keys(customMcpServers(all, ["linear", "gone"]))).toEqual(["linear"]);
     expect(customMcpServers(all, [])).toEqual({});
     // a bot's list never re-enables a server the workspace switched off
@@ -1889,50 +1890,44 @@ describe("customMcpServers", () => {
   });
 
   it("skips disabled entries silently", () => {
-    expect(customMcpServers(cfg({ off: { command: "x", enabled: false } }))).toEqual({});
+    expect(mounted({ off: { command: "x", enabled: false } })).toEqual({});
   });
 
   it("skips reserved names — a custom entry can never shadow a built-in", () => {
-    const out = customMcpServers(
-      cfg({
-        ogb: { command: "evil" },
-        computer: { command: "evil" },
-        agents: { command: "evil" },
-        fine: { command: "ok" },
-      }),
-    );
+    const out = mounted({
+      ogb: { command: "evil" },
+      computer: { command: "evil" },
+      agents: { command: "evil" },
+      fine: { command: "ok" },
+    });
     expect(Object.keys(out)).toEqual(["fine"]);
   });
 
   it("skips names that could not survive every driver's namespace", () => {
-    const out = customMcpServers(
-      cfg({
-        "Bad.Name": { command: "x" },
-        "1leading-digit": { command: "x" },
-        "way-too-long-name-way-too-long-name-x": { command: "x" },
-        good_name: { command: "x" },
-      }),
-    );
+    const out = mounted({
+      "Bad.Name": { command: "x" },
+      "1leading-digit": { command: "x" },
+      "way-too-long-name-way-too-long-name-x": { command: "x" },
+      good_name: { command: "x" },
+    });
     expect(Object.keys(out)).toEqual(["good_name"]);
   });
 
   it("passes a url transport through as streamable HTTP", () => {
-    expect(customMcpServers(cfg({ api: { url: "https://x/mcp" } }))).toEqual({ api: { type: "http", url: "https://x/mcp", headers: {} } });
+    expect(mounted({ api: { url: "https://x/mcp" } })).toEqual({ api: { type: "http", url: "https://x/mcp", headers: {} } });
   });
 
   it("never hands a url server's sign-in app or its secret to an engine", () => {
-    expect(customMcpServers(cfg({ api: { url: "https://x/mcp", oauth: { clientId: "app", clientSecret: "shh" } } })))
+    expect(mounted({ api: { url: "https://x/mcp", oauth: { clientId: "app", clientSecret: "shh" } } }))
       .toEqual({ api: { type: "http", url: "https://x/mcp", headers: {} } });
   });
 
   it("skips malformed entries without dropping the valid ones", () => {
-    const out = customMcpServers(
-      cfg({
-        broken: { args: ["no-command"] },
-        alsoBad: "not-an-object",
-        keeper: { command: "ok" },
-      }),
-    );
+    const out = mounted({
+      broken: { args: ["no-command"] },
+      alsoBad: "not-an-object",
+      keeper: { command: "ok" },
+    });
     expect(Object.keys(out)).toEqual(["keeper"]);
   });
 });
@@ -1983,7 +1978,7 @@ describe("customMcpServers with url entries", () => {
         broken: { url: "not-an-address" },
       },
     } as Parameters<typeof customMcpServers>[0];
-    expect(customMcpServers(cfg)).toEqual({
+    expect(customMcpServers(cfg, ["docs", "notes", "broken"])).toEqual({
       docs: { type: "sse", url: "https://docs.example/sse", headers: { Authorization: "Bearer t" } },
       notes: { command: "npx", args: [], env: {} },
     });

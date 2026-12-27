@@ -46,7 +46,7 @@ export async function createConfiguredBot(
   try {
     // The create endpoint already validated the chosen model and completed
     // workspace effort defaults. Do not overwrite those with the raw draft.
-    const patched = await update(bot.id, { ...profile, modelSelection: bot.modelSelection, ...draft.consent }, new AbortController().signal,
+    const patched = await update(bot.id, { ...profile, mcpServers: profile.mcpServers ?? [], modelSelection: bot.modelSelection, ...draft.consent }, new AbortController().signal,
       request, approvals, bot);
     bot = { ...bot, ...patched };
     if (profile.approvalMode === "full" || profile.approvalMode === "custom") {

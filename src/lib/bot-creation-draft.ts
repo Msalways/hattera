@@ -35,14 +35,13 @@ export class BotCreationDraft {
 
   get bot(): Bot {
     // The template writes "cleared" as null; a bot keeps it as an absent field.
-    const { computer, cwd, peers, toolScope, mcpServers, browserProfile, ...profile } = this.template.profile;
+    const { computer, cwd, peers, toolScope, browserProfile, ...profile } = this.template.profile;
     return {
       id: this.id, threadId: this.id, name: "", title: "", description: "", soul: "",
       color: "green", notifications: true, unread: false, messages: [], createdAt: this.createdAt, avatarUrl: null,
       modelSelection: { instanceId: "", model: "" }, ...profile,
       computer: computer ?? undefined, cwd: cwd ?? undefined, peers: peers ?? undefined,
-      toolScope: toolScope ?? undefined, mcpServers: mcpServers ?? undefined,
-      browserProfile: browserProfile ?? undefined,
+      toolScope: toolScope ?? undefined, browserProfile: browserProfile ?? undefined,
     };
   }
 

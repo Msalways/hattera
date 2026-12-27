@@ -116,13 +116,22 @@ describe("AccessSection always-allowed list", () => {
     const markup = render(makeBot({ busy: true, mcpServers: ["notes"] }));
     expect(markup).toContain('disabled="" aria-label="Let this bot use notes"');
     expect(markup).toContain('disabled="" aria-label="Let this bot use offline"');
-    expect(markup).toMatch(/<button type="button" disabled=""[^>]*>Use every enabled server<\/button>/);
     expect(markup).toContain("finishes all active tasks");
     expect(markup).toContain("Individual tool approvals depend on the model provider and approval mode.");
     const idle = render(makeBot({ mcpServers: ["notes"] }));
     expect(idle).not.toContain('disabled="" aria-label="Let this bot use notes"');
-    expect(idle).toContain('disabled="" aria-label="Let this bot use offline"');
     expect(idle).not.toContain("finishes all active tasks");
+  });
+
+  it("shows a bot without a list as having no server, and one that is off as given or not", () => {
+    fixture.servers = [{ name: "notes", enabled: true }, { name: "offline", enabled: false }];
+    const checked = (markup: string, name: string) =>
+      new RegExp(`aria-label="Let this bot use ${name}"[^>]*aria-checked="(true|false)"`).exec(markup)?.[1];
+    const none = render(makeBot());
+    expect([checked(none, "notes"), checked(none, "offline")]).toEqual(["false", "false"]);
+    const given = render(makeBot({ mcpServers: ["offline"] }));
+    expect([checked(given, "notes"), checked(given, "offline")]).toEqual(["false", "true"]);
+    expect(given).toContain("This server is switched off, so no bot can use it now.");
   });
 
   it("opens the established app connection flow without authorizing a second way", () => {

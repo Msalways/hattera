@@ -767,7 +767,9 @@ function prepareRestore(dataDir: string, id: string, manifest: Manifest): string
   // the destination provider.
   changeJson("bots.json", (value) => {
     if (!Array.isArray(value)) throw new Error("Invalid bot definitions in workspace backup.");
-    for (const bot of value) if (record(bot)) delete bot.voice;
+    // The MCP servers here are the destination's own (below), so a restored
+    // bot has none of them until someone chooses.
+    for (const bot of value) if (record(bot)) { delete bot.voice; bot.mcpServers = []; }
   });
   // Never install source connection settings. Destination keys, endpoints,
   // driver environments and MCP configuration remain paired and unchanged.

@@ -12,8 +12,13 @@ MCP server you trust. A server is one of two things:
 
 Hattera saves a new server switched off. Use **Test** to start the command
 (or connect to the address), complete the MCP handshake, and see the tools it
-advertises. Then turn it on. It becomes available to compatible bots on their
-next task; no app restart is needed.
+advertises. Then turn it on. The bots you chose can use it on their next task;
+no app restart is needed.
+
+A new server is given to no bot. **Which bots may use it?** in the add form and
+under **Paste config** lets you choose them in the same step, and **Choose
+bots** on a saved server changes them later. A bot's own **Tools → Access →
+MCP servers** shows and changes the same choice from the bot's side.
 
 Tokens for URL servers go in headers, never in the address.
 
@@ -25,10 +30,8 @@ no API key, local CLI or Composio connection is needed. After successful
 sign-in and tool discovery it enables the connection. A cancelled or failed
 first setup remains off and can be retried without adding another server.
 
-Open **Bot access** on the Whop card to reach each bot's existing Access
-settings. Bots set to use every enabled MCP server inherit the connection;
-bots with an explicit selection must include its server name. The next task
-uses the selection. Whop also appears in the **Connected** filter. **Disconnect** disables the connection and signs out;
+Once Whop is connected, **Choose bots** on its card says which bots may use it.
+No bot can until you choose one, and a bot's next task uses the choice. Whop also appears in the **Connected** filter. **Disconnect** disables the connection and signs out;
 the saved entry remains available to reconnect. Existing custom Whop entries
 at the official HTTP endpoint are recognized rather than replaced.
 
@@ -138,9 +141,10 @@ https://api.you.com/mcp?profile=free
 leave the headers empty, and press **Test** — the handshake completes and the
 server advertises `you-search` (web search) and `you-discover` (a directory of
 other MCP servers). The free profile is read-only and rate-limited to 100
-searches a day; there is no key, so none is stored. Turn the server on and
-every compatible bot can search the web on its next task — `you-search` results
-arrive like any other tool result, through the approval cards.
+searches a day; there is no key, so none is stored. Choose the bots that
+may use it and turn the server on: they can search the web on their next task,
+and `you-search` results arrive like any other tool result, through the
+approval cards.
 
 If the free limits are too small, [you.com/platform](https://you.com/platform)
 issues an API key with a higher quota and the `you-contents` tool for
@@ -159,12 +163,21 @@ names, and adds servers switched off—even if the pasted config says enabled.
 It does not install, execute or connect to them. Test explicitly, then enable
 the servers you trust.
 
-Open a bot’s **Tools → Access → MCP servers** to narrow the enabled global
-servers offered to it. Existing bots keep all enabled global servers until you
-choose a subset; switching them all off means none. **Use every enabled server**
-restores the default, including future additions. Stop all of that bot’s running
-turns before changing this selection; the next direct or channel turn gets the
-new list. The list does not filter project-local `.mcp.json` files and is not a
+Open a bot’s **Tools → Access → MCP servers** to choose the servers it may use.
+Every bot has a list of its own, and no list ever means "all of them". A new
+bot starts with none, unless your saved defaults for new bots name some; so
+does a bot that a Chief makes, or one that is imported or restored. A copy made
+with **Duplicate** has the servers of its original. Removing a server takes it
+off every list. Stop all of a bot’s running turns before changing its list; the
+next direct or channel turn gets the new one.
+
+Older versions gave a bot without a list every server that was switched on. The
+first start of this version writes down, for each such bot, the servers it
+could use at that moment, so nothing it has stops. A server that was switched
+off then is not on the list. The older version reads the same lists, so going
+back changes nothing for these bots.
+
+The list does not filter project-local `.mcp.json` files and is not a
 shell sandbox. Individual tool approvals depend on the engine and approval mode.
 
 ### Servers with hundreds of tools
@@ -305,8 +318,8 @@ The same registry lives in `~/.openmausbot/config.json`:
 
 `type` is `http` (Streamable HTTP, the default) or `sse`. `oauth` is the
 optional sign-in app; `clientSecret` and `scopes` may be left out. If you edit the file
-by hand, restart Hattera. Every bot whose engine can mount custom MCP
-servers gets the enabled tools on its next task.
+by hand, restart Hattera, then choose the bots for a new server: like any
+other, it is given to none.
 
 ## Rules that keep this safe
 

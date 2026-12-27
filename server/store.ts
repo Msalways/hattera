@@ -677,6 +677,10 @@ export class Store {
      * its engine changes (modelSwitchNeedsAsk). Unknown counts as another
      * driver, so Full and Custom fall back to Ask. */
     driverKindOf: (instanceId: string) => string | undefined = () => undefined,
+    /** What a bot saved without a list of MCP servers could use until now
+     * (config.ts mcpServersForUnlistedBots). Null leaves such a bot as it is,
+     * which gives it none, for a later start to settle. */
+    mcpServersForUnlisted: () => string[] | null = () => null,
   ) {
     this.defaultSelection = defaultSelection;
     this.completeNewBotSelection = completeNewBotSelection;
@@ -705,7 +709,16 @@ export class Store {
     const browserProfileAliases = loadBrowserProfileIdAliases();
     const chiefSectionsSeen = new Set<string>();
     let groupsMigrated = false;
+    // Older builds gave a bot without a list every server that was switched
+    // on, later ones included. Write down what it can use today, so nothing it
+    // has stops and nothing new reaches it unasked. This build saves every new
+    // bot with a list, so only an older build's bots are ever without one.
+    const unlisted = this.bots.some((b) => b.mcpServers == null) ? mcpServersForUnlisted() : null;
     for (const b of this.bots) {
+      if (unlisted && b.mcpServers == null) {
+        b.mcpServers = [...unlisted];
+        botsMigrated = true;
+      }
       // transient state never survives a restart — and if a previous
       // process died mid-turn, bots.json still says busy/working; persist
       // the reset so the next load does not read it again
@@ -1895,6 +1908,8 @@ export class Store {
       // Restricted from its first frame: no one else is ever told it exists.
       ...(profile.visibility && profile.visibility !== "everyone" ? { visibility: structuredClone(profile.visibility) } : {}),
       ...(toolScope.scope ? { toolScope: toolScope.scope } : {}),
+      // No MCP server until someone chooses one for this bot.
+      mcpServers: [],
       unread: false,
       modelSelection: this.newBotSelection(profile.modelSelection),
       resumeCursors: {},
@@ -1957,6 +1972,7 @@ export class Store {
           // No connector tools until someone grants them. An absent record
           // would mean every tool once connected apps are turned on.
           connectorTools: {},
+          mcpServers: [],
           // A Chief's new teammate is seen by exactly the Chief's audience:
           // a restricted Chief never creates a bot everyone sees.
           ...(chief.visibility && chief.visibility !== "everyone" ? { visibility: structuredClone(chief.visibility) } : {}),
@@ -2158,6 +2174,24 @@ export class Store {
     this.emit({ type: "bot", botId: id });
     if (renamed) this.syncGreeting(bot);
     return bot;
+  }
+
+  /** After this, exactly these bots have these MCP servers. Called when a
+   * server is added or removed, so a name used again never brings back the
+   * bots that had the server it stood for before. */
+  assignMcpServers(names: readonly string[], botIds: readonly string[]): void {
+    const next = new Map<BotRecord, string[]>();
+    for (const bot of this.bots) {
+      const own = bot.mcpServers ?? [];
+      const list = [...own.filter((name) => !names.includes(name)), ...(botIds.includes(bot.id) ? names : [])];
+      if (list.length !== own.length || list.some((name) => !own.includes(name))) next.set(bot, list);
+    }
+    if (!next.size) return;
+    this.saveBots(this.bots.map((bot) => next.has(bot) ? { ...bot, mcpServers: next.get(bot)! } : bot));
+    for (const [bot, list] of next) {
+      bot.mcpServers = list;
+      this.emit({ type: "bot", botId: bot.id });
+    }
   }
 
   /** Voice ids belong to one provider's catalog. Changing the workspace

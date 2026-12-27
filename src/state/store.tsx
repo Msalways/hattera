@@ -3207,7 +3207,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             method: "POST",
             body: JSON.stringify({
               ...(source.visibility && source.visibility !== "everyone" ? { visibility: source.visibility } : {}),
-              ...(Object.hasOwn(source, "toolScope") ? { settings: { toolScope: source.toolScope } } : {}),
+              // A copy can use the MCP servers its original can.
+              ...(Object.hasOwn(source, "toolScope") || source.mcpServers?.length ? { settings: {
+                ...(Object.hasOwn(source, "toolScope") ? { toolScope: source.toolScope } : {}),
+                ...(source.mcpServers?.length ? { mcpServers: source.mcpServers } : {}),
+              } } : {}),
             }),
           })
             .then(({ bot }) =>
