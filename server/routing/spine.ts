@@ -1282,7 +1282,7 @@ export function chooseSessionModel(threadId: string, botId: string, route: Sessi
  * level, so nothing else may stand in for it. */
 export function chooseLevelModel(botId: string, level: Level, approvalMode: ApprovalMode, route: SessionRoute): LeadSelection {
   if (!current) throw new RouteRefusedError({ ok: false, code: "no-candidates", roleId: null, excluded: 0, error: "model routing is off, so there are no levels" });
-  return guarded("must", "session-model", `could not choose a model of level ${level} for bot ${botId}`, null as never, (spine) => {
+  return guarded("must", "level-model", `could not choose a model of level ${level} for bot ${botId}`, null as never, (spine) => {
     const decided = routeAtLevel(route.world(spine), route.roles(spine), botId, level, approvalMode);
     if (!decided.ok) throw new RouteRefusedError(decided);
     const { chosen } = spine.routeDecisions.record(decided.decision);
@@ -1293,13 +1293,13 @@ export function chooseLevelModel(botId: string, level: Level, approvalMode: Appr
 /** Whether the person chose this bot's model for this room thread themselves.
  * Must: a choice that cannot be read is not passed over. */
 export function hasRoomOverride(threadId: string, botId: string): boolean {
-  return guarded("must", "room-plan", `could not read the chosen model of thread ${threadId}`, false, (spine) => spine.roomTurns.override(threadId, botId) !== null);
+  return guarded("must", "room-override", `could not choose the model of thread ${threadId}`, false, (spine) => spine.roomTurns.override(threadId, botId) !== null);
 }
 
 /** Why a routine at this level could not run these bots now, or null. Records
  * nothing. A store that cannot be read counts as no model. */
 export function levelProblem(bots: readonly { id: string; approvalMode: ApprovalMode }[], level: Level, route: SessionRoute): "needs-yes" | "no-model" | "levels-off" | null {
-  return !current ? "levels-off" : guarded("may", "session-models-read", `could not look for a model of level ${level}`, "no-model" as const, (spine) => {
+  return !current ? "levels-off" : guarded("may", "level-problem", `could not look for a model of level ${level}`, "no-model" as const, (spine) => {
     const world = route.world(spine), roles = route.roles(spine);
     for (const bot of bots) {
       const decided = routeAtLevel(world, roles, bot.id, level, bot.approvalMode);
