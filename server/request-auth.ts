@@ -116,6 +116,29 @@ export function serviceAllowed(method: string, path: string): boolean {
   return SERVICE_ALLOW.some((rule) => rule.methods.includes(upper) && rule.path.test(path));
 }
 
+/** What a bot capability is for. A bearer of one kind opens the paths of that
+ * kind and no other. */
+export type InternalCapabilityKind = "agents" | "connectors" | "connections" | "computer" | "browser" | "hooks" | "phone" | "data";
+
+/** The paths under /api/internal/ that belong to one service. A path that ends
+ * in "/" stands for everything below it. */
+const INTERNAL_KINDS: ReadonlyArray<readonly [path: string, kind: InternalCapabilityKind]> = [
+  ["/api/internal/hook", "hooks"],
+  ["/api/internal/browser/mcp", "browser"],
+  ["/api/internal/data/mcp", "data"],
+  ["/api/internal/phone/claim", "phone"],
+  ["/api/internal/connectors/", "connectors"],
+  ["/api/internal/connections/", "connections"],
+  ["/api/internal/computer-control", "computer"],
+  ["/api/internal/computer/mcp", "computer"],
+];
+
+/** The kind of capability a path under /api/internal/ asks for: that of its
+ * service, and for every other path the bot's own tools ("agents"). */
+export function requiredCapabilityKind(path: string): InternalCapabilityKind {
+  return INTERNAL_KINDS.find(([own]) => (own.endsWith("/") ? path.startsWith(own) : path === own))?.[1] ?? "agents";
+}
+
 /** Pick the loopback trust for this process, and say why for the startup log.
  *
  * A packaged desktop keeps `owner`: its mutations already need Electron's

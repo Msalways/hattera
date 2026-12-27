@@ -9,6 +9,7 @@ import { parseToolScope, type ToolScope } from "../shared/tool-scope.ts";
 import { DATA_DIR } from "./config.ts";
 import { DEFAULT_RESULT_BUDGET } from "./mcp-trim.ts";
 import { REMOTE_MCP_CONFIG_ENV, remoteMcpSpec } from "./mcp-http.ts";
+import { nodeProxyEnv } from "./proxy-env.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 
 /** Characters of a single tool result allowed into context, or 0 to mount
@@ -40,41 +41,11 @@ export interface StdioServer {
  * Some engines start MCP children with a bare environment (Codex keeps a
  * handful of names), so these travel in the proxy's own descriptor. */
 const NETWORK_ENV = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"];
-const PROXY_ENV = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
 
-/** Never sent through a proxy: Node's env-proxy mode, unlike curl, does
- * not exempt this computer on its own, and a URL server on loopback (a
- * local tool, a test) is unreachable through a corporate proxy. Node
- * matches an IPv6 host in its bracketed form, so https://[::1] is exempt
- * only through "[::1]"; the bare "::1" is kept for tools that read it so. */
-const LOOPBACK = ["localhost", "127.0.0.1", "::1", "[::1]"];
-
-/** The proxy's network settings for a server at `url`.
- *
- * Node's fetch ignores the proxy variables unless NODE_USE_ENV_PROXY is set,
- * and that switch is on only for an https:// server. On Node 24 (CI, the
- * Cloud image, Electron 43) a plain http:// request through an env proxy
- * hangs: it never reaches the proxy and ignores its own AbortSignal, so an
- * http:// server would never answer. An https:// request goes through the
- * proxy's CONNECT tunnel and works. For an http:// server the switch is
- * turned off ("0") whenever a proxy, or the switch itself, could otherwise
- * reach the child, since a gate or an engine may hand it this process's
- * environment; the proxy then sends that request to HTTP_PROXY itself
- * (plainHttpProxyFetch in mcp-http.ts), loopback and NO_PROXY excepted. */
+/** The proxy's network settings for a server at `url`. */
 function networkEnv(source: NodeJS.ProcessEnv | Record<string, string | undefined>, url: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const name of NETWORK_ENV) if (source[name]) env[name] = source[name];
-  if (new URL(url).protocol !== "https:") {
-    if (source.NODE_USE_ENV_PROXY || PROXY_ENV.some((name) => env[name])) env.NODE_USE_ENV_PROXY = "0";
-  } else if (PROXY_ENV.some((name) => env[name])) {
-    env.NODE_USE_ENV_PROXY = source.NODE_USE_ENV_PROXY || "1";
-    // One list under both spellings, since either may be the one read.
-    const bypass = [env.no_proxy, env.NO_PROXY].flatMap((list) => (list ?? "").split(",")).map((entry) => entry.trim()).filter(Boolean);
-    const merged = [...new Set([...bypass, ...LOOPBACK])].join(",");
-    env.NO_PROXY = merged;
-    env.no_proxy = merged;
-  }
-  return env;
+  const own = Object.fromEntries(NETWORK_ENV.flatMap((name) => (source[name] ? [[name, source[name]]] : [])));
+  return { ...own, ...nodeProxyEnv(source, url) };
 }
 
 export interface StdioServerOptions {

@@ -910,7 +910,7 @@ describe("the person's network settings", () => {
     await listen(proxy);
     cleanups.push(async () => { for (const socket of sockets) socket.destroy(); await shut(proxy); });
     network({ HTTPS_PROXY: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`, NODE_EXTRA_CA_CERTS: tls!.certPath });
-    // As proxyMode has it for such an app.
+    // As nodeProxyEnv has it for such an app.
     const spawn = () => hurried({ NODE_USE_ENV_PROXY: "1", NO_PROXY: "localhost,127.0.0.1,::1,[::1]" });
     const { helpers } = gateway({ away: { ...mail.spec, url: `https://${TEST_TLS_HOST}:${port}/mcp` }, here: mail.spec }, silent ? { spawn } : {});
     expect(await call(await helpers.session("away", ATLAS))).toContain("recorded");

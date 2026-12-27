@@ -50,6 +50,11 @@ export class McpOAuthStore {
     return record && record.url === url ? record : undefined;
   }
 
+  /** Whether somebody is signed in under this name, at whatever URL. */
+  holdsTokens(name: string): boolean {
+    return this.read().servers[name]?.tokens !== undefined;
+  }
+
   put(name: string, record: McpOAuthRecord): void {
     const data = this.read();
     data.servers[name] = recordSchema.parse(record);

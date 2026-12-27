@@ -18,6 +18,7 @@ import type { BotRecord } from "../store.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { createConnectionCallLog } from "./call-log.ts";
 import { createConnectionHelpers, forkConnectionChild, type ConnectionSupervisor } from "./supervisor.ts";
+import { EDITION_HEADER } from "./types.ts";
 
 const KEY = "fixture-key-0123456789";
 type Frame = { id?: number; method: string; params?: { name?: string; requestId?: number; _meta?: { progressToken?: string } } };
@@ -103,6 +104,7 @@ beforeEach(async () => {
     helpers,
     log: createConnectionCallLog({ db: () => hdb.db, keepDays: () => 180 }),
     hasConnection: (name) => connected && name === "tracker",
+    edition: () => "first",
   });
   route = createServer(async (req, res) => {
     const bot = (req.headers.authorization ?? "").replace("Bearer turn-of-", "");
@@ -126,7 +128,7 @@ afterEach(async () => {
 });
 
 async function engineOf(bot: string, heard: unknown[] = []): Promise<RemoteMcpClient> {
-  const client = new RemoteMcpClient({ type: "http", url: base, headers: { Authorization: `Bearer turn-of-${bot}` } }, { onNotification: (message) => heard.push(message.params) });
+  const client = new RemoteMcpClient({ type: "http", url: base, headers: { [EDITION_HEADER]: "first", Authorization: `Bearer turn-of-${bot}` } }, { onNotification: (message) => heard.push(message.params) });
   clients.push(client);
   await client.initialize(`engine of ${bot}`, soon());
   return client;
@@ -160,7 +162,7 @@ it("keeps two bots apart in one helper, and only the app sees the key", async ()
 
 it("carries a large number both ways as it was written", async () => {
   const response = await fetch(base, {
-    method: "POST", headers: { authorization: "Bearer turn-of-ada", "content-type": "application/json" },
+    method: "POST", headers: { [EDITION_HEADER]: "first", authorization: "Bearer turn-of-ada", "content-type": "application/json" },
     body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"count","arguments":{"n":98765432109876543210}}}',
   });
   expect(await response.text()).toContain('"n":12345678901234567890');
@@ -169,7 +171,7 @@ it("carries a large number both ways as it was written", async () => {
 
 it("never lets a message hold another one, and a message that is not JSON inside does not leave", async () => {
   const send = (params: string) => fetch(base, {
-    method: "POST", headers: { authorization: "Bearer turn-of-ada", "content-type": "application/json" },
+    method: "POST", headers: { [EDITION_HEADER]: "first", authorization: "Bearer turn-of-ada", "content-type": "application/json" },
     body: `{"jsonrpc":"2.0","id":1,"method":"resources/list","params":${params}}`,
   }).then((response) => response.text());
   const smuggled = '{},"method":"tools/call","params":{"name":"delete_all","arguments":{}}';
@@ -230,7 +232,7 @@ it.each([
     address = () => new Promise((resolve) => { known = resolve; reached(); });
   });
   const refused = fetch(base, {
-    method: "POST", headers: { authorization: "Bearer turn-of-ada", "content-type": "application/json" },
+    method: "POST", headers: { [EDITION_HEADER]: "first", authorization: "Bearer turn-of-ada", "content-type": "application/json" },
     body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{}}}',
   }).then((response) => response.text());
   await asked;
@@ -248,7 +250,7 @@ it("logs a call given up on before it left as never sent", async () => {
   });
   const stop = new AbortController();
   const refused = fetch(base, {
-    method: "POST", signal: stop.signal, headers: { authorization: "Bearer turn-of-ada", "content-type": "application/json" },
+    method: "POST", signal: stop.signal, headers: { [EDITION_HEADER]: "first", authorization: "Bearer turn-of-ada", "content-type": "application/json" },
     body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{}}}',
   }).then((response) => response.text()).catch(() => "gone");
   await asked;
@@ -264,7 +266,7 @@ it("keeps one bot's session with the app however many clients another bot opens"
   const ada = await engineOf("ada");
   await call(ada, "list");
   const start = () => fetch(base, {
-    method: "POST", headers: { authorization: "Bearer turn-of-bo", "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}',
+    method: "POST", headers: { [EDITION_HEADER]: "first", authorization: "Bearer turn-of-bo", "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}',
   }).then((response) => response.text());
   for (let batch = 0; batch < 21; batch += 1) await Promise.all(Array.from({ length: 50 }, start));
   await expect(call(ada, "again")).resolves.toEqual(text("again done"));

@@ -11,9 +11,9 @@ import { PASS, type InternalRouteContext } from "./table.ts";
 function call(tools: KnowledgeTools | null, path: string, body: unknown = {}, method = "POST", queryVector?: (query: string) => Promise<QueryVector | null>) {
   const answer: { status?: number; body?: unknown } = {};
   const ctx = {
-    path, method, res: {} as InternalRouteContext["res"], sender: { id: "bot-a" } as BotRecord, threadId: "t-1",
+    path, method, req: {} as InternalRouteContext["req"], res: {} as InternalRouteContext["res"], sender: { id: "bot-a" } as BotRecord, threadId: "t-1",
     json: ((_res: unknown, status: number, value: unknown) => { answer.status = status; answer.body = value; }) as InternalRouteContext["json"],
-    readBody: async () => body, requireActive: () => undefined,
+    readBody: async () => body, readText: async () => JSON.stringify(body), requireActive: () => undefined,
   } satisfies InternalRouteContext;
   return createKnowledgeToolsRoutes({ tools: () => tools, ...(queryVector ? { queryVector } : {}) })(ctx).then((result) => ({ result, ...answer }));
 }

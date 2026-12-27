@@ -36,6 +36,6 @@ export function watchTroubleWords({ why, app }: { why: WatchTrouble; app: string
     case "changed": return `${app} answers in another way than before, so Hattera cannot read it.`;
     case "gone": return `the connection to ${app}, or what was ${doing === "watch" ? "watched" : "asked for"} there, is gone.`;
     case "unavailable": return `nothing here can ${doing} ${app}.`;
-    case "no-store": return `Hattera cannot open the file in which it keeps what it sees in ${app}. Restart Hattera, and check that the disk has room.`;
+    case "no-store": return `Hattera cannot use the file in which it keeps what it sees in ${app}. Check that the disk has room. If it goes on, restart Hattera.`;
   }
 }

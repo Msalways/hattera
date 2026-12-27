@@ -18,6 +18,7 @@ import {
   provesPerson,
   requestOrigin,
   requestSource,
+  requiredCapabilityKind,
   requiredScope,
   resolveLoopbackTrust,
   resolveRequestAuth,
@@ -32,6 +33,8 @@ import {
   provideSignInWays,
   serviceAllowed,
 } from "./request-auth.ts";
+import { CONNECTIONS_PATH } from "./connections/gateway.ts";
+import { DATA_INTERNAL_MCP_PATH } from "./data/rpc.ts";
 import { SESSION_TTL_MS, SessionRegistry } from "./sessions.ts";
 
 function request(headers: Record<string, string>, method = "GET"): IncomingMessage {
@@ -755,5 +758,27 @@ describe("provesPerson (who may widen what a working bot does unasked)", () => {
       expect(provesPerson(auth!, false), JSON.stringify(headers)).toBe(false);
     }
     expect(provesPerson({ ...loopback, trust: "service" }, false)).toBe(false);
+  });
+});
+
+describe("the kind of capability an internal path asks for", () => {
+  it.each([
+    ["/api/internal/hook", "hooks"],
+    ["/api/internal/browser/mcp", "browser"],
+    [DATA_INTERNAL_MCP_PATH, "data"],
+    ["/api/internal/phone/claim", "phone"],
+    ["/api/internal/connectors/call", "connectors"],
+    [`${CONNECTIONS_PATH}mail`, "connections"],
+    ["/api/internal/computer-control", "computer"],
+    ["/api/internal/computer/mcp", "computer"],
+    ["/api/internal/ask-bot", "agents"],
+  ])("%s asks for %s", (path, kind) => {
+    expect(requiredCapabilityKind(path)).toBe(kind);
+  });
+
+  it("takes a service's own path only, not one that begins or ends like it", () => {
+    for (const path of ["/api/internal/hooks", "/api/internal/hook/more", "/api/internal/connections", "/api/internal/computer/mcp/more", "/api/internal/data/mcp2"]) {
+      expect(requiredCapabilityKind(path), path).toBe("agents");
+    }
   });
 });
