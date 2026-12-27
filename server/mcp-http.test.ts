@@ -268,7 +268,7 @@ describe("a redirect", () => {
     const sent: [string, string | null][] = [];
     const moves: Record<string, string> = {
       "http://app.test/mcp": "https://app.test/mcp", "http://app.test:8080/mcp": "https://app.test/mcp", "http://old.test/mcp": "https://app.test/mcp",
-      "http://port.test/mcp": "https://port.test:8443/mcp", "https://secure.test/mcp": "http://secure.test/mcp",
+      "http://port.test/mcp": "https://port.test:8443/mcp",
     };
     const fetched = (async (input: URL, init: RequestInit) => {
       const headers = new Headers(init.headers);
@@ -283,7 +283,23 @@ describe("a redirect", () => {
       expect(await one.request("tools/call", {}, soon())).toBe("answered");
       kept[url] = sent.at(-1)![1];
     }
-    expect(kept).toEqual({ "http://app.test/mcp": "fixture", "http://app.test:8080/mcp": null, "http://old.test/mcp": null, "http://port.test/mcp": null, "https://secure.test/mcp": null });
+    expect(kept).toEqual({ "http://app.test/mcp": "fixture", "http://app.test:8080/mcp": null, "http://old.test/mcp": null, "http://port.test/mcp": null });
+  });
+
+  it("from https to http is not followed, with or without a configured header", async () => {
+    for (const headers of [HEADERS, {}]) {
+      for (const to of ["http://secure.test/mcp", "http://secure.test:8080/mcp", "http://other.test/mcp"]) {
+        const asked: string[] = [];
+        const fetched = (async (input: URL) => {
+          asked.push(input.href);
+          return new Response(null, { status: 308, headers: { location: to } });
+        }) as unknown as typeof fetch;
+        const one = new RemoteMcpClient({ type: "http", url: "https://secure.test/mcp", headers }, { fetch: fetched });
+        const failure = await one.request("tools/call", {}, soon()).catch((error: unknown) => error);
+        expect(addressProblem(failure)).toContain("without encryption (http)");
+        expect(asked).toEqual(["https://secure.test/mcp"]);
+      }
+    }
   });
 
   it("of the older transport's stream is followed, and an endpoint on another origin is refused", async () => {
@@ -345,9 +361,23 @@ describe("a redirect", () => {
     }
   });
 
+  it("to the server's own http address stays on https, key and all", async () => {
+    // A server behind a proxy that ends TLS adds a slash, and knows itself by http.
+    const asked: [string, string | null][] = [];
+    const fetched = (async (input: URL, init: RequestInit) => {
+      asked.push([input.href, new Headers(init.headers).get("x-api-key")]);
+      return input.pathname === "/mcp" ? new Response(null, { status: 307, headers: { location: "http://app.test/mcp/" } })
+        : new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: "answered" }), { headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const one = new RemoteMcpClient({ type: "http", url: "https://app.test/mcp", headers: HEADERS }, { fetch: fetched });
+    expect(await one.request("tools/call", {}, soon())).toBe("answered");
+    expect(asked).toEqual([["https://app.test/mcp", "fixture"], ["https://app.test/mcp/", "fixture"]]);
+  });
+
   it("from https to http is never what a person is advised to enter", async () => {
+    const asked: string[] = [];
     const failed = async (from: string, moves: Record<string, string>, answer: () => Response) => {
-      const fetched = (async (input: URL) => (moves[input.href] ? new Response(null, { status: 307, headers: { location: moves[input.href]! } }) : answer())) as unknown as typeof fetch;
+      const fetched = (async (input: URL) => (asked.push(input.href), moves[input.href] ? new Response(null, { status: 307, headers: { location: moves[input.href]! } }) : answer())) as unknown as typeof fetch;
       return new RemoteMcpClient({ type: "http", url: from, headers: HEADERS }, { fetch: fetched }).request("tools/call", {}, soon()).catch((error: unknown) => error);
     };
     const refused = () => new Response(null, { status: 401 });
@@ -358,12 +388,14 @@ describe("a redirect", () => {
     for (const answer of [refused, broken, page]) {
       for (const moves of [{ "https://app.test/a": "http://app.test/a" }, { "https://app.test/a": "http://other.test/" }, loop,
         // Back to where it began, after a stretch without encryption.
-        { "https://app.test/a": "http://app.test/b", "http://app.test/b": "https://app.test/b" }]) {
+        { "https://app.test/a": "http://app.test:8080/b", "http://app.test:8080/b": "https://app.test/b" }]) {
+        asked.length = 0;
         const failure = await failed("https://app.test/a", moves as Record<string, string>, answer);
         for (const words of [addressProblem(failure), addressProblem(failure, named)]) {
           expect(words).toContain("without encryption (http)");
           expect(words).not.toMatch(/change|enter |:\/\//);
         }
+        expect(asked).toEqual(["https://app.test/a"]);
       }
       expect(addressProblem(await failed("https://app.test/a", { "https://app.test/a": "https://new.test/" }, answer), named)).toBe("enter https://new.test");
       expect(addressProblem(await failed("http://app.test/a", { "http://app.test/a": "http://new.test/" }, answer), named)).toBe("enter http://new.test");

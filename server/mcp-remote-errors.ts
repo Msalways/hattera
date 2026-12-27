@@ -22,7 +22,7 @@ const SENT_ELSEWHERE = "This app sent the request on to another address, and Hat
   + "Open Plugins → MCP servers and change this app's address to the new one. Its test there names it.";
 
 /** For a person as well: there is no address here that they should enter. */
-const SENT_UNENCRYPTED = "This app sent the request on to an address without encryption (http), and Hattera did not send the key there. "
+const SENT_UNENCRYPTED = "This app sent the request on to an address without encryption (http), and Hattera did not follow it. "
   + "The address in the settings can stay as it is. Whoever runs the app has to correct where it sends requests.";
 const MESSAGES_ELSEWHERE = "This app wants its messages sent to another address than the one entered for it. Hattera does not follow that, so nothing was sent there. "
   + "Whoever runs the app has to correct the address it names.";

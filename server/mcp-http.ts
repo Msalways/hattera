@@ -328,17 +328,25 @@ function isAtHome(url: URL, home: URL): boolean {
     || (home.protocol === "http:" && url.protocol === "https:" && home.hostname === url.hostname && !home.port && !url.port);
 }
 
+/** An address that a server reached at `from` names. A server behind a proxy
+ * that ends TLS may know itself by http: where it names its own host so, on
+ * the usual port, its https address is meant. */
+function meantBy(named: URL, from: URL): URL {
+  if (named.protocol !== "http:" || !isAtHome(from, named) || from.protocol !== "https:") return named;
+  const meant = new URL(named);
+  meant.protocol = "https:";
+  return meant;
+}
+
 /** Where the messages go that belong to the older transport's stream at
  * `stream`: to its own origin only, so that no server can point Hattera's
- * requests at another one. A server behind a proxy that ends TLS may know
- * itself by http; its messages then go by https, as the stream came. */
+ * requests at another one. */
 function messageAddress(named: string, stream: URL): string {
   const endpoint = addressFrom(named, stream);
   if (!endpoint) throw new McpHttpError("protocol", "invalid endpoint event");
-  if (isAtHome(endpoint, stream)) return endpoint.href;
-  if (!isAtHome(stream, endpoint)) throw new McpEndpointError();
-  endpoint.protocol = "https:";
-  return endpoint.href;
+  const meant = meantBy(endpoint, stream);
+  if (!isAtHome(meant, stream)) throw new McpEndpointError();
+  return meant.href;
 }
 
 /** Whether a redirect is followed. 307 and 308 say that the server did not
@@ -351,7 +359,10 @@ function sentOnTo(response: Response, from: URL): URL | undefined {
   if (![301, 302, 303, 307, 308].includes(response.status)) return undefined;
   const location = response.headers.get("location");
   const to = location ? addressFrom(location, from) : undefined;
-  return to?.protocol === "http:" || to?.protocol === "https:" ? to : undefined;
+  if (to?.protocol !== "http:" && to?.protocol !== "https:") return undefined;
+  const meant = meantBy(to, from);
+  // The same address by http: this server does want it without encryption.
+  return meant.href === from.href ? to : meant;
 }
 
 /** Asked at the moment a request would leave, each time one does. It throws
@@ -477,7 +488,6 @@ export class RemoteMcpClient {
     // A request that was sent away from the configured origin once goes without
     // its headers from there on.
     let own = isAtHome(url, home);
-    let unencrypted = false;
     for (let redirects = 0; ; redirects += 1) {
       const headers = new Headers(own ? this.target.headers : {});
       headers.set("accept", accept);
@@ -490,12 +500,13 @@ export class RemoteMcpClient {
         response = await this.fetchImpl(url, { method, headers, signal, redirect: "manual", ...(body === undefined ? {} : { body }) });
       } catch (error) {
         if (signal.aborted) throw error;
-        if (configured && !own) throw new McpMovedError({ origin: url.origin, unencrypted });
+        if (configured && !own) throw new McpMovedError({ origin: url.origin, unencrypted: false });
         throw new McpHttpError("network", "request failed", undefined, undefined, redirects === 0 && notConnected(error));
       }
       const next = sentOnTo(response, url);
-      unencrypted ||= home.protocol === "https:" && next?.protocol === "http:";
-      if (!next || redirects === MAX_REDIRECTS || !isFollowed(response.status, method)) {
+      // Nothing that was to go by https goes on without it, key or not.
+      const unencrypted = url.protocol === "https:" && next?.protocol === "http:";
+      if (!next || unencrypted || redirects === MAX_REDIRECTS || !isFollowed(response.status, method)) {
         const session = response.ok ? response.headers.get("mcp-session-id") : null;
         if (session) {
           this.sessionId = session;
