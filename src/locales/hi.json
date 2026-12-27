@@ -1677,6 +1677,7 @@
   "mcp.probe.toolsOne": "· 1 टूल: {names}",
   "mcp.probe.toolsMany": "· {count} टूल: {names}",
   "mcp.probe.noTools": "· कोई टूल घोषित नहीं",
+  "mcp.probe.limits": "बॉट इस ऐप को उसके टूल से इस्तेमाल करते हैं। ऐप खुद आपसे सवाल नहीं पूछ सकता, यह नहीं देख सकता कि बॉट किन फ़ोल्डरों में काम करता है, और बॉट के मॉडल से अपने लिए कुछ नहीं लिखवा सकता।",
   "engineSetup.chatgpt.description": "Hattera में योग्य AI अनुरोधों के लिए अपने ChatGPT प्लान का इस्तेमाल करें। यह Hattera Cloud और API बिलिंग से अलग है।",
   "engineSetup.chatgpt.welcomeBody": "Hattera में योग्य AI अनुरोध आपके ChatGPT प्लान का इस्तेमाल करते हैं। इस्तेमाल और पहुँच को ChatGPT सेटिंग्स में प्रबंधित करें। आपका ChatGPT प्लान Hattera Cloud से अलग है।",
   "remote.serverPairing.title": "फ़ोन या दूसरा कंप्यूटर जोड़ें",

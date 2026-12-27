@@ -337,17 +337,21 @@ other, it is given to none.
 - **Credentials are write-only in the UI.** The API returns environment and
   header names, never their values. Leaving an existing value blank keeps it
   saved; removing its line deletes it.
-- **Credentials stay off argv.** `env` values travel in the child
-  environment (Codex argv carries env *names* only; Claude uses the private
-  0600 mcp-config file; ACP passes them in the session payload with the
-  wire log redacted). Header values do the same: Hattera's connector
-  reads them from a private environment record (Codex names only the
-  record's variable on argv; ACP gets it in the session payload), Claude
-  Code from the 0600 file. They do persist as plaintext in the 0600 config file — prefer
-  tokens scoped to the one server. Codex gives its MCP servers their
-  variables from the same environment it runs the bot's shell commands in,
-  so each variable a server needs there is excluded from that shell; a value
-  you already had in your own environment, like a proxy setting, stays.
+- **An engine never has a server's credentials.** It is given an address of
+  Hattera's own on this computer for each server, and a token that is worth
+  something only while that bot works. Hattera starts the command or calls the
+  URL itself, in a process of its own, with the `env` or header values you
+  saved. They are not in the engine's settings, arguments or environment. They
+  do persist as plaintext in Hattera's 0600 config file: prefer tokens scoped
+  to the one server.
+- **A server offers tools, and cannot ask back.** MCP lets a server ask three
+  things of the program that uses it: a question to the person (*elicitation*),
+  the folders it may work in (*roots*), and a text written by the model
+  (*sampling*). Through Hattera a server gets a no to each. Its tools work,
+  except those that cannot go on without such an answer. A bot is told when a
+  server it called asked for one of them. A server that looks first whether it
+  may ask says so in its own words, or leaves the question out. Give it the
+  folder or the answer in its own settings or in the message to the bot.
 - **Proxies.** Where Hattera's own remote proxy connects to a URL
   server, an `https://` server goes through your `HTTPS_PROXY` /
   `HTTP_PROXY` (CONNECT), with this computer's loopback names always added

@@ -2050,6 +2050,7 @@
   "mcp.probe.toolsOne": "· 1 інструмент: {names}",
   "mcp.probe.toolsMany": "· {count} інструментів: {names}",
   "mcp.probe.noTools": "· інструментів не заявлено",
+  "mcp.probe.limits": "Боти користуються цим застосунком через його інструменти. Сам застосунок не може поставити вам запитання, побачити, у яких папках працює бот, або доручити моделі бота щось написати.",
   "engineSetup.device.description": "Підключіть ваш акаунт ChatGPT до Codex на цьому сервері. Завершіть вхід у власному браузері; термінал чи спільний пароль не потрібні.",
   "engineSetup.chatgpt.description": "Використовуйте свій план ChatGPT для відповідних запитів до ШІ в Hattera. Це окремо від Hattera Cloud і оплати API.",
   "engineSetup.chatgpt.welcomeBody": "Відповідні запити до ШІ в Hattera використовують ваш план ChatGPT. Керуйте використанням і доступом у налаштуваннях ChatGPT. Ваш план ChatGPT — окремо від Hattera Cloud.",
