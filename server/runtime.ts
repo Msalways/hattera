@@ -600,7 +600,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun, missingMoneyYes, spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine, routingSpineIdle,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
-  chooseLevelModel, chooseSessionModel, hasRoomOverride, levelProblem, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
+  chooseLevelModel, chooseSessionModel, fittingRoute, hasRoomOverride, levelProblem, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
 import { hatteraPorts } from "./workspaces/sandbox.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
@@ -15142,6 +15142,8 @@ function botMainThread(botId: string): string | undefined {
  * Results" thread. One nobody renamed is that automatic default, not a
  * choice: new runs move to the main thread, and the old thread stays. */
 function legacyResultsThread(routineName: string, task: TaskRecord): boolean {
+  // A webhook's is named so too, and only a person sends a routine there.
+  if (task.outsideText) return false;
   return task.title.endsWith(" · Results") || task.title === threadTitleFrom(`${routineName} · Results`);
 }
 
@@ -15382,6 +15384,7 @@ routines = new RoutineManager({
     return source.threadId;
   },
   createGoalTask: (groupId, title) => store.createGroupTask(groupId, title, false),
+  holdsOutsideText,
   isResultsThread: (botId, threadId) => {
     const bot = store.bot(botId);
     const task = store.taskByThread(botId, threadId);
@@ -16207,9 +16210,7 @@ const agentRoutine = (
           scheduledFor: routineTimestamp(latestRun.scheduledFor),
           startedAt: routineTimestamp(latestRun.startedAt),
           finishedAt: routineTimestamp(latestRun.finishedAt),
-          attention: latestRun.attention ? redactSecretsInText(latestRun.attention).slice(0, 500) : null,
-          output: latestRun.output ? redactSecretsInText(latestRun.output).slice(0, 1_000) : null,
-          error: latestRun.error ? redactSecretsInText(latestRun.error).slice(0, 500) : null,
+          ...routines!.runReport(latestRun),
           executionThreadId: latestRun.threadId ?? null,
         }
       : null,
@@ -16466,6 +16467,7 @@ const webhooks = new WebhookManager({
     return threadId;
   },
 });
+store.onOutsideText = (threadId) => routines?.noteOutsideText(threadId);
 /** Conversations from before the mark existed: every webhook's runs, results
  * and messages. Once a home: from then on each is marked as it is opened,
  * and startTurn looks at the lines of any that is not. */
@@ -16482,11 +16484,15 @@ function markStoredOutsideText(): void {
     const bot = store.bot(trigger.botId);
     if (!bot || trigger.delivery === "post") continue;
     // Told once each, where its results go: what it does has changed.
-    const instance = registry.get(bot.modelSelection.instanceId);
-    const refusal = instance && instance.adapter.capabilities.guestTurns !== "confined" ? outsideEngineRefusal(bot.name) : undefined;
     const threadId = webhooks.openResults(trigger.id);
+    if (!threadId) continue;
+    const instance = registry.get(bot.modelSelection.instanceId);
+    // Where routing chooses the model, the bot's own says nothing.
+    const able = spineSelectsTurn(bot.id, threadId) ? registry.instances().some(({ instanceId }) => canRunConfined(instanceId))
+      : !instance || canRunConfined(instance.instanceId);
+    const refusal = able ? undefined : outsideEngineRefusal(bot.name);
     const notice = outsideChangeNotice(trigger.name, refusal);
-    if (!threadId || store.messagesFor(threadId).some((message) => message.tool?.name === notice)) continue;
+    if (store.messagesFor(threadId).some((message) => message.tool?.name === notice)) continue;
     if (refusal && trigger.enabled) webhooks.update(trigger.id, { enabled: false });
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: notice, ok: !refusal } });
     store.patchTask(bot.id, threadId, { unread: true });
@@ -20782,6 +20788,16 @@ const sessionRoute: SessionRoute = {
     return chiefBotIds();
   },
 };
+/** Also asked while the server starts (markStoredOutsideText). */
+function canRunConfined(instanceId: string): boolean {
+  return registry.get(instanceId)?.adapter.capabilities.guestTurns === "confined";
+}
+/** The route for one conversation: where every turn runs without commands,
+ * only among the engines that can. */
+const routeFor = (threadId: string): SessionRoute => keptApart(threadId)
+  ? fittingRoute(sessionRoute, { unfit: (instanceId) => !canRunConfined(instanceId),
+    unfitWhy: "it cannot work without commands, and this conversation needs that", noneFits: guestEngineRefusal(threadId) })
+  : sessionRoute;
 /** A6: the model a direct chat's turn runs on with the routing spine on:
  * its thread's frozen selection, picked by the router at the first turn
  * (which says so in the conversation). Null while the spine is off, for the
@@ -20796,7 +20812,7 @@ function sessionModelFor(botId: string, threadId: string, leadChooses = false): 
     needMoneyYesForRun(threadId, sessionRoute);
     return null;
   }
-  const chosen = chooseSessionModel(threadId, botId, sessionRoute, store.projectBotForTask(botId, threadId)?.modelSelection, leadChooses);
+  const chosen = chooseSessionModel(threadId, botId, routeFor(threadId), store.projectBotForTask(botId, threadId)?.modelSelection, leadChooses);
   if (!chosen) return null;
   const selection: ModelSelection = {
     instanceId: chosen.selection.instanceId,
@@ -20828,7 +20844,7 @@ function routineLevelModel(botId: string, threadId: string): ModelSelection | nu
   return routines?.runModel(threadId, botId, (level) => {
     const bot = store.bot(botId);
     if (!bot) throw Object.assign(new Error("no such bot"), { status: 404 });
-    return chooseLevelModel(botId, level, approvalModeForTurn(bot), sessionRoute);
+    return chooseLevelModel(botId, level, approvalModeForTurn(bot), routeFor(threadId));
   }) ?? null;
 }
 /** P1-17: what a lead's turn runs on (its constant or a backup), or null

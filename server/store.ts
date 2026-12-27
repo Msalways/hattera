@@ -3098,6 +3098,9 @@ export class Store {
     return task;
   }
 
+  /** Told of each conversation that is marked, for what is kept elsewhere. */
+  onOutsideText?: (threadId: string) => void;
+
   /** This conversation holds text from outside from now on. One that ran
    * before starts a new engine session in a folder of its own: the old one
    * had other tools and another folder. Never reachable from the HTTP task
@@ -3113,6 +3116,7 @@ export class Store {
     delete task.surface;
     delete task.surfaceSource;
     this.saveBots();
+    this.onOutsideText?.(threadId);
     this.emit({ type: "bot", botId });
     return true;
   }

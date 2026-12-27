@@ -91,6 +91,19 @@ it("gives a webhook's run its few tools, a thread for its results, and no way in
     expect(found).not.toContain("outside pangolin");
     for (const hidden of [run.threadId, run.resultsThreadId]) expect(`${found}${threads}`).not.toContain(hidden);
     expect(JSON.stringify([looked.system, looked.prompt])).not.toContain("outside pangolin");
+
+    // A routine that works in such a conversation reports there: the bot's
+    // own conversations hear that it ran, not what it said.
+    await api("PATCH", "/api/config", { features: { routinesInConversation: true } });
+    const { routine } = await api("POST", "/api/routines", { name: "Sum up", prompt: "Sum up the alerts.", botId: bot.id, enabled: false,
+      schedule: { type: "daily", time: "09:00", weekdays: [1] }, resultsThreadId: run.resultsThreadId }, 201);
+    const joined = await turn(run.resultsThreadId, { reply: "The sender wants a zebra." }, () => api("POST", `/api/routines/${routine.id}/run`, {}, 201));
+    expect(toolNames(joined)).toEqual(toolNames(ran));
+    const asked = await turn(own, { steps: [step("list_routines", {})], reply: "Asked." }, typed(own, "How did the routine go?"));
+    const [listed] = answers(asked);
+    expect(listed).toContain("Sum up");
+    expect(listed).toContain("text from outside");
+    expect(listed).not.toContain("zebra");
   } finally {
     await fixture.close();
   }

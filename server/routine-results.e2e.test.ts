@@ -213,6 +213,26 @@ it("reports a routine made in a chat into that chat once the person writes there
   }
 }, 90_000);
 
+it("tells of a webhook from before, once, in a conversation of its own when a newer Hattera starts", async () => {
+  const f = await resultsFixture();
+  try {
+    const { bot } = await f.control("new-bot", "--name", "Lena");
+    const { webhook } = await f.api("POST", "/api/webhooks", { name: "Build", prompt: "Say what happened.", botId: bot.id, runOn: "maus" }, 201);
+    const before = (dataDir: string) => rmSync(join(dataDir, "outside-text-marked.json"));
+    const notices = async () => {
+      const saved = (await f.api("GET", "/api/webhooks")).webhooks.find((candidate: any) => candidate.id === webhook.id);
+      expect(saved).toMatchObject({ enabled: webhook.enabled, resultsThreadId: expect.any(String) });
+      expect(saved.resultsThreadId).not.toBe((await f.savedBot(bot.id)).mainThreadId);
+      return (await f.messages(saved.resultsThreadId)).filter((message) => message.tool?.name.startsWith('"Build" works differently now.'));
+    };
+    await f.restart(undefined, before);
+    expect(await notices()).toHaveLength(1);
+    // It was written down as done, so the next start has nothing to do; and done twice, it is told once.
+    await f.restart(undefined, before);
+    expect(await notices()).toHaveLength(1);
+  } finally { await f.close(); }
+}, 90_000);
+
 /** One isolated server, its API, and a restart on the same data. */
 async function resultsFixture() {
   const fixture = await launchVerificationServer();
