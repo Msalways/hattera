@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { downgradeToV1, parsePackageDocument } from "../shared/package-format.ts";
-import { flatRoutine, readRoutineVersion, ROUTINE_FIELD_NAMES, ROUTINE_FIELDS, travellingRoutine, type RoutineField } from "../shared/routine-version.ts";
+import { flatRoutine, holdsOutside, readRoutineVersion, ROUTINE_FIELD_NAMES, ROUTINE_FIELDS, travellingRoutine, type RoutineField } from "../shared/routine-version.ts";
 import type { Routine, RoutineInput } from "../shared/routines.ts";
 import { parseTeamBackup } from "../shared/team-backup.ts";
 import { DATA_DIR } from "./config.ts";
@@ -47,7 +47,7 @@ const told = ({ store }: Workspace, routine: Routine | RoutineInput) => ({
   // A second copy in the same workspace is called "Scout 2".
   bot: store.bot(routine.botId)!.name.replace(/ \d+$/, ""), room: routine.groupId ? store.group(routine.groupId)!.name.replace(/ \d+$/, "") : null,
 });
-const byTime = (routine: Pick<Routine, "starts">) => !routine.starts?.length;
+const byTime = (routine: Pick<Routine, "starts" | "reads">) => !holdsOutside(routine);
 const byName = <T extends { name: string }>(rows: T[]) => rows.sort((a, b) => a.name.localeCompare(b.name));
 const importInto = ({ store, routines }: Workspace, document: ReturnType<typeof parsePackageDocument>) => {
   const result = importPackageDocument(document, { trust: "file", mode: "add" }, {
@@ -94,6 +94,8 @@ describe("a routine that goes along", () => {
     const app = workspace();
     const all = app.routines.listRoutines();
     expect(createTeamBackup(app.store, all, "With apps").version).toBe(2);
+    const onlyReads = all.filter(({ starts, reads }) => !starts?.length && reads?.length);
+    expect(createTeamBackup(app.store, onlyReads.slice(0, 1), "Gets something").version).toBe(2);
     const plain = createTeamBackup(app.store, all.filter(byTime), "By time");
     expect(plain.version).toBe(1);
     expect(() => parseTeamBackup({ ...plain, version: 3 })).toThrow("made by a newer Hattera");
@@ -107,7 +109,7 @@ describe("a routine that goes along", () => {
     const left = app.routines.listRoutines().filter((routine) => !byTime(routine));
     expect(left.length).toBeGreaterThan(0);
     expect(skipped.filter(({ reason }) => reason === "starts_from_app")).toHaveLength(left.length);
-    for (const own of ["postbox", "codehost", "inside.example"]) expect(JSON.stringify(document)).not.toContain(own);
+    for (const own of ["postbox", "codehost", "calendar", "inside.example"]) expect(JSON.stringify(document)).not.toContain(own);
     const routines = importInto(app, parsePackageDocument(JSON.parse(JSON.stringify(document))));
     expect(byName(routines.map((routine) => told(app, routine)))).toEqual(before);
     expect(routines.every(({ enabled, neverOn, madeFrom }) => !enabled && neverOn && madeFrom?.by === "package" && Boolean(madeFrom.name))).toBe(true);

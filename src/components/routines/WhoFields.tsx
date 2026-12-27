@@ -9,6 +9,7 @@ import type { Bot, Group } from "@/state/store";
 import { LEVELS, type Level, type PoolResponse } from "../../../shared/routing";
 import { activeRoomMembers, preferredRoomLead } from "./calendar-model";
 import { BotPicker } from "./editor-pickers";
+import { holdsOutside } from "../../../shared/routine-version";
 import { Choice, Field, fieldClass } from "./form-parts";
 import type { RoutineDraft } from "./routine-draft";
 
@@ -66,9 +67,9 @@ export function WhoFields({ draft, bots, everyone, rooms, locked, instances, onC
   // The results go to a conversation of the bot, so another bot starts anew.
   const chooseBot = (botId: string) => onChange({ botId, ...(botId === draft.botId ? {} : { resultsThreadId: null }) });
   const chooseRoom = (next: Group | undefined) => onChange({ groupId: next?.id ?? "", botId: preferredRoomLead(next, everyone, draft.botId)?.id ?? "" });
-  const fromApp = draft.starts.length > 0;
+  const fromApp = holdsOutside(draft);
   return <div className="space-y-4">
-    {fromApp && !locked && rooms.length > 0 && <p className="text-[12.5px] text-ink-secondary">{t("routines.start.botsOnly")}</p>}
+    {fromApp && !locked && rooms.length > 0 && <p className="text-[12.5px] text-ink-secondary">{t(draft.starts.length ? "routines.start.botsOnly" : "routines.get.botsOnly")}</p>}
     {!locked && ((rooms.length > 0 && !fromApp) || draft.groupId !== null) && <Choice label={t("routines.line.who")} value={draft.groupId === null ? "bot" : "room"}
       options={[{ id: "bot", label: t("routines.who.bot") }, { id: "room", label: t("routines.who.room") }]}
       onChange={(kind) => { if (kind === "bot") onChange({ groupId: null }); else if (draft.groupId === null) chooseRoom(rooms[0]); }} />}

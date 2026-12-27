@@ -1,6 +1,7 @@
 // Random routines for the tests that send one through every way in and out.
 // The numbers come from a seed, so a failure can be repeated.
 import type { RoutineCondition } from "../../shared/routine-conditions.ts";
+import type { ExtraRead } from "../../shared/routine-reads.ts";
 import type { AppStart } from "../../shared/routine-starts.ts";
 import { LEVELS } from "../../shared/routing.ts";
 import type { RoutineInput, RoutineSchedule } from "../../shared/routines.ts";
@@ -35,18 +36,24 @@ export function randomRoutine(seed: number, who: { botIds: string[]; groupId: st
     { field: "title", kind: "text", compare: "contains", values: ["plan", "“quoted”"], start: starts[0]!.id },
     { field: "people", kind: "people", compare: "includes-outside", values: ["inside.example"], start: starts[0]!.id },
   ]);
+  const reads: ExtraRead[] | undefined = room ? undefined : next(3) === 0 ? pick([
+    [{ app: "calendar", read: "today", args: { days: { value: 1 + next(5) }, calendars: { value: ["work", "home"] } } }],
+    [{ app: "postbox", read: "unread" }, ...(fromApp ? [{ app: "codehost", read: "files", args: { request: { field: "number" } } }] : [])],
+  ]) : undefined;
+  const outside = fromApp || reads !== undefined;
   const routine: RoutineInput = {
     name: `Routine ${seed}`,
     prompt: `Do number ${next(1000)}.\n\n- With “quotes”, a list and an é.`,
     ...(room ? { target: "room-goal" as const, groupId: who.groupId, botId: who.leadId } : { target: "bot" as const, botId: pick(who.botIds) }),
     level: maybe(pick(LEVELS)),
-    runOn: room || fromApp ? "maus" : pick(["maus", "cloud"] as const),
+    runOn: room || outside ? "maus" : pick(["maus", "cloud"] as const),
     schedule: fromApp ? maybe(schedule) : schedule,
     ...(fromApp ? { starts, onlyIf, perHour: maybe(1 + next(40)), perDay: maybe(1 + next(400)) } : {}),
+    reads,
     durationMinutes: 5 + next(236),
     timeoutMinutes: maybe(5 + next(236)),
     overlap: maybe("queue" as const),
-    continuity: room || fromApp ? undefined : maybe(true),
+    continuity: room || outside ? undefined : maybe(true),
   };
   return Object.fromEntries(Object.entries(routine).filter(([, value]) => value !== undefined)) as unknown as RoutineInput;
 }

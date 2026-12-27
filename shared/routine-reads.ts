@@ -5,9 +5,9 @@
  * field of what happened that names one thing in the app (a number, an id).
  * Text that someone could have written freely is never an argument. */
 import type { EventValue } from "./routine-conditions.ts";
-import type { OfferedSetting } from "./routine-starts.ts";
+import { readSetting, type OfferedSetting, type StartSetting } from "./routine-starts.ts";
 
-export type ReadArgument = { field: string } | { value: string | number | boolean };
+export type ReadArgument = { field: string } | { value: StartSetting };
 export interface ExtraRead {
   app: string;
   /** Whose connection, as its source names it. A package leaves it out. */
@@ -46,7 +46,7 @@ export interface ReadCut {
   notAsked?: true;
 }
 
-const NAME_CHARS = 200, VALUE_CHARS = 2_000, MAX_ARGS = 30;
+const NAME_CHARS = 200, MAX_ARGS = 30;
 
 function name(value: unknown, message: string): string {
   const text = typeof value === "string" ? value.trim() : "";
@@ -59,9 +59,8 @@ function readArgument(key: string, raw: unknown): ReadArgument {
   const wrong = `The setting "${key}" of what to get cannot be read`;
   if (!record(raw) || Object.keys(raw).length !== 1) throw new Error(wrong);
   if ("field" in raw) return { field: name(raw.field, wrong) };
-  const { value } = raw;
-  if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)) || (typeof value === "string" && value.length <= VALUE_CHARS && !value.includes("\0"))) return { value };
-  throw new Error(wrong);
+  if (!("value" in raw)) throw new Error(wrong);
+  return { value: readSetting(key, raw.value) };
 }
 
 /** One read in its normal form, or an error that says what is wrong. */

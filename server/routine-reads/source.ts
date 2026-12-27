@@ -5,12 +5,13 @@
 // A source offers only what changes nothing in the app, and calls it the way
 // every other call to a connected app goes, with that way's own checks and log.
 import type { OfferedRead } from "../../shared/routine-reads.ts";
+import type { StartSetting } from "../../shared/routine-starts.ts";
 
 export interface ReadCall {
   app: string;
   connection: string;
   read: string;
-  args: Record<string, string | number | boolean>;
+  args: Record<string, StartSetting>;
 }
 
 export interface ReadAnswer {

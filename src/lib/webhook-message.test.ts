@@ -51,4 +51,14 @@ describe("webhookMessageView", () => {
     expect(webhookMessageView(webhook)).toMatchObject({ task: "Triage every build failure.", payload: "raw payload" });
     expect(webhookMessageView("hello from a person")).toBeNull();
   });
+
+  it("shows every block a run was given, and none that only stands in the text above", () => {
+    const block = (code: string, about: object, value: unknown) => `[OUTSIDE DATA ${code.repeat(32)}]\n${JSON.stringify(about)}\n${JSON.stringify(value)}\n[/OUTSIDE DATA ${code.repeat(32)}]`;
+    const quoted = block("a", { event: "old" }, "from yesterday");
+    const told = `[USER-CONFIGURED ROUTINE INSTRUCTIONS]\nAs in\n\n${quoted}\n\nReview it.\n[/USER-CONFIGURED ROUTINE INSTRUCTIONS]`;
+    const event = block("b", { event: "a request is opened" }, "request 7"), files = block("c", { event: "the changed files", cut: "cut: 1 of 3 files" }, "a.ts");
+    expect(webhookMessageView([told, event, files].join("\n\n"))!.payload).toBe("a request is opened\nrequest 7\n\nthe changed files, cut: 1 of 3 files\na.ts");
+    expect(webhookMessageView([told, event].join("\n\n"))!.payload).toBe("request 7");
+    expect(webhookMessageView([told, event, "and more"].join("\n\n"))).toBeNull();
+  });
 });

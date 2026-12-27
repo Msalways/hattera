@@ -7,6 +7,7 @@
 // contracts are in shared/api/routines.ts; who may see the routine itself is
 // settled before any route runs (pathSubject, server/bot-visibility.ts).
 import { routineVisible, type VisibleSet } from "../bot-visibility.ts";
+import type { OfferedRead } from "../../shared/routine-reads.ts";
 import { readAppStart, type AppStart, type OfferedStart, type RoutineEventRow } from "../../shared/routine-starts.ts";
 import type { StartPast } from "../../shared/routine-tryout.ts";
 import type { RequestAuth } from "../request-auth.ts";
@@ -21,6 +22,8 @@ export interface RoutineRouteDeps {
   /** The starts there are now, over every app that can be watched. */
   starts(): Promise<OfferedStart[]>;
   past(start: AppStart): Promise<StartPast>;
+  /** What Hattera can read for a run now, over every app. */
+  reads(): Promise<OfferedRead[]>;
   visibleFor(auth: RequestAuth): VisibleSet;
 }
 
@@ -33,9 +36,10 @@ export function createRoutineRoutes(deps: RoutineRouteDeps): RouteHandler {
     if (path === "/api/routines/preview" && method === "POST") {
       return json(res, 200, previewRoutineTimes((await readBody(req))?.schedule, Date.now()));
     }
-    // These two read an app through its connection, so they are not in
+    // These three ask an app through its connection, so they are not in
     // CLIENT_ALLOW (request-auth.ts): only someone with all rights here asks.
     if (path === "/api/routines/starts" && method === "GET") return json(res, 200, { starts: await deps.starts() });
+    if (path === "/api/routines/reads" && method === "GET") return json(res, 200, { reads: await deps.reads() });
     if (path === "/api/routines/past" && method === "POST") {
       const given: unknown = (await readBody(req))?.start;
       try {

@@ -3,9 +3,23 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "@/lib/api";
 import { routineRoutes } from "../../../shared/api/routines";
+import type { OfferedRead } from "../../../shared/routine-reads";
 import type { AppStart, OfferedStart } from "../../../shared/routine-starts";
 import type { StartPast } from "../../../shared/routine-tryout";
 import { startKey } from "../../../shared/routine-version";
+
+/** What Hattera can read for a run. None while nothing here can, or when it
+ * could not be asked: what a routine has already stays as it is. */
+export function useOfferedReads(ask: boolean): OfferedRead[] {
+  const [reads, setReads] = useState<OfferedRead[]>([]);
+  useEffect(() => {
+    if (!ask) return;
+    let gone = false;
+    request(routineRoutes.reads).then((answer) => { if (!gone) setReads(answer.reads); }).catch(() => {});
+    return () => { gone = true; };
+  }, [ask]);
+  return reads;
+}
 
 /** What the form knows of the starts there are. None are offered while no app
  * here can be watched. Until the answer is there, and when there is none,

@@ -76,11 +76,11 @@ function name(value: unknown, message: string): string {
   return text;
 }
 
-function readSetting(key: string, value: unknown): StartSetting {
+export function readSetting(key: string, value: unknown): StartSetting {
   const short = (item: unknown): item is string => typeof item === "string" && item.length <= SETTING_CHARS && !item.includes("\0");
   if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)) || short(value)) return value;
   if (Array.isArray(value) && value.length <= MAX_LIST && value.every(short)) return [...value];
-  throw new Error(`The setting "${key}" of this start cannot be read`);
+  throw new Error(`The setting "${key}" cannot be read`);
 }
 
 /** One start in its normal form, or an error that says what is wrong. `at`:

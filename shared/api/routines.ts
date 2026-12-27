@@ -2,6 +2,7 @@
 // and PATCH /api/routines/:id.
 import { z } from "zod";
 import type { Routine, RoutineInput, RoutinePastVersion, RoutineRun, RoutineScheduleInput } from "../routines.ts";
+import type { OfferedRead } from "../routine-reads.ts";
 import { WATCH_TROUBLES, type AppStart, type OfferedStart, type RoutineEventRow } from "../routine-starts.ts";
 import type { PastEvent, StartPast } from "../routine-tryout.ts";
 import { recordWith, route } from "./contract.ts";
@@ -46,6 +47,8 @@ export const routineRoutes = {
     events: z.array(recordWith<PastEvent>("a past event", ["key", "at", "fields"])), more: z.literal(true).optional(), unknown: z.literal(true).optional(),
     trouble: z.object({ why: z.enum(WATCH_TROUBLES), app: z.string() }).optional(),
   }) satisfies z.ZodType<StartPast>),
+  /** What Hattera can read from an app for a run. */
+  reads: route()("GET", "/api/routines/reads", z.object({ reads: z.array(recordWith<OfferedRead>("something to get from an app", ["app", "connection", "read"])) })),
   /** The routines a person was shown, by id. */
   looked: route<{ ids: string[] }>()("POST", "/api/routines/looked", z.object({ ok: z.literal(true) })),
 } as const;
