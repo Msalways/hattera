@@ -134,8 +134,8 @@ describe("importing a whole team", () => {
   it("brings nothing that was allowed in an app, whatever the file says", async () => {
     const app = await installation();
     const file = fixture("full-team.v2.json");
-    for (const agent of file.package.agents) Object.assign(agent, { mcpServers: ["crm"], apps: { crm: { tools: { send_note: "yes" } } } });
-    for (const connection of file.package.connections) Object.assign(connection.mcp, { onlyChanges: ["send_note"] });
+    for (const agent of file.package.agents) Object.assign(agent, { mcpServers: ["crm"], apps: { crm: { tools: { send_note: { for: "app", can: ["send"], input: "shape" } } } } });
+    for (const connection of file.package.connections) Object.assign(connection.mcp, { onlyChanges: { app: { send_note: "shape" } } });
     const result = app.importer.importPackageDocument(app.parsePackageDocument(file), { trust: "file", mode: "add" }, app.deps);
     if (result.alreadyAdded) throw new Error("unexpected");
     expect(result.bots.map((bot) => app.store.bot(bot.id)!.apps)).toEqual([{}, {}, {}]);

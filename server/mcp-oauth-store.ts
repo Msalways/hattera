@@ -2,6 +2,7 @@
 // pasted or exported config never carries a token. One owner-only file:
 // per server, the URL it was signed in for (a token never follows the
 // entry to another address), the client it signed in as, and its tokens.
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
@@ -27,10 +28,15 @@ const recordSchema = z.object({
   tokenEndpoint: z.string().optional(),
   revocationEndpoint: z.string().optional(),
   tokens: tokensSchema.optional(),
+  /** This sign-in's own number. It stays while the tokens are renewed; the
+   * next sign-in, also to the same account, has another. */
+  signIn: z.string().optional(),
 });
 
 const fileSchema = z.object({
   servers: z.record(z.string(), recordSchema).default({}),
+  /** Goes into every fingerprint, so that no key can be guessed from one. */
+  salt: z.string().min(1).optional(),
 });
 
 export type McpOAuthTokens = z.infer<typeof tokensSchema>;
@@ -59,6 +65,25 @@ export class McpOAuthStore {
     const data = this.read();
     data.servers[name] = recordSchema.parse(record);
     this.write(data);
+  }
+
+  /** The number of the sign-in there is now; one from before they had numbers
+   * gets its own here. Undefined when nobody is signed in. */
+  signInNumber(name: string, url: string): string | undefined {
+    const record = this.get(name, url);
+    if (!record?.tokens) return undefined;
+    if (record.signIn) return record.signIn;
+    const signIn = randomUUID();
+    this.put(name, { ...record, signIn });
+    return signIn;
+  }
+
+  salt(): string {
+    const data = this.read();
+    if (data.salt) return data.salt;
+    const salt = randomBytes(32).toString("base64url");
+    this.write({ ...data, salt });
+    return salt;
   }
 
   delete(name: string): void {

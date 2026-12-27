@@ -12,7 +12,7 @@
 // drivers/chatgpt-plan-auth.ts: one pending sign-in per server, a state
 // compared in constant time, single-valued parameters, and a listener that
 // lives only until the sign-in settles.
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
 import { describeFailure, holdRequests } from "../shared/request-listener.mjs";
@@ -20,7 +20,7 @@ import { readRequestTarget } from "../shared/request-target.mjs";
 import type { McpServerSpec } from "./contracts.ts";
 import { discoverMcpAuth, type McpAuthMetadata } from "./mcp-oauth-discovery.ts";
 import { McpOAuthStore, type McpOAuthRecord, type McpOAuthTokens } from "./mcp-oauth-store.ts";
-import type { McpOAuthClientConfig } from "./mcp-registry.ts";
+import { appAddress, isRemoteMcpServer, type McpOAuthClientConfig } from "./mcp-registry.ts";
 
 export type McpSignInPhase = "waiting" | "succeeded" | "failed" | "cancelled" | "expired";
 
@@ -263,6 +263,17 @@ export class McpOAuthManager {
     const record = this.store.get(name, url);
     if (!record) return "none";
     return record.state === "signed-in" && record.tokens ? "signed-in" : "needs-sign-in";
+  }
+
+  /** Which app this is and who uses it: another address or command, another key
+   * or environment and another sign-in each give another one, also when that
+   * changed while Hattera was not running. A renewed token does not. `server`
+   * is the entry as it is stored, without the token of a sign-in. */
+  fingerprint(name: string, server: McpServerSpec): string {
+    const remote = isRemoteMcpServer(server);
+    const keys = Object.entries(remote ? server.headers : server.env).sort(([a], [b]) => (a < b ? -1 : 1));
+    const signIn = remote ? this.store.signInNumber(name, server.url) : undefined;
+    return createHmac("sha256", this.store.salt()).update(JSON.stringify([appAddress(server), keys, signIn ?? null])).digest("hex");
   }
 
   /** The server answered 401 asking for OAuth: stop mounting it and show
@@ -669,6 +680,7 @@ export class McpOAuthManager {
         tokenEndpoint: flow.meta.tokenEndpoint,
         ...(flow.meta.revocationEndpoint ? { revocationEndpoint: flow.meta.revocationEndpoint } : {}),
         tokens,
+        signIn: randomUUID(),
       });
       this.onChange(flow.name);
       return null;

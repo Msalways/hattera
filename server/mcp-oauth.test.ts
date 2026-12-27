@@ -159,6 +159,31 @@ describe("McpOAuthManager tokens", () => {
     expect(oauth.isValid(`Bearer ${a}`)).toBe(true);
   });
 
+  it("has one fingerprint per sign-in: through renewals and restarts, and never the same after the next one", async () => {
+    await signedIn({ expiresIn: 60 });
+    const entry = () => ({ type: "http" as const, url: mcp.url, headers: {} });
+    const restarted = () => new McpOAuthManager({ file: join(dir, "mcp-oauth.json") });
+    // Asked for while the token is being renewed: the number was there before.
+    const renewing = manager.accessToken("docs", mcp.url);
+    const first = manager.fingerprint("docs", entry());
+    await renewing;
+    expect(oauth.counts.refresh).toBe(1);
+    expect(manager.fingerprint("docs", entry())).toBe(first);
+    expect(restarted().fingerprint("docs", entry())).toBe(first);
+    await manager.signOut("docs", mcp.url);
+    const out = restarted().fingerprint("docs", entry());
+    const started = await manager.start("docs", mcp.url);
+    await approve(started);
+    await settled("docs", started.flowId);
+    expect(new Set([first, out, restarted().fingerprint("docs", entry())]).size).toBe(3);
+    // Somebody else signs in without a sign-out before.
+    const second = manager.fingerprint("docs", entry());
+    const again = await manager.start("docs", mcp.url);
+    await approve(again);
+    await settled("docs", again.flowId);
+    expect(restarted().fingerprint("docs", entry())).not.toBe(second);
+  });
+
   it("does not refresh a token with time left", async () => {
     await signedIn({ expiresIn: 3600 });
     await manager.accessToken("docs", mcp.url);
@@ -296,6 +321,22 @@ describe("McpOAuthManager tokens", () => {
     expect(manager.authState("docs", mcp.url)).toBe("needs-sign-in");
     manager.forget("docs");
     expect(manager.authState("docs", mcp.url)).toBe("none");
+  });
+});
+
+describe("the fingerprint of an app that is used with keys", () => {
+  it("is another one for another key, environment, address or command, also one changed by hand", () => {
+    const at = (file: string) => new McpOAuthManager({ file: join(dir, file) });
+    const url = { type: "http" as const, url: "https://desk.example.com/mcp", headers: { Authorization: "Bearer a", "X-Team": "1" } };
+    const local = { command: "desk-mcp", args: ["a"], env: { TOKEN: "a" } };
+    const all = [url, { ...url, headers: { ...url.headers, Authorization: "Bearer b" } }, { ...url, headers: {} }, { ...url, url: "https://desk.example.com/other" },
+      local, { ...local, env: { TOKEN: "b" } }, { ...local, env: { OTHER: "a" } }, { ...local, args: ["b"] }, { ...local, command: "other" }];
+    const prints = all.map((server) => at("one.json").fingerprint("desk", server));
+    expect(new Set(prints).size).toBe(all.length);
+    // Read again after a start it is the same, in whatever order the keys were saved.
+    expect(at("one.json").fingerprint("desk", { ...url, headers: { "X-Team": "1", Authorization: "Bearer a" } })).toBe(prints[0]);
+    // It says nothing about the key to somebody who only has the fingerprint.
+    expect(at("another.json").fingerprint("desk", url)).not.toBe(prints[0]);
   });
 });
 

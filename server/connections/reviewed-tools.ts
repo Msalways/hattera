@@ -2,7 +2,7 @@
 // lists; where the two readers differ the stricter one is kept. Data only: the
 // rule is in rights.ts, and what the words mean in shared/app-rights.ts. A tool
 // stands under everything it can do. A list holds only at the app's own address,
-// and a tool that is not on it is unknown until it was read.
+// and a tool that is not on it is unclear until it was read.
 
 export interface ReviewedApp {
   name: string;
@@ -15,6 +15,9 @@ export interface ReviewedApp {
   delete: readonly string[];
   /** These run whatever they are told, so no answer about them can last. */
   runsAnything: readonly string[];
+  /** These only read, by the app's own documents, but through another tool that
+   * their input names. That one is judged as well. */
+  readsThrough?: readonly string[];
   /** By tool, which field of its input is what. Not filled in, and read by nothing yet. */
   fields?: Readonly<Record<string, { recipient?: string; amount?: string; place?: string }>>;
 }
@@ -196,8 +199,9 @@ export const REVIEWED_APPS: readonly ReviewedApp[] = [
       "replaceConfluenceContentPermissions", "revokeArtifactShare", "unstarConfluenceContent", "unstarConfluenceSpace", "updateJsmOpsAlert",
     ],
     runsAnything: [
-      "executeDestructive", "executeRead", "executeWrite", "queryInsightsSql",
+      "executeDestructive", "executeWrite", "queryInsightsSql",
     ],
+    readsThrough: ["executeRead"],
   },
   {
     name: "Google Gmail",
@@ -254,9 +258,7 @@ export const REVIEWED_APPS: readonly ReviewedApp[] = [
     delete: [
       "convert_currency", "stripe_api_write", "transfer_money",
     ],
-    runsAnything: [
-      "stripe_analytics", "stripe_api_read", "stripe_api_write",
-    ],
+    runsAnything: ["stripe_api_write"],
   },
   {
     name: "Sentry",

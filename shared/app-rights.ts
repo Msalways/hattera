@@ -11,14 +11,22 @@
  * read: it only looks. */
 export type AppRight = "read" | "change" | "send" | "delete";
 
+/** A yes from now on. It holds only while all three are as they were shown. */
+export interface AppYes {
+  /** Which app, and signed in as whom (McpOAuthManager.fingerprint). */
+  for: string;
+  /** Everything the tool could do. One that can do more asks again. */
+  can: readonly AppRight[];
+  /** The shape of the tool's input (server/connections/tool-input.ts). */
+  input: string;
+}
+
 /** What a person allowed one bot in one app. A tool that is not named follows
  * the rule for everybody: reading and changing run, sending and deleting ask. */
 export interface BotAppRecord {
-  /** Which app `tools` was answered for (appFingerprint in
-   * server/mcp-registry.ts). A "yes" does not hold for another one. */
-  for?: string;
-  /** By the tool's own name. yes: from now on without asking. no: never. */
-  tools?: Record<string, "yes" | "no">;
+  /** By the tool's own name, or by the tool and one of its operations.
+   * no: never. */
+  tools?: Record<string, AppYes | "no">;
   /** The bot had this app before the rule was in use. */
   before?: true;
 }

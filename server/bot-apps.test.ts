@@ -13,7 +13,7 @@ const selection = () => ({ instanceId: "claude", model: "fixture-model" });
 const BOTS = join(DATA_DIR, "bots.json");
 const saved = (): BotRecord[] => JSON.parse(readFileSync(BOTS, "utf8"));
 const start = () => new Store(selection);
-const allowed = { for: "fingerprint", tools: { send_note: "yes" as const, delete_card: "no" as const } };
+const allowed = { tools: { send_note: { for: "fingerprint", can: ["send" as const], input: "shape" }, delete_card: "no" as const } };
 
 /** One bot as `change` leaves its saved record. */
 function savedBot(change: (bot: Record<string, unknown>) => void): string {

@@ -259,7 +259,7 @@ describe("whole-team export (package v2)", () => {
   const fixture = () => {
     const bots = [
       bot("lead", "Morgan", { chiefOfStaff: true, soul: "Coordinate the desk.\n", avatarUrl: "/api/attachments/a.png", avatarCrop: "rounded",
-        mcpServers: ["crm", "local-tool", "plain-http"], apps: { crm: { for: "app", tools: { send_note: "yes" } } }, playbooks: [{ key: "qualify", name: "Qualify", summary: "Check fit", triggers: ["qualify"], instructions: "Ask four questions." }] }),
+        mcpServers: ["crm", "local-tool", "plain-http"], apps: { crm: { tools: { send_note: "no" } } }, playbooks: [{ key: "qualify", name: "Qualify", summary: "Check fit", triggers: ["qualify"], instructions: "Ask four questions." }] }),
       bot("scout", "Scout", { mcpServers: ["crm"] }),
       bot("hidden", "Archived", { hidden: true }),
       bot("other", "Elsewhere", { section: "Support" }),
@@ -280,7 +280,7 @@ describe("whole-team export (package v2)", () => {
       brief: "Quote list prices only.",
       skillsByBot: new Map([["lead", [skill("pricing")]], ["scout", [skill("pricing"), skill("research")]]]),
       mcpServers: {
-        crm: { type: "http", url: "https://mcp.example.com/crm", headers: { Authorization: "Bearer real-value-never-shared" }, enabled: true, onlyChanges: ["file_card"] },
+        crm: { type: "http", url: "https://mcp.example.com/crm", headers: { Authorization: "Bearer real-value-never-shared" }, enabled: true },
         "local-tool": { command: "npx", args: ["tool"], env: { TOKEN: "x" }, enabled: true },
         "plain-http": { type: "http", url: "http://mcp.example.com", enabled: true },
       },
@@ -308,7 +308,7 @@ describe("whole-team export (package v2)", () => {
       mcp: { transport: "http", url: "https://mcp.example.com/crm", valueNames: ["Authorization"] } }]);
     expect(pkg.skills?.entries.map((entry) => entry.name)).toEqual(["pricing", "research"]);
     const text = JSON.stringify(result.document);
-    expect(text).not.toMatch(/Archived|Elsewhere|Support|Only outsiders|"DM"|real-value-never-shared|secret-model|secret-session|thread-|private\/x\.txt|"seed"|send_note|file_card/);
+    expect(text).not.toMatch(/Archived|Elsewhere|Support|Only outsiders|"DM"|real-value-never-shared|secret-model|secret-session|thread-|private\/x\.txt|"seed"|send_note/);
     expect(result.skipped).toEqual([
       { part: "connections[local-tool]", reason: "stdio_server" },
       { part: "connections[plain-http]", reason: "insecure_address" },

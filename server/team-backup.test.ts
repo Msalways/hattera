@@ -62,7 +62,7 @@ describe("additive portable team backups", () => {
     const { store, routines, chief, scout } = fixture();
     const scope = { allow: ["native:read", "mcp:notes:read"], deny: ["mcp:notes:write"] };
     store.patchBot(chief.id, { toolScope: scope, mcpServers: ["notes"] } as never);
-    store.bot(chief.id)!.apps!.notes = { for: "app", tools: { send_note: "yes" } };
+    store.bot(chief.id)!.apps!.notes = { tools: { send_note: "no" } };
     store.patchBot(scout.id, { toolScope: { allow: [] } } as never);
     const backup = createTeamBackup(store, routines.listRoutines(), "Selected tools");
     expect(backup.bots.find((bot) => bot.key === chief.id)).toHaveProperty("toolScope", scope);

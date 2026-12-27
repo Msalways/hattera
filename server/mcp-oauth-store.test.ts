@@ -45,4 +45,25 @@ describe("McpOAuthStore", () => {
     store.put("docs", { url: URL_A, state: "needs-sign-in" });
     expect(store.get("docs", URL_A)?.state).toBe("needs-sign-in");
   });
+
+  it("gives a sign-in one number for as long as it lasts, also one from before there were numbers", () => {
+    const store = new McpOAuthStore(file);
+    expect(store.signInNumber("docs", URL_A)).toBeUndefined();
+    store.put("docs", { url: URL_A, state: "needs-sign-in" });
+    expect(store.signInNumber("docs", URL_A)).toBeUndefined();
+    store.put("docs", { url: URL_A, state: "signed-in", tokens: { access: "at" } });
+    const number = store.signInNumber("docs", URL_A);
+    expect(number).toMatch(/^[0-9a-f-]{36}$/);
+    expect(new McpOAuthStore(file).signInNumber("docs", URL_A)).toBe(number);
+    expect(store.signInNumber("docs", "https://other.example.com/mcp")).toBeUndefined();
+  });
+
+  it("keeps one salt, which a later write leaves in place", () => {
+    const store = new McpOAuthStore(file);
+    const salt = store.salt();
+    store.put("docs", { url: URL_A, state: "needs-sign-in" });
+    store.delete("docs");
+    expect(new McpOAuthStore(file).salt()).toBe(salt);
+    expect(new McpOAuthStore(join(dir, "another.json")).salt()).not.toBe(salt);
+  });
 });

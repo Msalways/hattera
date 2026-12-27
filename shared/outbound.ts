@@ -18,7 +18,7 @@ export const OUTBOUND_DEFAULT_CAP = 25;
 const OUTBOUND_MAX_CAP = 1_000;
 
 /** Tools whose action is one of these words send something somewhere. */
-const SEND_VERBS = new Set([
+export const SEND_VERBS: ReadonlySet<string> = new Set([
   "SEND",
   "SENDS",
   "REPLY",
