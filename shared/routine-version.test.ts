@@ -93,6 +93,13 @@ describe("a routine that starts from an app", () => {
     expect(isConfined(read(small))).toBe(false);
   });
 
+  it("gives a start without a name the same one, with or without a time", () => {
+    const { id: _id, ...unnamed } = mail;
+    const names = (flat: object) => appStarts(read({ ...app, onlyIf: [{ field: "subject", kind: "text", compare: "is-not-empty", start: "start-1" }], starts: [unnamed, { ...unnamed, app: "codehost" }], ...flat })).map(({ id }) => id);
+    expect(names({})).toEqual(["start-1", "start-2"]);
+    expect(names({ schedule: small.schedule })).toEqual(["start-1", "start-2"]);
+  });
+
   it("may have a time as well", () => {
     const version = read({ ...small, starts: [mail] });
     expect(timeOf(version)).toEqual(daily);
