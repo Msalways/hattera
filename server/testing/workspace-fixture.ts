@@ -128,7 +128,7 @@ export async function workspaceFixture(opened: Hdb[], options: { identity?: Comm
   const gitKind: GitKind = createGitKind({ projects, workspaces, root, reviewInUse: reviewCheckoutUse({ runs }), manifestDir, instanceId: FIXTURE_INSTANCE,
     hooksFolder: temp("omb-workspace-hooks-"), ownGitFolder,
     // Not through this computer's login shell: its owner's profile is not a test's to run.
-    ownerSetup: options.ownerSetup ?? createOwnerSetup({ env: () => childEnv({ pass: DIRECT }), launch: directLaunch }), ...(options.untrackedOutputBytes !== undefined ? { untrackedOutputBytes: options.untrackedOutputBytes } : {}), ...(options.moveAside ? { moveAside: options.moveAside } : {}) });
+    sandboxedSetup: null, ownerSetup: options.ownerSetup ?? createOwnerSetup({ env: () => childEnv({ pass: DIRECT }), launch: directLaunch }), ...(options.untrackedOutputBytes !== undefined ? { untrackedOutputBytes: options.untrackedOutputBytes } : {}), ...(options.moveAside ? { moveAside: options.moveAside } : {}) });
   const refFailures: string[] = [];
   leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {}, observer: gitRunRefs(workspaces, gitKind, (message) => refFailures.push(message)) });
   return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures, manifestDir, ownGitFolder };

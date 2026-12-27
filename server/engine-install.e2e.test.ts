@@ -9,6 +9,7 @@ import { expect, it } from "vitest";
 import { launchVerificationServer } from "../scripts/control-hattera.ts";
 import { activeEngineBinDir } from "./engine-install.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { hostTimeout } from "./testing/host-timeout.ts";
 
 async function packFixture(scratch: string, pkg: string, cli: string): Promise<Buffer> {
   const packageDir = join(scratch, "package");
@@ -100,7 +101,7 @@ it.each([
     expect(before.install?.server).toEqual({ package: pkg });
     expect((await api("POST", `/api/instances/${engine}/install`)).install?.state).toBe("running");
     let status: string | undefined;
-    for (let attempt = 0; attempt < 60; attempt++) {
+    for (const until = Date.now() + hostTimeout(30_000); Date.now() < until;) {
       const result = (await api("GET", `/api/instances/${engine}/install/status`)).install;
       status = result?.state;
       if (status === "failed") throw new Error(result?.error);

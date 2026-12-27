@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { browserBundlePaths, browserBundleSpec } from "../server/browser-bundle-release.ts";
 import { assertMayStartServer } from "./testing/may-start-servers.mjs";
+import { probeConnectionHelper } from "./testing/packaged-connection-helper.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { values } = parseArgs({ options: { "browser-bundle": { type: "string" } } });
@@ -202,6 +203,12 @@ try {
 } catch (error) {
   proxyReport = { error: String((error && error.message) || error) };
 }
+
+// A path that resolves is not yet a process that runs: start the helper of an
+// app connection from the staged copy and make a call through it.
+const connectionReport = proxyReport.resolved?.connection
+  ? await probeConnectionHelper(proxyReport.resolved.connection, staging).catch((error) => ({ error: String(error) }))
+  : { error: "no path for it" };
 
 // The public MCP process is a second packaged entry point. Send a request and
 // close stdin immediately: this proves both that the bundle has no external
@@ -419,6 +426,12 @@ if (!proxyReport || proxyReport.error || proxyReport.missing.length > 0) {
   process.exit(1);
 }
 
+if (!connectionReport.ok) {
+  console.error("the packaged helper of an app connection did not start, make a call and stop:");
+  console.error(JSON.stringify(connectionReport, null, 2));
+  process.exit(1);
+}
+
 if (browserBundle && (browserReport?.error || browserReport?.browserEngine?.kind !== "engine" ||
   browserReport.browserEngine.version !== browserSpec.engine.version || browserReport.browserEnabled !== true)) {
   console.error("The fresh-home packaged server did not discover its browser bundle with browser access on by default:");
@@ -447,6 +460,7 @@ if (!backupReport?.ok) {
 }
 console.log(`packaged server started with no node_modules in reach (port ${port}) ✓`);
 console.log(`all ${count} spawned proxy paths resolve inside the packaged server dir ✓`);
+console.log("packaged connection helper made a call to an app and stopped when told ✓");
 console.log("packaged MCP stdio server reached the API and flushed its final frames ✓");
 console.log("packaged backup worker exported an encrypted archive ✓");
 if (launcherReport) console.log("packaged container launcher ran the server as its child and stopped it cleanly ✓");

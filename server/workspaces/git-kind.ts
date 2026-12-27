@@ -189,12 +189,13 @@ export interface GitKindDeps {
    * out. Tests set one that fails. */
   moveAside?: (from: string, to: string) => Promise<void>;
   /** Runs the setup command of a component that wants the sandbox: why it
-   * failed, or null (sandboxed-setup.ts). Without it such a setup is
-   * refused. */
-  sandboxedSetup?: SandboxedSetup;
-  /** The same for a component that wants none (owner-setup.ts). Without it
+   * failed, or null (sandboxed-setup.ts). With null in its place such a
+   * setup is refused. Never left out: a forgotten one would look like a
+   * setup that failed. */
+  sandboxedSetup: SandboxedSetup | null;
+  /** The same for a component that wants none (owner-setup.ts). With null
    * such a setup is refused too. */
-  ownerSetup?: OwnerSetup;
+  ownerSetup: OwnerSetup | null;
 }
 
 export interface GitKind {
