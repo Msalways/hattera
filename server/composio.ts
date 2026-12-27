@@ -308,13 +308,43 @@ export function connectorSetup(
   return desktopManaged ? "service-unavailable" : "needs-setup";
 }
 
+const UNREADABLE_ANSWER = "The service sent an answer that could not be read.";
+
+/** A failed request or an unreadable answer, in words for the person. The
+ * errors of the platform ("fetch failed") and of the schemas are not. */
+function inWords(error: unknown): unknown {
+  const text = error instanceof z.ZodError || error instanceof SyntaxError ? UNREADABLE_ANSWER
+    : error instanceof Error && error.name === "TimeoutError" ? "The service did not answer in time."
+      : error instanceof TypeError ? "The service could not be reached."
+        : error instanceof RedirectRefused ? error.message
+          : null;
+  return text === null ? error : Object.assign(new Error(text, { cause: error }), { status: 502 });
+}
+
+/** Every request to the connected-apps service. */
+const serviceFetch: typeof fetch = async (input, init) => {
+  try {
+    return await keyedFetch(input, init);
+  } catch (error) {
+    throw inWords(error);
+  }
+};
+
+async function readBody<T>(schema: z.ZodType<T>, res: Response): Promise<T> {
+  try {
+    return schema.parse(await res.json());
+  } catch (error) {
+    throw inWords(error);
+  }
+}
+
 async function brokerRequest(path: string, init?: RequestInit): Promise<Response> {
   const broker = brokerAccess();
   if (!broker) throw new Error("The connected-apps service is unavailable");
   const headers = new Headers(init?.headers);
   headers.set("authorization", `Bearer ${broker.token}`);
   if (init?.body) headers.set("content-type", "application/json");
-  return keyedFetch(`${broker.url}${path}`, {
+  return serviceFetch(`${broker.url}${path}`, {
     ...init,
     headers,
     signal: init?.signal ?? AbortSignal.timeout(30_000),
@@ -327,19 +357,25 @@ function projectHeaders(apiKey: string, json = false) {
   return headers;
 }
 
-async function responseError(res: Response, fallback: string) {
-  const raw = await res.text().catch(() => "");
+/** What the service says went wrong, when it says so in its own form. Any
+ * other body (a proxy's error page) is never shown: people and bots read this. */
+function errorMessage(raw: string): string | null {
   try {
     const body = JSON.parse(raw);
-    return String(body?.message ?? body?.error?.message ?? body?.error ?? fallback);
+    const said = [body?.message, body?.error?.message, body?.error].find((text) => typeof text === "string" && text.trim());
+    return said ? said.trim().slice(0, 300) : null;
   } catch {
-    return raw.trim().slice(0, 300) || fallback;
+    return null;
   }
 }
 
-async function throwBrokerError(res: Response, fallback: string): Promise<never> {
+async function responseError(res: Response, fallback = `The service answered HTTP ${res.status}.`) {
+  return errorMessage(await res.text().catch(() => "")) ?? fallback;
+}
+
+async function throwBrokerError(res: Response): Promise<never> {
   const status = res.status >= 400 && res.status < 500 ? res.status : 502;
-  throw Object.assign(new Error(await responseError(res, fallback)), { status });
+  throw Object.assign(new Error(await responseError(res)), { status });
 }
 
 function trustedAuthUrl(value: string | undefined, slug: string): string {
@@ -420,13 +456,13 @@ function validAccountId(value: string | undefined): value is string {
 }
 
 async function getProjectSession(apiKey: string, sessionId: string): Promise<SessionResponse | null> {
-  const res = await keyedFetch(`${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}`, {
+  const res = await serviceFetch(`${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}`, {
     headers: projectHeaders(apiKey),
     signal: AbortSignal.timeout(15_000),
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(await responseError(res, `Composio session: HTTP ${res.status}`));
-  return parseSessionResponse(sessionResponseSchema.parse(await res.json()));
+  if (!res.ok) throw new Error(await responseError(res));
+  return parseSessionResponse(await readBody(sessionResponseSchema, res));
 }
 
 /** The project's own (non-Composio-managed) auth configs, one per toolkit.
@@ -440,12 +476,12 @@ export async function listCustomAuthConfigs(apiKey: string): Promise<AuthConfigM
   for (let page = 0; page < MAX_AUTH_CONFIG_PAGES; page++) {
     const params = new URLSearchParams({ is_composio_managed: "false", limit: "100" });
     if (cursor) params.set("cursor", cursor);
-    const res = await keyedFetch(`${apiBase()}/auth_configs?${params}`, {
+    const res = await serviceFetch(`${apiBase()}/auth_configs?${params}`, {
       headers: projectHeaders(apiKey),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) throw new Error(await responseError(res, `Composio auth configs: HTTP ${res.status}`));
-    const body = authConfigsPageSchema.parse(await res.json());
+    if (!res.ok) throw new Error(await responseError(res));
+    const body = await readBody(authConfigsPageSchema, res);
     for (const item of body.items ?? []) {
       const slug = item.toolkit?.slug ? canonicalToolkitSlug(item.toolkit.slug) : "";
       if (!slug || !item.id || item.is_composio_managed === true) continue;
@@ -523,14 +559,16 @@ export async function prepareProjectSession(
     multi_account: MULTI_ACCOUNT_CONFIG,
   };
   if (Object.keys(authConfigs).length) sessionRequest.auth_configs = authConfigs;
-  const res = await keyedFetch(`${apiBase()}/tool_router/session`, {
+  const res = await serviceFetch(`${apiBase()}/tool_router/session`, {
     method: "POST",
     headers: projectHeaders(trimmed, true),
     body: JSON.stringify(sessionRequest),
     signal: AbortSignal.timeout(30_000),
   });
-  if (!res.ok) throw new Error(await responseError(res, `Composio rejected this key (HTTP ${res.status})`));
-  const session = parseSessionResponse(sessionResponseSchema.parse(await res.json()));
+  if (!res.ok) {
+    throw new Error(await responseError(res, res.status === 401 || res.status === 403 ? `Composio rejected this key (HTTP ${res.status})` : undefined));
+  }
+  const session = parseSessionResponse(await readBody(sessionResponseSchema, res));
   // If Composio does not echo the configs back, a later check would ask for
   // the same creation again — remember this attempt so it happens once.
   authConfigUpgradeAttempted.add(authConfigsKey(session.session_id, authConfigs));
@@ -682,7 +720,7 @@ export async function relayMcp(
   // Session discovery can await network I/O. Turn authority and mutable
   // permissions must be checked after it, immediately before dispatch.
   beforeSend?.();
-  const response = await keyedFetch(url, {
+  const response = await serviceFetch(url, {
     method: "POST",
     headers,
     body: JSON.stringify(payload),
@@ -707,18 +745,6 @@ export async function relayMcp(
  * key can be scoped to Sessions without it. */
 class AccountListDenied extends Error {}
 
-const UNREADABLE_ANSWER = "The service sent an answer that could not be read.";
-
-/** Why a request failed, in words for the person. */
-function failureText(error: unknown): string {
-  if (error instanceof RedirectRefused) return error.message;
-  if (error instanceof z.ZodError || error instanceof SyntaxError) return UNREADABLE_ANSWER;
-  if (error instanceof Error && error.name === "TimeoutError") return "The service did not answer in time.";
-  // What `fetch` itself throws says only "fetch failed".
-  if (error instanceof TypeError) return "The service could not be reached.";
-  return error instanceof Error ? error.message : String(error);
-}
-
 async function listConnectedAccounts(
   apiKey: string,
   userId: string,
@@ -739,15 +765,15 @@ async function listConnectedAccounts(
     });
     if (slugs.length) params.set("toolkit_slugs", slugs.join(","));
     if (cursor) params.set("cursor", cursor);
-    const response = await keyedFetch(`${apiBase()}/connected_accounts?${params}`, {
+    const response = await serviceFetch(`${apiBase()}/connected_accounts?${params}`, {
       headers: projectHeaders(apiKey),
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
-      const message = await responseError(response, `Composio accounts: HTTP ${response.status}`);
+      const message = await responseError(response);
       throw response.status === 401 || response.status === 403 ? new AccountListDenied(message) : new Error(message);
     }
-    const body = connectedAccountsPageSchema.parse(await response.json());
+    const body = await readBody(connectedAccountsPageSchema, response);
     accounts.push(...body.items);
     const next = body.next_cursor || undefined;
     if (!next || seenCursors.has(next)) return accounts;
@@ -766,7 +792,7 @@ async function knownAccounts(apiKey: string, userId: string, slugs: string[]): P
     return await listConnectedAccounts(apiKey, userId, slugs);
   } catch (error) {
     if (error instanceof AccountListDenied) return [];
-    throw Object.assign(new Error(`The connected accounts could not be read. ${failureText(error)}`, { cause: error }), { status: 502 });
+    throw Object.assign(new Error(`The connected accounts could not be read. ${error instanceof Error ? error.message : String(error)}`, { cause: error }), { status: 502 });
   }
 }
 
@@ -783,12 +809,12 @@ async function listSessionToolkits(
     // user's connected toolkits, so avoid scanning hundreds of unrelated apps.
     const params = new URLSearchParams({ limit: "50", is_connected: "true" });
     if (cursor) params.set("cursor", cursor);
-    const response = await keyedFetch(
+    const response = await serviceFetch(
       `${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}/toolkits?${params}`,
       { headers: projectHeaders(apiKey), signal: AbortSignal.timeout(15_000) },
     );
-    if (!response.ok) throw new Error(await responseError(response, `Composio toolkits: HTTP ${response.status}`));
-    const body = toolkitPageSchema.parse(await response.json());
+    if (!response.ok) throw new Error(await responseError(response));
+    const body = await readBody(toolkitPageSchema, response);
     toolkits.push(...(body.items ?? []));
     const next = body.next_cursor || undefined;
     if (!next || seenCursors.has(next)) return toolkits;
@@ -876,8 +902,8 @@ export async function connectedServices(cfg: AppConfig): Promise<Record<string, 
   const apiKey = projectApiKey(cfg);
   if (!apiKey) {
     const response = await brokerRequest("/v1/connectors/connected");
-    if (!response.ok) await throwBrokerError(response, `Connected apps: HTTP ${response.status}`);
-    const body = connectorServicesResponseSchema.parse(await response.json());
+    if (!response.ok) await throwBrokerError(response);
+    const body = await readBody(connectorServicesResponseSchema, response);
     const services = canonicalServiceRecord(body.services ?? {});
     return Object.fromEntries(
       Object.entries(services).map(([slug, state]) => [slug, {
@@ -1009,9 +1035,10 @@ let connectorToolsRequest: { identity: string; services: Promise<Record<string, 
  * because the real backend slugs are what separates an underscored
  * service (bland_ai) from a plain-prefix grant (bland). Cached like the
  * tool inventory — 60s, keyed by backend identity, one shared in-flight
- * walk. An unreachable inventory keeps the slugs this backend named last,
- * without caching the failure, so the next call retries; with none yet it
- * reads as an empty list and callers fall back to the plain split. */
+ * walk. An unreachable inventory keeps the slugs this backend named last; with
+ * none yet it reads as an empty list and callers fall back to the plain split.
+ * That is cached too: every app call asks here first, and a service that hangs
+ * must not hold up each one until the timeout. */
 export async function connectedServiceSlugs(cfg: AppConfig): Promise<readonly string[]> {
   const identity = connectorToolsIdentity(cfg);
   if (connectorServiceSlugsCache?.identity === identity
@@ -1025,7 +1052,11 @@ export async function connectedServiceSlugs(cfg: AppConfig): Promise<readonly st
       connectorServiceSlugsCache = { at: Date.now(), identity, slugs };
       return slugs;
     },
-    () => (connectorServiceSlugsCache?.identity === identity ? connectorServiceSlugsCache.slugs : []),
+    () => {
+      const slugs = connectorServiceSlugsCache?.identity === identity ? connectorServiceSlugsCache.slugs : [];
+      connectorServiceSlugsCache = { at: Date.now(), identity, slugs };
+      return slugs;
+    },
   );
   connectorServiceSlugsRequest = { identity, slugs: walk };
   try {
@@ -1073,7 +1104,7 @@ async function collectConnectorTools(cfg: AppConfig): Promise<Record<string, Con
     },
   });
   if (initialize.status !== 200) {
-    throw new Error(await responseErrorFromBytes(initialize.status, initialize.bytes));
+    throw new Error(errorMessage(new TextDecoder().decode(initialize.bytes)) ?? `The service answered HTTP ${initialize.status}.`);
   }
   const transportSessionId = initialize.transportSessionId;
   // Streamable-HTTP servers expect the handshake notification before the
@@ -1092,7 +1123,7 @@ async function collectConnectorTools(cfg: AppConfig): Promise<Record<string, Con
       params: cursor ? { cursor } : {},
     }, transportSessionId);
     if (list.status !== 200) {
-      throw new Error(await responseErrorFromBytes(list.status, list.bytes));
+      throw new Error(errorMessage(new TextDecoder().decode(list.bytes)) ?? `The service answered HTTP ${list.status}.`);
     }
     const frame = readAnswer(new TextDecoder().decode(list.bytes), "omb-grants-tools");
     const error = frame && typeof frame.error === "object" && frame.error !== null
@@ -1121,30 +1152,13 @@ async function collectConnectorTools(cfg: AppConfig): Promise<Record<string, Con
   return Object.fromEntries([...grouped.entries()].sort(([a], [b]) => a.localeCompare(b)));
 }
 
-async function responseErrorFromBytes(status: number, bytes: Uint8Array): Promise<string> {
-  try {
-    const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    const message = body && typeof body === "object" && !Array.isArray(body)
-      ? (body as { error?: unknown }).error
-      : undefined;
-    if (message && typeof message === "object" && !Array.isArray(message)) {
-      const text = (message as { message?: unknown }).message;
-      if (typeof text === "string" && text) return text;
-    }
-    if (typeof message === "string" && message) return message;
-  } catch {
-    // fall through to the generic status line
-  }
-  return `Composio tools/list: HTTP ${status}`;
-}
-
 export async function connectionStatus(cfg: AppConfig, slugs: string[]) {
   const canonicalSlugs = [...new Set(slugs.map(canonicalToolkitSlug))];
   const apiKey = projectApiKey(cfg);
   if (!apiKey) {
     const response = await brokerRequest(`/v1/connectors?${new URLSearchParams({ services: canonicalSlugs.join(",") })}`);
-    if (!response.ok) await throwBrokerError(response, `Connected apps: HTTP ${response.status}`);
-    const body = connectorServicesResponseSchema.parse(await response.json());
+    if (!response.ok) await throwBrokerError(response);
+    const body = await readBody(connectorServicesResponseSchema, response);
     return requestedServiceRecord(body.services ?? {}, slugs);
   }
   const session = await ensureProjectSession(cfg);
@@ -1152,7 +1166,7 @@ export async function connectionStatus(cfg: AppConfig, slugs: string[]) {
   if (canonicalSlugs.length) params.set("toolkits", canonicalSlugs.join(","));
   const userId = session.config?.user_id ?? cfg.composio?.userId;
   const [res, accounts] = await Promise.all([
-    keyedFetch(`${apiBase()}/tool_router/session/${encodeURIComponent(session.session_id)}/toolkits?${params}`, {
+    serviceFetch(`${apiBase()}/tool_router/session/${encodeURIComponent(session.session_id)}/toolkits?${params}`, {
       headers: projectHeaders(apiKey),
       signal: AbortSignal.timeout(15_000),
     }),
@@ -1165,8 +1179,8 @@ export async function connectionStatus(cfg: AppConfig, slugs: string[]) {
       ? knownAccounts(apiKey, userId, canonicalSlugs)
       : Promise.resolve([]),
   ]);
-  if (!res.ok) throw new Error(await responseError(res, `Composio toolkits: HTTP ${res.status}`));
-  const body = toolkitPageSchema.parse(await res.json());
+  if (!res.ok) throw new Error(await responseError(res));
+  const body = await readBody(toolkitPageSchema, res);
   const bySlug = new Map(
     (body.items ?? []).flatMap((item) => item.slug ? [[canonicalToolkitSlug(item.slug), item] as const] : []),
   );
@@ -1204,24 +1218,24 @@ export async function removeService(cfg: AppConfig, slug: string) {
   const apiKey = projectApiKey(cfg);
   if (!apiKey) {
     const response = await brokerRequest(`/v1/connectors/${encodeURIComponent(toolkit)}`, { method: "DELETE" });
-    if (!response.ok) await throwBrokerError(response, `Connected apps: HTTP ${response.status}`);
-    return removalResponseSchema.parse(await response.json());
+    if (!response.ok) await throwBrokerError(response);
+    return await readBody(removalResponseSchema, response);
   }
   const session = await ensureProjectSession(cfg);
   const params = new URLSearchParams({ limit: "50", toolkits: toolkit });
-  const list = await keyedFetch(
+  const list = await serviceFetch(
     `${apiBase()}/tool_router/session/${encodeURIComponent(session.session_id)}/toolkits?${params}`,
     { headers: projectHeaders(apiKey), signal: AbortSignal.timeout(15_000) },
   );
-  if (!list.ok) throw new Error(await responseError(list, `Composio toolkits: HTTP ${list.status}`));
-  const body = toolkitPageSchema.parse(await list.json());
+  if (!list.ok) throw new Error(await responseError(list));
+  const body = await readBody(toolkitPageSchema, list);
   const id = body.items?.find((item) => item.slug && canonicalToolkitSlug(item.slug) === toolkit)?.connected_account?.id;
   if (!id) return { removed: 0 };
-  const removed = await keyedFetch(
+  const removed = await serviceFetch(
     `${apiBase()}/connected_accounts/${encodeURIComponent(id)}?revoke_on_delete=true`,
     { method: "DELETE", headers: projectHeaders(apiKey), signal: AbortSignal.timeout(30_000) },
   );
-  if (!removed.ok) throw new Error(await responseError(removed, `Composio disconnect: HTTP ${removed.status}`));
+  if (!removed.ok) throw new Error(await responseError(removed));
   return { removed: 1 };
 }
 
@@ -1235,8 +1249,8 @@ export async function removeAccount(cfg: AppConfig, slug: string, accountId: str
       `/v1/connectors/${encodeURIComponent(toolkit)}/accounts/${encodeURIComponent(accountId)}`,
       { method: "DELETE" },
     );
-    if (!response.ok) await throwBrokerError(response, `Connected apps: HTTP ${response.status}`);
-    return removalResponseSchema.parse(await response.json());
+    if (!response.ok) await throwBrokerError(response);
+    return await readBody(removalResponseSchema, response);
   }
   const session = await ensureProjectSession(cfg);
   const userId = session.config?.user_id ?? cfg.composio?.userId;
@@ -1248,11 +1262,11 @@ export async function removeAccount(cfg: AppConfig, slug: string, accountId: str
       && canonicalToolkitSlug(account.toolkit.slug) === toolkit
   );
   if (!owned) return { removed: 0 };
-  const removed = await keyedFetch(
+  const removed = await serviceFetch(
     `${apiBase()}/connected_accounts/${encodeURIComponent(accountId)}?revoke_on_delete=true`,
     { method: "DELETE", headers: projectHeaders(apiKey), signal: AbortSignal.timeout(30_000) },
   );
-  if (!removed.ok) throw new Error(await responseError(removed, `Composio disconnect: HTTP ${removed.status}`));
+  if (!removed.ok) throw new Error(await responseError(removed));
   return { removed: 1 };
 }
 
@@ -1268,8 +1282,8 @@ export async function authorizeService(cfg: AppConfig, slug: string, requestedAl
     const request: RequestInit = { method: "POST" };
     if (alias) request.body = JSON.stringify({ alias });
     const response = await brokerRequest(`/v1/connectors/${encodeURIComponent(toolkit)}/authorize`, request);
-    if (!response.ok) await throwBrokerError(response, `Connected apps: HTTP ${response.status}`);
-    const body = authUrlResponseSchema.parse(await response.json());
+    if (!response.ok) await throwBrokerError(response);
+    const body = await readBody(authUrlResponseSchema, response);
     return { url: trustedAuthUrl(body.url, toolkit) };
   }
   const session = await ensureProjectSession(cfg);
@@ -1301,7 +1315,7 @@ export async function authorizeService(cfg: AppConfig, slug: string, requestedAl
   const linkRequest: AccountLinkRequest = { toolkit };
   if (alias) linkRequest.alias = alias;
   const link = (sessionId: string) =>
-    keyedFetch(`${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}/link`, {
+    serviceFetch(`${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}/link`, {
       method: "POST",
       headers: projectHeaders(apiKey, true),
       body: JSON.stringify(linkRequest),
@@ -1309,7 +1323,7 @@ export async function authorizeService(cfg: AppConfig, slug: string, requestedAl
     });
   let res = await link(session.session_id);
   if (!res.ok) {
-    const message = await responseError(res, `Composio authorization: HTTP ${res.status}`);
+    const message = await responseError(res);
     if (!NEEDS_AUTH_CONFIG.test(message)) throw new Error(message);
     // The toolkit needs one of the project's own auth configs. The Session
     // names those only at creation, so an auth config the user created after
@@ -1326,9 +1340,9 @@ export async function authorizeService(cfg: AppConfig, slug: string, requestedAl
     }
     const fresh = await recreateProjectSession(cfg, userId, authConfigs);
     res = await link(fresh.session_id);
-    if (!res.ok) throw new Error(await responseError(res, `Composio authorization: HTTP ${res.status}`));
+    if (!res.ok) throw new Error(await responseError(res));
   }
-  const body = linkResponseSchema.parse(await res.json());
+  const body = await readBody(linkResponseSchema, res);
   return { url: trustedAuthUrl(body.redirect_url, toolkit) };
 }
 
@@ -1460,7 +1474,7 @@ export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard
         const params = new URLSearchParams({ limit: "500", sort_by: "usage" });
         if (cursor) params.set("cursor", cursor);
         const res = backendKey
-          ? await keyedFetch(`${toolkitBase()}/toolkits?${params}`, {
+          ? await serviceFetch(`${toolkitBase()}/toolkits?${params}`, {
               headers: { "x-api-key": backendKey },
               signal: AbortSignal.timeout(15_000),
             })
@@ -1469,10 +1483,10 @@ export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard
             });
         if (!res.ok) {
           stop = "http-error";
-          if (res.status !== 401 && res.status !== 403) problem = await responseError(res, `The service answered HTTP ${res.status}.`);
+          if (res.status !== 401 && res.status !== 403) problem = await responseError(res);
           break;
         }
-        const json: any = await res.json();
+        const json: any = await readBody(z.any(), res);
         const pageItems = json.items ?? json.data ?? [];
         if (!Array.isArray(pageItems)) {
           stop = "bad-page";
@@ -1555,7 +1569,7 @@ export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard
         return { cards: uniqueCards, source: "api", pagination };
       }
     } catch (error) {
-      problem = failureText(error);
+      problem = error instanceof Error ? error.message : String(error);
     }
   }
   return { cards: CURATED, source: "curated", ...(problem ? { problem } : {}) };

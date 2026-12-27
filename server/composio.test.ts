@@ -55,6 +55,8 @@ const calls: Array<{
   apiKey: string;
   transportSessionId: string;
 }> = [];
+/** What a proxy in front of the service answers when the service is gone. */
+const ERROR_PAGE = "<html><h1>502 Bad Gateway</h1></html>";
 let malformedConnectedAccounts = false;
 /** What the account list answers instead of a list. */
 let connectedAccountsStatus: number | null = null;
@@ -156,7 +158,7 @@ beforeAll(async () => {
     const apiKey = String(req.headers["x-api-key"] ?? "");
     if (!["ak_test", "ak_catalog_a", "ak_catalog_b", "ak_catalog_pages", "ak_catalog_partial", "ak_catalog_stuck",
         "ak_catalog_page_stuck", "ak_catalog_exhausted", "ak_catalog_stalled_total", "ak_catalog_end_short",
-        "ak_catalog_http_no_total", "ak_catalog_moved", "ak_catalog_down", "ak_catalog_unreadable"].includes(apiKey)) {
+        "ak_catalog_http_no_total", "ak_catalog_moved", "ak_catalog_down", "ak_catalog_unreadable", "ak_catalog_page"].includes(apiKey)) {
       res.writeHead(401, { "content-type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "invalid project key" } }));
     }
@@ -284,6 +286,10 @@ beforeAll(async () => {
         total_items: 5,
       }));
     }
+    if (apiKey === "ak_catalog_page") {
+      res.writeHead(502, { "content-type": "text/html" });
+      return res.end(ERROR_PAGE);
+    }
     const catalogFailure = { ak_catalog_moved: 307, ak_catalog_down: 503 }[apiKey];
     if (req.method === "GET" && url.pathname === "/api/v3/toolkits" && catalogFailure) {
       res.writeHead(catalogFailure, { "content-type": "application/json", ...(catalogFailure === 307 ? { location: `${origin}/elsewhere` } : {}) });
@@ -352,7 +358,8 @@ beforeAll(async () => {
     if (req.method === "GET" && url.pathname === "/api/v3.1/connected_accounts") {
       if (connectedAccountsStatus !== null) {
         res.writeHead(connectedAccountsStatus, { "content-type": "application/json", ...(connectedAccountsStatus === 307 ? { location: `${origin}/elsewhere` } : {}) });
-        return res.end(JSON.stringify({ error: connectedAccountsStatus === 503 ? "down for maintenance" : "connected-account read not granted" }));
+        if (connectedAccountsStatus === 502) return res.end(ERROR_PAGE);
+      return res.end(JSON.stringify({ error: connectedAccountsStatus === 503 ? "down for maintenance" : "connected-account read not granted" }));
       }
       res.writeHead(200, { "content-type": "application/json" });
       if (malformedConnectedAccounts) return res.end(JSON.stringify({ items: {} }));
@@ -569,9 +576,10 @@ describe.sequential("Composio Sessions", () => {
   });
 
   it.each([
-    ["ak_catalog_moved", /redirect.*change the address in the settings/],
+    ["ak_catalog_moved", /^The service sent this request on to another address \(a redirect\)\. Hattera does not follow one with a key\.$/],
     ["ak_catalog_down", /^down for maintenance$/],
     ["ak_catalog_unreadable", /could not be read/],
+    ["ak_catalog_page", /^The service answered HTTP 502\.$/],
   ])("says why only the featured apps are listed: %s", async (apiKey, problem) => {
     await expect(listToolkits({ composio: { apiKey } })).resolves.toMatchObject({ source: "curated", problem: expect.stringMatching(problem) });
   });
@@ -1191,6 +1199,7 @@ describe.sequential("Composio Sessions", () => {
   it.each<[string, () => void, RegExp]>([
     ["a redirect", () => { connectedAccountsStatus = 307; }, /accounts could not be read\. The service sent this request on.*redirect/],
     ["an outage", () => { connectedAccountsStatus = 503; }, /accounts could not be read\. down for maintenance/],
+    ["a proxy's error page", () => { connectedAccountsStatus = 502; }, /accounts could not be read\. The service answered HTTP 502\.$/],
     ["an answer that is no list", () => { malformedConnectedAccounts = true; }, /accounts could not be read\. The service sent an answer that could not be read/],
   ])("never reads a failed account list as no accounts: %s", async (_name, fail, reason) => {
     const cfg: AppConfig = {
@@ -1220,20 +1229,65 @@ describe.sequential("Composio Sessions", () => {
     }
   });
 
-  it("keeps the service slugs it last read while the inventory fails", async () => {
+  it("asks a failing service for its slugs once a minute, and answers from the last ones meanwhile", async () => {
     const cfg: AppConfig = {
       composio: { apiKey: "ak_test", userId: "openmausbot_slugs", sessionId: "trs_test" },
     };
-    const slugs = await connectedServiceSlugs(cfg);
-    expect(slugs).toContain("github");
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + 120_000);
-    connectedAccountsStatus = 503;
+    const asked = () => calls.filter((call) => call.path.endsWith("/connected_accounts")).length;
+    let now = Date.now() + 120_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     try {
+      const slugs = await connectedServiceSlugs(cfg);
+      expect(slugs).toContain("github");
+      connectedAccountsStatus = 503;
+      for (let minute = 0; minute < 2; minute += 1) {
+        now += 61_000;
+        const before = asked();
+        expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs(cfg)))).toEqual([slugs, slugs, slugs]);
+        now += 58_000;
+        await expect(connectedServiceSlugs(cfg)).resolves.toEqual(slugs);
+        expect(asked() - before).toBe(1);
+      }
+      connectedAccountsStatus = null;
+      now += 61_000;
+      const before = asked();
       await expect(connectedServiceSlugs(cfg)).resolves.toEqual(slugs);
+      expect(asked()).toBeGreaterThan(before);
     } finally {
       connectedAccountsStatus = null;
       clock.mockRestore();
+    }
+  });
+
+  it("remembers that nothing is known, too", async () => {
+    let asked = 0;
+    const down = createServer((_req, res) => { asked += 1; res.writeHead(503).end(); });
+    await new Promise<void>((resolve) => down.listen(0, "127.0.0.1", resolve));
+    setManagedBrokerAccess({ url: `http://127.0.0.1:${(down.address() as { port: number }).port}`, token: "d".repeat(64) });
+    try {
+      await expect(connectedServiceSlugs({})).resolves.toEqual([]);
+      await expect(connectedServiceSlugs({})).resolves.toEqual([]);
+      expect(asked).toBe(1);
+    } finally {
+      setManagedBrokerAccess(null);
+      await new Promise((resolve) => { down.closeAllConnections(); down.close(resolve); });
+    }
+  });
+
+  it("says in words that the service cannot be reached", async () => {
+    const old = process.env.OMB_COMPOSIO_API;
+    const gone = createServer();
+    await new Promise<void>((resolve) => gone.listen(0, "127.0.0.1", resolve));
+    const { port } = gone.address() as { port: number };
+    await new Promise((resolve) => gone.close(resolve));
+    process.env.OMB_COMPOSIO_API = `http://127.0.0.1:${port}/api/v3.1`;
+    try {
+      const cfg: AppConfig = { composio: { apiKey: "ak_test", userId: "openmausbot_existing", sessionId: "trs_test" } };
+      await expect(connectionStatus(cfg, ["github"])).rejects.toMatchObject({ message: "The service could not be reached.", status: 502 });
+      await expect(authorizeService(cfg, "github")).rejects.toThrow("The service could not be reached.");
+    } finally {
+      if (old === undefined) delete process.env.OMB_COMPOSIO_API;
+      else process.env.OMB_COMPOSIO_API = old;
     }
   });
 

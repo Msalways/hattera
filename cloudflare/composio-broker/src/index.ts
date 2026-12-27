@@ -162,14 +162,16 @@ function parseSession(value: SessionWire): ComposioSession {
   };
 }
 
-async function upstreamError(response: Response, fallback: string) {
+/** What the service says went wrong, when it says so in its own form. Any
+ *  other body (a proxy's error page) is never passed on. */
+async function upstreamError(response: Response, fallback = `The service answered HTTP ${response.status}.`) {
   const text = await response.text().catch(() => "");
   try {
     const body = upstreamErrorSchema.parse(JSON.parse(text));
     const nested = body.error instanceof Object ? body.error.message ?? body.error.error : body.error;
     return String(body.message ?? nested ?? fallback).slice(0, 240);
   } catch {
-    return text.trim().slice(0, 240) || fallback;
+    return fallback;
   }
 }
 
@@ -394,7 +396,7 @@ async function catalog(env: Env, url: URL) {
     headers: { accept: "application/json" },
     signal: AbortSignal.timeout(20_000),
   });
-  if (!response.ok) return json({ error: await upstreamError(response, "Catalog unavailable") }, 502);
+  if (!response.ok) return json({ error: await upstreamError(response) }, 502);
   return new Response(response.body, {
     headers: { "content-type": response.headers.get("content-type") ?? "application/json", "cache-control": "private, max-age=600" },
   });
@@ -419,7 +421,7 @@ async function listConnectedAccounts(env: Env, userId: string, slugs: string[]) 
     if (cursor) params.set("cursor", cursor);
     const response = await composioRequest(env, `/connected_accounts?${params}`);
     if (!response.ok) {
-      const message = await upstreamError(response, `Account lookup failed (${response.status})`);
+      const message = await upstreamError(response);
       throw response.status === 401 || response.status === 403 ? new AccountListDenied(message) : new Error(message);
     }
     const body = connectedAccountsPageSchema.parse(await response.json());

@@ -636,6 +636,7 @@ describe("MCP relay Session reuse", () => {
   it.each<[string, () => Response, RegExp]>([
     ["a redirect", () => new Response("moved", { status: 307, headers: { location: "https://elsewhere.example/" } }), /redirected this request/],
     ["an outage", () => Response.json({ error: "down for maintenance" }, { status: 503 }), /accounts could not be read\. down for maintenance/],
+    ["a proxy's error page", () => new Response("<html>502 Bad Gateway</html>", { status: 502 }), /accounts could not be read\. The service answered HTTP 502\.$/],
     ["an answer that is no list", () => Response.json({ items: {} }), /accounts could not be read\. The service sent an answer/],
     ["a lost connection", () => { throw new TypeError("network connection lost"); }, /accounts could not be read\. The service could not be reached/],
   ])("never reads a failed account list as no accounts: %s", async (name, accounts, reason) => {
@@ -656,6 +657,13 @@ describe("MCP relay Session reuse", () => {
     // No link goes out: it could replace an account nobody could see.
     expect(relay.calls.some((call) => call.endsWith("/link"))).toBe(false);
     vi.mocked(console.error).mockRestore();
+  });
+
+  it("never passes an error page on as the catalog's failure", async () => {
+    const relay = relayHarness("trs_catalog_page");
+    vi.stubGlobal("fetch", async () => new Response("<html>502 Bad Gateway</html>", { status: 502 }));
+    const { response } = await relay.send("/v1/catalog");
+    await expect(response.json()).resolves.toEqual({ error: "The service answered HTTP 502." });
   });
 
   it.each([401, 403])("still answers and authorizes when the key may not list accounts (%i)", async (status) => {
