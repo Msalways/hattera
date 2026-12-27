@@ -18,6 +18,12 @@ because the disk is full. A full backup leaves `backups/` out, and is made
 without a damaged `hattera.db`: it says what is missing, and a restore of it
 starts with a new file.
 
+Hattera never gives the last room of the disk to this file. It makes a new one
+only with 11 MB free, and updates one only with 11 MB and twice the file's size
+free (once, if an earlier try already took the copy). With less it starts
+without the file and says so in Needs you; make room and start Hattera again.
+A scheduled copy needs its own size and 8 MB, and is tried again every hour.
+
 To put a copy back, stop Hattera and run `hattera db restore FILE`. That needs
 a sound `hattera.db` to restore into. If the file is damaged, first move
 `hattera.db`, `hattera.db-wal` and `hattera.db-shm` out of the data folder,

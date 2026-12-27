@@ -1,7 +1,7 @@
 // Copies of hattera.db count only when they are whole, one is made once for
 // an update that keeps failing, and the way back that a message names works.
 // Every database is a fixture in its own temporary folder.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,12 +13,16 @@ import type { HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { HDB_FILE_NAME, HdbOpenError, openHdb } from "./open.ts";
 import { restoreHdb, RestoreRefused } from "./restore.ts";
+import { closeStore, openStore, storeFailure } from "./store.ts";
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "omb-copies-"));
 const copies = (dataDir: string) => (existsSync(backupsDir(dataDir)) ? readdirSync(backupsDir(dataDir)).sort() : []);
 const serverRunning = () => false;
 const appVersion = "1.2.3";
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => {
+  closeStore();
+  vi.restoreAllMocks();
+});
 
 /** The disk is full after a part of the copy was written. */
 function fullDisk(part: string) {
@@ -133,6 +137,106 @@ describe("the copy before an update", () => {
     expect(opened.schemaVersion).toBe(HDB_MIGRATIONS[0]!.number + 1);
     opened.close();
     expect(copies(dataDir)).toHaveLength(1);
+  });
+});
+
+describe("a copy that a kill cut off", () => {
+  const stamp = "2027-01-01T00-00-00-000Z";
+
+  it("is gone after the next start, and nothing that is not ours", () => {
+    const dataDir = tempDir();
+    openHdb({ dataDir, appVersion }).close();
+    const cut = [`hattera-scheduled-daily-${stamp}.db.partial`, `hattera-scheduled-daily-${stamp}.db.partial-journal`, `hattera-1.0.0-beta.1-s61-${stamp}-2.db.partial`, `hattera-pre-restore-${stamp}.db.partial`];
+    const others = [`hattera-scheduled-daily-${stamp}.db.partial.txt`, "hattera-mine.db.partial", `my-hattera-scheduled-daily-${stamp}.db.partial`, "notes.partial"];
+    mkdirSync(backupsDir(dataDir), { recursive: true });
+    for (const name of [...cut, ...others]) writeFileSync(join(backupsDir(dataDir), name), "half");
+    mkdirSync(join(backupsDir(dataDir), `hattera-scheduled-weekly-${stamp}.db.partial`));
+    expect(scheduledBackups(dataDir, "daily")).toEqual([]);
+    openStore({ dataDir, appVersion });
+    expect(copies(dataDir)).toEqual([...others, `hattera-scheduled-weekly-${stamp}.db.partial`].sort());
+  });
+
+  it("is refused by a restore under any name, in words that say what it is", async () => {
+    const dataDir = tempDir();
+    const hdb = openHdb({ dataDir, appVersion });
+    const good = takeScheduledBackup(hdb.db, dataDir, "daily", 1_000);
+    hdb.close();
+    const restore = (backupFile: string) => restoreHdb({ dataDir, backupFile, appVersion, serverRunning });
+    const as = (name: string, bytes: Buffer) => {
+      const file = join(tempDir(), name);
+      writeFileSync(file, bytes);
+      return file;
+    };
+    const bytes = readFileSync(good);
+    // Whole or not, a name of a copy under way is none.
+    await expect(restore(as("a.db.partial", bytes))).rejects.toThrow(/a\.db\.partial was still being written when Hattera stopped, so it is not whole\. Choose another copy\./);
+    const holed = Buffer.from(bytes);
+    holed.fill(0xff, 4096, 8192);
+    for (const file of [as("half.db", bytes.subarray(0, bytes.length / 2)), as("holed.db", holed), as("text.db", Buffer.from("no database ".repeat(500)))]) {
+      await expect(restore(file)).rejects.toThrow(new RestoreRefused(`${file} is damaged, so nothing was restored. Choose another copy.`));
+    }
+    // Its journal beside it: SQLite would first have to undo what was cut.
+    const cut = join(tempDir(), "cut.db");
+    const db = new DatabaseSync(cut);
+    db.exec("PRAGMA cache_spill = 1; PRAGMA cache_size = 5; CREATE TABLE t (x); INSERT INTO t VALUES (1); BEGIN; INSERT INTO t WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 500) SELECT randomblob(2000) FROM c");
+    const torn = as("torn.db", readFileSync(cut));
+    writeFileSync(`${torn}-journal`, readFileSync(`${cut}-journal`));
+    db.exec("ROLLBACK");
+    db.close();
+    await expect(restore(torn)).rejects.toThrow(new RestoreRefused(`${torn} is damaged, so nothing was restored. Choose another copy.`));
+  });
+});
+
+describe("the room on the disk", () => {
+  const MB = 1024 * 1024;
+
+  it("is left to the rest when the store is not there yet, and it is made at a start with enough", () => {
+    const dataDir = tempDir();
+    expect(() => openStore({ dataDir, appVersion, freeBytes: () => 1.6 * MB })).toThrow("hattera.db was not opened: 1.6 MB are free, and it needs 11 MB. 8 MB of them stay free for bots and chats. Make room, then start Hattera again.");
+    expect(storeFailure()).toMatchObject({ status: "not_opened" });
+    expect(readdirSync(dataDir)).toEqual([]);
+    expect(() => openStore({ dataDir, appVersion, freeBytes: () => 11 * MB - 1 })).toThrow("11 MB");
+    openStore({ dataDir, appVersion, freeBytes: () => 11 * MB });
+    expect(storeFailure()).toBeNull();
+  });
+
+  it("is not asked for a store that is up to date, and a disk that does not say is no reason", () => {
+    const dataDir = tempDir();
+    openStore({ dataDir, appVersion, freeBytes: () => { throw new Error("not supported"); } });
+    closeStore();
+    openStore({ dataDir, appVersion, freeBytes: () => 0 });
+    expect(storeFailure()).toBeNull();
+  });
+
+  it("is counted with the copy before an update, or without it when an earlier start took it", () => {
+    const dataDir = tempDir();
+    let broken = true;
+    const first = openHdb({ dataDir, appVersion, migrations: migrations(() => false).slice(0, 1) });
+    first.db.exec("CREATE TABLE ballast (x); INSERT INTO ballast VALUES (randomblob(5000000))");
+    first.close();
+    const size = statSync(join(dataDir, HDB_FILE_NAME)).size;
+    const update = (free: number) => openHdb({ dataDir, appVersion, migrations: migrations(() => broken), freeBytes: () => free });
+    const before = readFileSync(join(dataDir, HDB_FILE_NAME));
+    expect(() => update(2 * size + 11 * MB - 1)).toThrow(/hattera\.db was not opened: .* MB are free, and it needs /);
+    expect(copies(dataDir)).toEqual([]);
+    expect(readFileSync(join(dataDir, HDB_FILE_NAME)).equals(before)).toBe(true);
+    expect(() => update(2 * size + 11 * MB)).toThrow(/no/);
+    expect(copies(dataDir)).toHaveLength(1);
+    broken = false;
+    expect(() => update(size + 11 * MB - 1)).toThrow(/was not opened/);
+    update(size + 11 * MB).close();
+  });
+
+  it("is not taken by a copy either", () => {
+    const dataDir = tempDir();
+    const hdb = openHdb({ dataDir, appVersion });
+    try {
+      const size = (hdb.db.prepare("SELECT page_count * page_size AS size FROM pragma_page_count, pragma_page_size").get() as { size: number }).size;
+      expect(() => takeScheduledBackup(hdb.db, dataDir, "daily", 1_000, () => size + 8 * MB - 1)).toThrow(/no copy of hattera\.db was taken: .* MB are free, and it needs /);
+      expect(copies(dataDir)).toEqual([]);
+      takeScheduledBackup(hdb.db, dataDir, "daily", 1_000, () => size + 8 * MB);
+      expect(copies(dataDir)).toHaveLength(1);
+    } finally { hdb.close(); }
   });
 });
 

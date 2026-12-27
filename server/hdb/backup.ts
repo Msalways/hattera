@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { assertSound, isDamage } from "./damage.ts";
 import { schemaVersion } from "./migrate.ts";
+import { assertRoom } from "./room.ts";
 
 export type BackupKind = "hourly" | "daily" | "weekly";
 export const BACKUP_KINDS: readonly BackupKind[] = ["hourly", "daily", "weekly"];
@@ -30,17 +31,26 @@ export const backupsDir = (dataDir: string) => join(dataDir, "backups");
 
 const stampOf = (at: number) => new Date(at).toISOString().replace(/[:.]/g, "-");
 
-/** A copy that is being written, or was when its process was killed. */
-const PARTIAL = /^hattera-.+\.db\.partial(?:-journal)?$/;
+const UNDER_WAY = ".partial";
+/** A copy that is being written, or was when its process was killed: a name
+ * made here, with UNDER_WAY. Nothing lists, counts or restores it. */
+const PARTIAL = /^hattera-[0-9A-Za-z.+_-]+-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z(?:-\d+)?\.db\.partial(?:-journal)?$/;
+
+export const isUnderWay = (file: string) => file.endsWith(UNDER_WAY);
+
+/** Removes what a kill left of a copy. One process writes copies at a time,
+ * so whoever is about to write one, or has just started, owns them all. */
+export function removeCutCopies(dir: string): void {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) if (entry.isFile() && PARTIAL.test(entry.name)) rmSync(join(dir, entry.name), { force: true });
+}
 
 /** A `VACUUM INTO` copy of `db` at `target`, there whole or not at all.
  * Outside any transaction; never onto an existing file. */
 export function vacuumInto(db: DatabaseSync, target: string): void {
   if (existsSync(target)) throw new Error(`a backup already exists at ${target}`);
-  const dir = dirname(target);
-  // One process writes here at a time, so what is there was cut short.
-  for (const name of readdirSync(dir)) if (PARTIAL.test(name)) rmSync(join(dir, name), { force: true });
-  const partial = `${target}.partial`;
+  removeCutCopies(dirname(target));
+  const partial = `${target}${UNDER_WAY}`;
   try {
     db.exec(`VACUUM INTO '${partial.replaceAll("'", "''")}'`);
     assertWhole(partial, schemaVersion(db));
@@ -73,7 +83,9 @@ function assertWhole(file: string, schema: number): void {
 }
 
 /** Takes one scheduled backup of this kind; returns its file. */
-export function takeScheduledBackup(db: DatabaseSync, dataDir: string, kind: BackupKind, at: number): string {
+export function takeScheduledBackup(db: DatabaseSync, dataDir: string, kind: BackupKind, at: number, freeBytes?: (dir: string) => number): string {
+  const { size } = db.prepare("SELECT page_count * page_size AS size FROM pragma_page_count, pragma_page_size").get() as { size: number };
+  assertRoom(dataDir, size, "no copy of hattera.db was taken", "", freeBytes);
   const dir = backupsDir(dataDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stem = `${PREFIX}${kind}-${stampOf(at)}`;

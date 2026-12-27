@@ -17,7 +17,7 @@ import { DATABASE_RETRY_MS, REAL_ALARM, SPINE_TIMER_KINDS, createTimerService, t
 import { createOutbox, type Outbox } from "../routing/outbox.ts";
 import { createProcessRecorder, createProcessStore, type ProcessControl, type ProcessStore, type ProcessWatch, type SweepReport } from "../routing/processes.ts";
 import { setCliProcessRecorder } from "../procs.ts";
-import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "./backup.ts";
+import { BACKUP_KINDS, BACKUP_PERIOD_MS, backupsDir, nextBackupDue, pruneBackups, removeCutCopies, takeScheduledBackup, type BackupKind } from "./backup.ts";
 import { pruneBoots } from "./boots.ts";
 import { DAMAGED, isDamage } from "./damage.ts";
 import { openHdb, type Hdb } from "./open.ts";
@@ -59,6 +59,8 @@ export function openStore(options: {
   timerAlarm?: Alarm;
   /** How long an orphan of an earlier start gets before SIGKILL. */
   orphanGraceMs?: number;
+  /** What the disk has free; tests pass their own. */
+  freeBytes?: (dir: string) => number;
   /** How processes are looked at and ended; tests pass their own. */
   processControl?: ProcessControl;
 }): Store {
@@ -68,9 +70,15 @@ export function openStore(options: {
   resetStoreHealth();
   let hdb: Hdb | null = null;
   try {
+    // First, for the room they take.
+    removeCutCopies(backupsDir(options.dataDir));
+  } catch (error) {
+    console.error(`[store] what a stop left of a copy could not be removed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
     // allowExtension: only for the sqlite-vec loadable the owner downloads
     // (K-16, knowledge/vector-index.ts); off until that one load call.
-    hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion, now: () => new Date(now()), allowExtension: true });
+    hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion, now: () => new Date(now()), allowExtension: true, ...(options.freeBytes ? { freeBytes: options.freeBytes } : {}) });
     try {
       pruneBoots(hdb.db, hdb.bootId);
     } catch (error) {

@@ -11,7 +11,7 @@
 // keys are on by default; VACUUM INTO fails inside a transaction and onto an
 // existing file; a trigger abort fails only its statement, not the
 // surrounding transaction.
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -19,6 +19,7 @@ import { migrationCopyOf, migrationCopyStem, pruneMigrationCopies, vacuumInto } 
 import { DAMAGED, isDamage } from "./damage.ts";
 import { applyPending, checkMigrationList, HdbOpenError, pendingMigrations, schemaVersion, verifyApplied, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
+import { assertRoom, NEW_STORE } from "./room.ts";
 import { ulid } from "./ulid.ts";
 
 export { HdbOpenError } from "./migrate.ts";
@@ -52,6 +53,8 @@ export interface OpenHdbOptions {
    * refused either way, and the method stays off until the loader turns it
    * on for its one call. */
   allowExtension?: boolean;
+  /** What the disk has free; tests pass their own (room.ts). */
+  freeBytes?: (dir: string) => number;
 }
 
 export function openHdb(options: OpenHdbOptions): Hdb {
@@ -61,6 +64,8 @@ export function openHdb(options: OpenHdbOptions): Hdb {
   mkdirSync(options.dataDir, { recursive: true, mode: 0o700 });
   const file = join(options.dataDir, HDB_FILE_NAME);
   const isNew = !existsSync(file);
+  const roomFor = (bytes: number) => assertRoom(options.dataDir, bytes, "hattera.db was not opened", " Make room, then start Hattera again.", options.freeBytes);
+  if (isNew) roomFor(NEW_STORE);
   if (isNew) closeSync(openSync(file, "a", 0o600));
   const db = new DatabaseSync(file, { timeout: BUSY_TIMEOUT_MS, enableForeignKeyConstraints: true, allowExtension: options.allowExtension ?? false });
   try {
@@ -72,10 +77,17 @@ export function openHdb(options: OpenHdbOptions): Hdb {
     } catch {
       // Permissions are best effort on file systems that do not keep them.
     }
+    const updates = applied.size > 0 && pendingMigrations(migrations, applied).length > 0;
+    let backupFile: string | null = null;
+    if (updates) {
+      backupFile = migrationCopyOf(db, options.dataDir);
+      // The copy, and as much again for the tables an update writes anew.
+      const { size } = statSync(file);
+      roomFor(NEW_STORE + size + (backupFile ? 0 : size));
+    }
     db.exec("PRAGMA journal_mode = WAL");
     db.exec("PRAGMA synchronous = NORMAL");
-    let backupFile: string | null = null;
-    if (applied.size > 0 && pendingMigrations(migrations, applied).length > 0) backupFile = migrationCopyOf(db, options.dataDir) ?? backup(db, options.dataDir, options.appVersion, schemaVersion(db), now());
+    if (updates) backupFile ??= backup(db, options.dataDir, options.appVersion, schemaVersion(db), now());
     try {
       applyPending(db, migrations, applied, options.appVersion, now().getTime());
     } catch (error) {

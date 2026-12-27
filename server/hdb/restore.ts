@@ -26,8 +26,8 @@ import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { vacuumInto, backupsDir } from "./backup.ts";
-import { DAMAGED, isDamage, MOVE_ASIDE } from "./damage.ts";
+import { backupsDir, isUnderWay, vacuumInto } from "./backup.ts";
+import { assertSound, DAMAGED, isDamage, MOVE_ASIDE } from "./damage.ts";
 import { checkMigrationList, schemaVersion, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { HDB_FILE_NAME, openHdb } from "./open.ts";
@@ -67,13 +67,16 @@ export interface RestoreOptions {
   now?: () => number;
 }
 
+/** A file with the journal of a write that was cut short beside it, opened
+ * for reading. */
+const SQLITE_READONLY_ROLLBACK = 776;
+
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 function versionOf(file: string): number {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    const integrity = (db.prepare("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check;
-    if (integrity !== "ok") throw new RestoreRefused(`${file} is not a sound database (integrity check: ${integrity})`);
+    assertSound(db);
     return schemaVersion(db);
   } finally {
     db.close();
@@ -119,7 +122,15 @@ export async function restoreHdb(options: RestoreOptions): Promise<RestoreReport
   const currentFile = join(options.dataDir, HDB_FILE_NAME);
   if (!existsSync(currentFile)) throw new RestoreRefused(`there is no hattera.db in ${options.dataDir} to restore into; start Hattera once so that it makes one, stop it, then restore`);
 
-  const backupSchema = versionOf(options.backupFile);
+  if (isUnderWay(options.backupFile)) throw new RestoreRefused(`${options.backupFile} was still being written when Hattera stopped, so it is not whole. Choose another copy.`);
+  let backupSchema: number;
+  try {
+    backupSchema = versionOf(options.backupFile);
+  } catch (error) {
+    // Also one whose journal says that its writing never ended.
+    if (!isDamage(error) && (error as { errcode?: unknown } | null)?.errcode !== SQLITE_READONLY_ROLLBACK) throw error;
+    throw new RestoreRefused(`${options.backupFile} is damaged, so nothing was restored. Choose another copy.`);
+  }
   if (backupSchema > latest) throw new RestoreRefused(`the backup has schema version ${backupSchema}, newer than this version of Hattera knows (${latest}); restore it with the version that made it`);
   // VACUUM INTO of a full disk, or a file that was never one.
   if (backupSchema === 0) throw new RestoreRefused(`${options.backupFile} holds no records of Hattera`);
@@ -127,7 +138,7 @@ export async function restoreHdb(options: RestoreOptions): Promise<RestoreReport
   try {
     currentSchema = versionOf(currentFile);
   } catch (error) {
-    throw isDamage(error) || error instanceof RestoreRefused ? new RestoreRefused(`${DAMAGED} Then stop it and restore.`) : error;
+    throw isDamage(error) ? new RestoreRefused(`${DAMAGED} Then stop it and restore.`) : error;
   }
   if (currentSchema > latest) throw new RestoreRefused(`hattera.db has schema version ${currentSchema}, newer than this version of Hattera knows (${latest}). Update Hattera, or, while it is stopped, ${MOVE_ASIDE} Then stop it and restore.`);
   if (currentSchema !== latest) throw new RestoreRefused(`hattera.db has schema version ${currentSchema}, not this version's ${latest}; start Hattera once so it migrates, stop it, then restore`);
