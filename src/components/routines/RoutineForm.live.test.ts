@@ -94,8 +94,12 @@ describe("a new routine", () => {
     expect(host.textContent).toContain("Scout works with its normal rights.");
   });
 
-  it("shows the next five runs", async () => {
+  it("shows the next five runs of one that repeats", async () => {
     await show();
+    expect(host.querySelector("[data-next-runs]")).toBeNull();
+    await open("When");
+    await type('select[aria-label="Repeat"]', "daily");
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
     expect(host.textContent).toContain("Next five runs once it is on");
     expect(host.querySelectorAll("[data-next-runs] time")).toHaveLength(5);
   });

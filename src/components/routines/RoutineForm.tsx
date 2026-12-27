@@ -46,6 +46,7 @@ export interface RoutineFormProps {
   onClose: () => void;
 }
 
+const offer = "rounded-lg bg-card px-3 py-1.5 text-[12.5px] font-medium text-accent-text hover:bg-raised disabled:opacity-40";
 const quiet = "rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-40";
 
 function Notice({ tone = "calm", children }: { tone?: "calm" | "warning"; children: ReactNode }) {
@@ -162,12 +163,12 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
         {live && edited && changedByOthers.length > 0 && <Notice tone="warning">
           <p>{t("routines.form.changedMeanwhile")}</p>
           {liveVersion && <VersionLines version={liveVersion} lines={changedByOthers} names={names} />}
-          <div className="flex gap-1"><button type="button" className={quiet} onClick={() => start(live)}>{t("routines.form.takeNew")}</button><button type="button" className={quiet} onClick={() => setBase(live)}>{t("routines.form.keepMine")}</button></div>
+          <div className="flex gap-1"><button type="button" className={offer} onClick={() => start(live)}>{t("routines.form.takeNew")}</button><button type="button" className={quiet} onClick={() => setBase(live)}>{t("routines.form.keepMine")}</button></div>
         </Notice>}
         {live?.proposed && liveVersion && <Notice>
           <p>{t("routines.form.waiting")}</p>
           <VersionLines version={live.proposed} lines={changedLines(liveVersion, live.proposed)} names={names} />
-          <div className="flex gap-1"><button type="button" disabled={busy} className={quiet} onClick={() => void act({ proposed: "use" }, start)}>{t("routines.form.useIt")}</button><button type="button" disabled={busy} className={quiet} onClick={() => void act({ proposed: "drop" }, start)}>{t("routines.form.drop")}</button></div>
+          <div className="flex gap-1"><button type="button" disabled={busy} className={offer} onClick={() => void act({ proposed: "use" }, start)}>{t("routines.form.useIt")}</button><button type="button" disabled={busy} className={quiet} onClick={() => void act({ proposed: "drop" }, start)}>{t("routines.form.drop")}</button></div>
         </Notice>}
 
         <div>

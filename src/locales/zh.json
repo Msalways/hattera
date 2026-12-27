@@ -1820,7 +1820,6 @@
   "computer.tab.routines": "例行工作",
   "routines.list": "例行工作清单",
   "routines.logs": "运行记录",
-  "routines.results.label": "将结果发布到",
   "routines.results.back": "返回结果",
   "routines.results.showReport": "显示报告",
   "routines.executionDetails": "运行详细数据 · {name}",

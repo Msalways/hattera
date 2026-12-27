@@ -14,14 +14,15 @@ export function NextRuns({ schedule, off = false }: { schedule: RoutineSchedule 
     let gone = false;
     const body = JSON.parse(asked) as RoutineSchedule | null;
     // A time that is being typed is not asked about at every key.
-    const timer = body && setTimeout(() => {
+    const timer = body && body.type !== "once" && setTimeout(() => {
       request(routineRoutes.preview, { body: { schedule: body } })
         .then((answer) => { if (!gone) setPreview(answer); })
         .catch(() => { if (!gone) setPreview(null); });
     }, 150);
     return () => { gone = true; if (timer) clearTimeout(timer); };
   }, [asked]);
-  if (!schedule || !preview || preview.problem) return null;
+  // One that runs a single time says so where its time is.
+  if (!schedule || schedule.type === "once" || !preview || preview.problem) return null;
   const timeZone = schedule.type === "cron" ? schedule.timeZone : preview.timeZone;
   const format = new Intl.DateTimeFormat(activeLocale(), { timeZone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   return <div data-next-runs>

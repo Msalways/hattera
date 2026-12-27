@@ -1571,7 +1571,6 @@
   "computer.tab.routines": "Рутини",
   "routines.list": "Список рутин",
   "routines.logs": "Логи запусків",
-  "routines.results.label": "Публікувати результати в",
   "routines.results.back": "Назад до результатів",
   "routines.results.showReport": "Показати звіт",
   "routines.executionDetails": "Деталі запуску · {name}",

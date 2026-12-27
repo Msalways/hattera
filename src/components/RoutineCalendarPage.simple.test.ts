@@ -197,7 +197,7 @@ describe("routine drawer", () => {
   it("shows bot, plain schedule, instructions, where it runs, results and the last three runs", () => {
     const { html } = details(routineItem(routine));
     for (const text of ["Bot", "Runner", "Schedule", scheduleLabel(routine.schedule), "What to do", routine.prompt,
-      "Runs on", "This computer", "Post results to", "Morning briefs", "Run logs", "On"]) {
+      "Runs on", "This computer", "Send the results to", "Morning briefs", "Run logs", "On"]) {
       expect(html, text).toContain(text);
     }
     expect(html.match(/aria-label="Open Morning brief run:/g)).toHaveLength(3);
