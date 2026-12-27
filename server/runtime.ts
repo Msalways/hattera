@@ -2426,7 +2426,7 @@ const mcpOAuth = new McpOAuthManager({
   },
   onChange: (name) => connections.signInChanged(name),
 });
-/** The apps bots reach by address, all through this server
+/** The apps bots are connected to, all through this server
  * (server/connections/gateway.ts). */
 const connections = createConnectionGateway({
   origin: `http://127.0.0.1:${PORT}`,
@@ -2440,6 +2440,7 @@ const connections = createConnectionGateway({
   },
   signIn: mcpOAuth,
   onChange: (name) => keptAnswers.connectionChanged(name),
+  working: ({ threadId }) => activeInternalGenerationByThread.has(threadId),
   log: { db: () => currentRoutingSpine()?.hdb.db ?? null, keepDays: () => boundRetentionDays() },
 });
 // OpenCode reads provider keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) from
@@ -2929,10 +2930,12 @@ function revokeEarlierTurnCapabilities(threadId: string): void {
 }
 
 /** Stop, a stall, a deleted bot or thread, a provider change: the thread's
- * bearers are retired too, so nothing that still holds one is honoured again. */
+ * bearers are retired too, so nothing that still holds one is honoured again,
+ * and the apps that run here for it end with the engine. */
 function revokeInternalCapabilitiesForThread(threadId: string): void {
   revokeEarlierTurnCapabilities(threadId);
   sessionCredentials.delete(threadId);
+  connections.endPrograms(threadId);
 }
 
 function revokeAllInternalCapabilities(): void {
@@ -3151,8 +3154,8 @@ function hooksIntegration(botId: string, threadId: string, generation: string): 
   return { url: `http://127.0.0.1:${PORT}`, token };
 }
 
-/** The bot's own connections as this turn's engine gets them: those reached by
- * address through this server, with the conversation's bearer. */
+/** The bot's own connections as this turn's engine gets them: through this
+ * server, with the conversation's bearer. */
 function connectionsIntegration(bot: BotRecord, threadId: string, generation: string) {
   return connections.mount(engineMcpServers(bot), () => mintInternalCapability({
     botId: bot.id, threadId, generation, depth: 0, kind: "connections", skillAuthoring: false, createdBots: 0, openedThreads: 0,
@@ -5363,6 +5366,7 @@ keptAnswers.bind({
 });
 store.onChange((change) => {
   if (change.type === "bot" || change.type === "bot.deleted") connections.recheckBot(change.botId);
+  if (change.type === "thread.deleted") connections.endPrograms(change.threadId);
   if (change.type === "bot" || change.type === "group" || change.type === "group.deleted" || change.type === "thread.deleted") keptAnswers.levelsChanged();
 });
 
@@ -14873,6 +14877,7 @@ async function startTurn(
       // turn or a slash command skips it even when replayed context leads.
       const clock = takesTurnClock(userTurnText) ? turnClockLine(Date.now(), hostTimeZone()) : "";
       sharedExecution?.assertThread(threadId);
+      connections.worksIn({ botId: bot.id, threadId }, cwd);
       const dispatch = await guardTurnDispatch(engine.sendTurn({
         threadId,
         botId: bot.id,
@@ -17690,6 +17695,7 @@ async function runGroupMemberTurn(
     // was sent with, a Chief's delegated level included (request.opened).
     const turnApprovalMode = roomTurnApprovalMode(readyBot, threadId, orchestration, preparedSelection);
     if (!done) releaseTurnLevel = roomTurnLevels.dispatched(threadId, readyBot.id, turnApprovalMode);
+    connections.worksIn({ botId: readyBot.id, threadId }, cwd);
     guardTurnDispatch(engine.sendTurn({
         threadId,
         ...(roomSessionKey ? { sessionKey: roomSessionKey } : {}),

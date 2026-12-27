@@ -11,6 +11,12 @@ import type { McpServerSpec } from "../contracts.ts";
  * one that is there now. */
 export const EDITION_HEADER = "Hattera-Connection-Edition";
 
+/** Goes with that address too, from an engine that takes only so many characters
+ * of an answer and has nothing between it and the app that cuts one
+ * (mcp-gate-config.ts, withResultBudget). It counts for an app that is a
+ * program: what comes from one reached by address was never cut. */
+export const BUDGET_HEADER = "Hattera-Result-Budget";
+
 /** Hattera's own answer to a call with an edition that is not current, and its
  * code. The code is the gateway's alone: an app's error that has it gets another
  * (routes/connections.ts), so whoever is answered by the gateway can tell that

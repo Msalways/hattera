@@ -1,19 +1,21 @@
 // The app gateway as the server uses it. An engine that is given a bot's
-// connections gets Hattera's own address for each one that is reached by
-// address, and the bearer of its conversation: never the app's address, its
-// headers or its sign-in. This module makes that exchange, and knows a
+// connections gets Hattera's own address for each one, whether the app is
+// reached by address or is a program on this computer, and the bearer of its
+// conversation: never the app's address, its headers or its sign-in, nor a
+// program's command, arguments or environment. This module makes that exchange, and knows a
 // connection's settings when a call comes in. The route (routes/connections.ts),
 // the helpers (supervisor.ts) and the log (call-log.ts) do the rest;
 // runtime.ts only wires it.
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
 import type { McpServerSpec, RemoteMcpSpec } from "../contracts.ts";
+import { spillDir } from "../mcp-gate-config.ts";
 import { type McpOAuthManager, withMcpSignIn } from "../mcp-oauth.ts";
 import { createConnectionRoutes } from "../routes/connections.ts";
 import type { InternalRouteHandler } from "../routes/table.ts";
 import { createConnectionCallLog, type ConnectionCallLogDeps } from "./call-log.ts";
 import { createConnectionHelpers, type ConnectionHelpersOptions } from "./supervisor.ts";
-import { ConnectionCallError, connectionIdentity, EDITION_HEADER } from "./types.ts";
+import { type ConnectionCaller, ConnectionCallError, connectionIdentity, EDITION_HEADER } from "./types.ts";
 
 export const CONNECTIONS_PATH = "/api/internal/connections/";
 
@@ -29,15 +31,17 @@ export interface ConnectionGatewayOptions {
   /** A connection that was given out is not what it was: edited, removed,
    * switched off or on, signed in to anew or out of. */
   onChange?(connection: string): void;
+  /** Whether a turn of this conversation is running. */
+  working?(caller: ConnectionCaller): boolean;
   log: ConnectionCallLogDeps;
-  helpers?: Omit<ConnectionHelpersOptions, "settings">;
+  helpers?: Omit<ConnectionHelpersOptions, "settings" | "place" | "working">;
 }
 
 export interface ConnectionGateway {
   route: InternalRouteHandler;
-  /** What an engine is given for `servers`. Those that are a command stay as
-   * they are, and one that needs a sign-in is left out. `bearer` is asked once,
-   * at once, and only when there is a connection to use it for. */
+  /** What an engine is given for `servers`. One that needs a sign-in is left
+   * out. `bearer` is asked once, at once, and only when there is a connection to
+   * use it for. */
   mount(servers: Record<string, McpServerSpec>, bearer: () => string): Promise<Record<string, McpServerSpec>>;
   /** What the bot's connection is now (connectionIdentity), as an engine would
    * be given it; undefined when the bot does not have it. */
@@ -50,6 +54,12 @@ export interface ConnectionGateway {
   /** This bot changed or was deleted: ends what it has under way with the
    * connections it has no longer. */
   recheckBot(botId: string): void;
+  /** A turn starts, and its engine works in this folder: the conversation's
+   * programs do as well. Undefined: in the home folder, as an engine then does. */
+  worksIn(caller: ConnectionCaller, folder: string | undefined): void;
+  /** The conversation was stopped or deleted: ends its programs, which could go
+   * on with what they were asked to do. */
+  endPrograms(threadId: string): void;
   stop(): Promise<void>;
 }
 
@@ -63,13 +73,14 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
    * change is seen as well. */
   const editions = new Map<string, { of: string | undefined; id: string }>();
 
-  /** The app's address and headers now. `refused`: those it has just answered
-   * 401 to, so the sign-in among them is renewed even if it looks valid. */
-  async function settings(connection: string, refused?: RemoteMcpSpec): Promise<RemoteMcpSpec | undefined> {
+  /** The app's address and headers now, or its command. `refused`: headers it
+   * has just answered 401 to, so the sign-in among them is renewed even if it
+   * looks valid. */
+  async function settings(connection: string, refused?: RemoteMcpSpec): Promise<McpServerSpec | undefined> {
     const token = /^Bearer (.+)$/.exec(refused?.headers.Authorization ?? "")?.[1];
     for (;;) {
       const server = options.server(connection);
-      if (!byAddress(server)) return undefined;
+      if (!byAddress(server)) return server;
       const ready = (await withMcpSignIn({ [connection]: server }, options.signIn, token))[connection];
       // Edited or removed while its sign-in was renewed.
       if (JSON.stringify(options.server(connection)) !== JSON.stringify(server)) continue;
@@ -80,11 +91,15 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     }
   }
 
-  const helpers = createConnectionHelpers({ ...options.helpers, settings });
-  const hasConnection = (connection: string, { botId }: { botId: string }) => {
-    const servers = options.serversOf(botId);
-    return Object.hasOwn(servers, connection) && byAddress(servers[connection]);
-  };
+  /** Where each bot of a thread works, as its last turn had it. */
+  const folders = new Map<string, Map<string, string | undefined>>();
+
+  const helpers = createConnectionHelpers({
+    ...options.helpers, settings,
+    place: (caller) => ({ folder: folders.get(caller.threadId)?.get(caller.botId), spillDir: spillDir(caller.threadId) }),
+    working: (caller) => options.working?.(caller) ?? false,
+  });
+  const hasConnection = (connection: string, { botId }: { botId: string }) => Object.hasOwn(options.serversOf(botId), connection);
   const route = createConnectionRoutes({ helpers, log: createConnectionCallLog(options.log), hasConnection, edition });
 
   const configured = (connection: string) => JSON.stringify(options.server(connection)) as string | undefined;
@@ -108,7 +123,7 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     return id;
   }
 
-  /** What an engine is given for a connection that is reached by address. */
+  /** What an engine is given for a connection. */
   const inPlaceOf = (connection: string, current: string, headers: Record<string, string> = {}): RemoteMcpSpec =>
     ({ type: "http", url: `${options.origin}${CONNECTIONS_PATH}${connection}`, headers: { ...headers, [EDITION_HEADER]: current } });
 
@@ -117,23 +132,15 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     async mount(servers, bearer) {
       // Before anything is waited for: what is given out is what is there now.
       const current = new Map(Object.keys(servers).map((name) => [name, edition(name)]));
-      if (!Object.values(servers).some(byAddress)) return servers;
+      if (!current.size) return {};
       const headers = { Authorization: `Bearer ${bearer()}` };
       const usable = await withMcpSignIn(servers, options.signIn);
       const given: Record<string, McpServerSpec> = {};
-      for (const [name, server] of Object.entries(servers)) {
-        if (!Object.hasOwn(usable, name)) continue;
-        given[name] = byAddress(server)
-          ? inPlaceOf(name, current.get(name)!, headers)
-          : server;
-      }
+      for (const name of Object.keys(servers)) if (Object.hasOwn(usable, name)) given[name] = inPlaceOf(name, current.get(name)!, headers);
       return given;
     },
     identity(connection, botId) {
-      const servers = options.serversOf(botId);
-      if (!Object.hasOwn(servers, connection)) return undefined;
-      const server = servers[connection]!;
-      return connectionIdentity(byAddress(server) ? inPlaceOf(connection, edition(connection)) : server);
+      return hasConnection(connection, { botId }) ? connectionIdentity(inPlaceOf(connection, edition(connection))) : undefined;
     },
     signInChanged: (connection) => void renew(connection),
     recheck() {
@@ -141,6 +148,15 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     },
     recheckBot(botId) {
       helpers.closeWhere((connection, caller) => caller.botId === botId && !hasConnection(connection, caller));
+    },
+    worksIn({ botId, threadId }, folder) {
+      const thread = folders.get(threadId) ?? new Map<string, string | undefined>();
+      folders.set(threadId, thread.set(botId, folder));
+    },
+    endPrograms(threadId) {
+      // The next turn says where it works.
+      folders.delete(threadId);
+      helpers.closeWhere((connection, caller) => caller.threadId === threadId && !byAddress(options.server(connection)));
     },
     stop: () => helpers.stop(),
   };

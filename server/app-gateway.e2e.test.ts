@@ -1,10 +1,11 @@
-// A bot's connections that are reached by address, through the real server and
-// each family of engines: what the engine's program is given holds neither the
-// app's address nor its key, a call made with it arrives with the key, and it
-// stops with the turn and with the connection. The programs are stand-ins that
-// call nothing: the test calls in their place, so how a program names an app's
-// tools, and when it asks, is not shown here. A model's API makes its own
-// calls. The parts have their own tests in connections/.
+// A bot's connections, to apps reached by address and to programs on this
+// computer, through the real server and each family of engines: what the
+// engine's program is given holds neither the app's address or command nor its
+// key, a call made with it arrives with the key, and it stops with the turn and
+// with the connection. The engines are stand-ins that call nothing: the test
+// calls in their place, so how an engine names an app's tools, and when it asks,
+// is not shown here. A model's API makes its own calls. The parts have their own
+// tests in connections/.
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -42,6 +43,30 @@ const release = () => join(dir, "release");
 /** One line for each start of a program: the names, never the values, of the
  * arguments and variables that held the app's address or key. */
 const leaksOf = (id: string) => `${dumpOf(id)}.leaks`;
+/** An app that is a program: it writes down where it was started and whether it
+ * had its key, and counts its calls. */
+const APP = `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+appendFileSync(process.argv[2], JSON.stringify({ pid: process.pid, folder: process.cwd(), key: process.env.MAIL_KEY }) + "\\n");
+let count = 0;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  const say = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+  if (method === "initialize") say({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "mail", version: "1" } });
+  if (method === "tools/list") say({ tools: [{ name: "read_notes", inputSchema: { type: "object" } }] });
+  if (method === "tools/call") say({ content: [{ type: "text", text: "count " + ++count }] });
+});
+`;
+const app = () => join(dir, "mail-program.mjs");
+const appLog = () => join(dir, "mail-program.log");
+const appStarts = () => (existsSync(appLog()) ? readFileSync(appLog(), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { pid: number; folder: string; key: string }) : []);
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const command = (key = KEY) => ({ command: process.execPath, args: [app(), appLog()], env: { MAIL_KEY: key } });
+const connectProgram = async (bot: string) => {
+  rmSync(appLog(), { force: true });
+  await api("POST", "/api/mcp/servers", { name: "mail", ...command(), enabled: true, bots: [bot] });
+};
 const TOOLS: FakeHttpMcpOptions = { tools: [{ name: TOOL, inputSchema: { type: "object" } }] };
 const KEYED: FakeHttpMcpOptions = { ...TOOLS, requireHeader: { name: "x-key", value: KEY } };
 
@@ -78,6 +103,7 @@ async function givenTo(id: string): Promise<RemoteMcpSpec> {
   await expect.poll(found, { timeout: 30_000 }).toBeDefined();
   expect(read()).not.toContain(KEY);
   expect(read()).not.toContain(mail.url);
+  expect(read()).not.toContain("mail-program");
   return found()!;
 }
 async function open(spec: RemoteMcpSpec): Promise<() => Promise<string>> {
@@ -123,6 +149,7 @@ async function allow(bot: string): Promise<void> {
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "omb-app-gateway-"));
   mail = await startFakeHttpMcp(KEYED);
+  writeFileSync(app(), APP);
   fixture = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, undefined, ["codex", "opencode"]);
   await api("PUT", "/api/config", { instances: { pi: { driver: "piAgent" } } });
   for (const { id, fake, env, dump } of ENGINES) {
@@ -130,7 +157,7 @@ beforeAll(async () => {
     writeFileSync(cli, [
       "#!/usr/bin/env node",
       'import { appendFileSync } from "node:fs";',
-      `const holds = (value) => ${JSON.stringify([KEY, new URL(mail.url).host])}.some((part) => value.includes(part));`,
+      `const holds = (value) => ${JSON.stringify([KEY, new URL(mail.url).host, "mail-program"])}.some((part) => value.includes(part));`,
       "const leaks = [...process.argv.map((value, index) => [`argument ${index}`, value]), ...Object.entries(process.env)].filter(([, value]) => holds(value)).map(([name]) => name);",
       `appendFileSync(${JSON.stringify(leaksOf(id))}, JSON.stringify(leaks) + "\\n");`,
       "delete process.env.FAKE_ACP_TEXT_REPLY;",
@@ -167,6 +194,49 @@ it.each(ENGINES)("$id is given Hattera's address, and the app's address and key 
   await connect(bot);
   expect(await statusFor(spec)).toBe(401);
   expect(mail.calls).toHaveLength(before + 1);
+  await disconnect();
+}, 90_000);
+
+it.each(ENGINES)("$id is given Hattera's address for an app that is a program too, and Stop ends the program", async ({ id, model }) => {
+  // What the engine before was given is not this one's.
+  rmSync(recordOf(id), { force: true });
+  const bot = await botOn(id, model);
+  await connectProgram(bot);
+  await control("send", "--bot", bot, "--text", "Read my notes.");
+  const spec = await givenTo(id);
+  expect(spec.url).toBe(`${fixture.info.url}${PATH}`);
+  // Nothing runs before it is asked something.
+  expect(appStarts()).toEqual([]);
+  expect(await (await open(spec))()).toContain("count 1");
+  expect(appStarts()).toMatchObject([{ key: KEY }]);
+  const starts = readFileSync(leaksOf(id), "utf8").trim().split("\n");
+  expect(starts.filter((names) => names !== "[]")).toEqual([]);
+  await stop(bot);
+  await expect.poll(() => alive(appStarts()[0]!.pid), { timeout: 10_000 }).toBe(false);
+  expect(await statusFor(spec)).toBe(401);
+  expect(appStarts()).toHaveLength(1);
+  await disconnect();
+}, 90_000);
+
+it("an app that is a program runs in the engine's folder, keeps its state for the next turn, and ends when its command is edited", async () => {
+  const bot = await botOn("claude", "fake-model");
+  await connectProgram(bot);
+  const spec = await turnOf(bot);
+  const call = await open(spec);
+  expect(await call()).toContain("count 1");
+  expect(appStarts()[0]!.folder).toBe(JSON.parse(readFileSync(dumpOf("claude"), "utf8")).cwd);
+  writeFileSync(release(), "");
+  expect((await control("wait", "--bot", bot, "--timeout", "30")).target.busy).toBe(false);
+  expect(await statusFor(spec)).toBe(503);
+
+  rmSync(release(), { force: true });
+  await control("send", "--bot", bot, "--text", "Read them again.");
+  await expect.poll(() => call().catch(String), { timeout: 30_000 }).toContain("count 2");
+  await api("PUT", "/api/mcp/servers/mail", command("another-key"));
+  await expect(call()).rejects.toThrow(/This app was changed/);
+  await expect.poll(() => alive(appStarts()[0]!.pid), { timeout: 10_000 }).toBe(false);
+  expect(appStarts()).toHaveLength(1);
+  await stop(bot);
   await disconnect();
 }, 90_000);
 

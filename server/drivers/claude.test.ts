@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hardStop } from "../lead-review/hard-stops.ts";
 import { DATA_DIR, ensureDirs, instanceConfigs, NATIVE_DIR } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
-import { EDITION_HEADER } from "../connections/types.ts";
+import { BUDGET_HEADER, EDITION_HEADER } from "../connections/types.ts";
 import { outsideToolScope } from "../outside-text.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import {
@@ -1950,6 +1950,15 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(JSON.stringify(seen.argv)).not.toContain("secret");
     // harness-owned mounts are already bounded and stay direct
     expect(seen.mcpConfig.mcpServers.ogb.args[0]).not.toContain("mcp-gate");
+  });
+
+  it("says how much of a result it takes where no gate cuts one", async () => {
+    const dump = join(scratch, "budget.json");
+    await create(undefined, { FAKE_CLAUDE_DUMP: dump, OMB_MCP_RESULT_BUDGET: "5000" });
+    const notes = { type: "http" as const, url: "http://127.0.0.1:1/api/internal/connections/notes", headers: { [EDITION_HEADER]: "a" } };
+    await instance.adapter.sendTurn({ threadId: "t-budget", text: "hi", integrations: { custom: { notes } } });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(JSON.parse(readFileSync(dump, "utf8")).mcpConfig.mcpServers.notes).toEqual({ ...notes, headers: { ...notes.headers, [BUDGET_HEADER]: "5000" } });
   });
 
   it("mounts bot servers directly when the result budget is turned off", async () => {

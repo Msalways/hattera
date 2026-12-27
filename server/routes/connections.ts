@@ -23,7 +23,7 @@ import type { ServerResponse } from "node:http";
 
 import type { ConnectionCallLog, ConnectionOutcome } from "../connections/call-log.ts";
 import { readConnectionMessage, readNotification, requestKey, toolFailed, type AcceptedMessage } from "../connections/frame.ts";
-import { CHANGED, CHANGED_CODE, ConnectionCallError, EDITION_HEADER, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
+import { BUDGET_HEADER, CHANGED, CHANGED_CODE, ConnectionCallError, EDITION_HEADER, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
 import { PASS, type InternalRouteContext, type InternalRouteHandler } from "./table.ts";
 
 export interface ConnectionRoutesDeps {
@@ -230,7 +230,7 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
   }
 
   async function call(res: ServerResponse, conversation: Conversation, client: Client, connection: string, caller: ConnectionCaller,
-    message: AcceptedMessage, id: string, sentBytes: number, allowed: () => boolean, current: () => boolean): Promise<void> {
+    message: AcceptedMessage, id: string, sentBytes: number, allowed: () => boolean, current: () => boolean, budget: number): Promise<void> {
     if (res.destroyed) return;
     const opening = message.method === "initialize";
     const abort = new AbortController();
@@ -253,7 +253,7 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
     };
     try {
       const session = await sessionFor(conversation, connection, caller);
-      const result = await session.request(message.method, token ? message.progress!.paramsWith(token) : message.params, abort.signal, mayLeave);
+      const result = await session.request(message.method, token ? message.progress!.paramsWith(token) : message.params, abort.signal, mayLeave, budget);
       outcome = message.act.kind === "tool" && toolFailed(result) ? "tool-error" : "ok";
       received = Buffer.byteLength(result);
       send(res, `{"jsonrpc":"2.0","id":${id},"result":${result}}`);
@@ -315,7 +315,10 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
       if (!client) return refuse(res, message.id === undefined ? 503 : 200, message.id ?? "null", -32603, TOO_MANY);
       const conversation = conversations.get(key)!;
       client.current = allowed;
-      if (message.id !== undefined) return await call(res, conversation, client, connection, caller, message, message.id, bytes, allowed, current);
+      if (message.id !== undefined) {
+        const budget = Number(req.headers[BUDGET_HEADER.toLowerCase()]);
+        return await call(res, conversation, client, connection, caller, message, message.id, bytes, allowed, current, Number.isSafeInteger(budget) && budget > 0 ? budget : 0);
+      }
 
       if (message.method === "notifications/cancelled") {
         // The app knows the call by another id, so its helper tells it. Without
