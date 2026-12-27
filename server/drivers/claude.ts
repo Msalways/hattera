@@ -49,6 +49,7 @@ import type {
   TextGenerationOptions,
 } from "../contracts.ts";
 import { gateServer, resultBudget } from "../mcp-gate-config.ts";
+import { directLoopback } from "../proxy-env.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
 import { THIS_ACTION, type LastingAllow } from "../../shared/lasting-allow.ts";
 import { stableJson } from "./action-key.ts";
@@ -328,7 +329,9 @@ export function claudeEnvironment(
   // in the instance environment) stays. One riding along in the parent's
   // env never does: it would flip a subscription login to pay-as-you-go.
   if (!applied.injected && !instanceEnvironment.ANTHROPIC_API_KEY) delete env.ANTHROPIC_API_KEY;
-  return env;
+  // The CLI connects to Hattera's own address by itself, and would go through
+  // the person's proxy to do it.
+  return { ...env, ...directLoopback(env) };
 }
 
 /** Escape hatch back to the pre-isolation launch, where a bot inherited this
