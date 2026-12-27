@@ -2,7 +2,7 @@
 // owned by the caller; only registered, schema-validated calls reach this file.
 import { createHash } from "node:crypto";
 import type { ValidateFunction } from "ajv";
-import { CHANGED, CHANGED_CODE, connectionIdentity, EDITION_HEADER, OUTCOME_UNKNOWN_CODE } from "../connections/types.ts";
+import { CHANGED_CODE, connectionIdentity, EDITION_HEADER, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE } from "../connections/types.ts";
 import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -30,6 +30,9 @@ export interface ChatToolCallView { title: string; input: Record<string, unknown
 /** The transport cannot safely continue this turn. A dispatched operation may
  * already have taken effect, so callers must not retry it through a new round. */
 export class ChatToolSessionError extends Error {}
+/** Hattera's own word that a call was not performed. The model reads it and
+ * the turn goes on. */
+class NotPerformed extends Error {}
 export interface ChatToolSession {
   definitions: ChatToolDefinition[];
   validate(name: string, args: unknown): void;
@@ -169,9 +172,9 @@ class ChatMcpClient {
       this.pending.delete(message.id);
       // An app's own words are not passed on; these are Hattera's, known by a
       // code that its gateway lets no app use.
-      const code = this.throughGateway && "error" in message && object(message.error) ? message.error.code : undefined;
-      if ("error" in message) entry.reject(new Error(code === CHANGED_CODE ? CHANGED
-        : code === OUTCOME_UNKNOWN_CODE ? `The app did not finish this call. ${OUTCOME_UNKNOWN}` : "MCP request failed; inspect the configured integration"));
+      const { code, message: words } = this.throughGateway && object(message.error) ? message.error : {};
+      if ((code === CHANGED_CODE || code === NOT_PERFORMED_CODE) && typeof words === "string") entry.reject(new NotPerformed(words));
+      else if ("error" in message) entry.reject(new Error(code === OUTCOME_UNKNOWN_CODE ? `The app did not finish this call. ${OUTCOME_UNKNOWN}` : "MCP request failed; inspect the configured integration"));
       else if (!("result" in message)) entry.reject(new Error("MCP response has no result"));
       else entry.resolve(message.result);
     }
@@ -205,7 +208,7 @@ class ChatMcpClient {
         catch { finish(new Error("MCP request could not be sent")); }
       });
     } catch (error) {
-      await this.close();
+      if (!(error instanceof NotPerformed)) await this.close();
       throw error;
     }
   }
@@ -415,6 +418,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         return { text: boundedText(parts.join("\n") || (images.length ? "Screenshot captured." : "(empty result)")), ok: result.isError !== true && unsupported === 0,
           ...(images.length ? { images } : {}) };
       } catch (error) {
+        if (error instanceof NotPerformed) return { text: error.message, ok: false };
         await close();
         throw new ChatToolSessionError(error instanceof Error ? error.message : "MCP transport failed; execution outcome may be uncertain");
       }

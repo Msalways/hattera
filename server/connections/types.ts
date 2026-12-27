@@ -24,6 +24,14 @@ export const BUDGET_HEADER = "Hattera-Result-Budget";
 export const CHANGED = "This app was changed, so nothing was performed. It can be used again in the next turn.";
 export const CHANGED_CODE = -32050;
 
+/** The code of Hattera's answer to any other call that nothing came of: the
+ * app cannot be used now, or the bot does not have it. The gateway's alone too. */
+export const NOT_PERFORMED_CODE = -32052;
+
+/** Said when an app was taken from the bot during its turn, switched off or
+ * removed. */
+export const TAKEN = "This bot does not have this app any more, so nothing was performed. Go on without it, and say so if the request needs it.";
+
 /** The code of Hattera's answer to a call that went out and has no answer: the
  * gateway's alone as well, so that its warning is told from an app's words. */
 export const OUTCOME_UNKNOWN_CODE = -32051;

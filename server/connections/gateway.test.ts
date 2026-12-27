@@ -164,12 +164,12 @@ describe("a call", () => {
     expect(JSON.stringify(mail.seenHeaders)).not.toContain(BEARER);
 
     own.delete("mail");
-    await expect(call(client)).rejects.toThrow(/403/);
+    await expect(call(client)).rejects.toThrow(/does not have this app any more/);
     own.add("mail");
     expect(JSON.stringify(await call(client))).toContain("recorded");
     delete configured.mail;
     gateway.recheck();
-    await expect(call(client)).rejects.toThrow(/403/);
+    await expect(call(client)).rejects.toThrow(/does not have this app any more/);
     expect(mail.calls).toHaveLength(2);
   });
 
@@ -371,7 +371,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     gateway.recheckBot("ada");
     await ends;
     await expect.poll(running).toBe(1);
-    await expect(use(hers, "add")).rejects.toThrow(/403/);
+    await expect(use(hers, "add")).rejects.toThrow(/does not have this app any more/);
     ends = expect(use(his, "wait")).rejects.toThrow(/may or may not have been carried out/);
     await expect.poll(() => noted().filter((entry) => entry.called === "wait")).toHaveLength(2);
     configured.notes = program("another-key");

@@ -203,7 +203,7 @@ it.each(ENGINES)("$id is given Hattera's address, and the app's address and key 
   expect(starts.filter((names) => names !== "[]")).toEqual([]);
 
   await disconnect();
-  await expect(call()).rejects.toThrow(/403/);
+  await expect(call()).rejects.toThrow(/does not have this app any more/);
   expect(mail.calls).toHaveLength(before + 1);
   // With the app there again, what a stopped turn was given is worth nothing.
   await stop(bot);

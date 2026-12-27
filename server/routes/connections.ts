@@ -23,7 +23,7 @@ import type { ServerResponse } from "node:http";
 
 import type { ConnectionCallLog, ConnectionOutcome } from "../connections/call-log.ts";
 import { readConnectionMessage, readNotification, requestKey, toolFailed, type AcceptedMessage } from "../connections/frame.ts";
-import { BUDGET_HEADER, CHANGED, CHANGED_CODE, ConnectionCallError, EDITION_HEADER, OUTCOME_UNKNOWN_CODE, type ConnectionCaller, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
+import { BUDGET_HEADER, CHANGED, CHANGED_CODE, ConnectionCallError, EDITION_HEADER, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE, TAKEN, type ConnectionCaller, type ConnectionFailure, type ConnectionHelpers, type ConnectionSession } from "../connections/types.ts";
 import { PASS, type InternalRouteContext, type InternalRouteHandler } from "./table.ts";
 
 export interface ConnectionRoutesDeps {
@@ -58,6 +58,14 @@ const MAX_HELD = 100;
 const MAX_HELD_CHARS = 4_096;
 /** Unread bytes after which a client gets no more notifications. */
 const MAX_UNREAD = 32 * 1024 * 1024;
+
+/** Hattera's own words to a bot, with their code. */
+type Refusal = [code: number, words: string];
+const GATEWAY_CODES = [CHANGED_CODE, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE];
+/** The code of a failure whose words are Hattera's. */
+const CODES: Partial<Record<ConnectionFailure, number>> = {
+  "outcome-unknown": OUTCOME_UNKNOWN_CODE, unavailable: NOT_PERFORMED_CODE, credentials: NOT_PERFORMED_CODE,
+};
 
 interface Call {
   requestId: string;
@@ -230,7 +238,7 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
   }
 
   async function call(res: ServerResponse, conversation: Conversation, client: Client, connection: string, caller: ConnectionCaller,
-    message: AcceptedMessage, id: string, sentBytes: number, allowed: () => boolean, current: () => boolean, budget: number): Promise<void> {
+    message: AcceptedMessage, id: string, sentBytes: number, allowed: () => boolean, refusal: () => Refusal | undefined, budget: number): Promise<void> {
     if (res.destroyed) return;
     const opening = message.method === "initialize";
     const abort = new AbortController();
@@ -261,11 +269,9 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
       const failure = failureOf(error);
       outcome = failure.kind;
       const refused = stopped && failure.kind === "cancelled";
-      const changed = refused && !current();
-      const words = changed ? CHANGED
-        : refused ? "This call was not sent: the turn it belongs to is over, or the bot no longer has this connection." : failure.message;
-      const ours = failure.code === CHANGED_CODE || failure.code === OUTCOME_UNKNOWN_CODE;
-      const code = changed ? CHANGED_CODE : failure.kind === "outcome-unknown" ? OUTCOME_UNKNOWN_CODE : ours ? -32603 : failure.code;
+      const why = refused ? refusal() : undefined;
+      const words = why ? why[1] : refused ? "This call was not sent: the turn it belongs to is over." : failure.message;
+      const code = why ? why[0] : CODES[failure.kind] ?? (GATEWAY_CODES.includes(failure.code) ? -32603 : failure.code);
       // A cancelled request gets no answer (the protocol's rule).
       if (!abort.signal.aborted) send(res, errorText(id, code, words));
       if (opening) forget(conversation, client);
@@ -279,10 +285,10 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
   }
 
   async function post(ctx: InternalRouteContext, connection: string, caller: ConnectionCaller, key: string, sessionId: string | undefined, requireAllowed: () => void,
-    current: () => boolean): Promise<void> {
+    refusal: () => Refusal | undefined): Promise<void> {
     const { req, res } = ctx;
     const letIn = holds(requireAllowed);
-    const allowed = () => letIn() && current();
+    const allowed = () => letIn() && !refusal();
     let mine = 0;
     /** Counts this call as at least this large. */
     const hold = (bytes: number) => {
@@ -310,15 +316,16 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
       const message = readConnectionMessage(text);
       // A request is answered by its id; without one only the status can say it.
       if (!message.ok) return refuse(res, message.id === "null" ? 400 : 200, message.id, message.code, message.message);
-      requireAllowed();
-      if (!current()) return refuse(res, message.id === undefined ? 503 : 200, message.id ?? "null", CHANGED_CODE, CHANGED);
+      ctx.requireActive();
+      const why = refusal();
+      if (why) return refuse(res, message.id === undefined ? 503 : 200, message.id ?? "null", ...why);
       const client = clientFor(key, message.method === "initialize" && message.id !== undefined ? randomUUID() : sessionId);
       if (!client) return refuse(res, message.id === undefined ? 503 : 200, message.id ?? "null", -32603, TOO_MANY);
       const conversation = conversations.get(key)!;
       client.current = allowed;
       if (message.id !== undefined) {
         const budget = Number(req.headers[BUDGET_HEADER.toLowerCase()]);
-        return await call(res, conversation, client, connection, caller, message, message.id, bytes, allowed, current, Number.isSafeInteger(budget) && budget > 0 ? budget : 0);
+        return await call(res, conversation, client, connection, caller, message, message.id, bytes, allowed, refusal, Number.isSafeInteger(budget) && budget > 0 ? budget : 0);
       }
 
       if (message.method === "notifications/cancelled") {
@@ -354,16 +361,19 @@ export function createConnectionRoutes(deps: ConnectionRoutesDeps): InternalRout
       ctx.requireActive();
       if (!deps.hasConnection(connection, caller)) throw Object.assign(new Error("this bot does not have this connection"), { status: 403 });
     };
-    requireAllowed();
     // The client was given the app as it was then: its tools, and what a person
     // allowed for them, are not to be used on another.
     const current = () => req.headers[EDITION_HEADER.toLowerCase()] === deps.edition(connection);
+    /** Why this request goes nowhere, in words for the bot. */
+    const refusal = (): Refusal | undefined => !deps.hasConnection(connection, caller) ? [NOT_PERFORMED_CODE, TAKEN] : current() ? undefined : [CHANGED_CODE, CHANGED];
     const key = JSON.stringify([connection, caller.botId, caller.threadId]);
     const header = req.headers["mcp-session-id"];
     // One without a session id is let in as well: the header is the server's to
     // demand, and newer revisions of the protocol have none.
     const sessionId = typeof header === "string" && header ? header : undefined;
-    if (method === "POST") return post(ctx, connection, caller, key, sessionId, requireAllowed, current);
+    // Its message is read first: the answer to it is what a bot gets to read.
+    if (method === "POST") return post(ctx, connection, caller, key, sessionId, requireAllowed, refusal);
+    requireAllowed();
     if (method === "GET") {
       if (!current()) return refuse(res, 503, "null", CHANGED_CODE, CHANGED);
       const client = clientFor(key, sessionId);

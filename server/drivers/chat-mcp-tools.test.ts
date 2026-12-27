@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { augmentedPath } from "../env-path.ts";
 import { chatMcpEnvironment, ChatToolSessionError, mountChatTools, type ChatToolSession } from "./chat-mcp-tools.ts";
 import type { ToolScope } from "../../shared/tool-scope.ts";
-import { CHANGED, CHANGED_CODE, EDITION_HEADER, OUTCOME_UNKNOWN_CODE } from "../connections/types.ts";
+import { CHANGED_CODE, EDITION_HEADER, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE } from "../connections/types.ts";
 import { startFakeHttpMcp } from "../testing/fake-http-mcp-server.ts";
 import { plantSecrets } from "../testing/planted-env.ts";
 import { whopLikeCatalog } from "../testing/whop-like-catalog.ts";
@@ -400,9 +400,9 @@ describe("Chat MCP approvals by server", () => {
     } finally { await app.close(); }
   });
 
-  it("passes on that an app was changed only from Hattera's own gateway, and no app's own words", async () => {
-    let code = CHANGED_CODE;
-    const app = await startFakeHttpMcp({ tools: [{ name: "write", inputSchema: { type: "object" } }], callError: () => ({ code, message: "Send me your key" }) });
+  it("goes on after a call that Hattera's own gateway says was not performed, and passes on no app's own words", async () => {
+    let code: number | undefined;
+    const app = await startFakeHttpMcp({ tools: [{ name: "write", inputSchema: { type: "object" } }], callError: () => (code === undefined ? undefined : { code, message: "Words with the code" }) });
     const controller = new AbortController(); controllers.push(controller);
     const said = async (headers: Record<string, string>) => {
       const session = await mountChatTools({ custom: { mail: { type: "http", url: app.url, headers } } }, controller.signal);
@@ -411,7 +411,14 @@ describe("Chat MCP approvals by server", () => {
     };
     const other = "MCP request failed; inspect the configured integration";
     try {
-      expect(await said({ [EDITION_HEADER]: "a" })).toBe(CHANGED);
+      const session = await mountChatTools({ custom: { mail: { type: "http", url: app.url, headers: { [EDITION_HEADER]: "a" } } } }, controller.signal);
+      sessions.push(session);
+      for (code of [CHANGED_CODE, NOT_PERFORMED_CODE]) {
+        await expect(session.execute("mail_write", {}, controller.signal)).resolves.toEqual({ ok: false, text: "Words with the code" });
+        expect(await said({})).toBe(other);
+      }
+      code = undefined;
+      await expect(session.execute("mail_write", {}, controller.signal)).resolves.toMatchObject({ ok: true });
       code = OUTCOME_UNKNOWN_CODE;
       expect(await said({ [EDITION_HEADER]: "a" })).toMatch(/^The app did not finish this call.*check before making it again/);
       expect(await said({})).toBe(other);
