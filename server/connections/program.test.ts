@@ -12,6 +12,8 @@ import type { McpServerSpec, StdioMcpSpec } from "../contracts.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { startFakeHttpMcp } from "../testing/fake-http-mcp-server.ts";
 import { setCliProcessRecorder } from "../procs.ts";
+import { AnswerRoom } from "../mcp-http.ts";
+import { ProgramClient } from "./program.ts";
 import { type ConnectionHelpersOptions, createConnectionHelpers, forkConnectionChild } from "./supervisor.ts";
 import { ConnectionCallError, type ConnectionCaller, type ConnectionSession } from "./types.ts";
 
@@ -25,7 +27,7 @@ const FAKE = fileURLToPath(new URL("../testing/fake-mcp-server.ts", import.meta.
  * what it hears. Its helper program is only there to be left behind. */
 const PROGRAM = `
 import { spawn } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, closeSync } from "node:fs";
 import { createInterface } from "node:readline";
 const [, , log, mode] = process.argv;
 const note = (what) => appendFileSync(log, JSON.stringify({ pid: process.pid, ...what }) + "\\n");
@@ -59,7 +61,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   if (name === "answer-and-end") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [], big: "x".repeat(500000) } }) + "\\n", () => process.exit(0));
   if (name === "refuse") say({ id, error: { code: -32602, message: "no " + process.env.NOTES_KEY + " or " + params.arguments.word + " in " + process.cwd() } });
-  if (name === "ask" || name === "ping") { waiting.set("asked", text); say({ id: "q", method: name === "ask" ? "elicitation/create" : "ping" }); }
+  if (name === "ask" || name === "ping") { waiting.set("asked", text); say({ id: "q", method: name === "ask" ? params.arguments.method ?? "elicitation/create" : "ping" }); }
   if (name === "ask-in-vain") { waiting.set("asked", () => say({ id, error: { code: -32000, message: "nobody answered" } })); say({ id: "q", method: "elicitation/create" }); }
   if (name === "ask-and-say-little") { waiting.set("asked", () => say({ id, result: params.arguments.result })); say({ id: "q", method: "elicitation/create" }); }
   if (name === "repeat") {
@@ -71,6 +73,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   if (name === "repeat-in-error") say({ id, error: { code: -32000, message: "no way through " + process.env.HTTPS_PROXY } });
   if (name === "progress") { process.stdout.write('{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":12345678901234567890}}\\n'); process.stdout.write('{"jsonrpc":"2.0","id":' + id + ',"result":{"structuredContent":{"n":12345678901234567890}}}\\n'); }
+  // A letter in another encoding, cut off by the end of its line.
+  if (name === "stray") { process.stdout.write(Buffer.from([0x43, 0x72, 0xe9, 0x0a])); text("read"); }
+  if (name === "stop-reading") { setInterval(() => {}, 1000); text("deaf"); closeSync(0); }
+  if (name === "empty") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id }) + "\\n");
+  if (name === "big") text("x".repeat(params.arguments.size));
   if (name === "large") text("row ".repeat(10000));
   if (name === "endless") process.stdout.write("x".repeat(33 * 1024 * 1024));
 });
@@ -310,6 +317,18 @@ describe("an app that is a program", () => {
     expect(helpers.state("notes")).toBe("running");
   });
 
+  it("passes on no password that stands inside an address of its settings, nor one right after an option", async () => {
+    const url = `postgres://reader:${encodeURIComponent("db/pass-0123")}@db.example.test/notes`;
+    const spec = { ...program("works", { NOTES_KEY: url, OTHER: "x" }) };
+    const { helpers } = gateway({ notes: { ...spec, args: [...spec.args, `--mirror=${url.replace("db%2Fpass-0123", "mirror-pass-9")}`, "-pshort-option-1"] } }, { place: () => ({ folder: dir, spillDir: "" }) });
+    const session = await helpers.session("notes", ATLAS);
+    for (const word of ["db/pass-0123", "mirror-pass-9", "reader:db/pass-0123", "short-option-1"]) {
+      expect((await failureOf(call(session, "refuse", { word }))).message).toBe(`no «redacted» or «redacted» in ${dir}`);
+    }
+    // An answer is not cleaned of them: such a password can be a plain word.
+    expect((await failureOf(call(session, "refuse", { word: "reader of notes" }))).message).toBe(`no «redacted» or reader of notes in ${dir}`);
+  });
+
   it("passes on the program's own error without its key or its arguments, and with the folder it names", async () => {
     const { helpers } = gateway({ notes: { ...program(), env: { NOTES_KEY: KEY, NOTES_DIR: dir } } }, { place: () => ({ folder: dir, spillDir: "" }) });
     const failure = await failureOf(call(await helpers.session("notes", ATLAS), "refuse", { word: ARGUMENT }));
@@ -343,8 +362,71 @@ describe("an app that is a program", () => {
     expect(await said({})).toEqual({ content: [note] });
     expect(await said({ isError: true })).toEqual({ content: [note], isError: true });
     expect(await said({ content: [], isError: true })).toEqual({ content: [note], isError: true });
+    // Its other questions have words of their own.
+    for (const [method, own] of [["roots/list", /which folders it may work in/], ["sampling/createMessage", /wanted a model to write/]] as const) {
+      expect((JSON.parse(await call(session, "ask", { method })) as { content: { text: string }[] }).content[1]!.text).toMatch(own);
+    }
     // Only the call it asked in, and a ping is no question.
     for (const name of ["count", "ping"]) expect((JSON.parse(await call(session, name)) as { content: unknown[] }).content).toHaveLength(1);
+  });
+
+  it("reads the answer after a line that ends in the middle of a letter", async () => {
+    const { helpers } = gateway({ notes: program() });
+    expect(textOf(await call(await helpers.session("notes", ATLAS), "stray"))).toBe("read");
+  });
+
+  it("counts a program that no longer reads as ended: its calls end, and the next one starts it anew", async () => {
+    const { helpers } = gateway({ notes: program() });
+    const session = await helpers.session("notes", ATLAS);
+    const waiting = failureOf(call(session, "wait"));
+    await until("the call arrived", () => calls("wait").length === 1);
+    expect(textOf(await call(session, "stop-reading"))).toBe("deaf");
+    // Seen when the next one is written to it.
+    for (const lost of [waiting, failureOf(call(session, "count"))]) expect(await lost).toMatchObject({ kind: "outcome-unknown", message: expect.stringContaining("check before making it again") });
+    await until("it ended", () => !alive(starts()[0]!.pid));
+    expect(textOf(await call(session, "count"))).toBe("1");
+    expect(starts()).toHaveLength(2);
+  });
+
+  it("does not take an answer without a result for a success", async () => {
+    const { helpers } = gateway({ notes: program() });
+    const session = await helpers.session("notes", ATLAS);
+    expect(await failureOf(call(session, "empty"))).toMatchObject({ kind: "outcome-unknown", message: expect.stringContaining("without a result") });
+    expect(textOf(await call(session, "count"))).toBe("1");
+  });
+
+  it("keeps a program whose large answer finds no room, and ends its calls", async () => {
+    const room = new AnswerRoom(1_000_000);
+    const other = room.share();
+    const client = new ProgramClient(program(), { cwd: dir, room });
+    cleanups.push(() => client.close());
+    await client.initialize("test", live());
+    const ask = (name: string, args: object = {}) => client.request("tools/call", { name, arguments: args }, live());
+    expect(textOf(await ask("count"))).toBe("1");
+    other.set(2_000_000);
+    const both = await Promise.allSettled([ask("wait"), ask("big", { size: 3_000_000 })]);
+    for (const one of both) expect(one).toMatchObject({ status: "rejected", reason: { message: expect.stringContaining("too many large answers at once") } });
+    expect(client.streamEnded).toBe(false);
+    expect(textOf(await ask("count"))).toBe("2");
+    other.set(0);
+    expect(textOf(await ask("big", { size: 1_500_000 }))).toHaveLength(1_500_000);
+  });
+
+  it("gets what a process gets in its folder, below its own entry, and starts anew when that changes", async () => {
+    let env: Record<string, string> = { GIT_CONFIG_VALUE_0: "Owner", NOTES_KEY: "not-this-one" };
+    let refuses = false;
+    const { helpers } = gateway({ notes: program() }, { place: () => { if (refuses) throw new Error(`no identity in ${dir}`); return { folder: dir, env, spillDir: "" }; } });
+    const session = await helpers.session("notes", ATLAS);
+    await call(session, "count");
+    expect(textOf(await call(session, "count"))).toBe("2");
+    expect(starts()[0]!.env).toMatchObject({ GIT_CONFIG_VALUE_0: "Owner", NOTES_KEY: KEY });
+    env = { GIT_CONFIG_VALUE_0: "Somebody else" };
+    expect(textOf(await call(session, "count"))).toBe("1");
+    expect(starts()[1]!.env).toMatchObject({ GIT_CONFIG_VALUE_0: "Somebody else" });
+    refuses = true;
+    const failure = await failureOf(call(session, "count"));
+    expect(failure).toMatchObject({ kind: "unavailable", message: expect.stringContaining("nothing was sent") });
+    expect(failure.message).not.toContain(dir);
   });
 
   it("stops a program that writes more in one message than is ever read", async () => {
@@ -434,6 +516,29 @@ describe("a program is ended, with all it started,", () => {
     expect(textOf(await call(atlas, "count"))).toBe("1");
   });
 
+  it("when the folder is to go while its helper or it is still starting, and none starts there then", async () => {
+    const work = folder("work");
+    for (const helperRuns of [false, true]) {
+      const { helpers, started } = gateway({ notes: program() }, { place: ({ botId }) => ({ folder: botId === "atlas" ? work : dir, spillDir: "" }) });
+      const session = await helpers.session("notes", ATLAS);
+      if (helperRuns) await call(await helpers.session("notes", NOVA), "count");
+      const before = starts().length;
+      const waiting = failureOf(call(session, "count"));
+      await until("the call is on its way", () => started.length === 1);
+      const during = helpers.endProgramsIn(work);
+      expect((await failureOf(call(session, "count"))).message).toMatch(/is being deleted, so nothing was sent/);
+      expect((await during).left).toBe(0);
+      expect(await waiting).toMatchObject({ kind: "unavailable", message: expect.stringContaining("nothing was sent") });
+      expect(starts().filter((entry) => entry.started === work && alive(entry.pid))).toEqual([]);
+      expect(calls("count")).toHaveLength(helperRuns ? 1 : 0);
+      // Whatever was started there had ended when it was said so.
+      const after = starts().length;
+      expect(after - before).toBeLessThanOrEqual(1);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(starts()).toHaveLength(after);
+    }
+  });
+
   // Windows has no way to hold a process.
   it.skipIf(process.platform === "win32")("when its helper no longer listens and the folder is to go", async () => {
     const { helpers, started } = gateway({ notes: program("stubborn") }, { place: () => ({ folder: folder("work"), spillDir: "" }), lookMs: 60_000 });
@@ -461,11 +566,11 @@ process.kill(process.pid, "SIGKILL");
 
 describe("the record of what Hattera started", () => {
   it("has each program from its start to its end, with its folder and nothing of its command", async () => {
-    const seen: { pid: number; pgid: number | null; cwd: string | null; owner: object; ended: boolean }[] = [];
+    const seen: { pid: number; pgid: number | null; cwd: string | null; owner: object; ended: boolean; treeKnown?: boolean | undefined }[] = [];
     setCliProcessRecorder({ spawned(child, spawned) {
       const entry = { ...spawned, ended: false };
       seen.push(entry);
-      child.once("exit", () => { entry.ended = true; });
+      child.once("exit", (_code, _signal, treeKnown) => { Object.assign(entry, { ended: true, treeKnown }); });
     } });
     cleanups.push(async () => setCliProcessRecorder(null));
     const { helpers, started } = gateway({ notes: program() }, { place: () => ({ folder: folder("work"), spillDir: "" }) });
@@ -475,11 +580,14 @@ describe("the record of what Hattera started", () => {
     expect(seen).toEqual([{ pid, pgid: process.platform === "win32" ? null : pid, cwd: join(dir, "work"), owner: {}, ended: false }]);
     helpers.closeWhere(() => true);
     await until("its end was noted", () => seen[0]!.ended);
+    expect(seen[0]!.treeKnown).toBe(true);
     expect(alive(pid)).toBe(false);
     // A helper that is killed cannot say it: its own end does.
     await call(await helpers.session("notes", ATLAS), "count");
     started[0]!.kill("SIGKILL");
     await until("its end was noted as well", () => seen.length === 2 && seen[1]!.ended);
+    // On Windows nobody can say then whether something it started is left.
+    expect(seen[1]!.treeKnown).toBe(process.platform !== "win32");
   });
 });
 

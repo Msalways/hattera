@@ -12,7 +12,7 @@ import { childEnv, DIRECT } from "../child-env.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { recordStartedElsewhere, spawnCli } from "../procs.ts";
 import { createProcessStore, parseFacts, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts, type ProcessRow } from "./processes.ts";
-import { startRoutingSpine, stopRoutingSpine } from "./spine.ts";
+import { endProgramsAnd, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
 
 const opened: Hdb[] = [];
 const started: ChildProcess[] = [];
@@ -116,7 +116,7 @@ describe("process table and orphan sweep (P2-09)", () => {
     const [left, ended] = [0, 1].map(() => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }));
     started.push(left!, ended!);
     recordStartedElsewhere(left!.pid!, "/somewhere");
-    recordStartedElsewhere(ended!.pid!, "/somewhere")();
+    recordStartedElsewhere(ended!.pid!, "/somewhere")(true);
     // What tells it from a later process of the same id is read beside it.
     await until(() => spine.hdb.db.prepare("SELECT count(*) AS n FROM run_processes WHERE exe IS NOT NULL").get()!.n === 2);
     expect(spine.processes.liveUnder("/somewhere")).toMatchObject([{ pid: left!.pid, pgid: process.platform === "win32" ? null : left!.pid, runId: null, sessionKey: null }]);
@@ -173,6 +173,23 @@ describe("process table and orphan sweep (P2-09)", () => {
     const id = leftLive(pid, facts);
     const report = createProcessStore(hdb).sweep({ graceMs: 10 });
     expect(report.gone.map((row) => row.id)).toEqual([id]);
+  });
+
+  it("does not say that what a process started is gone where nobody can see it, and a folder it ran in counts as in use until the next start", async () => {
+    const dataDir = tempDir();
+    const spine = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
+    recordStartedElsewhere(990_001, "/somewhere/inner")(false);
+    recordStartedElsewhere(990_002, "/somewhere")(true);
+    expect(spine.processes.treeUnknownUnder("/somewhere")).toMatchObject([{ pid: 990_001, state: "exited", treeUnknown: true }]);
+    expect(spine.processes.treeUnknownUnder("/elsewhere")).toEqual([]);
+    const endProgramsIn = endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, spine.processes);
+    expect([await endProgramsIn("/somewhere"), await endProgramsIn("/elsewhere")]).toEqual([{ ended: 1, left: 1 }, { ended: 1, left: 0 }]);
+    // Hattera was gone before them: only a group can still be asked about.
+    const [grouped, alone] = [spine.processes.register({ pid: 990_003, pgid: 990_003, cwd: "/somewhere" }), spine.processes.register({ pid: 990_004, pgid: null, cwd: "/somewhere" })];
+    stopRoutingSpine();
+    const next = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
+    expect([grouped, alone].map(({ id }) => next.processes.get(id))).toMatchObject([{ state: "gone", treeUnknown: false }, { state: "gone", treeUnknown: true }]);
+    expect(next.processes.treeUnknownUnder("/somewhere")).toEqual([]);
   });
 
   it("sets exited with its time and code when a spawned child exits cleanly, and attributes it to the live run on its thread", async () => {

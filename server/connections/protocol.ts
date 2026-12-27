@@ -2,6 +2,7 @@
 // over the private channel the helper is forked with. An app's messages cross
 // as JSON text: the supervisor never parses them.
 import type { McpServerSpec } from "../contracts.ts";
+import type { ProgramState } from "./program.ts";
 import type { ConnectionFailure } from "./types.ts";
 
 /** One thing to pass on to the app, for one conversation's session. */
@@ -15,6 +16,8 @@ export interface ConnectionCall {
   folder?: string;
   /** For an app that is a program: whether it may reach the desktop. */
   screen?: boolean;
+  /** For an app that is a program: what a process gets in that folder besides. */
+  env?: Record<string, string>;
   /** For an app that is a program: how much of a tool's answer goes back, and
    * where the whole of it is saved (mcp-result-trim.ts). */
   trim?: { budget: number; spillDir: string };
@@ -43,6 +46,6 @@ export type FromConnectionChild =
   | { type: "result"; id: number; result: string }
   | { type: "failed"; id: number; kind: ConnectionFailure; code: number; message: string }
   | { type: "notification"; session: string; line: string }
-  /** A program was started in this folder, or is gone with all it started. */
-  | { type: "program"; pid: number; folder: string; running: boolean }
+  /** A program was started in this folder, or has ended (ProgramState). */
+  | { type: "program"; pid: number; folder: string; now: ProgramState }
   | { type: "pong" };

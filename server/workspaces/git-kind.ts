@@ -793,7 +793,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
    * there, or they have ended. */
   async function endPrograms(path: string): Promise<{ why: string | null; ended: number }> {
     const { ended, left } = await deps.endProgramsIn?.(path) ?? { ended: 0, left: 0 };
-    return { ended, why: left ? "a program of an app runs there and could not be ended" : null };
+    return { ended, why: left ? "a program of an app, or something it started, may still run there" : null };
   }
 
   /** Takes a worktree's folder away and has git forget it, or says why not.

@@ -106,8 +106,9 @@ export interface CliProcessOwner {
  * cannot leave one unrecorded (P2-09: the routing spine's process table and
  * its orphan sweep at the next boot). Installed while the spine runs. */
 export interface CliProcessRecorder {
-  /** `cwd`: the folder it was started in, when the spawn named one. */
-  spawned(child: { once(event: "exit", listener: (code: number | null) => void): unknown }, spawn: { pid: number; pgid: number | null; owner: CliProcessOwner; cwd: string | null }): void;
+  /** `cwd`: the folder it was started in, when the spawn named one.
+   * `treeKnown` false: nobody knows whether what it started has ended too. */
+  spawned(child: { once(event: "exit", listener: (code: number | null, signal?: unknown, treeKnown?: boolean) => void): unknown }, spawn: { pid: number; pgid: number | null; owner: CliProcessOwner; cwd: string | null }): void;
 }
 
 let recorder: CliProcessRecorder | null = null;
@@ -117,11 +118,12 @@ export function setCliProcessRecorder(next: CliProcessRecorder | null): void {
 }
 
 /** The same for a child that another process of Hattera's started with
- * spawnCli and told this one of. Answers what to call when it is gone. */
-export function recordStartedElsewhere(pid: number, cwd: string): () => void {
+ * spawnCli and told this one of. Answers what to call when it is gone, with
+ * whether all it started is as well. */
+export function recordStartedElsewhere(pid: number, cwd: string): (treeKnown: boolean) => void {
   const child = new EventEmitter();
   recorder?.spawned(child, { pid, pgid: process.platform === "win32" ? null : pid, owner: {}, cwd });
-  return () => { child.emit("exit", null); };
+  return (treeKnown) => { child.emit("exit", null, null, treeKnown); };
 }
 
 /** The environment of a CLI started in `cwd`, from the one it was given
@@ -134,6 +136,12 @@ let workspaceEnv: CliWorkspaceEnv | null = null;
 
 export function setCliWorkspaceEnv(next: CliWorkspaceEnv | null): void {
   workspaceEnv = next;
+}
+
+/** What the same adds for a process that another one of Hattera's starts in
+ * `cwd` (connections/program.ts). */
+export function workspaceVariables(cwd: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(workspaceEnv?.(cwd, {}) ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }
 
 /** `env` is not optional: left out, Node hands the child this server's whole

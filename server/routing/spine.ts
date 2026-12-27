@@ -351,7 +351,7 @@ export function startRoutingSpine(options: {
     const ownerSetup = createOwnerSetup({ env: commandEnv, launch });
     const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, ownerSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
       reviewInUse: reviewCheckoutUse({ runs, processes, ...(options.programs ? { isProgram: options.programs.isProgram } : {}) }),
-      ...(options.programs ? { endProgramsIn: options.programs.endProgramsIn } : {}), ...reviewStore });
+      ...(options.programs ? { endProgramsIn: endProgramsAnd(options.programs, processes) } : {}), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
     activeReviewCheckouts = reviewCheckouts;
     void reviewCheckouts.sweep().then((gone) => {
@@ -591,6 +591,15 @@ export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
   return decided;
 }
 
+/** Ends the programs in a folder that is to go, and counts as left those that
+ * have ended but may have left something that runs. */
+export function endProgramsAnd(programs: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }> }, processes: Pick<ProcessStore, "treeUnknownUnder">) {
+  return async (folder: string) => {
+    const { ended, left } = await programs.endProgramsIn(folder);
+    return { ended, left: left + processes.treeUnknownUnder(folder).length };
+  };
+}
+
 /** spawnCli's recorder while the spine runs. May: a child that could not be
  * recorded still runs (failing its spawn would stop the turn over
  * bookkeeping); what is lost is that a crash would leave it unswept. The
@@ -601,8 +610,8 @@ const processRecorder: CliProcessRecorder = {
     const row = guarded("may", "process-register", `could not record process ${spawn.pid}`, null,
       (spine) => spine.processes.register({ pid: spawn.pid, pgid: spawn.pgid, sessionKey: spawn.owner.threadId ?? null, cwd: spawn.cwd }));
     if (!row) return;
-    child.once("exit", (code) => {
-      guarded("may", "process-exit", `could not record the exit of process ${spawn.pid}`, undefined, (spine) => spine.processes.exited(row.id, code));
+    child.once("exit", (code, _signal, treeKnown) => {
+      guarded("may", "process-exit", `could not record the exit of process ${spawn.pid}`, undefined, (spine) => spine.processes.exited(row.id, code, treeKnown));
       // A4: a review checkout whose run ended goes once its engine is gone.
       activeReviewCheckouts?.processExited(row.id);
     });

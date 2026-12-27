@@ -16,7 +16,10 @@ import { idValue } from "../mcp-frame.ts";
 import { type AnswerRoom, answerTo, type BeforeSending, frameText, handshake, MAX_REMOTE_MCP_BYTES, McpHttpError, McpRpcError, type RemoteMcpClient, unwrap } from "../mcp-http.ts";
 import { type TextMessage, textMessages } from "../mcp-message-text.ts";
 import { proxyCleaner } from "../mcp-remote-errors.ts";
+import { ProcessTree } from "../process-tree.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
+
+export type ProgramState = "running" | "gone" | "not known";
 
 /** What a connection's helper asks of an app, however it is reached. */
 export type AppClient = Pick<RemoteMcpClient, "streamEnded" | "initialize" | "request" | "notify" | "listen" | "close">;
@@ -45,13 +48,16 @@ export interface ProgramOptions {
   cwd: string;
   /** Whether it may reach the person's desktop. */
   screen?: boolean;
+  /** What it gets in this folder besides: its own entry still comes first. */
+  env?: Record<string, string> | undefined;
   room?: AnswerRoom;
   maxBytes?: number;
   onNotification?: (message: TextMessage) => void;
   /** The program asked for something, and was refused or answered. */
   onAsked?: (method: string) => void;
-  /** Told of the process, and once it and what it started are gone. */
-  onProcess?: (pid: number, running: boolean) => void;
+  /** Told of the process, and once it is gone: with what it started, or
+   * without anybody knowing that. */
+  onProcess?: (pid: number, now: ProgramState) => void;
 }
 
 interface Pending {
@@ -72,13 +78,15 @@ export class ProgramClient implements AppClient {
   private over = false;
   private startFailure: ProgramNotStarted | undefined;
   private stopping: Promise<void> | undefined;
+  /** What it started, where no process group holds that together. */
+  private readonly tree: ProcessTree | undefined;
 
   constructor(spec: StdioMcpSpec, options: ProgramOptions) {
     this.options = options;
     this.share = options.room?.share();
     // Its entry names everything else it needs (child-env.ts). The helper was
     // started with the PATH a configured program is found on (fork.ts).
-    const env = childEnv({ pass: options.screen ? [...CONFIGURED_SERVER, ...DESKTOP_SESSION] : CONFIGURED_SERVER, set: spec.env });
+    const env = childEnv({ pass: options.screen ? [...CONFIGURED_SERVER, ...DESKTOP_SESSION] : CONFIGURED_SERVER, set: { ...options.env, ...spec.env } });
     this.clean = proxyCleaner(env);
     try {
       this.child = spawnCli(spec.command, spec.args, { cwd: options.cwd, stdio: ["pipe", "pipe", "pipe"], env });
@@ -88,17 +96,21 @@ export class ProgramClient implements AppClient {
     }
     const { child } = this;
     const { pid } = child;
-    if (pid) options.onProcess?.(pid, true);
+    if (pid) options.onProcess?.(pid, "running");
+    if (pid && process.platform === "win32") this.tree = new ProcessTree(pid, () => child.exitCode === null && child.signalCode === null);
     child.once("error", () => { if (pid === undefined) this.failedToStart(); });
     // Read, so that it can go on, and kept nowhere: it often holds secrets.
     child.stderr.resume();
     child.stdout.on("error", () => {});
     this.read(child.stdout);
-    child.once("exit", () => {
+    const finish = () => {
       this.over = true;
       // What it started may hold its output open, and has no use without it.
       void this.stop().then(() => setTimeout(() => this.fail(ended(false)), REST_MS));
-    });
+    };
+    child.once("exit", finish);
+    // One that no longer reads can be asked nothing, though it may run on.
+    child.stdin.once("close", () => { if (!this.over) finish(); });
     child.once("close", () => this.fail(ended(false)));
   }
 
@@ -116,6 +128,8 @@ export class ProgramClient implements AppClient {
       const result = await this.request("initialize", handshake(clientName), signal);
       this.write(frameText({ method: "notifications/initialized" }, undefined));
       this.ready = true;
+      // By now a wrapper such as npx has started the app itself.
+      void this.tree?.look();
       return result;
     } catch (error) {
       if (this.startFailure) throw this.startFailure;
@@ -170,7 +184,7 @@ export class ProgramClient implements AppClient {
   }
 
   private write(line: string): void {
-    // One that has just ended: its exit says so.
+    // Closed otherwise: every call ends with that (see the constructor).
     if (this.child?.stdin.writable) this.child.stdin.write(`${line}\n`);
   }
 
@@ -192,13 +206,15 @@ export class ProgramClient implements AppClient {
     if (!child?.pid) return Promise.resolve();
     this.stopping ??= (async () => {
       if (child.exitCode === null && child.signalCode === null) {
+        await this.tree?.look();
         child.stdin.end();
         await new Promise<void>((done) => {
           const timer = setTimeout(done, this.ready ? LEAVE_MS : 0);
           child.once("exit", () => { clearTimeout(timer); done(); });
         });
       }
-      if (await killCliTree(child, TERM_MS)) this.options.onProcess?.(child.pid!, false);
+      if (!await killCliTree(child, TERM_MS)) return;
+      this.options.onProcess?.(child.pid!, !this.tree || await this.tree.end(TERM_MS) ? "gone" : "not known");
     })();
     return this.stopping;
   }
@@ -206,32 +222,37 @@ export class ProgramClient implements AppClient {
   private read(output: NodeJS.ReadableStream): void {
     const maxBytes = this.options.maxBytes ?? MAX_REMOTE_MCP_BYTES;
     const decoder = new StringDecoder("utf8");
-    /** The line being read, in the pieces it came in. */
-    let line: string[] = [];
+    /** The line being read, in the pieces it came in; undefined while the
+     * rest of one that is given up goes by. */
+    let line: string[] | undefined = [];
     let bytes = 0;
     output.on("data", (chunk: Buffer) => {
       let from = 0;
       for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, from)) {
-        line.push(decoder.write(chunk.subarray(from, end)));
+        // `end`: a letter that is cut off here has no second half on the next line.
+        const rest = decoder.end(chunk.subarray(from, end));
+        const whole = line && [...line, rest].join("");
         from = end + 1;
-        const whole = line.join("");
         line = [];
         bytes = 0;
-        this.hear(whole);
+        if (whole !== undefined) this.hear(whole);
       }
-      line.push(decoder.write(chunk.subarray(from)));
+      line?.push(decoder.write(chunk.subarray(from)));
       bytes += chunk.length - from;
-      try {
-        if (bytes > maxBytes) throw new McpHttpError("protocol", "a message too large");
-        this.share?.set(bytes);
-      } catch (error) {
-        // Whose answer this is stands in the part that is not read, so nobody
-        // can go on with this program.
+      if (bytes > maxBytes) {
+        // It may never end this line.
         output.removeAllListeners("data");
         output.resume();
         this.over = true;
-        this.fail(error as Error);
+        this.fail(new McpHttpError("protocol", "a message too large"));
         void this.stop();
+        return;
+      }
+      if (line) try { this.share?.set(bytes); } catch (error) {
+        // Others hold the room now. Whose answer this is stands in the part
+        // that is not read, so every call ends; the program keeps its state.
+        line = undefined;
+        this.fail(error as Error);
       }
     });
   }
@@ -250,7 +271,11 @@ export class ProgramClient implements AppClient {
       }
       const entry = typeof id === "number" ? this.pending.get(id) : undefined;
       if (!entry) continue;
-      try { entry.resolve(String(unwrap(message) ?? "{}")); } catch (error) { entry.reject(error as Error); }
+      try {
+        const result = unwrap(message);
+        if (result === undefined) entry.reject(new McpHttpError("protocol", "an answer without a result"));
+        else entry.resolve(String(result));
+      } catch (error) { entry.reject(error as Error); }
     }
   }
 }

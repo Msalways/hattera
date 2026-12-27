@@ -1,0 +1,93 @@
+// What a program started on Windows, on a list of processes written here. Real
+// ones there: the last test, on Windows only.
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { describe, expect, it } from "vitest";
+
+import { type ListedProcess, parseProcessList, ProcessTree } from "./process-tree.ts";
+
+const at = (second: number) => `2026-12-28T10:00:${String(second).padStart(2, "0")}.0000000Z`;
+
+function system(listed: ListedProcess[]) {
+  const state = { all: listed as ListedProcess[] | undefined, killed: [] as number[], deaf: new Set<number>() };
+  return {
+    state,
+    list: async () => state.all,
+    kill: async (pid: number) => {
+      state.killed.push(pid);
+      if (!state.deaf.has(pid)) state.all = state.all?.filter((one) => one.pid !== pid);
+    },
+  };
+}
+const WRAPPER = { pid: 10, parent: 1, started: at(1) };
+const APP = { pid: 11, parent: 10, started: at(2) };
+const BROWSER = { pid: 12, parent: 11, started: at(3) };
+const OTHER = { pid: 90, parent: 1, started: at(1) };
+
+describe("what a program started", () => {
+  it("is ended with it, though the first process has gone before", async () => {
+    const windows = system([OTHER, BROWSER, APP, WRAPPER]);
+    let runs = true;
+    const tree = new ProcessTree(10, () => runs, windows);
+    await tree.look();
+    runs = false;
+    windows.state.all = [OTHER, BROWSER, APP];
+    expect(await tree.end(1_000)).toBe(true);
+    expect(windows.state.killed.sort()).toEqual([11, 12]);
+    expect(windows.state.all).toEqual([OTHER]);
+  });
+
+  it("is not said to be gone when it was never seen, when one stays, or when the list cannot be read", async () => {
+    const unseen = system([APP]);
+    expect(await new ProcessTree(10, () => false, unseen).end(1_000)).toBe(false);
+    expect(unseen.state.killed).toEqual([]);
+    const stays = system([WRAPPER, APP]);
+    stays.state.deaf.add(11);
+    expect(await new ProcessTree(10, () => true, stays).end(30)).toBe(false);
+    const unread = system([WRAPPER]);
+    const tree = new ProcessTree(10, () => true, unread);
+    await tree.look();
+    unread.state.all = undefined;
+    expect(await tree.end(1_000)).toBe(false);
+  });
+
+  it("leaves alone what only may be its own, and says that nobody knows", async () => {
+    const windows = system([WRAPPER, APP]);
+    let runs = true;
+    const tree = new ProcessTree(10, () => runs, windows);
+    await tree.look();
+    // Started by one of its own after the last look, which has ended since.
+    runs = false;
+    windows.state.all = [OTHER, BROWSER];
+    expect(await tree.end(1_000)).toBe(false);
+    expect(windows.state.killed).toEqual([]);
+  });
+
+  it("is told by start time from a later process with the same id, and from what that one started", async () => {
+    const windows = system([WRAPPER, APP]);
+    let runs = true;
+    const tree = new ProcessTree(10, () => runs, windows);
+    await tree.look();
+    runs = false;
+    const later = [{ pid: 11, parent: 90, started: at(30) }, { pid: 13, parent: 11, started: at(31) }, { pid: 14, parent: 10, started: at(0) }];
+    windows.state.all = later;
+    expect(await tree.end(1_000)).toBe(true);
+    expect(windows.state.all).toEqual(later);
+  });
+
+  it("is read from the system's list, without the lines that say nothing", () => {
+    expect(parseProcessList(`0|0|\r\n4|0|${at(0)}\r\n10|4|${at(1)}\r\nan error\r\n`)).toEqual([{ pid: 4, parent: 0, started: at(0) }, { pid: 10, parent: 4, started: at(1) }]);
+    expect(parseProcessList("")).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "win32")("is ended on a real Windows", async () => {
+    const wrapper = spawn(process.execPath, ["-e", "const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000)"], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    const pid = Number(String((await once(wrapper.stdout, "data"))[0]));
+    const tree = new ProcessTree(wrapper.pid!, () => wrapper.exitCode === null && wrapper.signalCode === null);
+    expect((await tree.look())?.running).toEqual(expect.arrayContaining([wrapper.pid, pid]));
+    wrapper.kill();
+    await once(wrapper, "exit");
+    expect(await tree.end(10_000)).toBe(true);
+    expect(() => process.kill(pid, 0)).toThrow();
+  }, 60_000);
+});

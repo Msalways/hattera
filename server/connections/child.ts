@@ -34,7 +34,7 @@ const ANSWERS_BYTES = 96 * 1024 * 1024;
 
 interface AppSession {
   client: AppClient;
-  /** Where a program was started, and whether it has the desktop. */
+  /** Where a program was started, with what, and whether it has the desktop. */
   place: string;
   /** The app's answer to the handshake, as JSON text. */
   opened: Promise<string>;
@@ -47,8 +47,8 @@ interface AppSession {
 interface Running {
   call: ConnectionCall;
   controller: AbortController;
-  /** The app wanted to ask the person something while this was under way. */
-  asked: boolean;
+  /** What the app asked for while this was under way, and was refused. */
+  asked: Set<string>;
   /** Lets the call out, while it waits for that. */
   go: (() => void) | undefined;
 }
@@ -78,21 +78,22 @@ function use(next: McpServerSpec): void {
   clean = host === undefined ? configured : (text) => configured(text).split(host).join("«redacted»");
 }
 
-function clientFor({ session: key, folder, screen = false }: ConnectionCall): AppClient {
+function clientFor({ session: key, folder, screen = false, env }: ConnectionCall): AppClient {
   const onNotification = (message: { line?: string }) => send({ type: "notification", session: key, line: message.line! });
   // It does not say in which call it asks, so each one that is open is told.
   const onAsked = (method: string) => {
-    if (method === "elicitation/create") for (const one of running.values()) if (one.call.session === key) one.asked = true;
+    const why = REFUSED.get(method);
+    if (why) for (const one of running.values()) if (one.call.session === key) one.asked.add(why);
   };
   if ("url" in spec) return new RemoteMcpClient(spec, { keptOpen: true, room, ...(viaProxy ? { fetch: viaProxy } : {}), onNotification, onAsked });
   // Where an engine works that was given no folder.
   const cwd = folder ?? homedir();
   const client: ProgramClient = new ProgramClient(spec, {
-    cwd, screen, room, onNotification, onAsked,
-    onProcess: (pid, runs) => {
+    cwd, screen, env, room, onNotification, onAsked,
+    onProcess: (pid, now) => {
       // Told of its start before there is a client to keep.
-      if (!runs) programs.delete(pid);
-      send({ type: "program", pid, folder: cwd, running: runs });
+      if (now !== "running") programs.delete(pid);
+      send({ type: "program", pid, folder: cwd, now });
     },
   });
   if (client.pid !== undefined) programs.set(client.pid, client);
@@ -101,7 +102,7 @@ function clientFor({ session: key, folder, screen = false }: ConnectionCall): Ap
 
 function sessionOf(call: ConnectionCall): AppSession {
   const key = call.session;
-  const place = JSON.stringify([call.folder, call.screen ?? false]);
+  const place = JSON.stringify([call.folder, call.screen ?? false, call.env]);
   const current = sessions.get(key);
   if (current && !current.client.streamEnded && current.place === place) return current;
   // A program in another folder, or with a screen this turn may not have, ends
@@ -246,13 +247,20 @@ function cut(call: ConnectionCall, result: string): string {
   }
 }
 
-const ASKED = "This app wanted to ask the person something during this call. Hattera cannot show such a question yet, so the app was told no. "
-  + "Ask the person yourself if their answer is needed, and give it to the app in the next call.";
+/** What an app may ask of the program that uses it, and is not given here:
+ * our words for the bot. */
+const REFUSED = new Map([
+  ["elicitation/create", "This app wanted to ask the person something during this call. An app cannot do that through Hattera, so it was told no. "
+    + "Ask the person yourself if their answer is needed, and give it to the app in the next call."],
+  ["roots/list", "This app wanted to know which folders it may work in. An app is not told that through Hattera. Name the folder in the call if its tool takes one."],
+  ["sampling/createMessage", "This app wanted a model to write something for it during this call. An app cannot do that through Hattera, so it was told no. "
+    + "Write it yourself if it is needed, and give it to the app in the next call."],
+]);
 
 /** The answer to a tool call in which the app asked: what it made of the
  * refusal, which may be nothing, and our words after it. */
-function withQuestion(result: string): string {
-  const note = JSON.stringify({ type: "text", text: ASKED });
+function withQuestion(result: string, words: string): string {
+  const note = JSON.stringify({ type: "text", text: words });
   const fields = jsonFields(result);
   if (!fields) return result;
   const content = fields.get("content");
@@ -267,7 +275,7 @@ const NOT_JSON = "The params are not JSON this connection can pass on, so nothin
 const TOO_MUCH = "This app's calls and answers already hold as much as Hattera takes at once, so nothing was sent. Try again when one of them has ended.";
 
 async function answer(call: ConnectionCall): Promise<void> {
-  const one: Running = { call, controller: new AbortController(), asked: false, go: undefined };
+  const one: Running = { call, controller: new AbortController(), asked: new Set(), go: undefined };
   running.set(call.id, one);
   const before = clean;
   const share = room.share();
@@ -281,7 +289,7 @@ async function answer(call: ConnectionCall): Promise<void> {
       if (!params) return send({ type: "failed", id: call.id, kind: "rpc", code: -32602, message: NOT_JSON });
     }
     const whole = cut(call, await perform(call, params, one));
-    const result = one.asked && call.method === "tools/call" ? withQuestion(whole) : whole;
+    const result = one.asked.size && call.method === "tools/call" ? withQuestion(whole, [...one.asked].join(" ")) : whole;
     share.set(length + result.length, true);
     await new Promise<void>((written) => send({ type: "result", id: call.id, result }, written));
   } catch (error) {
@@ -289,7 +297,7 @@ async function answer(call: ConnectionCall): Promise<void> {
     // sign-in replaced during the call is cleaned out as well as the new one.
     if (one.controller.signal.aborted) return;
     const failure = describe(error, call.method, (text) => clean(before(text)));
-    send({ type: "failed", id: call.id, ...failure, ...(one.asked ? { message: `${failure.message} ${ASKED}` } : {}) });
+    send({ type: "failed", id: call.id, ...failure, message: [failure.message, ...one.asked].join(" ") });
   } finally {
     share.set(0);
     running.delete(call.id);

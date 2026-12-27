@@ -47,10 +47,10 @@ export interface ConnectionHelpersOptions {
    * `refused` are settings the app has just answered 401 to: give fresh ones if
    * there are any, even where the old ones look valid. */
   settings(connection: string, refused?: RemoteMcpSpec): Promise<McpServerSpec | undefined>;
-  /** Where a program works for this conversation, whether it may reach the
-   * desktop, and where the whole of an answer goes that is cut. Asked before
-   * each of its calls. */
-  place?: (caller: ConnectionCaller) => { folder?: string | undefined; screen?: boolean; spillDir: string };
+  /** Where a program works for this conversation, what it gets there besides
+   * (workspaceVariables), whether it may reach the desktop, and where the whole
+   * of an answer goes that is cut. Asked before each of its calls. */
+  place?: (caller: ConnectionCaller) => { folder?: string | undefined; env?: Record<string, string>; screen?: boolean; spillDir: string };
   /** Whether a turn of this conversation is running. */
   working?: (caller: ConnectionCaller) => boolean;
   /** Given the app's address, or nothing for a program. */
@@ -73,7 +73,8 @@ export interface ConnectionSupervisor extends ConnectionHelpers {
   /** Ends the sessions this holds for, and their calls. Others go on. */
   closeWhere(holds: (connection: string, caller: ConnectionCaller) => boolean): void;
   /** Ends the programs that work in this folder, with their calls, before it is
-   * deleted: how many are gone, and how many could not be ended. */
+   * deleted, and starts none there meanwhile: how many have ended, and how many
+   * could not be. */
   endProgramsIn(folder: string): Promise<{ ended: number; left: number }>;
   /** Whether this process is a program that runs for a connection. */
   isProgram(pid: number): boolean;
@@ -84,6 +85,8 @@ const cancelled = () => failure("cancelled", "MCP request cancelled. It was neve
 const cancelledAfterSending = () => failure("cancelled-after-sending", `MCP request cancelled after it had been sent to the app. ${OUTCOME_UNKNOWN}`, -32800);
 const interrupted = () => failure("outcome-unknown", `The connection to this app stopped before the app answered. ${OUTCOME_UNKNOWN}`);
 const notStarted = () => failure("unavailable", "The connection to this app was stopped, so nothing was sent to it.");
+const folderGoes = () => failure("unavailable", "The folder this conversation works in is being deleted, so nothing was sent to this app.");
+const noPlace = () => failure("unavailable", "This app's program could not be given what it needs in this conversation's folder, so nothing was sent to it.");
 const notSetUp = () => failure("unavailable", "This app is not connected any more, or needs a new sign-in. Open Plugins → MCP servers.");
 const failed = (waitMs: number) => {
   const minutes = Math.ceil(waitMs / 60_000);
@@ -114,9 +117,10 @@ const programSpec = ({ command, args, env }: StdioMcpSpec): StdioMcpSpec => ({ c
 /** A program that a helper runs. */
 interface Program {
   folder: string;
-  /** Settled when it is gone. */
+  /** Settled when it has ended. */
   gone: Promise<void>;
-  isGone(): void;
+  /** `treeKnown` false: what it started may still run. */
+  isGone(treeKnown: boolean): void;
   /** Tells its helper to end it, or ends the helper that does not listen. */
   end(): void;
   giveUp(): void;
@@ -168,6 +172,8 @@ class Helper {
   private lastUse = 0;
   private nextId = 1;
   private readonly calls = new Map<number, Waiting>();
+  /** What waits for the helper's answer to each ping, in their order. */
+  private readonly pings: (() => void)[] = [];
   /** Sessions the running helper may have open, and when each was last used. */
   private readonly used = new Map<string, number>();
 
@@ -218,6 +224,18 @@ class Helper {
   close(session: string): void {
     for (const { call } of this.calls.values()) if (call.session === session) this.cancel(call.id);
     if (this.used.delete(session) && this.ready) this.tell({ type: "close", session });
+  }
+
+  /** No program starts in this folder for a call it has already. Settles when
+   * the helper has told of every one it had started. */
+  leaveFolder(folder: string): Promise<void> {
+    for (const { call, sent } of [...this.calls.values()]) if (!sent && call.folder && folderHolds(folder, call.folder)) this.cancel(call.id, folderGoes());
+    return this.ready ? new Promise((resolve) => this.ping(resolve)) : Promise.resolve();
+  }
+
+  private ping(heard: () => void): void {
+    this.pings.push(heard);
+    this.tell({ type: "ping" });
   }
 
   retire(): Promise<void> {
@@ -272,17 +290,18 @@ class Helper {
     this.tell({ type: "go", id });
   }
 
-  private cancel(id: number): void {
+  private cancel(id: number, why?: ConnectionCallError): void {
     const waiting = this.calls.get(id);
     if (!waiting) return;
     if (this.ready) this.tell({ type: "cancel", id });
-    waiting.reject(waiting.watch.left ? cancelledAfterSending() : cancelled());
+    waiting.reject(why ?? (waiting.watch.left ? cancelledAfterSending() : cancelled()));
   }
 
   private gone(): void {
     this.child = undefined;
     this.ready = false;
     this.used.clear();
+    for (const heard of this.pings.splice(0)) heard();
     clearInterval(this.looking);
   }
 
@@ -319,25 +338,31 @@ class Helper {
     child.on("message", (message: FromConnectionChild) => {
       if (message.type !== "program") return;
       const { pid, folder } = message;
-      if (!message.running) return programs.get(pid)?.isGone();
+      if (message.now !== "running") return programs.get(pid)?.isGone(message.now === "gone");
       const noted = recordStartedElsewhere(pid, folder);
       let settle!: () => void;
       const gone = new Promise<void>((resolve) => { settle = resolve; });
       own.add(pid);
       programs.set(pid, {
         folder, gone,
-        isGone() { own.delete(pid); programs.delete(pid); noted(); settle(); },
+        isGone(treeKnown) {
+          own.delete(pid);
+          programs.delete(pid);
+          noted(treeKnown);
+          settle();
+        },
         end: () => { child.send({ type: "end", pid } satisfies ToConnectionChild, () => {}); },
         giveUp: () => { child.kill("SIGKILL"); },
       });
     });
     // It ends its programs itself when it can; one that was killed could not.
-    // Each leads a process group (procs.ts). On Windows the system ends them
-    // with the process that started them.
+    // Each leads a process group (procs.ts). On Windows, where there is none,
+    // the system ends each with its helper, but not what it had started.
     child.on("exit", () => {
       for (const pid of own) {
-        if (process.platform !== "win32") try { process.kill(-pid, "SIGKILL"); } catch { /* it is gone */ }
-        programs.get(pid)?.isGone();
+        const grouped = process.platform !== "win32";
+        if (grouped) try { process.kill(-pid, "SIGKILL"); } catch { /* it is gone */ }
+        programs.get(pid)?.isGone(grouped);
       }
     });
   }
@@ -368,7 +393,8 @@ class Helper {
       this.ready = true;
       this.tell({ type: "settings", spec: this.spec });
       for (const waiting of this.calls.values()) this.pass(waiting);
-    } else if (message.type === "leaving") this.leaving(message.id);
+    } else if (message.type === "pong") this.pings.shift()?.();
+    else if (message.type === "leaving") this.leaving(message.id);
     else if (message.type === "result") this.calls.get(message.id)?.resolve(message.result);
     else if (message.type === "failed") this.calls.get(message.id)?.reject(failure(message.kind, message.message, message.code));
     else if (message.type === "notification") this.options.onNotification(message.session, message.line);
@@ -390,7 +416,7 @@ class Helper {
     const busy = new Set([...this.calls.values()].map((waiting) => waiting.call.session));
     for (const [session, at] of this.used) if (at <= idle && !busy.has(session)) this.close(session);
     this.silent += 1;
-    if (this.ready) this.tell({ type: "ping" });
+    if (this.ready) this.ping(() => {});
   }
 }
 
@@ -401,6 +427,8 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
   /** What session() gave out, until it is closed. It outlives a helper that
    * stopped or crashed: the next request opens the app's session again. */
   const sessions = new Map<string, { session: ConnectionSession; connection: string; caller: ConnectionCaller }>();
+  /** Folders that are being deleted. */
+  const leaving = new Set<string>();
   let stopped = false;
   const settings: Settings = {
     spawn: options.spawn ?? forkConnectionChild,
@@ -468,8 +496,11 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
     const helper = await unlessCancelled(helperFor(connection), watch.signal);
     const { spec } = helper;
     if (!("url" in spec)) {
-      const place = options.place?.(caller);
-      body = { ...body, ...(place?.folder ? { folder: place.folder } : {}), ...(place?.screen ? { screen: true } : {}), ...(place && budget ? { trim: { budget, spillDir: place.spillDir } } : {}) };
+      let place: ReturnType<NonNullable<ConnectionHelpersOptions["place"]>> | undefined;
+      try { place = options.place?.(caller); } catch { throw noPlace(); }
+      const folder = place?.folder;
+      if (folder && [...leaving].some((one) => folderHolds(one, folder))) throw folderGoes();
+      body = { ...body, ...(folder ? { folder } : {}), ...(place?.env ? { env: place.env } : {}), ...(place?.screen ? { screen: true } : {}), ...(place && budget ? { trim: { budget, spillDir: place.spillDir } } : {}) };
       return helper.run(body, watch);
     }
     try {
@@ -529,19 +560,23 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
       for (const { session, connection, caller } of sessions.values()) if (holds(connection, caller)) void session.close();
     },
     async endProgramsIn(folder) {
-      const there = [...settings.programs.values()].filter((program) => folderHolds(folder, program.folder));
-      const waiting = new Set(there);
-      const all = Promise.all(there.map((program) => program.gone.then(() => waiting.delete(program))));
-      const within = async (ms: number) => {
+      const within = async (all: Promise<unknown>) => {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, ms); })]);
+        await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, STOP_MS); })]);
         clearTimeout(timer);
       };
-      for (const program of there) program.end();
-      await within(STOP_MS);
-      for (const program of waiting) program.giveUp();
-      if (waiting.size) await within(STOP_MS);
-      return { ended: there.length - waiting.size, left: waiting.size };
+      leaving.add(folder);
+      try {
+        await within(Promise.all([...helpers.values()].map((helper) => helper.leaveFolder(folder))));
+        const there = [...settings.programs.values()].filter((program) => folderHolds(folder, program.folder));
+        const waiting = new Set(there);
+        const all = Promise.all(there.map((program) => program.gone.then(() => waiting.delete(program))));
+        for (const program of there) program.end();
+        await within(all);
+        for (const program of waiting) program.giveUp();
+        if (waiting.size) await within(all);
+        return { ended: there.length - waiting.size, left: waiting.size };
+      } finally { leaving.delete(folder); }
     },
     isProgram: (pid) => settings.programs.has(pid),
     async stop() {

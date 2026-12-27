@@ -49,6 +49,8 @@ export interface ProcessRow {
   /** The folder it was started in, as given; null when the spawn named
    * none (0090). */
   cwd: string | null;
+  /** It has ended, and nobody knows whether what it started has (0107). */
+  treeUnknown: boolean;
 }
 
 export interface SweepReport {
@@ -73,14 +75,18 @@ export interface ProcessStore {
   register(spawn: { pid: number; pgid: number | null; sessionKey?: string | null; cwd?: string | null }): ProcessRow;
   /** Its start time and executable, read just after the spawn. */
   noteFacts(id: string, facts: ProcessFacts | null): void;
-  /** It exited (a clean exit or not). */
-  exited(id: string, exitCode: number | null): void;
+  /** It exited (a clean exit or not). `treeKnown` false: what it started may
+   * still run. */
+  exited(id: string, exitCode: number | null, treeKnown?: boolean): void;
   get(id: string): ProcessRow | null;
   /** Live rows of a run (P2-13 stops a run's processes). */
   liveForRun(runId: string): ProcessRow[];
   /** Live rows whose working folder is `folder` or inside it, whatever
    * spawned them (A4: a review checkout is in use while one runs there). */
   liveUnder(folder: string): ProcessRow[];
+  /** Rows of this boot whose working folder is `folder` or inside it, and that
+   * have ended without anybody knowing whether what they started has. */
+  treeUnknownUnder(folder: string): ProcessRow[];
   /** Whether the process of a live row is still there (P2-14's probe after
    * a sleep): its pid exists and, when its start time and executable were
    * read, they still match. A row whose facts were never read counts as
@@ -110,6 +116,7 @@ interface Row {
   started_at: number;
   ended_at: number | null;
   cwd: string | null;
+  tree_unknown: number;
 }
 
 function toProcess(row: Row): ProcessRow {
@@ -128,6 +135,7 @@ function toProcess(row: Row): ProcessRow {
     startedAt: Number(row.started_at),
     endedAt: row.ended_at === null ? null : Number(row.ended_at),
     cwd: row.cwd ?? null,
+    treeUnknown: row.tree_unknown === 1,
   };
 }
 
@@ -140,8 +148,8 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
     const row = db.prepare("SELECT * FROM run_processes WHERE id = ?").get(id) as Row | undefined;
     return row ? toProcess(row) : null;
   };
-  const end = (id: string, state: Exclude<ProcessState, "live">, exitCode: number | null = null) => {
-    db.prepare("UPDATE run_processes SET state = ?, exit_code = ?, ended_at = ? WHERE id = ? AND state = 'live'").run(state, exitCode, now(), id);
+  const end = (id: string, state: Exclude<ProcessState, "live">, exitCode: number | null = null, treeKnown = true) => {
+    db.prepare("UPDATE run_processes SET state = ?, exit_code = ?, ended_at = ?, tree_unknown = ? WHERE id = ? AND state = 'live'").run(state, exitCode, now(), treeKnown ? 0 : 1, id);
   };
 
   return {
@@ -161,8 +169,8 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
       if (!facts) return;
       db.prepare("UPDATE run_processes SET os_start_time = ?, exe = ? WHERE id = ?").run(facts.startTime, facts.exe, id);
     },
-    exited(id, exitCode) {
-      end(id, "exited", exitCode);
+    exited(id, exitCode, treeKnown) {
+      end(id, "exited", exitCode, treeKnown);
     },
     get,
     liveForRun(runId) {
@@ -170,6 +178,10 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
     },
     liveUnder(folder) {
       return (db.prepare("SELECT * FROM run_processes WHERE state = 'live' AND cwd IS NOT NULL ORDER BY started_at, id").all() as unknown as Row[]).map(toProcess)
+        .filter((row) => folderHolds(folder, row.cwd!));
+    },
+    treeUnknownUnder(folder) {
+      return (db.prepare("SELECT * FROM run_processes WHERE tree_unknown = 1 AND boot_id = ? AND cwd IS NOT NULL ORDER BY started_at, id").all(bootId) as unknown as Row[]).map(toProcess)
         .filter((row) => folderHolds(folder, row.cwd!));
     },
     isAlive(row) {
@@ -210,7 +222,8 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
           end(row.id, "reaped");
           reaped.push(get(row.id)!);
         } else {
-          end(row.id, "gone");
+          // Windows keeps no group by which to see what it had started.
+          end(row.id, "gone", null, row.pgid !== null);
           gone.push(get(row.id)!);
         }
       }

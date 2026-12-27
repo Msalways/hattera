@@ -13,6 +13,7 @@ import type { McpServerSpec, RemoteMcpSpec } from "../contracts.ts";
 import { answerFailure, json, readBody, readText } from "../harness/http.ts";
 import { RemoteMcpClient } from "../mcp-http.ts";
 import { McpOAuthManager } from "../mcp-oauth.ts";
+import { setCliWorkspaceEnv } from "../procs.ts";
 import type { BotRecord } from "../store.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { startFakeHttpMcp, type FakeHttpMcp, type FakeHttpMcpOptions } from "../testing/fake-http-mcp-server.ts";
@@ -272,7 +273,7 @@ describe("an app that is a program", () => {
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const note = (what) => appendFileSync(process.argv[2], JSON.stringify({ pid: process.pid, ...what }) + "\\n");
-note({ folder: process.cwd(), key: process.env.NOTES_KEY, display: process.env.DISPLAY });
+note({ folder: process.cwd(), key: process.env.NOTES_KEY, display: process.env.DISPLAY, email: process.env.GIT_CONFIG_VALUE_1 });
 let count = 0;
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
@@ -283,7 +284,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (params.name !== "wait") say({ content: [{ type: "text", text: params.name === "large" ? "row ".repeat(10000) : "count " + ++count }] });
 });
 `;
-  type Noted = { pid: number; folder?: string; key?: string; display?: string; called?: string };
+  type Noted = { pid: number; folder?: string; key?: string; display?: string; email?: string; called?: string };
   const log = () => join(dir, "notes.log");
   const noted = () => (existsSync(log()) ? readFileSync(log(), "utf8").trim().split("\n").map((line) => JSON.parse(line) as Noted) : []);
   const starts = () => noted().filter((entry) => entry.folder);
@@ -325,6 +326,20 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     } finally {
       if (before === undefined) delete process.env.DISPLAY; else process.env.DISPLAY = before;
     }
+  });
+
+  it("commits as whom a process in that work copy commits, and gets nothing of it elsewhere", async () => {
+    const copy = folder("copy");
+    setCliWorkspaceEnv((cwd, env) => (cwd === copy ? { ...env, GIT_CONFIG_VALUE_1: "owner@example.test" } : env));
+    try {
+      const client = await engine("notes");
+      for (const place of [copy, folder("project")]) {
+        gateway.worksIn(ada, place, false);
+        await use(client, "add");
+      }
+      // The first was started by the engine's handshake, before any turn.
+      expect(starts().map((entry) => entry.email)).toEqual([undefined, "owner@example.test", undefined]);
+    } finally { setCliWorkspaceEnv(null); }
   });
 
   it("is ended before the folder it works in is deleted", async () => {

@@ -11,6 +11,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { McpServerSpec, RemoteMcpSpec } from "../contracts.ts";
 import { spillDir } from "../mcp-gate-config.ts";
 import { type McpOAuthManager, withMcpSignIn } from "../mcp-oauth.ts";
+import { workspaceVariables } from "../procs.ts";
 import { createConnectionRoutes } from "../routes/connections.ts";
 import type { InternalRouteHandler } from "../routes/table.ts";
 import { createConnectionCallLog, type ConnectionCallLogDeps } from "./call-log.ts";
@@ -101,7 +102,10 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
 
   const helpers = createConnectionHelpers({
     ...options.helpers, settings,
-    place: (caller) => ({ ...places.get(caller.threadId)?.get(caller.botId), spillDir: spillDir(caller.threadId) }),
+    place(caller) {
+      const place = places.get(caller.threadId)?.get(caller.botId);
+      return { ...place, ...(place?.folder ? { env: workspaceVariables(place.folder) } : {}), spillDir: spillDir(caller.threadId) };
+    },
     working: (caller) => options.working?.(caller) ?? false,
   });
   const hasConnection = (connection: string, { botId }: { botId: string }) => Object.hasOwn(options.serversOf(botId), connection);
