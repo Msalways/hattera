@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hardStop } from "../lead-review/hard-stops.ts";
 import { DATA_DIR, ensureDirs, instanceConfigs, NATIVE_DIR } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
+import { EDITION_HEADER } from "../connections/types.ts";
 import { outsideToolScope } from "../outside-text.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import {
@@ -3609,6 +3610,38 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     conn.end();
     await instance.adapter.interruptTurn("t-perm-abc");
     await recorder.until((e) => e.type === "turn.completed");
+  });
+
+  it("asks again for a connection's tool once the connection is another", async () => {
+    await create("hang");
+    const threadId = "t-perm-connection";
+    /** One turn with the connection as it is then: whether its call was asked about. */
+    const askedIn = async (edition: string, id: string): Promise<boolean> => {
+      const { turnId } = await instance.adapter.sendTurn({
+        threadId, text: "go", approvalMode: "ask",
+        integrations: { custom: { mail: { type: "http", url: "http://127.0.0.1:1/api/internal/connections/mail", headers: { [EDITION_HEADER]: edition } } } },
+      });
+      await recorder.until((e) => e.type === "turn.started" && e.turnId === turnId);
+      const conn = await vi.waitFor(() => new Promise<ReturnType<typeof connect>>((resolve, reject) => {
+        const socket = connect(permissionSocketPath(threadId));
+        socket.on("connect", () => resolve(socket));
+        socket.on("error", reject);
+      }), { timeout: 10_000 });
+      let answered = false;
+      conn.on("data", () => { answered = true; });
+      conn.write(JSON.stringify({ t: "ask", id, tool: "mcp__mail__read_notes", input: { folder: "inbox" } }) + "\n");
+      const card = () => recorder.events.some((e) => e.type === "request.opened" && e.requestId === id);
+      await vi.waitFor(() => expect(answered || card()).toBe(true), { timeout: 10_000 });
+      const asked = card();
+      if (asked) await instance.adapter.respondToRequest(threadId, id, { behavior: "allow", always: true });
+      conn.end();
+      await instance.adapter.interruptTurn(threadId);
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      return asked;
+    };
+    expect(await askedIn("a", "first")).toBe(true);
+    expect(await askedIn("a", "same")).toBe(false);
+    expect(await askedIn("b", "changed")).toBe(true);
   });
 
   it("keeps \"Always allow this session\" for the exact action, and asks about any other", async () => {

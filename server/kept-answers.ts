@@ -40,6 +40,9 @@
 //   (this bot, this conversation, this engine), its text, the folder it was
 //   given in (the exact command and a prefix, as for a saved command), and the
 //   guard. It is tied to no place its words name;
+// - a yes for a connection's tool is for the connection as it was: it counts
+//   only for a turn whose engine was given that very one (connectionsOf), and
+//   goes when the connection changes, whichever engine asked;
 // - records go when the level of their bot or conversation is lowered, when
 //   the conversation is rewound or deleted, when the bot leaves the room, and
 //   with the bot. An engine's process ending or starting ends none: "in this
@@ -91,6 +94,8 @@ import { SHELL_TOOLS } from "../shared/destructive-command.ts";
 import { isOutboundTool, outboundCallsIn } from "../shared/outbound.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { isLowerLevel } from "./auto-approve.ts";
+import { connectionIdentity } from "./connections/types.ts";
+import type { McpServerSpec } from "./contracts.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
 import { resolvePhysical, type DataFolderGuard, type Landed, type ResolveFs } from "./lead-review/data-folder.ts";
 import { landsFree } from "./lead-review/hard-stops.ts";
@@ -104,6 +109,8 @@ export interface AskingTurn {
   threadId: string;
   botId?: string;
   guestConfined?: boolean;
+  /** The bot's own connections, as the engine was given them for this turn. */
+  integrations?: { custom?: Record<string, McpServerSpec> };
 }
 
 export interface AskedAction {
@@ -119,6 +126,8 @@ export interface AskedAction {
   /** The names in the request, when `tool` is only its kind or a label (an ACP
    * agent, acp/tool-name.ts). null: nothing in it names the tool. */
   names?: readonly string[] | null;
+  /** The MCP server the tool is on, where the driver knows it for certain. */
+  server?: string;
   /** The request in one line, as its card shows it. */
   summary: string;
 }
@@ -148,6 +157,8 @@ interface Entry {
   seen: SeenPlace[] | null;
   /** The folder its request came from (AskedAction.folder). */
   folder: string | undefined;
+  /** What it hangs on (connectionsOf). */
+  connections: Connections;
   used: boolean;
   unlogged: number;
   last: AskedAction;
@@ -171,6 +182,21 @@ const LOG_EVERY_MS = 60_000;
 const LOG_ACTIONS = 20;
 /** Where the counting itself stops, so a runaway loop cannot fill memory. */
 const COUNTED_ACTIONS = 5_000;
+
+/** Each connection an answer hangs on, by name, with what it was. */
+type Connections = ReadonlyArray<readonly [name: string, identity: string]>;
+
+/** The connections whose tool a request may be for, as its turn was given them.
+ * A tool's full name (mcp__server__tool) says which one, and so may the driver.
+ * A request with only a kind and a label never says it for certain: it may be
+ * for any of them, so an answer to it hangs on all, and is asked for again
+ * after any of them has changed. */
+function connectionsOf(turn: AskingTurn, { tool, names, server }: Pick<AskedAction, "tool" | "names" | "server">): Connections {
+  return Object.entries(turn.integrations?.custom ?? {})
+    .filter(([name]) => (server !== undefined ? name === server : names !== undefined || tool.startsWith(`mcp__${name}__`)))
+    .map(([name, spec]) => [name, connectionIdentity(spec)] as const).sort(([a], [b]) => (a < b ? -1 : 1));
+}
+const sameConnections = (a: Connections, b: Connections) => JSON.stringify(a) === JSON.stringify(b);
 
 const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 /** Anything that can make one shell line run more than the one command, or
@@ -429,8 +455,8 @@ export class KeptAnswers {
     return this.file?.readable ?? true;
   }
 
-  private add(answer: KeptAnswer, level: ApprovalMode | null, last?: AskedAction, seen: SeenPlace[] | null = null): void {
-    this.entries.set(answer.id, { answer, level, seen, folder: last?.folder, used: false, unlogged: 0, actions: new Set(),
+  private add(answer: KeptAnswer, level: ApprovalMode | null, last?: AskedAction, seen: SeenPlace[] | null = null, connections: Connections = []): void {
+    this.entries.set(answer.id, { answer, level, seen, connections, folder: last?.folder, used: false, unlogged: 0, actions: new Set(),
       last: last ?? { tool: answer.given.tool, input: {}, keys: [], summary: answer.given.summary } });
   }
 
@@ -486,7 +512,8 @@ export class KeptAnswers {
         const seen = this.shown.get(picked) ?? null;
         // a folder by the name it was asked for: a link to it may lead elsewhere now
         const wordsOf = (scope: AllowScope, places: SeenPlace[] | null) => JSON.stringify(scope.kind === "folder-edits" && places ? { ...scope, folder: places[0]!.named } : scope);
-        const same = held(turn).find((entry) => entry.answer.active && entry.answer.match === match && fromItsFolder(entry, asked) && wordsOf(entry.answer.covers, entry.seen) === wordsOf(picked.scope, seen));
+        const connections = connectionsOf(turn, asked);
+        const same = held(turn).find((entry) => entry.answer.active && sameConnections(entry.connections, connections) && entry.answer.match === match && fromItsFolder(entry, asked) && wordsOf(entry.answer.covers, entry.seen) === wordsOf(picked.scope, seen));
         if (same && (!namesPlace(picked.scope) || JSON.stringify(same.seen) === JSON.stringify(seen))) return;
         // a yes for what was there before is replaced, not kept beside
         if (same) {
@@ -503,7 +530,7 @@ export class KeptAnswers {
           given: { at: Date.now(), requestId, tool: asked.tool, summary: redactSecretsInText(asked.summary).slice(0, 200) },
           heldBy: picked.lasts === "agent" ? "agent" : "hattera", active: true,
         };
-        this.add(answer, level === "gone" ? null : level, asked, seen);
+        this.add(answer, level === "gone" ? null : level, asked, seen, connections);
         if (answer.heldBy === "agent") this.saveAgentHeld();
       },
       /** The kept answer that covers this request, if one does. */
@@ -511,6 +538,7 @@ export class KeptAnswers {
         mayUse(turn, asked)
           ? lastingYes(asked, guardFor(turn), () => held(turn).find((entry) => entry.answer.active &&
             (entry.answer.match === undefined ? scopeCovers(entry.answer.covers, asked) : asked.keys.includes(entry.answer.match)) &&
+            sameConnections(entry.connections, connectionsOf(turn, asked)) &&
             fromItsFolder(entry, asked) && applies(entry) && folderLandsWell(turn, asked, entry.answer.covers))?.answer ?? null)
           : null,
       /** A kept answer answered this request. `requestId`: a card that was
@@ -545,6 +573,18 @@ export class KeptAnswers {
       if (now === "gone" || (entry.level !== null && isLowerLevel(entry.level, now))) this.end(entry);
       if (now !== "gone") entry.level = now;
     }
+  }
+
+  /** A connection was edited, removed, switched off or on, or signed in to
+   * anew: what was allowed for its tools was allowed for what it was. */
+  connectionChanged(name: string): void {
+    let agents = false;
+    for (const entry of this.entries.values()) {
+      if (!entry.connections.some(([held]) => held === name)) continue;
+      agents ||= entry.answer.heldBy === "agent";
+      this.end(entry);
+    }
+    if (agents) this.saveAgentHeld();
   }
 
   /** The conversation was taken back to an earlier point: what was allowed on

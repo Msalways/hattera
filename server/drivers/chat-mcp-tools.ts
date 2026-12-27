@@ -2,7 +2,7 @@
 // owned by the caller; only registered, schema-validated calls reach this file.
 import { createHash } from "node:crypto";
 import type { ValidateFunction } from "ajv";
-import { EDITION_HEADER } from "../connections/types.ts";
+import { connectionIdentity } from "../connections/types.ts";
 import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -261,6 +261,8 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   /** URL servers this runtime searches rather than lists (mcp-directory.ts):
    * every tool here rides every request, under a 128-tool cap. */
   const searchable = new Set<string>();
+  /** What each of the bot's own connections is, by its descriptor here. */
+  const connections = new Map<unknown, string>();
   const eligible = (server: string) => scope === undefined || canUseMcpServer(scope, server);
   if (computerUse && integrations?.localComputer && eligible("computer")) servers.push(["computer", integrations.localComputer]);
   if (computerUse && integrations?.browser && eligible("browser")) servers.push(["browser", integrations.browser]);
@@ -273,7 +275,9 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     const stdio = mcpStdioServer(server, { nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, ...(remote ? { directory: { name, ...(scope ? { toolScope: scope } : {}) } } : {}) });
     if (!stdio) throw new Error("MCP server configuration is invalid");
     if (remote) searchable.add(name);
-    servers.push([name, { command: stdio.command, args: stdio.args ?? [], env: stdio.env ?? {} }]);
+    const descriptor = { command: stdio.command, args: stdio.args ?? [], env: stdio.env ?? {} };
+    connections.set(descriptor, connectionIdentity(server));
+    servers.push([name, descriptor]);
   }
   if (servers.length > 32) throw new Error("MCP server count exceeds the 32-server limit");
   const clients: ChatMcpClient[] = [];
@@ -314,11 +318,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       // What the server is, for a grant: hashed, so no credential is kept.
       // A bridge into a machine minted a fresh bearer this turn, so its
       // grants last a turn, as a warm engine restarts for it (perTurn).
-      // One reached through Hattera is its address and edition: the bearer
-      // beside them is the conversation's, and changes with a Stop.
-      const custom = remoteMcpSpec(integrations?.custom?.[name]);
-      const edition = custom?.headers[EDITION_HEADER];
-      const launch = createHash("sha256").update(JSON.stringify(edition && searchable.has(name) ? [custom!.url, edition] : descriptor)).digest("hex");
+      const launch = connections.get(descriptor) ?? createHash("sha256").update(JSON.stringify(descriptor)).digest("hex");
       return { name, client, launch, builtInBrowser: descriptor === integrations?.browser, agents: descriptor === integrations?.agents,
         hostComputer: descriptor === integrations?.localComputer && integrations?.localComputer?.scope === "local-computer",
         machine: descriptor === integrations?.localComputer && integrations?.localComputer?.scope !== "local-computer", tools };

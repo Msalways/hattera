@@ -6,6 +6,7 @@ import { join, parse, sep, win32 } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
 import { THIS_ACTION, type LastingAllow } from "../shared/lasting-allow.ts";
+import { EDITION_HEADER } from "./connections/types.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
 import { dataFolderGuard, placeCommand, type ResolveFs } from "./lead-review/data-folder.ts";
 import { AgentHeldFile, editsVisibleFileIn, KeptAnswers, scopeCovers, type AskedAction, type AskingTurn, type EngineKeptAnswers } from "./kept-answers.ts";
@@ -117,6 +118,63 @@ describe("when a kept answer goes", () => {
     give();
     expect(kept.remove(kept.list()[0]!.id)).toBe(true);
     expect(engine.covering(turn, asked("WebFetch"))).toBeNull();
+  });
+
+  describe("with a connection it was for", () => {
+    const given = (mail: string, notes = "1") => ({ ...turn, integrations: { custom: {
+      mail: { type: "http" as const, url: "http://127.0.0.1:1/api/internal/connections/mail", headers: { Authorization: `Bearer ${Math.random()}`, [EDITION_HEADER]: mail } },
+      notes: { command: "node", args: [notes], env: {} },
+    } } });
+    // As each driver names one: by the tool's full name, by its server, or
+    // with no more than a kind and a label.
+    const ways: [string, AskedAction, AskedAction][] = [
+      ["full name", asked("mcp__mail__read", { keys: ["k"] }), asked("mcp__notes__read", { keys: ["k"] })],
+      ["its server", asked("mail_read", { server: "mail", names: ["read"], keys: ["k"] }), asked("notes_read", { server: "notes", names: ["read"], keys: ["k"] })],
+    ];
+
+    it.each(ways)("goes when that one is changed, and no other's does (%s)", (_way, ofMail, ofNotes) => {
+      const { kept, engine } = fixture();
+      for (const request of [ofMail, ofNotes, asked("WebFetch", { keys: ["k"] })]) pick(engine, given("a"), request, THIS_ACTION, request.tool, "k");
+      // The next turn has another bearer, and is the same app.
+      expect(engine.covering(given("a"), ofMail)).not.toBeNull();
+      // Nobody has told of a change yet: it answers for what it was given for.
+      expect(engine.covering(given("b"), ofMail)).toBeNull();
+      expect(engine.covering(given("a", "2"), ofNotes)).toBeNull();
+      kept.connectionChanged("mail");
+      expect(kept.list().map((answer) => answer.given.tool).sort()).toEqual(["WebFetch", ofNotes.tool].sort());
+      expect(engine.covering(given("b"), ofNotes)).not.toBeNull();
+      expect(engine.covering(given("b"), asked("WebFetch", { keys: ["k"] }))).not.toBeNull();
+    });
+
+    it("goes with any of them when the request does not say which", () => {
+      const { kept, engine } = fixture();
+      const label = asked("other", { names: ["read"], keys: ["k"] });
+      for (const name of ["mail", "notes"]) {
+        pick(engine, given("a"), label, THIS_ACTION, "r1", "k");
+        expect(engine.covering(given("a"), label)).not.toBeNull();
+        kept.connectionChanged(name);
+        expect(kept.list()).toEqual([]);
+      }
+    });
+
+    it("counts for nothing later when its card was open while that changed", () => {
+      const { kept, engine } = fixture();
+      const request = ways[0]![1];
+      const [offered] = engine.offers(given("a"), request, [THIS_ACTION]);
+      kept.connectionChanged("mail");
+      engine.keep(given("a"), request, offered!, "r1", "k");
+      expect(engine.covering(given("b"), request)).toBeNull();
+      // Given again for the one that is there now, it counts for that one.
+      pick(engine, given("b"), request, THIS_ACTION, "r2", "k");
+      expect(engine.covering(given("b"), request)).toMatchObject({ given: { requestId: "r2" } });
+    });
+
+    it("is not repeated here either when the agent holds it", () => {
+      const { kept, engine } = fixture();
+      pick(engine, given("a"), ways[0]![1], agentsOwn, "r1", "k");
+      kept.connectionChanged("mail");
+      expect(kept.list()).toMatchObject([{ heldBy: "agent", active: false }]);
+    });
   });
 
   it("keeps listing one the agent holds, which Hattera stops repeating but cannot remove", () => {

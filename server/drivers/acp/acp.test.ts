@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs, NATIVE_DIR } from "../../config.ts";
+import { EDITION_HEADER } from "../../connections/types.ts";
 import { BUILT_IN_DATA_SYSTEM_PROMPT } from "../../data/instructions.ts";
 import type { ProviderInstance } from "../../contracts.ts";
 import { TurnNotStartedError } from "../../contracts.ts";
@@ -1415,6 +1416,23 @@ describe("ACP turns (fake CLI)", () => {
     const asks = await permissionTurn("t-kept", null, { botId: "scout", resumeCursor: "fake-acp-session" }, true);
     await asks.respond({ behavior: "deny" });
     expect(await asks.sent()).toBe("reject");
+  });
+
+  it.each(["mcp__mail__read_notes", "read_notes"])("asks again for a connection's tool titled %s once the connection is another", async (title) => {
+    process.env.FAKE_ACP_PERMISSION_TOOL_CALL = JSON.stringify({ kind: "other", title, rawInput: { folder: "inbox" } });
+    const given = (edition: string) => ({
+      botId: "scout", resumeCursor: "fake-acp-session",
+      integrations: { custom: { mail: { type: "http" as const, url: "http://127.0.0.1:1/api/internal/connections/mail", headers: { [EDITION_HEADER]: edition } } } },
+    });
+    const first = await permissionTurn("t-connection", null, given("a"));
+    await first.respond({ behavior: "allow", lastingId: THIS_ACTION.id });
+    await first.sent();
+    const { turnId } = await instance.adapter.sendTurn({ threadId: "t-connection", text: "go", approvalMode: "ask", ...given("a") });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    expect(recorder.events.some((e) => e.type === "request.opened" && e.turnId === turnId)).toBe(false);
+    const changed = await permissionTurn("t-connection", null, given("b"), true);
+    await changed.respond({ behavior: "deny" });
+    expect(await changed.sent()).toBe("reject");
   });
 
   it.each(["mcp:mail/send_email", "send_email (mail)", "Send the weekly mail"])("offers no lasting yes for a send titled %s", async (title) => {
