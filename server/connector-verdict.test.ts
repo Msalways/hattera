@@ -284,7 +284,7 @@ describe("evaluateConnectorTools", () => {
     });
 
     it("says what a person can do when it will not pass by itself", () => {
-      const why = { reason: "toolkit read not granted", lasting: true };
+      const why = { reason: "toolkit read not granted", lasting: true, keyRefused: true };
       const { denials } = judge("BLAND_AI_MAKE_CALL", { bland_ai: { tools: "*" } });
       for (const text of [connectorRefusalText(denials, why), scopeUnreadText("Make call", why)]) {
         expect(text).toContain("cannot read the connected apps. The reason: toolkit read not granted.");
@@ -297,6 +297,16 @@ describe("evaluateConnectorTools", () => {
         expect(text).toContain("Try again in a minute.");
         expect(text).not.toContain("Ask the person");
       }
+    });
+
+    it("asks for another key only when the key was refused", () => {
+      const why = { reason: "The service keeps sending the same page of its list.", lasting: true, keyRefused: false };
+      const { denials } = judge("BLAND_AI_MAKE_CALL", { bland_ai: { tools: "*" } });
+      const refusal = connectorRefusalText(denials, why);
+      expect(refusal).toContain("Ask the person to grant it by full name.");
+      const scope = scopeUnreadText("Make call", why);
+      expect(scope).toContain("Trying again will not help. Tell the person the reason.");
+      for (const text of [refusal, scope]) expect(text).not.toContain("enter a key");
     });
 
     it("does not take a known list without apps for an unread one", () => {
