@@ -161,7 +161,7 @@ import {
   vpsAliasResourceChangeError,
 } from "./cloud-backend.ts";
 import * as composio from "./composio.ts";
-import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools, judgeConnectorFrame } from "./connector-verdict.ts";
+import { connectorCallFromFrame, connectorRefusalText, connectorUnrecognizedText, evaluateConnectorTools, judgeConnectorFrame, judgedByApp, scopeUnreadText } from "./connector-verdict.ts";
 import { connectorCardText } from "./connector-card-text.ts";
 import { RefusalRepeats } from "./refusal-repeats.ts";
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
@@ -24614,7 +24614,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             result: { content: [{ type: "text", text: refusal }], isError: true },
           }));
         }
-        if (rpc.method === "tools/call") {
+        if (judgedByApp(rpc, currentSender)) {
           // The grants and the scopes need the real connected-service slugs,
           // so an underscored service (bland_ai) keeps its own tools instead
           // of a plain-prefix grant (bland) capturing them. null while the
@@ -24645,7 +24645,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 rule: denial.service ? "connectorTools." + denial.service : "connectorTools",
               });
             }
-            const refusal = connectorRefusalText(verdict.denials);
+            const refusal = connectorRefusalText(verdict.denials, composio.appsUnread(cfg));
             res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
             return res.end(JSON.stringify({
               jsonrpc: "2.0",
@@ -24703,7 +24703,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           });
           return refuseOutbound(
             access.reason === "unread"
-              ? `This call was not performed: Hattera could not read the connected apps just now, so it could not check ${described.label}. Try again in a minute.`
+              ? scopeUnreadText(described.label, composio.appsUnread(cfg))
               : access.reason === "app"
               ? `Blocked, needs the user's OK: ${currentSender.name} has not been given access to ${appName}. Ask the user to allow it under the bot's Access settings, and do not retry.`
               : `Blocked, needs the user's OK: ${appName} is read-only for ${currentSender.name}, and ${described.label} would write to it. Ask the user to allow writing before trying again.`,

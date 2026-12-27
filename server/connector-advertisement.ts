@@ -11,7 +11,7 @@
 // run — no env var, malformed env, oversized payload — the bridge relays
 // the list untouched and the grants stay enforced at call time.
 import { CONNECTOR_SLUG_PATTERN, CONNECTOR_TOOL_NAME_PATTERN, type ConnectorToolGrant } from "../shared/wire.ts";
-import { grantsThatMayCover, serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
+import { grantAllows, grantsThatMayCover, serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
 
 /** The env var mcpIntegration sets and connector-proxy.ts reads. */
 export const CONNECTOR_ALLOWED_TOOLS_ENV = "OMB_CONNECTOR_ALLOWED_TOOLS";
@@ -134,7 +134,7 @@ export function connectorToolAdvertised(
   grants: Record<string, ConnectorToolGrant>,
   candidates: readonly string[] | null = [],
 ): boolean {
-  if (Object.keys(grants).length > 0 && CONNECTOR_META_TOOLS.includes(name)) return true;
+  if (Object.keys(grants).length > 0 && CONNECTOR_META_TOOLS.includes(name.toUpperCase())) return true;
   // The connected-service slugs are the resolver's candidates, so an
   // underscored service (bland_ai) claims its own tools instead of a
   // plain-prefix grant (bland) widening them; an unreachable catalog
@@ -146,7 +146,7 @@ export function connectorToolAdvertised(
   return services.some((slug) => {
     const grant = grants[slug];
     if (!grant) return false;
-    return grant.tools === "*" || grant.tools.includes(name) || CONNECTION_TOOL_SUFFIXES.some((suffix) => name.endsWith(suffix));
+    return grantAllows(grant, name) || CONNECTION_TOOL_SUFFIXES.some((suffix) => name.toUpperCase().endsWith(suffix));
   });
 }
 

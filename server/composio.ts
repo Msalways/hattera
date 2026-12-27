@@ -14,7 +14,7 @@ import {
   serializeConnectorAllowedTools,
   serializeConnectorServiceSlugs,
 } from "./connector-advertisement.ts";
-import { serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
+import { type AppsUnread, grantsThatMayCover, serviceSlugFor, serviceSlugForCandidates } from "./connector-verdict.ts";
 import { keyedFetch, RedirectRefused } from "./keyed-fetch.ts";
 import { readAnswer } from "./mcp-frame.ts";
 
@@ -132,7 +132,9 @@ interface SessionCreateRequest {
    * and an empty map would pin "no custom auth" for the Session's lifetime */
   auth_configs?: AuthConfigMap;
 }
-const MAX_CONNECTED_ACCOUNT_PAGES = 100;
+const MAX_CATALOG_PAGES = 100;
+/** A list that names this many further pages without one new entry never ends. */
+const MAX_PAGES_WITHOUT_NEWS = 5;
 const ACCOUNT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const printableAliasSchema = z.string().min(1).max(64).refine((value) => {
   for (const character of value) {
@@ -375,7 +377,41 @@ async function responseError(res: Response, fallback = `The service answered HTT
 
 async function throwBrokerError(res: Response): Promise<never> {
   const status = res.status >= 400 && res.status < 500 ? res.status : 502;
-  throw Object.assign(new Error(await responseError(res)), { status });
+  throw Object.assign(await refusal(res), { status });
+}
+
+/** An answer that is an error. `lasting` marks one that the same request gets
+ * again until a person changes something, such as a key without the right. */
+async function refusal(res: Response, fallback?: string): Promise<Error> {
+  const passing = res.status >= 500 || [408, 425, 429].includes(res.status);
+  return Object.assign(new Error(await responseError(res, fallback)), { lasting: !passing });
+}
+
+function isLasting(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return (error as { lasting?: boolean }).lasting === true || error instanceof RedirectRefused || isLasting(error.cause);
+}
+
+/** Every entry of a list that comes in pages, however many there are. It ends
+ * when the service names no further page, or one that it named before. */
+async function everyPage<T>(read: (cursor: string | undefined) => Promise<{ items?: T[]; next_cursor?: string | null }>): Promise<T[]> {
+  const entries = new Map<string, T>();
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  let withoutNews = 0;
+  for (;;) {
+    const page = await read(cursor);
+    const before = entries.size;
+    for (const item of page.items ?? []) entries.set(JSON.stringify(item), item);
+    const next = page.next_cursor || undefined;
+    if (!next || seenCursors.has(next)) return [...entries.values()];
+    withoutNews = entries.size === before ? withoutNews + 1 : 0;
+    if (withoutNews >= MAX_PAGES_WITHOUT_NEWS) {
+      throw Object.assign(new Error("The service keeps sending the same page of its list."), { status: 502, lasting: true });
+    }
+    seenCursors.add(next);
+    cursor = next;
+  }
 }
 
 function trustedAuthUrl(value: string | undefined, slug: string): string {
@@ -461,7 +497,7 @@ async function getProjectSession(apiKey: string, sessionId: string): Promise<Ses
     signal: AbortSignal.timeout(15_000),
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(await responseError(res));
+  if (!res.ok) throw await refusal(res);
   return parseSessionResponse(await readBody(sessionResponseSchema, res));
 }
 
@@ -566,7 +602,7 @@ export async function prepareProjectSession(
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) {
-    throw new Error(await responseError(res, res.status === 401 || res.status === 403 ? `Composio rejected this key (HTTP ${res.status})` : undefined));
+    throw await refusal(res, res.status === 401 || res.status === 403 ? `Composio rejected this key (HTTP ${res.status})` : undefined);
   }
   const session = parseSessionResponse(await readBody(sessionResponseSchema, res));
   // If Composio does not echo the configs back, a later check would ask for
@@ -750,13 +786,9 @@ async function listConnectedAccounts(
   userId: string,
   slugs: string[],
 ): Promise<ConnectedAccountResponse[]> {
-  const accounts: ConnectedAccountResponse[] = [];
-  const seenCursors = new Set<string>();
-  let cursor: string | undefined;
-
   // Five accounts per toolkit can exceed one provider page when a user has
   // many apps. Follow Composio's cursor instead of silently dropping entries.
-  for (let page = 0; page < MAX_CONNECTED_ACCOUNT_PAGES; page += 1) {
+  return everyPage(async (cursor) => {
     const params = new URLSearchParams({
       limit: "50",
       user_ids: userId,
@@ -770,17 +802,11 @@ async function listConnectedAccounts(
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
-      const message = await responseError(response);
-      throw response.status === 401 || response.status === 403 ? new AccountListDenied(message) : new Error(message);
+      const failed = await refusal(response);
+      throw response.status === 401 || response.status === 403 ? new AccountListDenied(failed.message) : failed;
     }
-    const body = await readBody(connectedAccountsPageSchema, response);
-    accounts.push(...body.items);
-    const next = body.next_cursor || undefined;
-    if (!next || seenCursors.has(next)) return accounts;
-    seenCursors.add(next);
-    cursor = next;
-  }
-  throw new Error("Composio account inventory exceeded the pagination safety limit");
+    return readBody(connectedAccountsPageSchema, response);
+  });
 }
 
 /** The accounts a caller works with. A key that may not list them has none to
@@ -800,10 +826,7 @@ async function listSessionToolkits(
   apiKey: string,
   sessionId: string,
 ): Promise<ToolkitItem[]> {
-  const toolkits: ToolkitItem[] = [];
-  const seenCursors = new Set<string>();
-  let cursor: string | undefined;
-  for (let page = 0; page < MAX_CONNECTED_ACCOUNT_PAGES; page += 1) {
+  return everyPage(async (cursor) => {
     // The unfiltered endpoint contains the entire Composio marketplace and is
     // cursor-paginated in 50-item pages. The Connected tab only needs the
     // user's connected toolkits, so avoid scanning hundreds of unrelated apps.
@@ -813,15 +836,9 @@ async function listSessionToolkits(
       `${apiBase()}/tool_router/session/${encodeURIComponent(sessionId)}/toolkits?${params}`,
       { headers: projectHeaders(apiKey), signal: AbortSignal.timeout(15_000) },
     );
-    if (!response.ok) throw new Error(await responseError(response));
-    const body = await readBody(toolkitPageSchema, response);
-    toolkits.push(...(body.items ?? []));
-    const next = body.next_cursor || undefined;
-    if (!next || seenCursors.has(next)) return toolkits;
-    seenCursors.add(next);
-    cursor = next;
-  }
-  throw new Error("Composio toolkit inventory exceeded the pagination safety limit");
+    if (!response.ok) throw await refusal(response);
+    return readBody(toolkitPageSchema, response);
+  });
 }
 
 function summarizeAccounts(accounts: ConnectedAccountResponse[], slugs: string[]) {
@@ -941,8 +958,8 @@ async function readConnectedServices(cfg: AppConfig): Promise<Record<string, Con
  * would be granted yet permanently refused at call time. The prefix check
  * resolves against the connected-service slugs, so an underscored service
  * (bland_ai) keeps its BLAND_AI_* names and a plain-prefix grant cannot
- * capture them; it always runs, degrading to the plain split when the
- * connection inventory is unreachable. Only the connection-dependent and
+ * capture them; it always runs, and only asks that the name starts with the
+ * service's own when the connection inventory is unreachable. Only the connection-dependent and
  * catalog checks fail open — an unreachable connection inventory, the
  * curated fallback, or a catalog walk that did not reach its end never
  * block the patch, because call-time enforcement (slice 2) stays the
@@ -959,9 +976,10 @@ export async function validateConnectorGrants(
     // underscored service (bland_ai) accepts its own BLAND_AI_* names —
     // and a plain-prefix grant cannot capture them while the real service
     // is connected.
-    const misplaced = grant.tools.filter(
-      (tool) => (serviceSlugForCandidates(tool, candidates) ?? serviceSlugFor(tool)) !== slug,
-    );
+    // Unread, nobody can say whose tool it is: the name only has to fit.
+    const misplaced = grant.tools.filter((tool) => connected
+      ? (serviceSlugForCandidates(tool, candidates) ?? serviceSlugFor(tool)) !== slug
+      : !grantsThatMayCover(tool, grants).includes(slug));
     if (misplaced.length) {
       return `connectorTools.${slug}.tools names tools that belong to another service: ${misplaced.join(", ")}`;
     }
@@ -1049,8 +1067,9 @@ interface ServiceNames {
   /** null until the backend has answered once. */
   slugs: readonly string[] | null;
   readAt: number;
-  /** Failed reads since the last good one. */
+  /** Failed reads since the last good one, and why the last of them failed. */
   failures: number;
+  unread: AppsUnread | null;
   reading: Promise<void> | null;
   retry: ReturnType<typeof setTimeout> | null;
 }
@@ -1059,7 +1078,7 @@ let serviceNames: ServiceNames | null = null;
 function serviceNamesOf(identity: string): ServiceNames {
   if (serviceNames?.identity === identity) return serviceNames;
   if (serviceNames?.retry) clearTimeout(serviceNames.retry);
-  serviceNames = { identity, slugs: null, readAt: 0, failures: 0, reading: null, retry: null };
+  serviceNames = { identity, slugs: null, readAt: 0, failures: 0, unread: null, reading: null, retry: null };
   return serviceNames;
 }
 
@@ -1067,7 +1086,7 @@ function serviceNamesOf(identity: string): ServiceNames {
 function rememberServiceNames(identity: string, slugs: readonly string[]): void {
   const names = serviceNamesOf(identity);
   if (names.retry) clearTimeout(names.retry);
-  Object.assign(names, { slugs, readAt: Date.now(), failures: 0, retry: null });
+  Object.assign(names, { slugs, readAt: Date.now(), failures: 0, unread: null, retry: null });
 }
 
 /** One read at a time. A failed one is followed by another in the background,
@@ -1075,10 +1094,11 @@ function rememberServiceNames(identity: string, slugs: readonly string[]): void 
  * is another one. */
 function readServiceNames(cfg: AppConfig, names: ServiceNames): Promise<void> {
   const startedAt = Date.now();
-  names.reading ??= connectedServices(cfg).then(() => {}, () => {
+  names.reading ??= connectedServices(cfg).then(() => {}, (error: unknown) => {
     // Someone else's good answer in the meantime is newer than this failure.
     if (serviceNames !== names || names.readAt >= startedAt) return;
     names.failures += 1;
+    names.unread = { reason: error instanceof Error ? error.message : String(error), lasting: isLasting(error) };
     names.retry = setTimeout(() => {
       names.retry = null;
       if (serviceNames === names && connectorToolsIdentity(cfg) === names.identity) void readServiceNames(cfg, names);
@@ -1107,6 +1127,11 @@ export async function connectedServiceSlugs(cfg: AppConfig): Promise<readonly st
     await readServiceNames(cfg, names);
   }
   return names.slugs;
+}
+
+/** Why connectedServiceSlugs gives null, when a read of this backend failed. */
+export function appsUnread(cfg: AppConfig): AppsUnread | null {
+  return serviceNames?.identity === connectorToolsIdentity(cfg) ? serviceNames.unread : null;
 }
 
 /** Tool names longer than any Composio description worth searching. */
@@ -1509,7 +1534,7 @@ export async function listToolkits(cfg: AppConfig): Promise<{ cards: ToolkitCard
       // every early exit names itself so a stalled catalog can be logged
       // instead of silently posing as the complete marketplace.
       let stop: CatalogStopReason = "limit";
-      for (let page = 0; page < MAX_CONNECTED_ACCOUNT_PAGES; page += 1) {
+      for (let page = 0; page < MAX_CATALOG_PAGES; page += 1) {
         const params = new URLSearchParams({ limit: "500", sort_by: "usage" });
         if (cursor) params.set("cursor", cursor);
         const res = backendKey

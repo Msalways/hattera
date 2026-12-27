@@ -83,6 +83,11 @@ describe("connector tool advertisement", () => {
     expect(connectorToolAdvertised("BLAND_AI_MAKE_CALL", grants({ bland: { tools: "*" } }), ["bland_ai"])).toBe(false);
   });
 
+  it("knows a tool in any spelling", () => {
+    expect(connectorToolAdvertised("bland_ai_make_call", grants({ bland: { tools: "*" } }), ["bland", "bland_ai"])).toBe(false);
+    expect(connectorToolAdvertised("bland_ai_make_call", grants({ bland_ai: { tools: ["BLAND_AI_MAKE_CALL"] } }), ["bland", "bland_ai"])).toBe(true);
+  });
+
   it("shows what a grant may cover while the apps are unread, and nothing else", () => {
     for (const slug of ["bland", "bland_ai"]) {
       expect(connectorToolAdvertised("BLAND_AI_MAKE_CALL", grants({ [slug]: { tools: "*" } }), null)).toBe(true);

@@ -8,6 +8,8 @@ import {
   connectorUnrecognizedText,
   evaluateConnectorTools,
   judgeConnectorFrame,
+  judgedByApp,
+  scopeUnreadText,
   serviceSlugFor,
   serviceSlugForCandidates,
 } from "./connector-verdict.ts";
@@ -281,9 +283,37 @@ describe("evaluateConnectorTools", () => {
       expect(text).toContain('"SLACK_POST_MESSAGE" is not granted');
     });
 
+    it("says what a person can do when it will not pass by itself", () => {
+      const why = { reason: "toolkit read not granted", lasting: true };
+      const { denials } = judge("BLAND_AI_MAKE_CALL", { bland_ai: { tools: "*" } });
+      for (const text of [connectorRefusalText(denials, why), scopeUnreadText("Make call", why)]) {
+        expect(text).toContain("cannot read the connected apps. The reason: toolkit read not granted.");
+        expect(text).toContain("a key that may read the connected apps, in Plugins");
+        expect(text).not.toContain("Try again in a minute");
+      }
+      expect(connectorRefusalText(denials, why)).toContain("grant it by full name");
+      for (const text of [connectorRefusalText(denials, { ...why, lasting: false }), scopeUnreadText("Make call", { ...why, lasting: false })]) {
+        expect(text).toContain("could not read the connected apps just now");
+        expect(text).toContain("Try again in a minute.");
+        expect(text).not.toContain("Ask the person");
+      }
+    });
+
     it("does not take a known list without apps for an unread one", () => {
       expect(evaluateConnectorTools(["GMAIL_SEND_EMAIL"], { gmail: { tools: "*" } }, []).allowed).toBe(true);
     });
+  });
+
+  it("knows a tool in any spelling", () => {
+    const apps = ["bland", "bland_ai"];
+    for (const tool of ["bland_ai_make_call", "Bland_AI_Make_Call"]) {
+      expect(evaluateConnectorTools([tool], { bland: { tools: "*" } }, apps).denials).toEqual([{ tool, service: "bland_ai", onGrantedService: false }]);
+      expect(evaluateConnectorTools([tool], { bland: { tools: "*" } }, null).denials).toMatchObject([{ tool, unread: true }]);
+      for (const candidates of [apps, null]) {
+        expect(evaluateConnectorTools([tool], { bland_ai: { tools: ["BLAND_AI_MAKE_CALL"] } }, candidates).allowed).toBe(true);
+        expect(evaluateConnectorTools([tool], { bland_ai: { tools: ["BLAND_AI_SEND_SMS"] } }, candidates).allowed).toBe(false);
+      }
+    }
   });
 
   it("denies a name that maps to no service and judges a batch once per distinct tool", () => {
@@ -291,6 +321,26 @@ describe("evaluateConnectorTools", () => {
     const verdict = evaluateConnectorTools(["GMAIL_SEND_EMAIL", "GMAIL_SEND_EMAIL", "GMAIL"], grants);
     expect(verdict.allowed).toBe(false);
     expect(verdict.denials).toEqual([{ tool: "GMAIL", service: null, onGrantedService: false }]);
+  });
+});
+
+describe("which requests need the names of the connected apps", () => {
+  const grants = { connectorTools: { gmail: { tools: "*" } } };
+  const scopes = { connectorScopes: { apps: { gmail: "read" } } };
+  const needs = (name: string, bot: object, args: unknown = {}) => judgedByApp(toolsCall(name, args) as never, bot);
+
+  it("only those that a grant or a scope judges by a tool's app", () => {
+    const batch = { tools: [{ tool_slug: "GMAIL_SEND_EMAIL", arguments: {} }] };
+    for (const bot of [grants, scopes]) {
+      expect(needs("GMAIL_SEND_EMAIL", bot)).toBe(true);
+      expect(needs(COMPOSIO_MULTI_EXECUTE_TOOL, bot, batch)).toBe(true);
+      for (const name of ["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_MANAGE_CONNECTIONS", "COMPOSIO_REMOTE_WORKBENCH"]) expect(needs(name, bot)).toBe(false);
+      expect(judgedByApp({ jsonrpc: "2.0", id: 1, method: "tools/list" } as never, bot)).toBe(false);
+    }
+    // Scopes judge an app's own connection call by its name; grants pass it.
+    expect(needs("GMAIL_MANAGE_CONNECTIONS", scopes)).toBe(true);
+    expect(needs("GMAIL_MANAGE_CONNECTIONS", grants)).toBe(false);
+    expect(needs("GMAIL_SEND_EMAIL", {})).toBe(false);
   });
 });
 

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { AppConfig } from "./config.ts";
 import {
   applyManagedBrokerMessage,
+  appsUnread,
   authorizeService,
   connectedServiceSlugs,
   connectedServices,
@@ -63,6 +64,11 @@ let malformedConnectedAccounts = false;
 /** What the account list answers instead of a list. */
 let connectedAccountsStatus: number | null = null;
 let emptyConnectedAccounts = false;
+/** What the Session's list of connected apps answers instead of a list. */
+let sessionToolkitsStatus: number | null = null;
+/** That list in more pages: how many, or "endless" for a service that names a
+ * further page for ever and sends the same one. */
+let sessionToolkitPages: number | "endless" | null = null;
 let connectedAccountsOverride: Array<{ id: string; alias?: string; status?: string; toolkit: { slug: string } }> | null = null;
 // The grant editor's tools/list fixture: null keeps the legacy one-frame
 // {source:"broker"} answer the relayMcp tests assert on.
@@ -158,7 +164,7 @@ beforeAll(async () => {
     }
 
     const apiKey = String(req.headers["x-api-key"] ?? "");
-    if (!["ak_test", "ak_no_account_list_401", "ak_no_account_list_403", "ak_catalog_a", "ak_catalog_b", "ak_catalog_pages", "ak_catalog_partial", "ak_catalog_stuck",
+    if (!["ak_test", "ak_no_account_list_401", "ak_no_account_list_403", "ak_no_apps_401", "ak_no_apps_403", "ak_no_apps_429", "ak_no_apps_503", "ak_many_apps", "ak_endless_apps", "ak_catalog_a", "ak_catalog_b", "ak_catalog_pages", "ak_catalog_partial", "ak_catalog_stuck",
         "ak_catalog_page_stuck", "ak_catalog_exhausted", "ak_catalog_stalled_total", "ak_catalog_end_short",
         "ak_catalog_http_no_total", "ak_catalog_moved", "ak_catalog_down", "ak_catalog_unreadable", "ak_catalog_page"].includes(apiKey)) {
       res.writeHead(401, { "content-type": "application/json" });
@@ -334,6 +340,16 @@ beforeAll(async () => {
         session_id: "trs_legacy",
         mcp: { type: "http", url: "https://app.composio.dev/tool_router/v3/trs_legacy/mcp" },
         config: { user_id: "openmausbot_legacy" },
+      }));
+    }
+    if (req.method === "GET" && url.pathname.endsWith("/toolkits") && (sessionToolkitsStatus || sessionToolkitPages)) {
+      res.writeHead(sessionToolkitsStatus ?? 200, { "content-type": "application/json" });
+      if (sessionToolkitsStatus) return res.end(JSON.stringify({ error: "toolkit read not granted" }));
+      const page = Number(url.searchParams.get("cursor") ?? "1");
+      const slug = sessionToolkitPages === "endless" ? "app_1" : `app_${page}`;
+      return res.end(JSON.stringify({
+        items: [{ slug, is_no_auth: true }],
+        next_cursor: page === sessionToolkitPages ? null : String(page + 1),
       }));
     }
     if (req.method === "GET" && url.pathname.endsWith("/toolkits")) {
@@ -1229,6 +1245,48 @@ describe.sequential("Composio Sessions", () => {
     } finally {
       connectedAccountsStatus = null;
     }
+  });
+
+  describe("a list of apps that cannot be read", () => {
+    const withKey = (apiKey: string): AppConfig => ({ composio: { apiKey, userId: "openmausbot_existing", sessionId: "trs_test" } });
+    afterEach(() => {
+      sessionToolkitsStatus = null;
+      sessionToolkitPages = null;
+      // Another backend, so that no read of these goes on in the background.
+      setManagedBrokerAccess(null);
+    });
+
+    it.each([[401, true], [403, true], [429, false], [503, false]])("keeps the reason and whether it will pass (%i)", async (status, lasting) => {
+      const cfg = withKey(`ak_no_apps_${status}`);
+      sessionToolkitsStatus = status;
+      await expect(connectedServiceSlugs(cfg)).resolves.toBeNull();
+      expect(appsUnread(cfg)).toEqual({ reason: "toolkit read not granted", lasting });
+      sessionToolkitsStatus = null;
+      await connectedServices(cfg);
+      expect(appsUnread(cfg)).toBeNull();
+    });
+
+    it("reads a list of any length", async () => {
+      sessionToolkitPages = 130;
+      const slugs = await connectedServiceSlugs(withKey("ak_many_apps"));
+      expect(slugs).toEqual(expect.arrayContaining(["app_1", "app_130"]));
+    });
+
+    it("gives up on a list that never ends, and says that it will not pass", async () => {
+      sessionToolkitPages = "endless";
+      const before = calls.length;
+      const cfg = withKey("ak_endless_apps");
+      await expect(connectedServiceSlugs(cfg)).resolves.toBeNull();
+      expect(calls.slice(before).filter((call) => call.path.endsWith("/toolkits")).length).toBeLessThan(10);
+      expect(appsUnread(cfg)).toEqual({ reason: "The service keeps sending the same page of its list.", lasting: true });
+    });
+
+    it("takes a grant by full name under the app's own name", async () => {
+      sessionToolkitsStatus = 403;
+      const cfg = withKey("ak_no_apps_403");
+      await expect(validateConnectorGrants(cfg, { bland_ai: { tools: ["BLAND_AI_MAKE_CALL"] } })).resolves.toBeNull();
+      await expect(validateConnectorGrants(cfg, { bland_ai: { tools: ["SLACK_POST_MESSAGE"] } })).resolves.toMatch(/another service/);
+    });
   });
 
   it("still authorizes with a key that may not list accounts", async () => {
