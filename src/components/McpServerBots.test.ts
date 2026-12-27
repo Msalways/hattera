@@ -79,13 +79,30 @@ describe("choosing bots while adding a server", () => {
     await press(button("Add server"));
     await press(button("Connect to a URL"));
     expect(ticks()).toHaveLength(3);
+    await press(button("Cancel"));
     await press(button("Paste config"));
-    expect(host.querySelectorAll("[data-mcp-bot-picker]")).toHaveLength(1);
+    expect(ticks()).toHaveLength(3);
     await fill(host.querySelector("textarea")!, '{"docs":{"url":"https://mcp.example.com/mcp"}}');
     await press(button("Choose all"));
     expect(button("Choose all")).toBeUndefined();
     await press(button("Add servers"));
     expect(posted("/api/mcp/servers/import")).toEqual([expect.objectContaining({ bots: ["ada", "bea", "cy"] })]);
+  });
+
+  it("sends only bots that are still on offer", async () => {
+    await open();
+    await press(button("Add server"));
+    const [name, command] = host.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])');
+    await fill(name!, "docs");
+    await fill(command!, "npx");
+    await tick("Ada");
+    await tick("Bea");
+    fixture.bots = fixture.bots.filter((bot) => (bot as { id: string }).id !== "ada");
+    // Any change to the form shows the bots as they are now.
+    await fill(command!, "node");
+    expect(ticks()).toEqual([["Bea", true], ["Cy", false]]);
+    await press(button("Save"));
+    expect(posted("/api/mcp/servers")).toEqual([expect.objectContaining({ bots: ["bea"] })]);
   });
 
   it("keeps the form and the choice when the server refuses", async () => {

@@ -1451,7 +1451,7 @@
   "mcp.err.nameAndCommand": "Indica un nombre de servidor y el comando ejecutable.",
   "mcp.saved": "{name} se guardó apagado. Pruébalo y enciéndelo cuando quieras.",
   "mcp.updated": "{name} se actualizó.",
-  "mcp.toggled": "{name} está ahora {state}. Los hilos nuevos usarán este cambio.",
+  "mcp.toggled": "{name} está ahora {state}. Los bots elegidos usarán este cambio en los hilos nuevos.",
   "mcp.state.on": "encendido",
   "mcp.state.off": "apagado",
   "mcp.removeConfirm": "¿Quitar el servidor MCP “{name}”?",

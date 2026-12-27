@@ -2,7 +2,7 @@
 // choice in the add form, and the same list on each saved server. A bot's
 // Access settings show the same thing from the bot's side; both read and
 // write the bot's own list (lib/mcp-servers.ts).
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { t } from "@/lib/i18n";
 import { botHasMcpServer, withMcpServer } from "@/lib/mcp-servers";
@@ -15,6 +15,10 @@ import { Switch } from "./SettingsPrimitives";
  * server it still has, so that it is never kept out of sight. */
 const choosable = (bots: Bot[], has: (bot: Bot) => boolean = () => false) => bots.filter((bot) => !bot.hidden || has(bot));
 
+/** The chosen bots that are still on offer: one deleted or archived since is
+ * no longer on screen, so it is not sent either. */
+export const offeredBotIds = (bots: Bot[], chosen: string[]) => choosable(bots).map((bot) => bot.id).filter((id) => chosen.includes(id));
+
 /** In the add form: nothing is chosen to begin with. */
 export function McpBotPicker({ bots, chosen, disabled, onChange }: {
   bots: Bot[];
@@ -22,14 +26,15 @@ export function McpBotPicker({ bots, chosen, disabled, onChange }: {
   disabled?: boolean;
   onChange: (botIds: string[]) => void;
 }) {
+  const titleId = useId();
   const offered = choosable(bots);
   if (!offered.length) return null;
   return (
-    <fieldset data-mcp-bot-picker disabled={disabled} className="mt-4">
+    <div role="group" aria-labelledby={titleId} data-mcp-bot-picker className="mt-4">
       <div className="flex items-center justify-between gap-3">
-        <legend className="text-[12px] font-medium text-ink-secondary">{t("mcp.bots.title")}</legend>
+        <span id={titleId} className="text-[12px] font-medium text-ink-secondary">{t("mcp.bots.title")}</span>
         {offered.some((bot) => !chosen.includes(bot.id)) && (
-          <button type="button" onClick={() => onChange(offered.map((bot) => bot.id))} className="text-[12px] text-accent hover:underline">
+          <button type="button" disabled={disabled} onClick={() => onChange(offered.map((bot) => bot.id))} className="text-[12px] text-accent hover:underline">
             {t("mcp.bots.all")}
           </button>
         )}
@@ -40,6 +45,7 @@ export function McpBotPicker({ bots, chosen, disabled, onChange }: {
           <label key={bot.id} className="flex cursor-pointer items-center gap-2 rounded-lg bg-raised px-3 py-2 text-[12.5px] text-ink">
             <input
               type="checkbox"
+              disabled={disabled}
               className="accent-accent"
               checked={chosen.includes(bot.id)}
               onChange={(event) => onChange(event.target.checked ? [...chosen, bot.id] : chosen.filter((id) => id !== bot.id))}
@@ -48,7 +54,7 @@ export function McpBotPicker({ bots, chosen, disabled, onChange }: {
           </label>
         ))}
       </div>
-    </fieldset>
+    </div>
   );
 }
 

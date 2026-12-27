@@ -237,7 +237,7 @@ server's header values in Plugins → MCP servers.
 ## What a Claude bot sees, and the "Also use my Claude Code MCP servers" switch
 
 A bot on the Claude engine gets the tools and instructions its owner gave it:
-the servers above, its integrations (computer, browser, agents, phone), and
+the servers above that are chosen for it, its integrations (computer, browser, agents, phone), and
 its own project's `<cwd>/.mcp.json`. By default it does **not** inherit this
 machine's Claude Code setup — the MCP servers and claude.ai connectors in your
 user or local Claude config, your skills and agents, your hooks, and your

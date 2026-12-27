@@ -1451,7 +1451,7 @@
   "mcp.err.nameAndCommand": "Indiquez un nom de serveur et la commande exécutable.",
   "mcp.saved": "{name} a été enregistré éteint. Testez-le, puis activez-le quand vous voulez.",
   "mcp.updated": "{name} a été mis à jour.",
-  "mcp.toggled": "{name} est maintenant {state}. Les nouveaux fils utiliseront ce changement.",
+  "mcp.toggled": "{name} est maintenant {state}. Les bots choisis utiliseront ce changement dans les nouveaux fils.",
   "mcp.state.on": "activé",
   "mcp.state.off": "désactivé",
   "mcp.removeConfirm": "Supprimer le serveur MCP « {name} » ?",

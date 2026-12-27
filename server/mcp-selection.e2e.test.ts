@@ -144,15 +144,22 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
     expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: [idle.id] })).status).toBe(409);
     expect((await api("POST", "/api/mcp/servers/import", { json: JSON.stringify({ extra: command }), bots: [idle.id] })).status).toBe(409);
     expect((await api("POST", "/api/bots", { name: "Not made", settings: { mcpServers: ["extra"] } })).status).toBe(409);
+    const defaults = (mcpServers: string[]) => ({ newBotDefaults: { profile: { mcpServers }, memory: {}, skills: [], routines: [] } });
+    expect((await api("PATCH", "/api/config", defaults(["extra"]))).status).toBe(409);
     expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: ["no-such-bot"] }, { authorization: `Bearer ${person.token}` })).status).toBe(400);
     expect((await api("GET", "/api/mcp/servers")).body.servers).toEqual([]);
     expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: [idle.id] }, { authorization: `Bearer ${person.token}` })).status).toBe(201);
     expect([await listed(idle.id), await listed(bot.id)]).toEqual([["extra"], ["notes"]]);
-    // Removed and added again under the same name, it reaches no one unasked.
+    // Removed and added again under the same name, it reaches no one unasked:
+    // no bot, and no bot made later from the saved defaults.
+    expect((await api("PATCH", "/api/config", defaults(["extra"]), { authorization: `Bearer ${person.token}` })).status).toBe(200);
     expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
     expect(await listed(idle.id)).toEqual([]);
     expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command })).status).toBe(201);
     expect(await listed(idle.id)).toEqual([]);
+    const later = await api("POST", "/api/bots", { name: "Made later" });
+    expect(later.status).toBe(201);
+    expect(await listed(later.body.bot.id)).toEqual([]);
     expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
     // An Origin header proves nothing either: a bot's shell can send one.
     expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: ["notes"] }, { origin: url })).status).toBe(409);

@@ -1451,7 +1451,7 @@
   "mcp.err.nameAndCommand": "सर्वर का नाम और चलाने वाला कमांड डालें।",
   "mcp.saved": "{name} बंद अवस्था में सहेजा गया। इसे जाँचें और तैयार हों तो चालू करें।",
   "mcp.updated": "{name} अपडेट हो गया।",
-  "mcp.toggled": "{name} अब {state} है। नए थ्रेड में यह बदलाव लागू होगा।",
+  "mcp.toggled": "{name} अब {state} है। इसके लिए चुने गए बॉट नए थ्रेड में यह बदलाव इस्तेमाल करेंगे।",
   "mcp.state.on": "चालू",
   "mcp.state.off": "बंद",
   "mcp.removeConfirm": "MCP सर्वर “{name}” हटाएँ?",

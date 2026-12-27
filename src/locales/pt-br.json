@@ -1467,7 +1467,7 @@
   "mcp.err.nameAndCommand": "Informe um nome de servidor e o comando executável.",
   "mcp.saved": "{name} foi salvo desligado. Teste e ligue quando quiser.",
   "mcp.updated": "{name} foi atualizado.",
-  "mcp.toggled": "{name} agora está {state}. Novas conversas usarão esta alteração.",
+  "mcp.toggled": "{name} agora está {state}. Os bots escolhidos usarão esta alteração em novas conversas.",
   "mcp.state.on": "ligado",
   "mcp.state.off": "desligado",
   "mcp.removeConfirm": "Remover o servidor MCP “{name}”?",

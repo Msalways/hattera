@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DATA_DIR, customMcpServers, mcpServersForUnlistedBots } from "./config.ts";
+import { DATA_DIR, customMcpServers } from "./config.ts";
 import { Store, type BotRecord } from "./store.ts";
 import type { TeamSetupRequest } from "../shared/team-setup.ts";
 
@@ -13,7 +13,7 @@ const selection = () => ({ instanceId: "claude", model: "fixture-model" });
 const BOTS = join(DATA_DIR, "bots.json");
 const CONFIG = join(DATA_DIR, "config.json");
 const savedBots = (): BotRecord[] => JSON.parse(readFileSync(BOTS, "utf8"));
-const start = () => new Store(selection, undefined, undefined, mcpServersForUnlistedBots);
+const start = () => new Store(selection);
 const servers: Record<string, { enabled?: boolean; [key: string]: unknown }> = {
   notes: { command: "npx", args: ["-y", "notes-mcp"] },
   docs: { type: "http", url: "https://mcp.example.com/mcp" },
@@ -93,6 +93,15 @@ describe("the first start on an older version's data", () => {
     expect(reach(start())).toMatchObject({ Old: ["notes", "docs"] });
   });
 
+  it("does not count a server that is added while a bot still waits", () => {
+    olderData('{ "mcpServers": { "notes": ');
+    const store = start();
+    // Adding one saves a config file that can be read again.
+    store.assignMcpServers(["fresh"], []);
+    writeFileSync(CONFIG, JSON.stringify({ mcpServers: { fresh: { command: "npx" } } }));
+    expect(reach(start(), { fresh: { command: "npx" } })).toEqual({ Old: [], Picked: [], Nothing: [] });
+  });
+
   it("reads the servers even when another setting or one server is not valid", () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
     olderData({ language: 7, profile: "x", mcpServers: { ...servers, broken: { args: ["no command"] } } });
@@ -132,6 +141,10 @@ describe("adding and removing a server", () => {
     expect([one, two, three].map((bot) => store.bot(bot!.id)!.mcpServers)).toEqual([["docs"], ["notes", "extra"], []]);
     expect(changed.sort()).toEqual([one!.id, two!.id].sort());
     expect(savedBots().find((bot) => bot.name === "Two")!.mcpServers).toEqual(["notes", "extra"]);
+    // Nothing changes for a bot whose list is right already.
+    changed.length = 0;
+    store.assignMcpServers([], []);
+    expect(changed).toEqual([]);
     // Removing it takes it off every list, so the name can be used again.
     store.assignMcpServers(["notes"], []);
     expect(new Store(selection).bots.flatMap((bot) => bot.mcpServers)).toEqual(expect.not.arrayContaining(["notes"]));

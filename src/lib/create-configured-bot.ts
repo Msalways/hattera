@@ -27,7 +27,7 @@ export async function createConfiguredBot(
   visibility?: BotVisibility,
 ): Promise<{ bot: Bot; warnings: string[] }> {
   const template = await preparedBotTemplate(draft);
-  const { chiefOfStaff, managedSections, toolScope, ...profile } = template.profile;
+  const { chiefOfStaff, managedSections, toolScope, mcpServers, ...profile } = template.profile;
   if (!profile.name?.trim()) throw new Error("Give the bot a name");
   // The server adds a chosen preset's skills (switched on only for an
   // organization's preset) and starter notes; for the same skill name or
@@ -37,7 +37,7 @@ export async function createConfiguredBot(
     method: "POST", body: JSON.stringify({ name: profile.name, title: profile.title,
       description: profile.description, modelSelection: profile.modelSelection, section: profile.section,
       requireAvailableModel: true, useDefaults: false, ...(visibility !== undefined ? { visibility } : {}),
-      ...(Object.hasOwn(template.profile, "toolScope") ? { settings: { toolScope } } : {}),
+      settings: { ...(Object.hasOwn(template.profile, "toolScope") ? { toolScope } : {}), mcpServers: mcpServers ?? [] },
       ...(preset ? { preset: preset.id } : {}) }),
   });
   let bot = response.bot;
@@ -46,7 +46,7 @@ export async function createConfiguredBot(
   try {
     // The create endpoint already validated the chosen model and completed
     // workspace effort defaults. Do not overwrite those with the raw draft.
-    const patched = await update(bot.id, { ...profile, mcpServers: profile.mcpServers ?? [], modelSelection: bot.modelSelection, ...draft.consent }, new AbortController().signal,
+    const patched = await update(bot.id, { ...profile, modelSelection: bot.modelSelection, ...draft.consent }, new AbortController().signal,
       request, approvals, bot);
     bot = { ...bot, ...patched };
     if (profile.approvalMode === "full" || profile.approvalMode === "custom") {

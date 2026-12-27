@@ -26,7 +26,7 @@ import { completeMcpSignIn, mcpSignInLink, runMcpSignIn, type McpSignInStatus } 
 import type { BotUpdatePatch } from "@/state/bot-patch-queue";
 import { api, useStore, type ConfigStatus } from "@/state/store";
 
-import { McpBotPicker, McpServerBots } from "./McpServerBots";
+import { McpBotPicker, McpServerBots, offeredBotIds } from "./McpServerBots";
 import { Switch } from "./SettingsPrimitives";
 import { WhopIcon } from "./WhopIcon";
 import { WHOP_MCP_URL, isWhopServer, whopServerName } from "@/lib/whop-integration";
@@ -230,8 +230,9 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
   const [completingSignIn, setCompletingSignIn] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
-  /** the bots ticked in the open add form or paste box */
+  /** the bots ticked in the add form, and in the paste box */
   const [chosenBots, setChosenBots] = useState<string[]>([]);
+  const [importBots, setImportBots] = useState<string[]>([]);
   const bots = store.bots ?? [];
   const patchBot = (botId: string, patch: BotUpdatePatch) => dispatch({ type: "updateBot", botId, patch });
   const loadGeneration = useRef(0);
@@ -251,7 +252,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
     try {
       const result = await api("/api/mcp/servers/import", {
         method: "POST",
-        body: JSON.stringify({ json: importText, bots: chosenBots }),
+        body: JSON.stringify({ json: importText, bots: offeredBotIds(bots, importBots) }),
       });
       updateMcpServers(result.servers ?? []);
       if (generation !== loadGeneration.current) return;
@@ -259,7 +260,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
       setNotice({ key: "mcp.imported", params: { names: (result.added ?? []).join(", ") } });
       setImportText("");
       setImportOpen(false);
-      setChosenBots([]);
+      setImportBots([]);
     } catch (cause) {
       if (generation === loadGeneration.current) setError(errorText(cause));
     } finally {
@@ -339,7 +340,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
         {
           method: editing === "new" ? "POST" : "PUT",
           body: JSON.stringify({
-            ...(editing === "new" ? { name, bots: chosenBots } : {}),
+            ...(editing === "new" ? { name, bots: offeredBotIds(bots, chosenBots) } : {}),
             ...prepared.body,
             ...(existing ? { enabled: existing.enabled } : {}),
           }),
@@ -660,7 +661,6 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
               title={restricted && policy ? t("policy.managedBy", { organization: policy.organizationName }) : undefined}
               onClick={() => {
                 setImportOpen((open) => !open);
-                closeEditor();
                 setError(null);
                 setNotice(null);
               }}
@@ -675,7 +675,6 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
               onClick={() => {
                 setEditing("new");
                 setDraft(EMPTY_DRAFT);
-                setImportOpen(false);
                 setChosenBots([]);
                 setError(null);
                 setNotice(null);
@@ -704,7 +703,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
               placeholder={'{\n  "mcpServers": {\n    "notes": { "command": "npx", "args": ["-y", "@example/notes-mcp"], "env": { "NOTES_TOKEN": "…" } },\n    "docs": { "type": "http", "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer …" } }\n  }\n}'}
               className="mt-3 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] leading-relaxed text-ink outline-none focus:border-accent"
             />
-            <McpBotPicker bots={bots} chosen={chosenBots} disabled={busy !== null} onChange={setChosenBots} />
+            <McpBotPicker bots={bots} chosen={importBots} disabled={busy !== null} onChange={setImportBots} />
             <div className="mt-3 flex items-center justify-end gap-2">
               <button
                 type="button"
@@ -712,7 +711,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                 onClick={() => {
                   setImportOpen(false);
                   setImportText("");
-                  setChosenBots([]);
+                  setImportBots([]);
                 }}
                 className="rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:text-ink"
               >

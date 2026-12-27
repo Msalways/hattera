@@ -241,7 +241,6 @@ import {
   EVENTS_DIR,
   NATIVE_DIR,
   customMcpServers,
-  mcpServersForUnlistedBots,
   roomHandoffLimits,
   onConfigSaved,
   CLAUDE_API_INSTANCE,
@@ -2052,6 +2051,8 @@ interface AuditPlan {
   webhookId?: string;
   sessionId?: string;
   pairing: boolean;
+  /** Adding servers, which may name the bots that get them. */
+  givesMcpServer?: boolean;
   engineAction?: { id: string; action: string };
   /** A room whose audience an admin may reset (PATCH {resetAudience}). */
   roomId?: string;
@@ -2069,6 +2070,7 @@ function adminAuditPlan(method: string, path: string): AuditPlan | null {
     createsBots: method === "POST" && (path === "/api/bots" || path === "/api/teams/import" || path === "/api/org-library/add"),
     createsWebhook: method === "POST" && path === "/api/webhooks",
     pairing: method === "POST" && path === "/api/auth/pairing",
+    givesMcpServer: method === "POST" && (path === "/api/mcp/servers" || path === "/api/mcp/servers/import"),
   };
   let m = /^\/api\/bots\/([\w-]+)(?:\/(always-allow|model))?$/.exec(path);
   if (m && ((!m[2] && method === "PATCH") || (m[2] === "model" && method === "PATCH") || (m[2] === "always-allow" && method === "POST"))) plan.botId = m[1];
@@ -2119,6 +2121,7 @@ function beginAdminAudit(req: IncomingMessage, res: ServerResponse, method: stri
   if (!plan || !actor) return;
   const before = {
     bot: auditBot(plan.botId ?? plan.deletesBot),
+    bots: plan.givesMcpServer ? new Map(store.bots.map((bot) => [bot.id, auditBot(bot.id)])) : undefined,
     botName: store.bot(plan.botId ?? plan.deletesBot ?? "")?.name,
     hook: auditHook(plan.webhookId),
     session: plan.sessionId ? sessions.list().find((session) => session.id === plan.sessionId) : undefined,
@@ -2137,7 +2140,7 @@ function adminAuditRows(
   plan: AuditPlan,
   req: IncomingMessage,
   path: string,
-  before: { bot: Record<string, unknown> | null; botName?: string; hook?: WebhookTrigger; session?: ReturnType<typeof sessions.list>[number]; roomFloor?: unknown },
+  before: { bot: Record<string, unknown> | null; bots?: Map<string, Record<string, unknown> | null>; botName?: string; hook?: WebhookTrigger; session?: ReturnType<typeof sessions.list>[number]; roomFloor?: unknown },
   answered: unknown,
 ): Array<Omit<AdminActionRow, "at" | "actor">> {
   const rows: Array<Omit<AdminActionRow, "at" | "actor">> = [];
@@ -2145,6 +2148,13 @@ function adminAuditRows(
   const idOf = (value: unknown) => (value && typeof value === "object" && typeof (value as { id?: unknown }).id === "string" ? (value as { id: string }).id : undefined);
   if (plan.botId) {
     rows.push(...botChangeRows({ id: plan.botId, name: store.bot(plan.botId)?.name }, before.bot, auditBot(plan.botId), requestedBotFields(req, path)));
+  }
+  if (plan.givesMcpServer) {
+    // The bots chosen while adding a server, recorded as on their own settings.
+    const chosen = (parsedBodyOf(req) as { bots?: unknown } | null | undefined)?.bots;
+    for (const id of new Set(Array.isArray(chosen) ? chosen as string[] : [])) {
+      rows.push(...botChangeRows({ id, name: store.bot(id)?.name }, before.bots?.get(id) ?? null, auditBot(id), ["mcpServers"]));
+    }
   }
   if (plan.createsBots) {
     const created = [idOf(reply.bot), ...(Array.isArray(reply.bots) ? reply.bots.map(idOf) : [])].filter((id): id is string => Boolean(id));
@@ -4489,7 +4499,6 @@ const store = new Store(
   () => bootSelection,
   (selection) => withNewBotEffort(selection, cfg.newBots?.effort, registry.get(selection.instanceId)?.adapter.capabilities.effortLevels),
   (instanceId) => registry.cliTarget(instanceId)?.driverKind,
-  mcpServersForUnlistedBots,
 );
 // Rooms opened before their openers were kept by room id name the person of
 // the thread each opened with, its oldest (once; see ThreadStarters).
@@ -19702,14 +19711,20 @@ function engineMcpServers(bot: BotRecord) {
   return withoutPendingSignIn(managedPolicy.filterMcp(customMcpServers(cfg, bot.mcpServers)), mcpOAuth);
 }
 
-/** Save the servers. A new one is given to `botIds` only: any other bot still
- * holding its name from an earlier server of that name loses it first. */
+/** Save the servers. A new one is given to `botIds` only: a bot, or the saved
+ * defaults for new bots, still holding its name from an earlier server of
+ * that name loses it first. */
 function persistMcpServers(next: Record<string, unknown>, botIds: readonly string[] = []): void {
   const before = cfg.mcpServers ?? {};
   const added = Object.keys(next).filter((name) => !Object.hasOwn(before, name));
   const removed = Object.keys(before).filter((name) => !Object.hasOwn(next, name));
-  store.assignMcpServers(added, []);
-  saveConfig({ mcpServers: next });
+  if (store.bots.some((bot) => bot.mcpServers?.some((name) => added.includes(name)))) store.assignMcpServers(added, []);
+  const stale = (name: string) => added.includes(name) || removed.includes(name);
+  const defaults = cfg.newBotDefaults;
+  const newBotDefaults = defaults?.profile.mcpServers?.some(stale)
+    ? { ...defaults, profile: { ...defaults.profile, mcpServers: defaults.profile.mcpServers.filter((name) => !stale(name)) } } : undefined;
+  saveConfig({ mcpServers: next, ...(newBotDefaults ? { newBotDefaults } : {}) });
+  if (newBotDefaults) cfg.newBotDefaults = newBotDefaults;
   // Do not reload the provider fleet: integrations are assembled from cfg at
   // the next turn boundary. Updating this property directly also correctly
   // clears the final entry; Object.assign(loadConfig()) would leave it stale
@@ -30121,6 +30136,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         patch.automaticRecovery.backup = checked.selection;
       }
       if (!Object.keys(patch).length) return json(res, 400, { error: "nothing to save" });
+      // Every new bot gets the servers named in its defaults: the same proof
+      // as giving them to a bot.
+      if (patch.newBotDefaults?.profile.mcpServers?.some((name) => !cfg.newBotDefaults?.profile.mcpServers?.includes(name)) && widenRefused(auth)) {
+        return json(res, 409, widenNeedsPerson(workingBotNames()));
+      }
       if (patch.decider) {
         // Saving a key is the "turn it on"; clearing it turns it off, or
         // falls back to Cloud Pro's included decisions where there are some.

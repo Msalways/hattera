@@ -196,7 +196,7 @@ optional `OMB_UI_E2E=1` gate. It verifies profile-only role creation, closing
 and reopening the dialog during a slow creation without duplicate submissions, recovery
 when the preset PATCH fails after creation, the composer’s Tools shortcut,
 optional setup ideas, Paste config importing disabled servers, refreshed
-per-bot MCP switches and saved opt-outs, and modal Tab/Escape containment.
+per-bot MCP switches and saved choices, and modal Tab/Escape containment.
 The MCP command is an inert fixture command; no real accounts are connected.
 The advisory renderer job runs both recipes. Runtime mounting, direct/channel
 turns, busy-state rejection and revoked-session imports are separately exercised

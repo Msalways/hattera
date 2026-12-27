@@ -13,7 +13,7 @@ import type { TeamComputers } from "./team-computers.ts";
 import { removeBotFolder, soulFile, soulHash, writeSoulMirror } from "./bot-folder.ts";
 import type { BotProfilePatch } from "./bot-profile.ts";
 import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
-import { DATA_DIR, EVENTS_DIR, NATIVE_DIR, loadBrowserProfileIdAliases } from "./config.ts";
+import { DATA_DIR, EVENTS_DIR, NATIVE_DIR, loadBrowserProfileIdAliases, mcpServersForUnlistedBots } from "./config.ts";
 import * as mdb from "./message-db.ts";
 import { forgetBotMemoryJournal, journalFile } from "./memory-journal.ts";
 import { runCommand, type Command } from "./commands.ts";
@@ -677,10 +677,6 @@ export class Store {
      * its engine changes (modelSwitchNeedsAsk). Unknown counts as another
      * driver, so Full and Custom fall back to Ask. */
     driverKindOf: (instanceId: string) => string | undefined = () => undefined,
-    /** What a bot saved without a list of MCP servers could use until now
-     * (config.ts mcpServersForUnlistedBots). Null leaves such a bot as it is,
-     * which gives it none, for a later start to settle. */
-    mcpServersForUnlisted: () => string[] | null = () => null,
   ) {
     this.defaultSelection = defaultSelection;
     this.completeNewBotSelection = completeNewBotSelection;
@@ -713,7 +709,9 @@ export class Store {
     // on, later ones included. Write down what it can use today, so nothing it
     // has stops and nothing new reaches it unasked. This build saves every new
     // bot with a list, so only an older build's bots are ever without one.
-    const unlisted = this.bots.some((b) => b.mcpServers == null) ? mcpServersForUnlisted() : null;
+    // Null (config.json cannot be read) leaves such a bot as it is, which
+    // gives it none, for a later start to settle.
+    const unlisted = this.bots.some((b) => b.mcpServers == null) ? mcpServersForUnlistedBots() : null;
     for (const b of this.bots) {
       if (unlisted && b.mcpServers == null) {
         b.mcpServers = [...unlisted];
@@ -2178,13 +2176,14 @@ export class Store {
 
   /** After this, exactly these bots have these MCP servers. Called when a
    * server is added or removed, so a name used again never brings back the
-   * bots that had the server it stood for before. */
+   * bots that had the server it stood for before. A bot still without a list
+   * gets one here: a server added now is not one it could use before. */
   assignMcpServers(names: readonly string[], botIds: readonly string[]): void {
     const next = new Map<BotRecord, string[]>();
     for (const bot of this.bots) {
       const own = bot.mcpServers ?? [];
       const list = [...own.filter((name) => !names.includes(name)), ...(botIds.includes(bot.id) ? names : [])];
-      if (list.length !== own.length || list.some((name) => !own.includes(name))) next.set(bot, list);
+      if (!bot.mcpServers || list.length !== own.length || list.some((name) => !own.includes(name))) next.set(bot, list);
     }
     if (!next.size) return;
     this.saveBots(this.bots.map((bot) => next.has(bot) ? { ...bot, mcpServers: next.get(bot)! } : bot));
