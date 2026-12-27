@@ -17072,6 +17072,8 @@ async function runGroupMemberTurn(
   }
   // user-configured MCP servers: same gating as the 1:1 site above.
   if (instance.adapter.capabilities.customMcp === true) {
+    // Interrupted while the connected apps were set up: no turn to mint for.
+    if (isCancelled?.()) return false;
     const custom = await connectionsIntegration(bot, threadId, internalGeneration);
     if (Object.keys(custom).length) integrations.custom = custom;
   }

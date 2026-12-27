@@ -13,13 +13,9 @@ import { createConnectionRoutes } from "../routes/connections.ts";
 import type { InternalRouteHandler } from "../routes/table.ts";
 import { createConnectionCallLog, type ConnectionCallLogDeps } from "./call-log.ts";
 import { createConnectionHelpers, type ConnectionHelpersOptions } from "./supervisor.ts";
-import { ConnectionCallError } from "./types.ts";
+import { ConnectionCallError, EDITION_HEADER } from "./types.ts";
 
 export const CONNECTIONS_PATH = "/api/internal/connections/";
-/** Differs after a connection was edited or signed in to anew. Nobody reads
- * it: an engine starts again, and a permission given for the app that was
- * there before lapses, because what the engine is given is not the same. */
-export const EDITION_HEADER = "Hattera-Connection-Edition";
 
 export interface ConnectionGatewayOptions {
   /** Hattera's own address on this computer. */

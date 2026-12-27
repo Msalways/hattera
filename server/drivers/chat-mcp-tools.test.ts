@@ -380,6 +380,22 @@ describe("Chat MCP approvals by server", () => {
     expect(first).not.toContain("rotated");
   });
 
+  it("ties an allow for an app reached through Hattera to its edition, not to the conversation's bearer", async () => {
+    const app = await startFakeHttpMcp({ tools: [{ name: "write", inputSchema: { type: "object" } }] });
+    const controller = new AbortController(); controllers.push(controller);
+    const grant = async (bearer: string, edition: string) => {
+      const session = await mountChatTools({ custom: { mail: { type: "http", url: app.url, headers: { Authorization: `Bearer ${bearer}`, "Hattera-Connection-Edition": edition } } } }, controller.signal);
+      sessions.push(session);
+      return session.view("mail_write", {}).grant;
+    };
+    try {
+      const first = await grant("one", "a");
+      expect(first).toEqual(grantFor("mail", "write"));
+      expect(await grant("after-a-stop", "a")).toBe(first);
+      expect(await grant("one", "b")).not.toBe(first);
+    } finally { await app.close(); }
+  });
+
   it("knows the harness's mounts by what the harness passed, not by a server's name", async () => {
     const lookalike = fixture(); const vm = fixture();
     const session = await mountChatTools({ custom: { agents: lookalike.server }, localComputer: vm.server }, lookalike.controller.signal, true);

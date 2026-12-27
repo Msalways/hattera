@@ -17,8 +17,9 @@ import type { BotRecord } from "../store.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { startFakeHttpMcp, type FakeHttpMcp, type FakeHttpMcpOptions } from "../testing/fake-http-mcp-server.ts";
 import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "../testing/fake-oauth-server.ts";
-import { EDITION_HEADER, betweenTurns, createConnectionGateway, type ConnectionGateway } from "./gateway.ts";
+import { betweenTurns, createConnectionGateway, type ConnectionGateway } from "./gateway.ts";
 import { forkConnectionChild } from "./supervisor.ts";
+import { EDITION_HEADER } from "./types.ts";
 
 const KEY = "fixture-key-0123456789";
 const BEARER = "bearer-of-the-conversation";

@@ -2,6 +2,7 @@
 // owned by the caller; only registered, schema-validated calls reach this file.
 import { createHash } from "node:crypto";
 import type { ValidateFunction } from "ajv";
+import { EDITION_HEADER } from "../connections/types.ts";
 import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -313,7 +314,11 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       // What the server is, for a grant: hashed, so no credential is kept.
       // A bridge into a machine minted a fresh bearer this turn, so its
       // grants last a turn, as a warm engine restarts for it (perTurn).
-      const launch = createHash("sha256").update(JSON.stringify(descriptor)).digest("hex");
+      // One reached through Hattera is its address and edition: the bearer
+      // beside them is the conversation's, and changes with a Stop.
+      const custom = remoteMcpSpec(integrations?.custom?.[name]);
+      const edition = custom?.headers[EDITION_HEADER];
+      const launch = createHash("sha256").update(JSON.stringify(edition && searchable.has(name) ? [custom!.url, edition] : descriptor)).digest("hex");
       return { name, client, launch, builtInBrowser: descriptor === integrations?.browser, agents: descriptor === integrations?.agents,
         hostComputer: descriptor === integrations?.localComputer && integrations?.localComputer?.scope === "local-computer",
         machine: descriptor === integrations?.localComputer && integrations?.localComputer?.scope !== "local-computer", tools };
