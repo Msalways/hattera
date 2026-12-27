@@ -100,7 +100,7 @@ import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQu
 
 import { appendNative } from "../native.ts";
 import { stableJson } from "../action-key.ts";
-import { acpToolNames } from "./tool-name.ts";
+import { acpOwnShell, acpToolNames } from "./tool-name.ts";
 import { KeptAnswers, type AskedAction } from "../../kept-answers.ts";
 import { acpPermissionCommand, permissionLaunchCwd } from "../permission-command.ts";
 import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
@@ -1409,7 +1409,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const isShellCommand = !isQuestion && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
           const command = isShellCommand ? acpPermissionCommand(toolCall.rawInput, commandCwd) : undefined;
           const asked: AskedAction = {
-            tool, summary, names: acpToolNames(toolCall),
+            tool, summary, names: acpToolNames(toolCall), ...(acpOwnShell(toolCall) ? { server: null } : {}),
             input: toolCall.rawInput && typeof toolCall.rawInput === "object" ? toolCall.rawInput : {},
             paths: acpLocations(toolCall),
             folder: commandCwd,

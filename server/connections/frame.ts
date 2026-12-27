@@ -1,8 +1,9 @@
 // What one message from an engine asks of a connection (the app gateway).
 // It names the message for the log, and later for the permission check, and
-// refuses only what cannot be named: a list of messages, or a call that does
-// not say what it calls. A method nobody here knows is passed on, and says so
-// by its kind.
+// refuses only what cannot be named (a list of messages, or a call that does
+// not say what it calls) and the question for a newer protocol, which Hattera
+// answers itself. A method nobody here knows is passed on, and says so by its
+// kind.
 //
 // Nothing is parsed but the few short values read here (json-text.ts says
 // why), so what is sent on is the engine's own text, every number as written.
@@ -44,7 +45,11 @@ const NAMING: Readonly<Record<string, { kind: "tool" | "resource" | "prompt"; fi
 };
 const LISTINGS: ReadonlySet<string> = new Set(["tools/list", "resources/list", "resources/templates/list", "prompts/list"]);
 /** Opening a connection and keeping it: nothing of the app is read or changed. */
-const HANDSHAKE: ReadonlySet<string> = new Set(["initialize", "server/discover", "ping"]);
+const HANDSHAKE: ReadonlySet<string> = new Set(["initialize", "ping"]);
+/** What a client asks first to learn whether a server speaks the protocol of
+ * 2026-07-28. This connection speaks the one before, whatever the app does, so
+ * the app's own answer would have the client speak what nobody here can. */
+const NEWER_PROTOCOL = "server/discover";
 
 /** Whether JSON text is a string or a number, whole: what a request id and a
  * progress token may be, and so what is put into a message as it came. */
@@ -81,6 +86,8 @@ export function readConnectionMessage(text: string): ConnectionMessage {
     const about = method === "notifications/cancelled" ? raw(params?.fields?.get("requestId")) : undefined;
     return { ...accept({ kind: "notification" }, raw(params)), cancels: about && isId(about) ? requestKey(about) : undefined };
   }
+
+  if (method === NEWER_PROTOCOL) return refused(id, -32601, "Method not found. This connection speaks the protocol of 2025-06-18: open it with initialize.");
 
   // A string or a number, by the protocol. Anything else is no token of ours to
   // replace: it goes on inside the params, and is checked there.

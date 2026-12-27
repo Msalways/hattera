@@ -134,14 +134,27 @@ describe("the log of connection calls", () => {
     expect(rows()).toMatchObject([{ outcome: "ok", received_bytes: 7 }, { outcome: null }]);
   });
 
-  it("never throws, and says once that it cannot write until it could again", () => {
+  it("logs nothing, and says nothing, while there is no database", () => {
     let db: DatabaseSync | null = null;
     const said: string[] = [];
     const log = createConnectionCallLog({ db: () => db, keepDays: () => 180, warn: (line) => said.push(line) });
+    const early = log.begin(entry());
+    db = hdb.db;
+    early("ok", 1);
+    expect(rows()).toEqual([]);
+    log.begin(entry())("ok", 1);
+    expect(rows()).toHaveLength(1);
+    expect(said).toEqual([]);
+  });
+
+  it("never throws, and says once that it cannot write until it could again", () => {
+    let broken = true;
+    const said: string[] = [];
+    const log = createConnectionCallLog({ db: () => { if (broken) throw new Error("it cannot be opened"); return hdb.db; }, keepDays: () => 180, warn: (line) => said.push(line) });
     log.begin(entry())("ok", 1);
     log.begin(entry())("ok", 1);
     expect(said).toHaveLength(1);
-    db = hdb.db;
+    broken = false;
     log.begin(entry())("ok", 1);
     hdb.db.exec("DROP TABLE connection_calls");
     log.begin(entry())("ok", 1);

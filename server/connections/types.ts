@@ -1,5 +1,30 @@
 // The app gateway's own contract: what the route asks of a helper. JSON
 // crosses as text, so a number stays exactly as it was written.
+import { createHash } from "node:crypto";
+
+import type { McpServerSpec } from "../contracts.ts";
+
+/** Goes with Hattera's own address for a connection, and differs after the
+ * connection was edited or signed in to anew: that address does not. The route
+ * lets a call in only with the one that is current, so what was given for the
+ * app that was there before, a tool list or a permission, does not reach the
+ * one that is there now. */
+export const EDITION_HEADER = "Hattera-Connection-Edition";
+
+/** Hattera's own answer to a call with an edition that is not current, and its
+ * code. The code is the gateway's alone: an app's error that has it gets another
+ * (routes/connections.ts), so whoever is answered by the gateway can tell that
+ * these are Hattera's words. */
+export const CHANGED = "This app was changed, so nothing was performed. It can be used again in the next turn.";
+export const CHANGED_CODE = -32050;
+
+/** What a connection is, as an engine was given it, without what it holds: for
+ * one reached through Hattera its address and edition, whoever's bearer goes
+ * with them; for any other all of its settings. */
+export function connectionIdentity(server: McpServerSpec): string {
+  const edition = "url" in server ? server.headers[EDITION_HEADER] : undefined;
+  return createHash("sha256").update(JSON.stringify("url" in server && edition ? [server.url, edition] : server)).digest("hex");
+}
 
 /** Who a call is made for. Set by Hattera, never read from the call. */
 export interface ConnectionCaller {

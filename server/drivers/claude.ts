@@ -49,6 +49,7 @@ import type {
   TextGenerationOptions,
 } from "../contracts.ts";
 import { gateServer, resultBudget } from "../mcp-gate-config.ts";
+import { directLoopback } from "../proxy-env.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
 import { THIS_ACTION, type LastingAllow } from "../../shared/lasting-allow.ts";
 import { stableJson } from "./action-key.ts";
@@ -328,7 +329,9 @@ export function claudeEnvironment(
   // in the instance environment) stays. One riding along in the parent's
   // env never does: it would flip a subscription login to pay-as-you-go.
   if (!applied.injected && !instanceEnvironment.ANTHROPIC_API_KEY) delete env.ANTHROPIC_API_KEY;
-  return env;
+  // The CLI connects to Hattera's own address by itself, and would go through
+  // the person's proxy to do it.
+  return { ...env, ...directLoopback(env) };
 }
 
 /** Escape hatch back to the pre-isolation launch, where a bot inherited this
@@ -2085,17 +2088,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // skip any residual collision instead of clobbering a built-in.
       // A remote entry ({type, url, headers}) is already in the CLI's own
       // shape and the CLI connects to it itself; header values ride in the
-      // 0600 config file like every other credential here.
-      // Claude Code is the one engine that keeps its own connection: every
-      // other engine reaches URL servers through Hattera's remote proxy
-      // (mcp-remote-proxy.ts), whose minimal handshake strict servers
-      // accept. Claude Code 2.1.292 sends only fields the MCP spec defines
-      // (2025-11-25: roots, elicitation.form/url, clientInfo), none of the
-      // rmcp extensions (schemaValidation) Codex and Grok link, and a strict
-      // server that knows the current spec accepts it (captured Oct 8 2026
-      // against testing/fake-http-mcp-server.ts `strictInitialize`). Its
-      // native transport also keeps Claude Code's own MCP tool search,
-      // which defers big catalogs instead of loading them up front.
+      // 0600 config file like every other credential here. The address is
+      // Hattera's own (connections/gateway.ts), which opens the app with its
+      // own handshake, so a strict app never sees the CLI's. The CLI's native
+      // transport keeps its own MCP tool search, which defers big catalogs
+      // instead of loading them up front.
       // Bot-owned servers, gated below: they are the ones that answer for a
       // machine rather than for a context window.
       const botOwned = new Set<string>();

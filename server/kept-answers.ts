@@ -40,6 +40,9 @@
 //   (this bot, this conversation, this engine), its text, the folder it was
 //   given in (the exact command and a prefix, as for a saved command), and the
 //   guard. It is tied to no place its words name;
+// - a yes for a connection's tool is for the connection as it was. It is asked
+//   for again only when the request may be for a connection that is new or
+//   another since the yes (connectionsOf), whichever engine asked;
 // - records go when the level of their bot or conversation is lowered, when
 //   the conversation is rewound or deleted, when the bot leaves the room, and
 //   with the bot. An engine's process ending or starting ends none: "in this
@@ -91,6 +94,8 @@ import { SHELL_TOOLS } from "../shared/destructive-command.ts";
 import { isOutboundTool, outboundCallsIn } from "../shared/outbound.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { isLowerLevel } from "./auto-approve.ts";
+import { connectionIdentity } from "./connections/types.ts";
+import type { McpServerSpec } from "./contracts.ts";
 import type { NewDecisionRow } from "./decision-log.ts";
 import { resolvePhysical, type DataFolderGuard, type Landed, type ResolveFs } from "./lead-review/data-folder.ts";
 import { landsFree } from "./lead-review/hard-stops.ts";
@@ -104,6 +109,8 @@ export interface AskingTurn {
   threadId: string;
   botId?: string;
   guestConfined?: boolean;
+  /** The bot's own connections, as the engine was given them for this turn. */
+  integrations?: { custom?: Record<string, McpServerSpec> };
 }
 
 export interface AskedAction {
@@ -119,6 +126,9 @@ export interface AskedAction {
   /** The names in the request, when `tool` is only its kind or a label (an ACP
    * agent, acp/tool-name.ts). null: nothing in it names the tool. */
   names?: readonly string[] | null;
+  /** The MCP server the tool is on, where the driver knows it for certain;
+   * null when it knows that the request is for none. */
+  server?: string | null;
   /** The request in one line, as its card shows it. */
   summary: string;
 }
@@ -148,6 +158,8 @@ interface Entry {
   seen: SeenPlace[] | null;
   /** The folder its request came from (AskedAction.folder). */
   folder: string | undefined;
+  /** What it hangs on (connectionsOf). */
+  connections: Connections;
   used: boolean;
   unlogged: number;
   last: AskedAction;
@@ -162,6 +174,9 @@ export interface KeptAnswersHost {
   levelOf(botId: string, threadId: string): ApprovalMode | "gone" | null;
   /** What tells whether a path is in one of Hattera's own folders. */
   folders(botId: string, threadId: string): DataFolderGuard;
+  /** What this connection is now (connectionIdentity), as this bot's engine
+   * would be given it; undefined when the bot does not have it. */
+  connectionNow(name: string, botId: string): string | undefined;
   log(row: NewDecisionRow): void;
 }
 
@@ -171,6 +186,42 @@ const LOG_EVERY_MS = 60_000;
 const LOG_ACTIONS = 20;
 /** Where the counting itself stops, so a runaway loop cannot fill memory. */
 const COUNTED_ACTIONS = 5_000;
+
+/** The connections a request may be for, by name, with what each is. */
+interface Connections {
+  /** The request says which one. Otherwise it may be for any of them. */
+  certain: boolean;
+  of: ReadonlyMap<string, string>;
+}
+const NO_CONNECTIONS: Connections = { certain: true, of: new Map() };
+/** In place of what it is: a server the bot was not given as a connection. */
+const NOT_GIVEN = "";
+
+/** The server a tool's input names, as a tool that reads from any server has it. */
+function serverInInput(input: Record<string, unknown>): string | undefined {
+  return [input.server, input.server_name, input.serverName].find((name): name is string => typeof name === "string" && name !== "");
+}
+
+/** The connections whose tool a request may be for, as its turn was given them.
+ * The driver may know which one, or that it is none; a tool's full name
+ * (mcp__server__tool) says it, and so does the input of an engine's own tool.
+ * A request with only a kind and a label does not: it may be for any of them. */
+function connectionsOf(turn: AskingTurn, { tool, names, server, input }: Pick<AskedAction, "tool" | "names" | "server" | "input">): Connections {
+  if (server === null) return NO_CONNECTIONS;
+  const given = Object.entries(turn.integrations?.custom ?? {});
+  const what = (some: typeof given) => new Map(some.map(([name, spec]) => [name, connectionIdentity(spec)]));
+  if (server === undefined && names !== undefined) return { certain: false, of: what(given) };
+  const inName = server === undefined ? /^mcp__(.+?)__/.exec(tool)?.[1] : undefined;
+  const named = server ?? inName ?? serverInInput(input);
+  if (named === undefined) return NO_CONNECTIONS;
+  const of = what(given.filter(([name]) => (inName !== undefined ? tool.startsWith(`mcp__${name}__`) : name === named)));
+  return { certain: true, of: of.size ? of : new Map([[named, NOT_GIVEN]]) };
+}
+
+/** Whether a yes given for `kept` is for a request that may be for `now`: each
+ * of those was there, and was the same. One that is missing now does no harm. */
+const countsFor = (kept: Connections, now: Connections): boolean =>
+  [...now.of].every(([name, identity]) => kept.of.get(name) === identity);
 
 const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 /** Anything that can make one shell line run more than the one command, or
@@ -429,8 +480,8 @@ export class KeptAnswers {
     return this.file?.readable ?? true;
   }
 
-  private add(answer: KeptAnswer, level: ApprovalMode | null, last?: AskedAction, seen: SeenPlace[] | null = null): void {
-    this.entries.set(answer.id, { answer, level, seen, folder: last?.folder, used: false, unlogged: 0, actions: new Set(),
+  private add(answer: KeptAnswer, level: ApprovalMode | null, last?: AskedAction, seen: SeenPlace[] | null = null, connections: Connections = NO_CONNECTIONS): void {
+    this.entries.set(answer.id, { answer, level, seen, connections, folder: last?.folder, used: false, unlogged: 0, actions: new Set(),
       last: last ?? { tool: answer.given.tool, input: {}, keys: [], summary: answer.given.summary } });
   }
 
@@ -486,8 +537,18 @@ export class KeptAnswers {
         const seen = this.shown.get(picked) ?? null;
         // a folder by the name it was asked for: a link to it may lead elsewhere now
         const wordsOf = (scope: AllowScope, places: SeenPlace[] | null) => JSON.stringify(scope.kind === "folder-edits" && places ? { ...scope, folder: places[0]!.named } : scope);
+        let connections = connectionsOf(turn, asked);
+        // For what is not there any more it would never count. What an agent
+        // holds is listed all the same, as not repeated.
+        const { botId: by } = turn;
+        const outdated = by !== undefined && [...connections.of].some(([name, was]) => this.outdated(connections.certain, name, was, by));
+        if (outdated && picked.lasts !== "agent") return;
         const same = held(turn).find((entry) => entry.answer.active && entry.answer.match === match && fromItsFolder(entry, asked) && wordsOf(entry.answer.covers, entry.seen) === wordsOf(picked.scope, seen));
-        if (same && (!namesPlace(picked.scope) || JSON.stringify(same.seen) === JSON.stringify(seen))) return;
+        if (same && (!namesPlace(picked.scope) || JSON.stringify(same.seen) === JSON.stringify(seen))) {
+          if (countsFor(same.connections, connections)) return;
+          // the same yes for another connection as well: one answer for both
+          connections = { ...connections, of: new Map([...same.connections.of, ...connections.of]) };
+        }
         // a yes for what was there before is replaced, not kept beside
         if (same) {
           this.flush(same);
@@ -501,9 +562,9 @@ export class KeptAnswers {
           id: randomUUID(), botId, threadId: turn.threadId, engine, covers: picked.scope, lasts: picked.lasts,
           ...(match !== undefined ? { match } : {}),
           given: { at: Date.now(), requestId, tool: asked.tool, summary: redactSecretsInText(asked.summary).slice(0, 200) },
-          heldBy: picked.lasts === "agent" ? "agent" : "hattera", active: true,
+          heldBy: picked.lasts === "agent" ? "agent" : "hattera", active: !outdated,
         };
-        this.add(answer, level === "gone" ? null : level, asked, seen);
+        this.add(answer, level === "gone" ? null : level, asked, seen, connections);
         if (answer.heldBy === "agent") this.saveAgentHeld();
       },
       /** The kept answer that covers this request, if one does. */
@@ -511,6 +572,7 @@ export class KeptAnswers {
         mayUse(turn, asked)
           ? lastingYes(asked, guardFor(turn), () => held(turn).find((entry) => entry.answer.active &&
             (entry.answer.match === undefined ? scopeCovers(entry.answer.covers, asked) : asked.keys.includes(entry.answer.match)) &&
+            countsFor(entry.connections, connectionsOf(turn, asked)) &&
             fromItsFolder(entry, asked) && applies(entry) && folderLandsWell(turn, asked, entry.answer.covers))?.answer ?? null)
           : null,
       /** A kept answer answered this request. `requestId`: a card that was
@@ -545,6 +607,34 @@ export class KeptAnswers {
       if (now === "gone" || (entry.level !== null && isLowerLevel(entry.level, now))) this.end(entry);
       if (now !== "gone") entry.level = now;
     }
+  }
+
+  /** Whether a yes for a connection as it `was` can no longer count. One that
+   * may be for any connection goes on without this one, so only another in its
+   * place ends it. */
+  private outdated(certain: boolean, name: string, was: string, botId: string): boolean {
+    if (!this.host || was === NOT_GIVEN) return false;
+    const now = this.host.connectionNow(name, botId);
+    return now === undefined ? certain : now !== was;
+  }
+
+  /** A connection was edited, removed, switched off or on, or signed in to
+   * anew: what was allowed for its tools was allowed for what it was. */
+  connectionChanged(name: string): void {
+    let agents = false;
+    for (const entry of this.entries.values()) {
+      const { answer: { botId, heldBy }, connections: { certain, of } } = entry;
+      const was = of.get(name);
+      if (was === undefined || (botId !== null && !this.outdated(certain, name, was, botId))) continue;
+      const others = new Map([...of].filter(([other]) => other !== name));
+      if (certain && others.size) {
+        entry.connections = { certain, of: others };
+        continue;
+      }
+      agents ||= heldBy === "agent";
+      this.end(entry);
+    }
+    if (agents) this.saveAgentHeld();
   }
 
   /** The conversation was taken back to an earlier point: what was allowed on
