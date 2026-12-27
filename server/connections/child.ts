@@ -11,9 +11,9 @@
 // conversation, whichever that is, so a conversation goes on after this
 // process was stopped for being idle, or crashed.
 import type { RemoteMcpSpec } from "../contracts.ts";
-import { AnswerRoom, McpHttpError, McpRpcError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch } from "../mcp-http.ts";
+import { AnswerRoom, McpHttpError, McpMovedError, McpRpcError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch } from "../mcp-http.ts";
 import { JsonText } from "../mcp-message-text.ts";
-import { CREDENTIALS_REFUSED, remoteErrorCleaner } from "../mcp-remote-errors.ts";
+import { CREDENTIALS_REFUSED, SENT_ELSEWHERE, remoteErrorCleaner } from "../mcp-remote-errors.ts";
 import { jsonFields } from "./json-text.ts";
 import type { ConnectionCall, FromConnectionChild, ToConnectionChild } from "./protocol.ts";
 import type { ConnectionFailure } from "./types.ts";
@@ -186,11 +186,14 @@ function describe(error: unknown, method: string, words: (text: string) => strin
   const failure = notSent ? error.failure : error;
   if (failure instanceof McpRpcError) return { kind: "rpc", code: failure.code ?? -32603, message: words(failure.detail) };
   const status = failure instanceof McpHttpError ? failure.status : undefined;
-  if (status === 401) return { kind: "credentials", code: -32603, message: CREDENTIALS_REFUSED };
+  const moved = failure instanceof McpMovedError;
+  if (status === 401 && !moved) return { kind: "credentials", code: -32603, message: CREDENTIALS_REFUSED };
   const unavailable = (message: string) => ({ kind: "unavailable" as const, code: -32603, message });
   // The 4xx answers refuse a request. Not all of them: 408 says only that the
   // app gave up, and 404 that a session ended, perhaps while it was working.
   const refused = status !== undefined && status >= 400 && status < 500 && status !== 408 && (status !== 404 || READS.test(method));
+  if (moved && (notSent || refused || failure.neverSent)) return unavailable(SENT_ELSEWHERE);
+  if (moved) return { kind: "outcome-unknown", code: -32603, message: `${SENT_ELSEWHERE} ${UNKNOWN}` };
   if (status !== undefined && (notSent || refused)) return unavailable(`The app refused the request (HTTP ${status}).`);
   if (notSent || (failure instanceof McpHttpError && failure.neverSent)) return unavailable(UNREACHABLE);
   // An McpHttpError's own message is one of a few fixed texts (mcp-http.ts).

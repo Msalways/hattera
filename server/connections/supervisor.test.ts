@@ -480,6 +480,35 @@ describe("what a failed call says", () => {
     expect(await failureOf(call(await helpers.session("closed", ATLAS)))).toMatchObject({ kind: "unavailable", message: expect.stringContaining("nothing was sent") });
   });
 
+  it("says that the app sent it on to where the key does not go, and names no address", async () => {
+    const elsewhere = await app((_seen, res) => res.writeHead(200, { "content-type": "text/html" }).end("<p>"));
+    let moved = false;
+    const shop = await app((_seen, res) => res.writeHead(301, { location: elsewhere.spec.url }).end());
+    const old = createServer((req, res) => {
+      if (req.method === "GET") return void res.writeHead(200, { "content-type": "text/event-stream" }).write(`event: endpoint\ndata: ${elsewhere.spec.url}\n\n`);
+      moved = true;
+      res.writeHead(202).end();
+    });
+    await listen(old);
+    cleanups.push(() => shut(old));
+    const { helpers } = gateway({ shop: shop.spec, old: { type: "sse", url: `http://127.0.0.1:${(old.address() as AddressInfo).port}/`, headers: bearer(KEY) } });
+    const told = { message: expect.stringContaining("sent the request on to another address, and Hattera did not send the key there") };
+    const address = new RegExp(String.raw`127\.0\.0\.1|https?:`);
+    const failed = async (name: string) => {
+      const failure = await failureOf(call(await helpers.session(name, ATLAS)));
+      expect(failure.message).not.toMatch(address);
+      return failure;
+    };
+    // The call had arrived before it was sent on.
+    const sent = await failed("shop");
+    expect(sent).toMatchObject({ kind: "outcome-unknown", ...told });
+    expect(sent.message).toContain("check before making it again");
+    // Refused before anything was sent.
+    expect(await failed("old")).toMatchObject({ kind: "unavailable", ...told });
+    expect(moved).toBe(false);
+    expect(elsewhere.seen).toEqual([]);
+  });
+
   it("opens a new session when the app ended the old one, and repeats only what reads", async () => {
     const alive = new Set(["session-1", "session-3"]);
     const wiki = await app((seen, res) => (alive.has(seen.session!) ? reply(res, seen, text(seen.session!)) : res.writeHead(404).end()));

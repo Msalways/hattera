@@ -14,6 +14,12 @@ export const CREDENTIALS_REFUSED = "This MCP server refused its credentials (HTT
   + "Hattera refreshes sign-ins when a message starts. If it still fails, open Plugins → MCP servers and sign in to it again, "
   + "or check its header values.";
 
+/** What a bot is told when the server sent a request on to an address that the
+ * configured headers are not for. It never names that address; Settings' own
+ * test does, to the person. */
+export const SENT_ELSEWHERE = "This app sent the request on to another address, and Hattera did not send the key there. "
+  + "Open Plugins → MCP servers and change this app's address to the new one. Its test there names it.";
+
 /** Characters of a server's own error message the engine may read. */
 const REMOTE_ERROR_CHARS = 1_000;
 

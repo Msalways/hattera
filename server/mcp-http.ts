@@ -33,6 +33,20 @@ export class McpHttpError extends Error {
   }
 }
 
+/** The server sent a request on to an address the configured headers are not
+ * for, so they did not go there, and nothing came of it. */
+export class McpMovedError extends McpHttpError {
+  /** The new address, without its path. For the person who configures the
+   * server, never for a bot. */
+  readonly origin: string;
+
+  constructor(origin: string, status?: number, neverSent = false) {
+    super(status === undefined ? "network" : "status", "it sent the request on to another address", status, undefined, neverSent);
+    this.name = "McpMovedError";
+    this.origin = origin;
+  }
+}
+
 /** The server answered the request with a JSON-RPC error object: its own
  * code (when it gave a whole number) and its own words. Unlike the other
  * protocol failures these are the server's reply, which a caller may relay
@@ -294,12 +308,22 @@ function addressFrom(named: string, base: string | URL): URL | undefined {
   return URL.canParse(named, base) ? new URL(named, base) : undefined;
 }
 
-/** Where the server sends a request on to. 307 and 308 say that it did not
- * take the request, and to send the same one there. Any other redirect is an
- * answer to a POST, which then has arrived; a GET follows them all. */
-function sentOnTo(response: Response, method: string, from: URL): URL | undefined {
-  const { status } = response;
-  if (status !== 307 && status !== 308 && !(method === "GET" && [301, 302, 303].includes(status))) return undefined;
+/** Whether the headers configured for `home` are for `url` as well: on the
+ * same origin, or where the same host has moved from http to https, each on
+ * its usual port. */
+function isAtHome(url: URL, home: URL): boolean {
+  return url.origin === home.origin
+    || (home.protocol === "http:" && url.protocol === "https:" && home.hostname === url.hostname && !home.port && !url.port);
+}
+
+/** Whether a redirect is followed. 307 and 308 say that the server did not
+ * take the request, and to send the same one there. Any other is an answer to
+ * a POST, which then has arrived; a GET follows them all. */
+const isFollowed = (status: number, method: string) => status === 307 || status === 308 || method === "GET";
+
+/** Where the server sends a request on to. */
+function sentOnTo(response: Response, from: URL): URL | undefined {
+  if (![301, 302, 303, 307, 308].includes(response.status)) return undefined;
   const location = response.headers.get("location");
   const to = location ? addressFrom(location, from) : undefined;
   return to?.protocol === "http:" || to?.protocol === "https:" ? to : undefined;
@@ -308,6 +332,14 @@ function sentOnTo(response: Response, method: string, from: URL): URL | undefine
 /** Asked at the moment a request would leave, each time one does. It throws
  * when the request is not to go. */
 export type BeforeSending = () => Promise<void>;
+
+interface Reached {
+  response: Response;
+  /** Who gave it: another address than the one asked for after a redirect. */
+  url: URL;
+  /** The origin of an address the configured headers did not go to. */
+  elsewhere: string | undefined;
+}
 
 /** How long to wait before the stream for a server's own messages is opened
  * again after it ended, at first and at most. */
@@ -395,7 +427,7 @@ export class RemoteMcpClient {
     // many servers answer 405 here, and a probe has nothing left to lose.
     if (this.sessionId && this.target.type !== "sse") {
       try {
-        drain(await this.send("DELETE", this.target.url, { signal: AbortSignal.timeout(2_000) }));
+        drain((await this.send("DELETE", this.target.url, { signal: AbortSignal.timeout(2_000) })).response);
       } catch {
         // the session lapses on its own
       }
@@ -407,12 +439,13 @@ export class RemoteMcpClient {
    * hand the configured headers on. */
   private async send(method: string, address: string, { accept = "application/json, text/event-stream", body, signal, before }: {
     accept?: string; body?: string; signal: AbortSignal; before?: BeforeSending | undefined;
-  }): Promise<Response> {
-    const home = new URL(this.target.url).origin;
+  }): Promise<Reached> {
+    const home = new URL(this.target.url);
+    const configured = Object.keys(this.target.headers).length > 0;
     let url = new URL(address);
-    // The configured headers are for the configured origin. A request that was
-    // sent away from it once goes without them from there on.
-    let own = url.origin === home;
+    // A request that was sent away from the configured origin once goes without
+    // its headers from there on.
+    let own = isAtHome(url, home);
     for (let redirects = 0; ; redirects += 1) {
       const headers = new Headers(own ? this.target.headers : {});
       headers.set("accept", accept);
@@ -425,41 +458,45 @@ export class RemoteMcpClient {
         response = await this.fetchImpl(url, { method, headers, signal, redirect: "manual", ...(body === undefined ? {} : { body }) });
       } catch (error) {
         if (signal.aborted) throw error;
+        if (configured && !own) throw new McpMovedError(url.origin);
         throw new McpHttpError("network", "request failed", undefined, undefined, redirects === 0 && notConnected(error));
       }
-      const next = redirects < MAX_REDIRECTS ? sentOnTo(response, method, url) : undefined;
-      if (!next) {
+      const next = sentOnTo(response, url);
+      if (!next || redirects === MAX_REDIRECTS || !isFollowed(response.status, method)) {
         const session = response.ok ? response.headers.get("mcp-session-id") : null;
         if (session) {
           this.sessionId = session;
           this.sessionOrigin = url.origin;
         }
-        return response;
+        const elsewhere = next && next.origin !== url.origin ? next.origin : configured && !own ? url.origin : undefined;
+        return { response, url, elsewhere };
       }
       drain(response);
       url = next;
-      own &&= url.origin === home;
+      own &&= isAtHome(url, home);
     }
   }
 
   /** The same, for a request that must succeed. */
-  private async sendOk(...request: Parameters<RemoteMcpClient["send"]>): Promise<Response> {
-    const response = await this.send(...request);
-    if (response.ok) return response;
+  private async sendOk(...request: Parameters<RemoteMcpClient["send"]>): Promise<Reached> {
+    const reached = await this.send(...request);
+    const { response, elsewhere } = reached;
+    if (response.ok) return reached;
     drain(response);
+    if (elsewhere) throw new McpMovedError(elsewhere, response.status);
     throw new McpHttpError("status", `HTTP ${response.status}`, response.status, response.headers.get("www-authenticate") ?? undefined);
   }
 
   /** Send a message whose own HTTP answer says nothing. */
   private async deliver(body: string, signal: AbortSignal, before?: BeforeSending): Promise<void> {
     const address = this.target.type === "sse" ? await this.openSseStream(signal) : this.target.url;
-    drain(await this.sendOk("POST", address, { body, signal, before }));
+    drain((await this.sendOk("POST", address, { body, signal, before })).response);
   }
 
   // ── streamable HTTP: each request is one POST; the answer is JSON or a
   //    short event stream that carries the response among server messages ──
   private async streamableRequest(id: number, body: string, signal: AbortSignal, before: BeforeSending): Promise<unknown> {
-    const response = await this.sendOk("POST", this.target.url, { body, signal, before });
+    const { response, elsewhere } = await this.sendOk("POST", this.target.url, { body, signal, before });
     const type = (response.headers.get("content-type") ?? "").toLowerCase();
     if (type.startsWith("application/json")) {
       const messages = await readMessages(response, this.keptOpen, this.bounds);
@@ -482,6 +519,8 @@ export class RemoteMcpClient {
       return unwrap(found);
     }
     drain(response);
+    // A sign-in page, for one.
+    if (elsewhere) throw new McpMovedError(elsewhere);
     throw new McpHttpError("protocol", "unexpected content type");
   }
 
@@ -501,7 +540,7 @@ export class RemoteMcpClient {
     while (!signal.aborted) {
       const opened = Date.now();
       try {
-        const response = await this.sendOk("GET", this.target.url, { accept: "text/event-stream", signal });
+        const { response } = await this.sendOk("GET", this.target.url, { accept: "text/event-stream", signal });
         if (!(response.headers.get("content-type") ?? "").toLowerCase().startsWith("text/event-stream")) return drain(response);
         await readSse(response, signal, (event) => {
           if (event.event === "message") this.hear(parseMessages(event.data, this.keptOpen));
@@ -509,7 +548,7 @@ export class RemoteMcpClient {
         }, this.bounds, true);
       } catch (error) {
         const status = error instanceof McpHttpError ? error.status : undefined;
-        if (status === 401) this.listening = false;
+        if (status === 401 && !(error instanceof McpMovedError)) this.listening = false;
         if (status !== undefined && status < 500) return;
       }
       if (Date.now() - opened > REOPEN_MS[1]) wait = REOPEN_MS[0];
@@ -535,7 +574,11 @@ export class RemoteMcpClient {
       if (signal.aborted) giveUp();
       signal.addEventListener("abort", giveUp, { once: true });
       this.closed.signal.addEventListener("abort", giveUp, { once: true });
-      const opened = () => signal.removeEventListener("abort", giveUp);
+      let named = false;
+      const opened = () => {
+        named = true;
+        signal.removeEventListener("abort", giveUp);
+      };
       const fail = (error: Error) => {
         opened();
         this.closed.signal.removeEventListener("abort", giveUp);
@@ -545,14 +588,24 @@ export class RemoteMcpClient {
         this.pending.clear();
       };
       this.sendOk("GET", this.target.url, { accept: "text/event-stream", signal: opening.signal })
-        .then(async (response) => {
+        .then(async ({ response, url, elsewhere }) => {
+          if (elsewhere && !(response.headers.get("content-type") ?? "").toLowerCase().startsWith("text/event-stream")) {
+            drain(response);
+            throw new McpMovedError(elsewhere, undefined, true);
+          }
           await readSse(response, opening.signal, (event) => {
             if (event.event === "endpoint") {
+              if (named) return undefined;
               opened();
-              const endpoint = addressFrom(event.data, this.target.url);
-              if (endpoint) resolveEndpoint(endpoint.href);
-              else rejectEndpoint(new McpHttpError("protocol", "invalid endpoint event"));
-              return undefined;
+              // Messages go to the server whose stream this is, as the
+              // protocol's own clients have it, never where it points them.
+              const endpoint = addressFrom(event.data, url);
+              if (endpoint && isAtHome(endpoint, url)) {
+                resolveEndpoint(endpoint.href);
+                return undefined;
+              }
+              fail(endpoint ? new McpMovedError(endpoint.origin, undefined, true) : new McpHttpError("protocol", "invalid endpoint event"));
+              return "stop";
             }
             if (event.event !== "message") return undefined;
             const messages = parseMessages(event.data, this.keptOpen);

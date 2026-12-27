@@ -30,6 +30,7 @@ import {
 import {
   MAX_REMOTE_MCP_BYTES,
   McpHttpError,
+  McpMovedError,
   McpRpcError,
   REMOTE_MCP_CONFIG_ENV,
   REMOTE_MCP_STARTUP_MS,
@@ -37,7 +38,7 @@ import {
   plainHttpProxyFetch,
   remoteMcpSpec,
 } from "./mcp-http.ts";
-import { CREDENTIALS_REFUSED, remoteErrorCleaner } from "./mcp-remote-errors.ts";
+import { CREDENTIALS_REFUSED, SENT_ELSEWHERE, remoteErrorCleaner } from "./mcp-remote-errors.ts";
 import { NEGOTIATED_TOOL_CALL_FIELDS, idValue, mcpLine, misspellsToolMethod, readMcpMessage, type McpRequest } from "./mcp-frame.ts";
 import { lenientToolValidator, schemaProblems } from "./mcp-schema-validator.ts";
 
@@ -328,6 +329,7 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
     // id), relayed with its code once nothing configured or secret is left.
     if (failure instanceof Refusal) error(exact.id, failure.code, failure.message);
     else if (failure instanceof McpRpcError) error(exact.id, failure.code ?? -32603, remoteErrorText(failure.detail));
+    else if (failure instanceof McpMovedError) error(exact.id, -32603, SENT_ELSEWHERE);
     else if (failure instanceof McpHttpError && failure.status === 401) error(exact.id, -32603, CREDENTIALS_REFUSED);
     else error(exact.id, signal.aborted ? -32800 : -32603, signal.aborted ? "MCP request cancelled" : "Remote MCP request failed");
   } finally { pending.delete(id); }

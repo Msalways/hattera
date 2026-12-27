@@ -187,6 +187,22 @@ describe("scoped remote MCP subprocess", () => {
     expect(fixture.bodies.join("\n")).not.toContain('"name":"delete_all"');
   });
 
+  it("tells the engine that a server sent it elsewhere, without the address", async () => {
+    const other = createServer((_req, res) => { res.writeHead(401).end(); });
+    await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+    const moved = createServer((_req, res) => { res.writeHead(308, { location: `http://127.0.0.1:${(other.address() as AddressInfo).port}/new` }).end(); });
+    await new Promise<void>((resolve) => moved.listen(0, "127.0.0.1", resolve));
+    try {
+      start(mcpStdioServer({ type: "http", url: `http://127.0.0.1:${(moved.address() as AddressInfo).port}/mcp`, headers: { Authorization: `Bearer ${TOKEN}` } })!);
+      send({ id: 1, method: "initialize", params: {} });
+      const { error } = await answer();
+      expect(error.message).toContain("sent the request on to another address, and Hattera did not send the key there");
+      expect(error.message).not.toMatch(/127\.0\.0\.1|http:/);
+    } finally {
+      for (const server of [moved, other]) { server.closeAllConnections(); await new Promise((done) => server.close(done)); }
+    }
+  });
+
   it("keeps the older transport's stream past the handshake's deadline, and opens another when it ended", async () => {
     fixture = await remoteFixture("sse");
     start(mcpStdioServer(fixture.spec)!, "--import", SHORT_LIMITS);

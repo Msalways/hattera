@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { McpRpcError, RemoteMcpClient, bypassesProxy, plainHttpProxyFetch } from "./mcp-http.ts";
+import { McpMovedError, McpRpcError, RemoteMcpClient, bypassesProxy, patientFetch, plainHttpProxyFetch } from "./mcp-http.ts";
 import { JsonText } from "./mcp-message-text.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 
@@ -243,17 +243,62 @@ describe("a redirect", () => {
     await expect(tool()).rejects.toMatchObject({ kind: "network", neverSent: false });
   });
 
-  it("of the older transport's stream is followed, and its endpoint elsewhere gets no configured header", async () => {
-    const other = await serve((_asked, res) => res.writeHead(401).end());
+  it("to where the configured headers may not go says so when nothing comes of it", async () => {
+    const answers: Record<string, (res: ServerResponse) => void> = {
+      refused: (res) => res.writeHead(401, { "www-authenticate": "Bearer" }).end(),
+      page: (res) => res.writeHead(200, { "content-type": "text/html" }).end("<p>Sign in"),
+    };
+    for (const [name, answer] of Object.entries(answers)) {
+      const other = await serve((_asked, res) => answer(res));
+      const app = await serve((_asked, res) => res.writeHead(307, { location: `${other.origin}/x` }).end());
+      client = new RemoteMcpClient({ type: "http", url: app.origin, headers: HEADERS });
+      const failure = await tool().catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(McpMovedError);
+      expect(failure).toMatchObject({ origin: other.origin, status: name === "refused" ? 401 : undefined, neverSent: false });
+      expect((failure as Error).message).not.toContain(other.origin);
+      // Without configured headers nothing was held back: an ordinary answer.
+      client = new RemoteMcpClient({ type: "http", url: app.origin, headers: {} });
+      expect(await tool().catch((error: unknown) => error)).not.toBeInstanceOf(McpMovedError);
+    }
+  });
+
+  it("from http to https on the same host keeps the headers, on the usual ports only", async () => {
+    // Those ports cannot be had in a test, so these answers are made here.
+    const sent: [string, string | null][] = [];
+    const moves: Record<string, string> = {
+      "http://app.test/mcp": "https://app.test/mcp", "http://app.test:8080/mcp": "https://app.test/mcp", "http://old.test/mcp": "https://app.test/mcp",
+      "http://port.test/mcp": "https://port.test:8443/mcp", "https://secure.test/mcp": "http://secure.test/mcp",
+    };
+    const fetched = (async (input: URL, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      sent.push([input.href, headers.get("x-api-key")]);
+      const to = moves[input.href];
+      return to ? new Response(null, { status: 308, headers: { location: to } })
+        : new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: "answered" }), { headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const kept: Record<string, string | null> = {};
+    for (const url of Object.keys(moves)) {
+      const one = new RemoteMcpClient({ type: "http", url, headers: HEADERS }, { fetch: fetched });
+      expect(await one.request("tools/call", {}, soon())).toBe("answered");
+      kept[url] = sent.at(-1)![1];
+    }
+    expect(kept).toEqual({ "http://app.test/mcp": "fixture", "http://app.test:8080/mcp": null, "http://old.test/mcp": null, "http://port.test/mcp": null, "https://secure.test/mcp": null });
+  });
+
+  it("of the older transport's stream is followed, and an endpoint on another origin is refused", async () => {
+    const other = await serve((_asked, res) => res.writeHead(202).end());
     const app = await serve((asked, res) => {
       if (asked.url === "/sse") return void res.writeHead(302, { location: "/stream" }).end();
       res.writeHead(200, { "content-type": "text/event-stream" }).write(`event: endpoint\ndata: ${other.origin}/messages\n\n`);
     });
     client = new RemoteMcpClient({ type: "sse", url: `${app.origin}/sse`, headers: HEADERS });
-    await expect(tool()).rejects.toMatchObject({ status: 401 });
+    const failure = await tool().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(McpMovedError);
+    expect(failure).toMatchObject({ origin: other.origin, neverSent: true });
     expect(app.seen.map((asked) => asked.url)).toEqual(["/sse", "/stream"]);
     expect(app.seen[1]!.headers["x-api-key"]).toBe("fixture");
-    expect(other.seen[0]!.headers["x-api-key"]).toBeUndefined();
+    expect(other.seen).toEqual([]);
+    expect(client.streamEnded).toBe(true);
   });
 });
 
