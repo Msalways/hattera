@@ -466,8 +466,9 @@ function linuxOrphan(pid: number): boolean {
 
 // ── The recorder ──────────────────────────────────────────────────────────
 
-/** Told how the record went; the routing spine shows it in its health and
- * waits for the end of an engine in a review checkout. */
+/** Told how the record went. The store says when it fails; the routing spine
+ * shows it in its health and waits for the end of an engine in a review
+ * checkout. */
 export interface ProcessWatch {
   settled(operation: "process-register" | "process-facts" | "process-exit", failure: string | null): void;
   exited(id: string): void;
@@ -478,7 +479,7 @@ export interface ProcessWatch {
  * bookkeeping); what is lost is that a crash would leave it unswept. The
  * start time and executable are read just after the spawn, without blocking
  * it. `open` is false once the store closed. */
-export function createProcessRecorder(processes: ProcessStore, open: () => boolean, watch: () => ProcessWatch | null): CliProcessRecorder {
+export function createProcessRecorder(processes: ProcessStore, open: () => boolean, watch: ProcessWatch): CliProcessRecorder {
   // Said once until it works again: a full disk fails at every spawn.
   const failing = new Set<string>();
   function noted<T>(operation: Parameters<ProcessWatch["settled"]>[0], what: string, work: () => T): T | null {
@@ -495,7 +496,7 @@ export function createProcessRecorder(processes: ProcessStore, open: () => boole
       failing.add(operation);
       console.error(`[processes] ${failure} (went on without it)`);
     }
-    watch()?.settled(operation, failure);
+    watch.settled(operation, failure);
     return value;
   }
   return {
@@ -505,7 +506,7 @@ export function createProcessRecorder(processes: ProcessStore, open: () => boole
       if (!row) return;
       child.once("exit", (code) => {
         noted("process-exit", `could not record the exit of process ${spawn.pid}`, () => processes.exited(row.id, code));
-        watch()?.exited(row.id);
+        watch.exited(row.id);
       });
       void readProcessFacts(spawn.pid).then((facts) => {
         noted("process-facts", `could not record the start time of process ${spawn.pid}`, () => processes.noteFacts(row.id, facts));

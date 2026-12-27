@@ -76,7 +76,8 @@ export type NeedsYouMemoryKind = (typeof NEEDS_YOU_MEMORY_KINDS)[number];
  *   behind it keeps failing (`failing`). It leaves when the spine starts or
  *   every failing operation worked again; the same trouble later is a new
  *   item. Or hattera.db did not open while model routing is off
- *   (`not_opened`). Or this server restarted after an internal error (`restarted`),
+ *   (`not_opened`), or cannot be read or written now (`failing`, until it
+ *   works again). Or this server restarted after an internal error (`restarted`),
  *   which only informs and leaves once seen. */
 export const NEEDS_YOU_HEALTH_KINDS = ["health"] as const;
 export type NeedsYouHealthKind = (typeof NEEDS_YOU_HEALTH_KINDS)[number];
@@ -320,7 +321,7 @@ export interface NeedsYouMemoryItem extends NeedsYouItemBase {
 
 /** What a health item is about: the routing spine, the store, or the server
  * itself. */
-export type NeedsYouHealth = { component: "spine"; status: "not_started" | "failing" } | { component: "store"; status: "not_opened" } | { component: "server"; status: "restarted" };
+export type NeedsYouHealth = { component: "spine"; status: "not_started" | "failing" } | { component: "store"; status: "not_opened" | "failing" } | { component: "server"; status: "restarted" };
 
 /** Owner-only, whole: about Hattera itself, never a bot. Its owner-only
  * text is the reason (a failed start) or the last failure's message. */
@@ -508,7 +509,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     where: z.null(),
     health: z.discriminatedUnion("component", [
       z.object({ component: z.literal("spine"), status: z.enum(["not_started", "failing"]) }),
-      z.object({ component: z.literal("store"), status: z.literal("not_opened") }),
+      z.object({ component: z.literal("store"), status: z.enum(["not_opened", "failing"]) }),
       z.object({ component: z.literal("server"), status: z.literal("restarted") }),
     ]),
   }),

@@ -8,6 +8,8 @@
 // look back on; the rest goes when the store opens (store.ts).
 import type { DatabaseSync } from "node:sqlite";
 
+import { SPINE_TIMER_KINDS } from "../routing/timers.ts";
+
 export const BOOTS_KEPT = 100;
 /** At most so many go at one start, oldest first: for each, SQLite looks
  * through every run for its id. A start adds one, so the rest follows. */
@@ -26,7 +28,7 @@ export function firstSpineBoot(db: DatabaseSync): BootRow | null {
   const timers = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'timers'").get() !== undefined;
   const { first } = db.prepare(`SELECT min(at) AS first FROM (
     SELECT min(created_at) AS at FROM runs UNION ALL SELECT min(at) FROM model_changes UNION ALL SELECT min(added_at) FROM pool_entries
-    ${timers ? "UNION ALL SELECT min(created_at) FROM timers WHERE kind <> 'backup'" : ""})`).get() as { first: number | null };
+    ${timers ? `UNION ALL SELECT min(created_at) FROM timers WHERE kind IN (${SPINE_TIMER_KINDS.map((kind) => `'${kind}'`).join(", ")})` : ""})`).get() as { first: number | null };
   if (first === null) return null;
   // A record from before every boot (the clock was set back) counts as the
   // first one's.

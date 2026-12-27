@@ -10,8 +10,10 @@
 // A store that cannot be opened (made by a newer version, a failed migration,
 // a full disk) never stops the server: currentStore() is null, storeFailure()
 // says why, and nothing is kept in memory in its place. The next start tries
-// again.
-import { SPINE_TIMER_KINDS, createTimerService, type Alarm, type TimerService } from "../routing/timers.ts";
+// again. One that cannot be read or written later on (a full disk) goes on:
+// storeFailure() says why until it works again, and what needed it is tried
+// again. Needs you shows either (needs-you/health.ts).
+import { DATABASE_RETRY_MS, REAL_ALARM, SPINE_TIMER_KINDS, createTimerService, type Alarm, type TimerService } from "../routing/timers.ts";
 import { createOutbox, type Outbox } from "../routing/outbox.ts";
 import { createProcessRecorder, createProcessStore, type ProcessControl, type ProcessStore, type ProcessWatch, type SweepReport } from "../routing/processes.ts";
 import { setCliProcessRecorder } from "../procs.ts";
@@ -39,6 +41,8 @@ export interface Store {
 }
 
 export interface StoreFailure {
+  /** It did not open at this start, or it fails while it runs. */
+  status: "not_opened" | "failing";
   error: unknown;
   at: number;
 }
@@ -48,7 +52,32 @@ export interface StoreFailure {
 const HISTORY_KEPT_MS = 90 * 86_400_000;
 
 let current: Store | null = null;
-let failure: StoreFailure | null = null;
+let notOpened: StoreFailure | null = null;
+/** What fails while the store runs, by what needed it, the oldest first. */
+const failing = new Map<string, StoreFailure>();
+const listeners = new Set<() => void>();
+
+/** Calls `listener` when a running store begins to fail, and when it works
+ * again. */
+export function onStoreFailureChanged(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** `use` of the store failed for this reason, or worked (null). */
+function noteUse(use: string, why: string | null, at: number): void {
+  const before = storeFailure();
+  if (why === null) failing.delete(use);
+  else if (!failing.has(use)) failing.set(use, { status: "failing", error: new Error(why), at });
+  if ((storeFailure() === null) === (before === null)) return;
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error(`[store] a failure listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
 
 /** Opens hattera.db, or throws and keeps the reason for storeFailure(). */
 export function openStore(options: {
@@ -64,7 +93,8 @@ export function openStore(options: {
 }): Store {
   if (current) throw new Error("The store is already open.");
   const now = options.now ?? Date.now;
-  failure = null;
+  const alarm = options.timerAlarm ?? REAL_ALARM;
+  notOpened = null;
   let hdb: Hdb | null = null;
   try {
     // allowExtension: only for the sqlite-vec loadable the owner downloads
@@ -76,7 +106,7 @@ export function openStore(options: {
       // Rows too many are no reason to run without the store.
       console.error(`[store] old boots could not be removed: ${error instanceof Error ? error.message : String(error)}`);
     }
-    const timers = createTimerService(hdb, { now, ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
+    const timers = createTimerService(hdb, { now, alarm, database: (why) => noteUse("timers", why, now()) });
     const outbox = createOutbox(hdb, timers, { now });
     // Until the spine wakes them; the outbox takes its own with its first
     // handler.
@@ -88,7 +118,26 @@ export function openStore(options: {
     const { db } = hdb;
     const sweep = processes.sweep(options.orphanGraceMs === undefined ? {} : { graceMs: options.orphanGraceMs });
     void sweep.looked?.then(() => saySwept(sweep));
-    setCliProcessRecorder(createProcessRecorder(processes, () => db.isOpen, () => watch));
+    setCliProcessRecorder(createProcessRecorder(processes, () => db.isOpen, {
+      settled(operation, why) {
+        noteUse(operation, why, now());
+        watch?.settled(operation, why);
+      },
+      exited: (id) => watch?.exited(id),
+    }));
+    const deliver = () => {
+      if (!db.isOpen) return;
+      try {
+        const delivered = outbox.deliverAll();
+        if (delivered) console.log(`[store] ${delivered} announcement(s) a stopped server did not deliver delivered now`);
+        noteUse("outbox", null, now());
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        console.error(`[store] what a stopped server did not deliver could not be read, and is tried again: ${why}`);
+        noteUse("outbox", why, now());
+        alarm.set(deliver, DATABASE_RETRY_MS);
+      }
+    };
     current = {
       hdb,
       timers,
@@ -102,14 +151,13 @@ export function openStore(options: {
         working = answer;
       },
       async start() {
-        const delivered = outbox.deliverAll();
-        if (delivered) console.log(`[store] ${delivered} announcement(s) a stopped server did not deliver delivered now`);
+        deliver();
         await timers.start();
       },
     };
     return current;
   } catch (error) {
-    failure = { error, at: now() };
+    notOpened = { status: "not_opened", error, at: now() };
     if (hdb) closeHdb(hdb);
     throw error;
   }
@@ -120,16 +168,17 @@ export function currentStore(): Store | null {
   return current;
 }
 
-/** Why the last openStore did not open it, or null. */
+/** Why the last openStore did not open it, or why it fails now; or null. */
 export function storeFailure(): StoreFailure | null {
-  return failure;
+  return notOpened ?? failing.values().next().value ?? null;
 }
 
 /** Stops the timers and closes hattera.db. Never throws: an exit goes on. */
 export function closeStore(): void {
   const store = current;
   current = null;
-  failure = null;
+  notOpened = null;
+  failing.clear();
   if (!store) return;
   setCliProcessRecorder(null);
   store.timers.stop();

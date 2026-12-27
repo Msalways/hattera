@@ -299,7 +299,7 @@ describe("spine health", () => {
 
   it("a store that did not open is one item: the store's own with routing off, routing's with it on", () => {
     const f = fixture();
-    const failed = (at: number) => ({ error: new HdbOpenError("schema_too_new", "hattera.db has a newer schema version"), at });
+    const failed = (at: number) => ({ status: "not_opened" as const, error: new HdbOpenError("schema_too_new", "hattera.db has a newer schema version"), at });
     f.setStoreFailure(failed(NOW - 9_000));
     f.setSpine({ health: failedStart, failingSince: null });
     expect(f.needsYou.list()).toMatchObject([{ health: { component: "spine", status: "not_started" } }]);
@@ -313,8 +313,27 @@ describe("spine health", () => {
     f.needsYou.setRead([item!.id], "seen");
     f.setStoreFailure(failed(NOW));
     expect(f.needsYou.list()).toMatchObject([{ id: item!.id, read: "seen" }]);
-    f.setStoreFailure({ error: new Error("disk full"), at: NOW });
+    f.setStoreFailure({ status: "not_opened", error: new Error("disk full"), at: NOW });
     expect(f.needsYou.list()).toMatchObject([{ read: "new", text: "disk full" }]);
+    f.setStoreFailure(null);
+    expect(f.needsYou.list()).toEqual([]);
+  });
+
+  it("a store that fails while it runs is one item, with routing off or on, gone once it works again", () => {
+    const f = fixture();
+    f.setStoreFailure({ status: "failing", error: new Error("database or disk is full"), at: NOW - 100 });
+    const ids = [null, { health: { ...healthy, start: { state: "started" as const, at: NOW } }, failingSince: null }].map((spine) => {
+      f.setSpine(spine);
+      const items = f.needsYou.list();
+      expect(items).toMatchObject([{ health: { component: "store", status: "failing" }, blocking: false, createdAt: NOW - 100, text: "database or disk is full" }]);
+      expect(needsYouItemSchema.parse(items[0])).toEqual(items[0]);
+      return items[0]!.id;
+    });
+    expect(new Set(ids)).toEqual(new Set([`health:store:failing:${NOW - 100}`]));
+    // Routing says the same of itself: that one is enough.
+    f.setSpine({ health: { ...healthy, status: "failing", failures: 1, lastMessage: "database or disk is full", failingOperations: ["run-settle"] }, failingSince: NOW - 50 });
+    expect(f.needsYou.list()).toMatchObject([{ health: { component: "spine", status: "failing" } }]);
+    f.setSpine(null);
     f.setStoreFailure(null);
     expect(f.needsYou.list()).toEqual([]);
   });

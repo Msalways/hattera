@@ -13,7 +13,7 @@ import { sayYesToAll } from "../testing/pool-admission.ts";
 import { testClock } from "../testing/test-clock.ts";
 import { startSpineTimers } from "./spine.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
-import { createTimerService, DATABASE_RETRY_MS, MAX_ATTEMPTS, type Timer } from "./timers.ts";
+import { createTimerService, DATABASE_RETRY_MS, MAX_ATTEMPTS, SPINE_TIMER_KINDS, TIMER_KINDS, type Timer } from "./timers.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -126,6 +126,53 @@ describe("durable timers (P2-10)", () => {
     await clock.advance(DATABASE_RETRY_MS);
     expect(fired).toEqual(["daily"]);
     expect(reports).toHaveLength(1);
+  });
+
+  it("fires what came due in a sleep at the wake, for every kind, with one alarm after it", async () => {
+    const clock = testClock();
+    let slept = 0;
+    const timers = createTimerService(open(), { now: () => clock.now() + slept, alarm: clock.alarm });
+    const fired: string[] = [];
+    timers.handle("backup", (timer) => void fired.push(timer.ref));
+    timers.schedule("backup", "daily", clock.now() + 2 * 3_600_000);
+    // Before the start nothing fires, a wake included.
+    await timers.catchUp();
+    await timers.start();
+    // The alarm's clock stood still meanwhile.
+    slept = 3 * 3_600_000;
+    await clock.advance(1_000);
+    expect(fired).toEqual([]);
+    timers.schedule("backup", "weekly", clock.now() + slept + 60_000);
+    await timers.catchUp();
+    expect(fired).toEqual(["daily"]);
+    expect(clock.armed()).toBe(1);
+    timers.stop();
+    await timers.catchUp();
+    expect(clock.armed()).toBe(0);
+  });
+
+  it("a wake with a database that cannot be written throws nothing, and tells its owner when it fails and works again", async () => {
+    const clock = testClock();
+    const hdb = open();
+    const told: (string | null)[] = [];
+    const timers = createTimerService(hdb, { now: clock.now, alarm: clock.alarm, report: () => undefined, database: (failure) => told.push(failure) });
+    timers.handle("backup", () => undefined);
+    timers.schedule("backup", "daily", clock.now() + 1_000);
+    await timers.start();
+    hdb.db.exec("PRAGMA query_only = ON");
+    await clock.advance(1_000);
+    await expect(timers.catchUp()).resolves.toBeUndefined();
+    expect(told).toEqual([expect.stringContaining("readonly")]);
+    expect(clock.armed()).toBe(1);
+    hdb.db.exec("PRAGMA query_only = OFF");
+    await timers.catchUp();
+    await timers.catchUp();
+    expect(told).toEqual([expect.stringContaining("readonly"), null]);
+  });
+
+  it("knows routing's kinds by name; the rest are the store's", () => {
+    expect([...SPINE_TIMER_KINDS].sort()).toEqual(["capacity_recheck", "evidence_prune", "lead_switch_back", "lease_expiry", "review_recheck", "review_wait_deadline", "run_resume", "workspace_janitor"]);
+    expect(TIMER_KINDS.filter((kind) => !SPINE_TIMER_KINDS.includes(kind))).toEqual(["outbox_retry", "backup"]);
   });
 
   it("tries a handler that throws again later, then stops and says so", async () => {

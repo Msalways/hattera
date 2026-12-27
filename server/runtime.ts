@@ -853,7 +853,7 @@ import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
 import { knowledgeText, routeKnowledge, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
 import { heldBackFromPrompts } from "./knowledge/v1-screen.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
-import { closeStore, currentStore, openStore, storeFailure } from "./hdb/store.ts";
+import { closeStore, currentStore, onStoreFailureChanged, openStore, storeFailure } from "./hdb/store.ts";
 import { onSpineHealthChanged, recordSpineFailure, recordSpineSuccess, spineFailingSince, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
@@ -10020,6 +10020,7 @@ onSpineHealthChanged(() => {
   const health = spineHealthIfOn();
   if (health) broadcast({ kind: "health.changed", component: "spine", status: health.status === "not_started" ? "down" : health.status === "failing" ? "degraded" : "ok" });
 });
+onStoreFailureChanged(() => needsYou.healthChanged());
 // The memory notice is read again after each extraction job and every few
 // minutes, so a new day reaches the list too.
 const MEMORY_NOTICE_REFRESH_MS = 5 * 60_000;
@@ -12692,8 +12693,7 @@ function reportCancelledRuns(spine: RoutingSpine, leadId: string, wake: { runId:
 /** The machine woke from a sleep: runs whose engine processes all died
  * while it slept are decided once by the cut-turn rule; their watches are
  * dropped first so the dead turn's failure is not handled a second time,
- * and their turns are stopped. Then the durable timers that came due fire
- * in due order (a rerun's hand-back among them). */
+ * and their turns are stopped. */
 function handleWake(gap: SleepGap): void {
   console.log(`[awake-clock] this machine slept about ${Math.round(gap.ms / 60_000)} minute(s); checking the runs`);
   const decided = spineAfterWake();
@@ -12710,10 +12710,11 @@ function handleWake(gap: SleepGap): void {
     const wake = spine?.outbox.byKey(wakeKey(run.id));
     if (wake) spine!.outbox.deliver(wake.id);
   }
-  void spine?.timers.fireDue();
   keepAwake.sync();
 }
 awakeClock.onWake(handleWake);
+// On every install, and after the runs were looked at.
+awakeClock.onWake(() => void currentStore()?.timers.catchUp());
 
 /** The owner's keep-awake while runs are active (features.keepAwakeWhileRunning):
  * the desktop shell holds it when it runs Hattera (it reads `runs` from

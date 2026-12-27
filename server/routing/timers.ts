@@ -33,10 +33,12 @@ import { inTransaction } from "./transaction.ts";
 // tries to start its review again (review-chain.ts, 0082).
 // review_wait_deadline: a sampled chain's wait for the owner reaches its
 // end (review-chain.ts SAMPLE_OWNER_WAIT_MS, 0086).
-export const TIMER_KINDS = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "outbox_retry", "backup", "workspace_janitor", "evidence_prune", "review_recheck", "review_wait_deadline"] as const;
+const OF_THE_SPINE = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "workspace_janitor", "evidence_prune", "review_recheck", "review_wait_deadline"] as const;
+export const TIMER_KINDS = [...OF_THE_SPINE, "outbox_retry", "backup"] as const;
 export type TimerKind = (typeof TIMER_KINDS)[number];
-/** The routing spine's kinds: all but the store's own two (hdb/store.ts). */
-export const SPINE_TIMER_KINDS: readonly TimerKind[] = TIMER_KINDS.filter((kind) => kind !== "backup" && kind !== "outbox_retry");
+/** The routing spine's kinds, by name. Every other kind belongs to the store
+ * (hdb/store.ts) and fires on every install. */
+export const SPINE_TIMER_KINDS: readonly TimerKind[] = OF_THE_SPINE;
 export type TimerState = "pending" | "fired" | "cancelled";
 
 export interface Timer {
@@ -59,7 +61,7 @@ export interface Alarm {
   clear(handle: unknown): void;
 }
 
-const REAL_ALARM: Alarm = {
+export const REAL_ALARM: Alarm = {
   set(callback, ms) {
     const handle = setTimeout(callback, Math.max(0, ms));
     handle.unref?.();
@@ -98,6 +100,9 @@ export interface TimerService {
   /** Fires every due timer that has a handler, in due order; returns them.
    * The alarm calls it; tests call it after moving the test clock. */
   fireDue(): Promise<Timer[]>;
+  /** After a sleep, which no alarm counts: fires what came due, as the alarm
+   * would. Never rejects; does nothing before start or after stop. */
+  catchUp(): Promise<void>;
   stop(): void;
 }
 
@@ -130,6 +135,9 @@ export interface TimerServiceOptions {
   alarm?: Alarm;
   /** Where a timer that cannot fire is reported. */
   report?: (message: string) => void;
+  /** Told why when the database cannot be read or written, and null when it
+   * works again. */
+  database?: (failure: string | null) => void;
 }
 
 export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServiceOptions = {}): TimerService {
@@ -173,14 +181,20 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
   }
 
   async function ring(): Promise<void> {
+    if (armed !== null) alarm.clear(armed);
     armed = null;
     try {
       await fireDue();
+      if (databaseFailing) options.database?.(null);
       databaseFailing = false;
     } catch (error) {
       // Stopped meanwhile: the database is closed.
       if (stopped) return;
-      if (!databaseFailing) report(`hattera.db cannot be read or written; its timers are tried again every ${DATABASE_RETRY_MS / 60_000} minutes: ${error instanceof Error ? error.message : String(error)}`);
+      if (!databaseFailing) {
+        const why = error instanceof Error ? error.message : String(error);
+        report(`hattera.db cannot be read or written; its timers are tried again every ${DATABASE_RETRY_MS / 60_000} minutes: ${why}`);
+        options.database?.(why);
+      }
       databaseFailing = true;
       if (armed !== null) alarm.clear(armed);
       armed = alarm.set(() => void ring(), DATABASE_RETRY_MS);
@@ -326,6 +340,9 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
       await ring();
     },
     fireDue,
+    async catchUp() {
+      if (started && !stopped) await ring();
+    },
     stop() {
       stopped = true;
       if (armed !== null) alarm.clear(armed);

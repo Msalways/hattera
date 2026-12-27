@@ -7,15 +7,17 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { childEnv, DIRECT } from "../child-env.ts";
 import { NEEDS_YOU_TEXT_CHARS } from "../needs-you/sources.ts";
+import { spawnCli } from "../procs.ts";
 import { currentRoutingSpine, startRoutingSpine, startSpineTimers, stopRoutingSpine } from "../routing/spine.ts";
 import { spineStart } from "../routing/spine-health.ts";
-import { TIMER_KINDS } from "../routing/timers.ts";
+import { DATABASE_RETRY_MS, TIMER_KINDS } from "../routing/timers.ts";
 import { testClock } from "../testing/test-clock.ts";
 import { BACKUP_KEEP, scheduledBackups } from "./backup.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { HDB_FILE_NAME, HdbOpenError, openHdb } from "./open.ts";
-import { closeStore, currentStore, openStore, storeFailure } from "./store.ts";
+import { closeStore, currentStore, onStoreFailureChanged, openStore, storeFailure } from "./store.ts";
 
 const selection = { instanceId: "instance-a", model: "model-a" };
 const DAY_MS = 86_400_000;
@@ -187,12 +189,63 @@ describe("routing switched on, off and on again", () => {
   });
 });
 
+describe("a store that fails while it runs", () => {
+  it("is told once with its reason, and is no failure any more once it works again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const clock = movingClock();
+    const dataDir = tempDir();
+    const changes: (string | undefined)[] = [];
+    const quiet = onStoreFailureChanged(() => changes.push(storeFailure()?.status));
+    const store = openStore({ dataDir, appVersion: "1.2.3", timerAlarm: clock.alarm });
+    await store.start();
+    store.hdb.db.exec("PRAGMA query_only = ON");
+    await clock.advance(DAY_MS);
+    const failure = storeFailure();
+    expect(failure).toMatchObject({ status: "failing", at: expect.any(Number) });
+    expect(String((failure!.error as Error).message)).toContain("readonly");
+    await clock.advance(DAY_MS);
+    expect(storeFailure()).toEqual(failure);
+    expect(changes).toEqual(["failing"]);
+    store.hdb.db.exec("PRAGMA query_only = OFF");
+    await clock.advance(DATABASE_RETRY_MS);
+    expect(storeFailure()).toBeNull();
+    expect(changes).toEqual(["failing", undefined]);
+    // A program that cannot be recorded is the same trouble.
+    store.hdb.db.exec("PRAGMA query_only = ON");
+    const program = () => spawnCli(process.execPath, ["-e", ""], { env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"] }, {});
+    program();
+    expect(storeFailure()).toMatchObject({ status: "failing" });
+    closeStore();
+    expect(storeFailure()).toBeNull();
+    quiet();
+  }, 60_000);
+
+  it("still starts its timers when what was not delivered cannot be read, and delivers it later", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const clock = movingClock();
+    const dataDir = tempDir();
+    const store = openStore({ dataDir, appVersion: "1.2.3", timerAlarm: clock.alarm });
+    const heard: string[] = [];
+    store.outbox.handle("notify_owner", (row) => void heard.push(row.key));
+    store.outbox.enqueue({ key: "k-1", kind: "notify_owner", target: "owner", payload: {} });
+    store.hdb.db.exec("ALTER TABLE outbox RENAME TO hidden");
+    await store.start();
+    expect(storeFailure()).toMatchObject({ status: "failing" });
+    store.hdb.db.exec("ALTER TABLE hidden RENAME TO outbox");
+    await clock.advance(DATABASE_RETRY_MS);
+    expect(heard).toEqual(["k-1"]);
+    expect(storeFailure()).toBeNull();
+    await clock.advance(DAY_MS);
+    expect(scheduledBackups(dataDir, "daily")).toHaveLength(1);
+  });
+});
+
 describe("a store that cannot be opened", () => {
   const failing = (dataDir: string) => {
     expect(() => openStore({ dataDir, appVersion: "1.2.3" })).toThrow();
     expect(currentStore()).toBeNull();
     const failure = storeFailure();
-    expect(failure).toMatchObject({ at: expect.any(Number) });
+    expect(failure).toMatchObject({ status: "not_opened", at: expect.any(Number) });
     return failure!.error;
   };
 

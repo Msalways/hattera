@@ -10,6 +10,9 @@
 //   off; with routing on, its own not_started says so. It informs, and its id
 //   names the reason and not the time, so what the owner saw stays seen over
 //   restarts until the store opened once.
+// - failing, of the store: it cannot be read or written now (a full disk),
+//   and routing does not say so already. It informs, and leaves once the
+//   store works again.
 // - restarted: this server restarted after an internal error (error-restart.ts).
 //   It only informs, and leaves once seen; the error in one line is the text.
 //
@@ -30,16 +33,16 @@ import { NEEDS_YOU_TEXT_CHARS } from "./sources.ts";
 
 export const HEALTH_SOURCE = "health";
 
-/** The item for a store that did not open, or none. */
+/** The item for a store that did not open, or that fails now; or none. */
 export function storeFailureItems(failure: StoreFailure | null): NeedsYouOpen[] {
   if (!failure) return [];
-  const { error, at } = failure;
+  const { status, error, at } = failure;
   const words = (error instanceof Error ? error.message : String(error)).trim();
   return [{
-    id: `${HEALTH_SOURCE}:store:not_opened:${error instanceof HdbOpenError ? error.code : "error"}`,
+    id: `${HEALTH_SOURCE}:store:${status}:${status === "failing" ? at : error instanceof HdbOpenError ? error.code : "error"}`,
     kind: "health",
     where: null,
-    health: { component: "store", status: "not_opened" },
+    health: { component: "store", status },
     link: settingsPath("advanced"),
     createdAt: at,
     mode: "both",
@@ -99,14 +102,16 @@ export function createHealthSource(deps: {
   errorRestart?(): CaughtError | null;
   /** The spine's health, or null while features.routingSpine is off. */
   facts(): SpineHealthFacts | null;
-  /** Why the store did not open, or null. */
+  /** Why the store did not open or fails now, or null. */
   storeFailure?(): StoreFailure | null;
 }): NeedsYouSource {
   return {
     name: HEALTH_SOURCE,
     items() {
       const facts = deps.facts();
-      return [...(facts ? spineHealthItems(facts) : storeFailureItems(deps.storeFailure?.() ?? null)), ...errorRestartItems(deps.errorRestart?.() ?? null)];
+      const spine = facts ? spineHealthItems(facts) : [];
+      // One item for one trouble: routing's own says it with routing on.
+      return [...(spine.length ? spine : storeFailureItems(deps.storeFailure?.() ?? null)), ...errorRestartItems(deps.errorRestart?.() ?? null)];
     },
   };
 }
