@@ -19,7 +19,8 @@ import {
   parseConnectorServiceSlugsEnv,
 } from "./connector-advertisement.ts";
 import { NOT_ONE_REQUEST } from "./connector-verdict.ts";
-import { TOOL_CALL_FIELDS, idValue, mcpLine, parseExact, readMcpMessage } from "./mcp-frame.ts";
+import { keyedFetch } from "./keyed-fetch.ts";
+import { TOOL_CALL_FIELDS, mcpLine, readAnswer, readMcpMessage } from "./mcp-frame.ts";
 
 type Json = Record<string, unknown>;
 
@@ -94,28 +95,9 @@ async function readBounded(response: Response): Promise<string> {
   return text + decoder.decode();
 }
 
-function parseUpstream(text: string, id: unknown): Json | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith("{")) return parseExact(trimmed) as Json;
-  const frames = trimmed
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trim())
-    .filter((line) => line && line !== "[DONE]")
-    .flatMap((line) => {
-      try {
-        return [parseExact(line) as Json];
-      } catch {
-        return [];
-      }
-    });
-  return frames.findLast((frame) => idValue(frame.id) === idValue(id)) ?? frames.at(-1) ?? null;
-}
-
 async function relay(message: Json, timeoutMs = RELAY_TIMEOUT_MS): Promise<Json | null> {
   if (!UPSTREAM) throw new Error("connected apps are unavailable");
-  const response = await fetch(UPSTREAM, {
+  const response = await keyedFetch(UPSTREAM, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -129,7 +111,7 @@ async function relay(message: Json, timeoutMs = RELAY_TIMEOUT_MS): Promise<Json 
   const nextSession = response.headers.get("mcp-session-id");
   if (nextSession) upstreamSessionId = nextSession;
   if (!response.ok) throw new Error(`connector service returned HTTP ${response.status}`);
-  return parseUpstream(await readBounded(response), message.id);
+  return readAnswer(await readBounded(response), message.id);
 }
 
 interface ConnectorRequest {
@@ -233,13 +215,12 @@ async function handle(message: Json, exact: Json): Promise<void> {
   }
   try {
     const answer = await relay(exact);
-    if (answer && id !== undefined) {
-      // The engine gets its own id back, however the service wrote it.
-      const response = idValue(answer.id) === idValue(id) ? { ...answer, id } : answer;
-      send(method === "tools/list" && ALLOWED_TOOLS
-        ? filterToolsListFrame(response, ALLOWED_TOOLS, SERVICE_SLUGS)
-        : response);
-    }
+    if (id === undefined) return;
+    // Said, not left out: the engine would wait for an answer until its limit.
+    if (!answer) throw new Error("The connector service did not answer this request, so its outcome is unknown.");
+    send(method === "tools/list" && ALLOWED_TOOLS
+      ? filterToolsListFrame(answer, ALLOWED_TOOLS, SERVICE_SLUGS)
+      : answer);
   } catch (error) {
     if (id === undefined) return;
     const messageText = error instanceof Error ? error.message : String(error);

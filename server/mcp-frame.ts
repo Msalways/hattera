@@ -60,6 +60,66 @@ export function idValue(id: unknown): unknown {
   return exactJson.isRawJSON(id) ? Number(id.rawJSON) : id;
 }
 
+/** An id as text, digit for digit; null for what is not an id. */
+function idText(id: unknown): string | null {
+  if (exactJson.isRawJSON(id)) return id.rawJSON;
+  return typeof id === "string" || typeof id === "number" ? String(id) : null;
+}
+
+/** Whether a message can be the answer to a call: it has no method. One with
+ * a method is the sender's own request or notification, and its id comes from
+ * the sender's own numbering, so it may well equal the id of a call. */
+export function isAnswer(message: { method?: unknown } | null | undefined): boolean {
+  return (message?.method ?? undefined) === undefined;
+}
+
+/** Every message in a response body: one JSON message, a list of them, or an
+ * event stream. An event's data may run over several lines and is read as one
+ * text; a stream that leaves out the blank line between its events is read
+ * line by line. */
+function bodyMessages(body: string): unknown[] {
+  const messages = (json: string): unknown[] => {
+    const value = parseExact(json);
+    return Array.isArray(value) ? value : [value];
+  };
+  const text = body.trim();
+  if (text.startsWith("{") || text.startsWith("[")) return messages(text);
+  return text.replace(/\r\n?/g, "\n").split(/\n{2,}/).flatMap((event) => {
+    const data = event.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5));
+    try {
+      return messages(data.join("\n"));
+    } catch {
+      return data.flatMap((line) => {
+        try {
+          return messages(line);
+        } catch {
+          return [];
+        }
+      });
+    }
+  });
+}
+
+/** The answer to call `id` in the body a server sent back for it, under the
+ * call's own id; null when there is none.
+ *
+ * Some servers write an id back as text, or a text id as a number. The body
+ * belongs to this one call, so "7" is the answer to 7 when nothing answers
+ * the id as it was sent.
+ *
+ * A server that could not read a call's id answers with an error that has no
+ * id (JSON-RPC 2.0, section 5). The body belongs to this one call, so such an
+ * error is its answer. No other message without the call's id is. */
+export function readAnswer(body: string, id: unknown): JsonObject | null {
+  if (id === undefined) return null;
+  const sent = idText(id);
+  const answers = bodyMessages(body).filter((message): message is JsonObject => isObject(message) && isAnswer(message));
+  const answer = answers.findLast((message) => idValue(message.id) === idValue(id))
+    ?? (sent === null ? undefined : answers.findLast((message) => idText(message.id) === sent))
+    ?? answers.findLast((message) => (message.id ?? null) === null && isObject(message.error));
+  return answer ? { ...answer, id: id as JsonValue } : null;
+}
+
 /** One message as one line of text. Some line readers also split on U+2028
  * and U+2029, which JSON.stringify leaves as they are, so both are escaped. */
 export function mcpLine(message: unknown): string {

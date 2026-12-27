@@ -380,6 +380,16 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
           </span>
         </div>
       )}
+      {instance.snapshot.state === "available" && instance.catalog?.redirected && instance.catalog.source !== "fallback" && instance.catalog.models > 0 && (
+        <div role="status" data-catalog-redirected className="mt-3 flex gap-1.5 rounded-lg border border-hairline px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
+          <Info size={13} aria-hidden="true" className="mt-0.5 shrink-0" />
+          <span>
+            <span className="font-medium">{t("engines.catalog.notRefreshed")}</span>
+            <span className="block">{instance.catalog.reason}</span>
+            <span className="block">{t("engines.catalog.notRefreshedBody")}</span>
+          </span>
+        </div>
+      )}
       {instance.snapshot.update && <EngineUpdateNotice update={instance.snapshot.update} instance={instance} className="mt-3" />}
       {instance.snapshot.warning && <EngineWarningNotice warning={instance.snapshot.warning} className="mt-3" />}
       {instance.claudeAccount && !instance.accountProfile?.isolated && <ClaudeAccountSettings instance={instance} />}

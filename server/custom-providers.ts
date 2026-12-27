@@ -25,6 +25,7 @@ import {
 import type { InstanceConfig, ObservedModelFact } from "./contracts.ts";
 import { anthropicBaseUrl, ANTHROPIC_VERSION } from "./drivers/anthropic-messages.ts";
 import { checkAcpLaunch } from "./drivers/acp/custom.ts";
+import { RedirectRefused } from "./keyed-fetch.ts";
 import { plainHttpScope, ProviderAddressError, providerFetch, systemResolver, type HostResolver, type PlainHttpReach } from "./provider-transport.ts";
 
 /** The instance environment variable that holds an API provider's key. */
@@ -256,7 +257,7 @@ export async function testCustomProvider(input: CustomProviderInput, previous?: 
   try {
     response = await providerFetch(config.url, config.insecureHttp === true ? "private" : "loopback", resolve)(target, { headers, redirect: "error", signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
   } catch (error) {
-    if (error instanceof ProviderAddressError) return { ok: false, error: error.message };
+    if (error instanceof ProviderAddressError || error instanceof RedirectRefused) return { ok: false, error: error.message };
     const reason = error instanceof Error && error.name === "TimeoutError" ? "did not answer within 10 seconds" : "could not be reached";
     return { ok: false, error: `The provider ${reason} at ${target.replace(/\?.*$/, "")}.` };
   }

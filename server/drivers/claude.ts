@@ -23,6 +23,7 @@ import { augmentedPath, binaryIdentity } from "../env-path.ts";
 import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, probeTimedOut, spawnCli } from "../procs.ts";
 import { release, removeAtExit } from "../exit-cleanup.ts";
 import { inReviewFolder, reviewAnswer, reviewModel } from "./review-call.ts";
+import { RedirectRefused } from "../keyed-fetch.ts";
 import { ANTHROPIC_API_ORIGIN, CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, listAnthropicApiModels, listClaudeCliModels, type ListedClaudeModel } from "./claude-models.ts";
 import { firstPartyVendor } from "./catalog-vendor.ts";
 import { catalogPriceLookup } from "../model-catalog/catalog.ts";
@@ -680,6 +681,9 @@ function readClaudeSettings(env: Record<string, string | undefined>): Record<str
     return {};
   }
 }
+
+/** Where the owner sets the address a key is used at. */
+const BASE_URL_ADVICE = "If the new address is right, change it where ANTHROPIC_BASE_URL or OMB_ANTHROPIC_API_URL is set for Hattera.";
 
 /** Where a turn's Claude Code sends its API key, when that speaks
  *  Anthropic's API: the base URL in the turn's environment, "" for
@@ -1590,7 +1594,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     };
     // The models served came from the Models API (this process's last answer).
     let listedByApi = false;
-    type Listing = { listed: ClaudeListedCatalog } | { listed: null; reason: string; final: boolean };
+    /** `redirected`: the configured address sent the key on to another one,
+     * with the reason in words. The CLI's list may stand in, and the owner is
+     * still told, because only they can correct the address. */
+    type Listing = ({ listed: ClaudeListedCatalog } | { listed: null; reason: string; final: boolean }) & { redirected?: string };
     /** The models from the most reliable source this instance has (see
      * claude-models.ts): the Models API for an API key on Anthropic's own
      * API, else the installed CLI's own list. */
@@ -1598,6 +1605,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const env = environment();
       const apiKey = env.ANTHROPIC_API_KEY;
       const reasons: string[] = [];
+      let moved: { redirected?: string } = {};
       // A CLI that reads this machine's own settings (the escape hatch) may
       // be pointed elsewhere by them: only its own list is sure then.
       const apiBase = inheritsUserConfig(env) ? null : claudeApiBase(env);
@@ -1610,10 +1618,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           }
           reasons.push("The Anthropic Models API listed no models for this key.");
         } catch (error) {
-          reasons.push(error instanceof Error ? error.message : String(error));
+          const refused = error instanceof RedirectRefused && apiBase ? new RedirectRefused(BASE_URL_ADVICE).message : null;
+          if (refused) moved = { redirected: refused };
+          reasons.push(refused ?? (error instanceof Error ? error.message : String(error)));
           // An outage keeps the list the API gave, rather than swapping it
           // for the CLI's until the API answers again.
-          if (listedByApi) return { listed: null, reason: reasons.join(" "), final: false };
+          if (listedByApi) return { listed: null, reason: reasons.join(" "), final: false, ...moved };
         }
       }
       listedByApi = false;
@@ -1623,8 +1633,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const key = listingKey(env);
       if (!force && key && cliListing?.key === key) {
         return cliListing.listed
-          ? { listed: cliListing.listed }
-          : { listed: null, reason: [...reasons, cliListing.reason ?? ""].filter(Boolean).join(" "), final: true };
+          ? { listed: cliListing.listed, ...moved }
+          : { listed: null, reason: [...reasons, cliListing.reason ?? ""].filter(Boolean).join(" "), final: true, ...moved };
       }
       // The isolation a turn gets: no MCP server starts, and this machine's
       // own settings stay out. Gated by what is known of the version without
@@ -1641,12 +1651,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ...(options.some((option) => option.id === CLAUDE_CLI_DEFAULT_MODEL) ? { default: CLAUDE_CLI_DEFAULT_MODEL } : {}),
         };
         if (key) cliListing = { key, listed, reason: null };
-        return { listed };
+        return { listed, ...moved };
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         const final = error instanceof ClaudeListingError && error.answered;
         if (key && final) cliListing = { key, listed: null, reason };
-        return { listed: null, reason: [...reasons, reason].join(" "), final };
+        return { listed: null, reason: [...reasons, reason].join(" "), final, ...moved };
       }
     };
     const refreshModels = async (force = false) => {
@@ -1656,7 +1666,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       try {
         if (listing.listed) {
           models = await mergeLocalInject(readClaudeModelCatalog(catalogEnv, listing.listed), catalogEnv);
-          catalogProbe = { state: "ok", reason: null, observedAt };
+          catalogProbe = listing.redirected
+            ? { state: "probe_failed", reason: listing.redirected, redirected: true, observedAt }
+            : { state: "ok", reason: null, observedAt };
         } else {
           // A list Claude Code gave earlier stays through a failure that may
           // pass (a slow start, a timeout). A binary that answered it lists
@@ -1664,7 +1676,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           if (models.source !== "provider-listed" || listing.final) {
             models = await mergeLocalInject(readClaudeModelCatalog(catalogEnv), catalogEnv);
           }
-          catalogProbe = { state: "probe_failed", reason: listing.reason, observedAt };
+          catalogProbe = { state: "probe_failed", reason: listing.reason, ...(listing.redirected ? { redirected: true } : {}), observedAt };
         }
       } catch {
         // Keep the last usable catalog when settings.json is unreadable.

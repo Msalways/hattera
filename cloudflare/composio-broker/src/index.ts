@@ -162,23 +162,37 @@ function parseSession(value: SessionWire): ComposioSession {
   };
 }
 
-async function upstreamError(response: Response, fallback: string) {
+/** What the service says went wrong, when it says so in its own form. Any
+ *  other body (a proxy's error page) is never passed on. */
+async function upstreamError(response: Response, fallback = `The service answered HTTP ${response.status}.`) {
   const text = await response.text().catch(() => "");
   try {
     const body = upstreamErrorSchema.parse(JSON.parse(text));
     const nested = body.error instanceof Object ? body.error.message ?? body.error.error : body.error;
     return String(body.message ?? nested ?? fallback).slice(0, 240);
   } catch {
-    return text.trim().slice(0, 240) || fallback;
+    return fallback;
   }
+}
+
+/** Every request that carries the project key. The key stays with the address
+ *  the request names: a redirect is not followed, and the caller is told so.
+ *  Workers implement only `follow` and `manual`, so the 3xx is refused here. */
+async function keyedFetch(env: Env, url: string, init: RequestInit) {
+  const headers = new Headers(init.headers);
+  headers.set("x-api-key", env.COMPOSIO_API_KEY);
+  const response = await fetch(url, { ...init, headers, redirect: "manual" });
+  if (response.status < 300 || response.status > 399) return response;
+  await response.body?.cancel();
+  console.error(JSON.stringify({ message: "upstream redirect refused", path: new URL(url).pathname, status: response.status }));
+  throw json({ error: "The connected-apps service redirected this request. Hattera does not follow redirects, so the request was not completed." }, 502);
 }
 
 function composioRequest(env: Env, path: string, init?: RequestInit) {
   const headers = new Headers(init?.headers);
   headers.set("accept", "application/json");
-  headers.set("x-api-key", env.COMPOSIO_API_KEY);
   if (init?.body) headers.set("content-type", "application/json");
-  return fetch(`${env.COMPOSIO_API_BASE}${path}`, {
+  return keyedFetch(env, `${env.COMPOSIO_API_BASE}${path}`, {
     ...init,
     headers,
     signal: init?.signal ?? AbortSignal.timeout(30_000),
@@ -332,11 +346,10 @@ async function proxyMcp(request: Request, installation: InstallationRow, env: En
   const incomingMcpSession = request.headers.get("mcp-session-id");
   const forward = (target: ComposioSession) => {
     const upstreamHeaders = new Headers(target.headers);
-    upstreamHeaders.set("x-api-key", env.COMPOSIO_API_KEY);
     upstreamHeaders.set("content-type", request.headers.get("content-type") ?? "application/json");
     upstreamHeaders.set("accept", "application/json, text/event-stream");
     if (incomingMcpSession) upstreamHeaders.set("mcp-session-id", incomingMcpSession);
-    return fetch(target.url, {
+    return keyedFetch(env, target.url, {
       method: "POST",
       headers: upstreamHeaders,
       body,
@@ -379,15 +392,19 @@ async function catalog(env: Env, url: URL) {
   const params = new URLSearchParams({ limit: "500", sort_by: "usage" });
   const cursor = url.searchParams.get("cursor");
   if (cursor && CATALOG_CURSOR.test(cursor)) params.set("cursor", cursor);
-  const response = await fetch(`${env.COMPOSIO_TOOLKIT_BASE}/toolkits?${params}`, {
-    headers: { accept: "application/json", "x-api-key": env.COMPOSIO_API_KEY },
+  const response = await keyedFetch(env, `${env.COMPOSIO_TOOLKIT_BASE}/toolkits?${params}`, {
+    headers: { accept: "application/json" },
     signal: AbortSignal.timeout(20_000),
   });
-  if (!response.ok) return json({ error: await upstreamError(response, "Catalog unavailable") }, 502);
+  if (!response.ok) return json({ error: await upstreamError(response) }, 502);
   return new Response(response.body, {
     headers: { "content-type": response.headers.get("content-type") ?? "application/json", "cache-control": "private, max-age=600" },
   });
 }
+
+/** The service refused the account list to the project key (401 or 403): a key
+ *  can be scoped to Sessions without it. */
+class AccountListDenied extends Error {}
 
 async function listConnectedAccounts(env: Env, userId: string, slugs: string[]) {
   const accounts: ConnectedAccountResponse[] = [];
@@ -403,7 +420,10 @@ async function listConnectedAccounts(env: Env, userId: string, slugs: string[]) 
     if (slugs.length) params.set("toolkit_slugs", slugs.join(","));
     if (cursor) params.set("cursor", cursor);
     const response = await composioRequest(env, `/connected_accounts?${params}`);
-    if (!response.ok) throw new Error(await upstreamError(response, `Account lookup failed (${response.status})`));
+    if (!response.ok) {
+      const message = await upstreamError(response);
+      throw response.status === 401 || response.status === 403 ? new AccountListDenied(message) : new Error(message);
+    }
     const body = connectedAccountsPageSchema.parse(await response.json());
     accounts.push(...body.items);
     const next = body.next_cursor || undefined;
@@ -412,6 +432,25 @@ async function listConnectedAccounts(env: Env, userId: string, slugs: string[]) 
     cursor = next;
   }
   throw new Error("Connected-account inventory exceeded the pagination safety limit");
+}
+
+/** The accounts a route works with. A key that may not list them has none to
+ *  show, and the Session's own state stands in. Any other failure is answered
+ *  as one: read as "no accounts", a connected app would count as not
+ *  connected, and a new link could replace an account that is there. */
+async function knownAccounts(env: Env, userId: string, slugs: string[]) {
+  try {
+    return await listConnectedAccounts(env, userId, slugs);
+  } catch (error) {
+    if (error instanceof AccountListDenied) return [];
+    if (error instanceof Response) throw error;
+    const reason = error instanceof z.ZodError || error instanceof SyntaxError ? "The service sent an answer that could not be read."
+      : error instanceof Error && error.name === "TimeoutError" ? "The service did not answer in time."
+        : error instanceof TypeError ? "The service could not be reached."
+          : error instanceof Error ? error.message : String(error);
+    console.error(JSON.stringify({ message: "account list failed", error: error instanceof Error ? error.message : String(error) }));
+    throw json({ error: `The connected accounts could not be read. ${reason}` }, 502);
+  }
 }
 
 async function listSessionToolkits(
@@ -517,7 +556,7 @@ async function connectedServices(
   const session = await ensureSession(installation, env, ctx);
   const [toolkits, accounts] = await Promise.all([
     listSessionToolkits(env, session.sessionId),
-    listConnectedAccounts(env, installation.composio_user_id, []).catch(() => []),
+    knownAccounts(env, installation.composio_user_id, []),
   ]);
   return json({
     configured: true,
@@ -533,7 +572,7 @@ async function connectionStatus(url: URL, installation: InstallationRow, env: En
       env,
       `/tool_router/session/${encodeURIComponent(session.sessionId)}/toolkits?${new URLSearchParams({ limit: "50", toolkits: slugs.join(",") })}`,
     ),
-    listConnectedAccounts(env, installation.composio_user_id, slugs).catch(() => []),
+    knownAccounts(env, installation.composio_user_id, slugs),
   ]);
   if (!response.ok) return json({ error: await upstreamError(response, "Connection status unavailable") }, 502);
   const body = toolkitPageSchema.parse(await response.json());
@@ -563,7 +602,7 @@ async function authorize(
   const session = await ensureSession(installation, env, ctx);
   // Listing can be denied to the broker's key scope; authorize must still
   // work, with the alias guardrails degrading to first-account behavior.
-  const accounts = await listConnectedAccounts(env, installation.composio_user_id, [slug]).catch(() => []);
+  const accounts = await knownAccounts(env, installation.composio_user_id, [slug]);
   const serviceAccounts = accounts.filter((account) => account.toolkit?.slug?.toLowerCase() === slug);
   const usableAccounts = serviceAccounts.filter((account) => /^(active|initiated|initializing|pending)$/i.test(account.status ?? ""));
   if (usableAccounts.length >= MULTI_ACCOUNT_CONFIG.max_accounts_per_toolkit) {

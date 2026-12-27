@@ -1,9 +1,10 @@
 import { createServer, type Server } from "node:http";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppConfig } from "./config.ts";
 import {
   applyManagedBrokerMessage,
+  appsUnread,
   authorizeService,
   connectedServiceSlugs,
   connectedServices,
@@ -23,10 +24,12 @@ import {
   validateConnectorGrants,
 } from "./composio.ts";
 import {
+  connectorToolAdvertised,
   CONNECTOR_ALLOWED_TOOLS_ENV,
   CONNECTOR_SERVICE_SLUGS_ENV,
   parseConnectorServiceSlugsEnv,
 } from "./connector-advertisement.ts";
+import { connectorRefusalText, evaluateConnectorTools } from "./connector-verdict.ts";
 import type { ConnectorToolGrant } from "../shared/wire.ts";
 
 let api: Server;
@@ -55,9 +58,17 @@ const calls: Array<{
   apiKey: string;
   transportSessionId: string;
 }> = [];
+/** What a proxy in front of the service answers when the service is gone. */
+const ERROR_PAGE = "<html><h1>502 Bad Gateway</h1></html>";
 let malformedConnectedAccounts = false;
-let connectedAccountsUnavailable = false;
+/** What the account list answers instead of a list. */
+let connectedAccountsStatus: number | null = null;
 let emptyConnectedAccounts = false;
+/** What the Session's list of connected apps answers instead of a list. */
+let sessionToolkitsStatus: number | null = null;
+/** That list in more pages: how many, or "endless" for a service that names a
+ * further page for ever and sends the same one. */
+let sessionToolkitPages: number | "endless" | null = null;
 let connectedAccountsOverride: Array<{ id: string; alias?: string; status?: string; toolkit: { slug: string } }> | null = null;
 // The grant editor's tools/list fixture: null keeps the legacy one-frame
 // {source:"broker"} answer the relayMcp tests assert on.
@@ -153,9 +164,9 @@ beforeAll(async () => {
     }
 
     const apiKey = String(req.headers["x-api-key"] ?? "");
-    if (!["ak_test", "ak_catalog_a", "ak_catalog_b", "ak_catalog_pages", "ak_catalog_partial", "ak_catalog_stuck",
+    if (!["ak_test", "ak_no_account_list_401", "ak_no_account_list_403", "ak_no_apps_401", "ak_no_apps_403", "ak_no_apps_429", "ak_no_apps_503", "ak_many_apps", "ak_endless_apps", "ak_catalog_a", "ak_catalog_b", "ak_catalog_pages", "ak_catalog_partial", "ak_catalog_stuck",
         "ak_catalog_page_stuck", "ak_catalog_exhausted", "ak_catalog_stalled_total", "ak_catalog_end_short",
-        "ak_catalog_http_no_total"].includes(apiKey)) {
+        "ak_catalog_http_no_total", "ak_catalog_moved", "ak_catalog_down", "ak_catalog_unreadable", "ak_catalog_page"].includes(apiKey)) {
       res.writeHead(401, { "content-type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "invalid project key" } }));
     }
@@ -283,8 +294,18 @@ beforeAll(async () => {
         total_items: 5,
       }));
     }
+    if (apiKey === "ak_catalog_page") {
+      res.writeHead(502, { "content-type": "text/html" });
+      return res.end(ERROR_PAGE);
+    }
+    const catalogFailure = { ak_catalog_moved: 307, ak_catalog_down: 503 }[apiKey];
+    if (req.method === "GET" && url.pathname === "/api/v3/toolkits" && catalogFailure) {
+      res.writeHead(catalogFailure, { "content-type": "application/json", ...(catalogFailure === 307 ? { location: `${origin}/elsewhere` } : {}) });
+      return res.end(JSON.stringify({ error: "down for maintenance" }));
+    }
     if (req.method === "GET" && url.pathname === "/api/v3/toolkits") {
       res.writeHead(200, { "content-type": "application/json" });
+      if (apiKey === "ak_catalog_unreadable") return res.end("<html>");
       if (apiKey === "ak_catalog_a") {
         return res.end(JSON.stringify({ items: [{ slug: "notion", name: "Catalog A", meta: { categories: [{ id: "productivity", name: "Productivity" }, { id: "documents", name: " Documents " }, { id: "productivity", name: "Productivity" }] } }] }));
       }
@@ -321,6 +342,16 @@ beforeAll(async () => {
         config: { user_id: "openmausbot_legacy" },
       }));
     }
+    if (req.method === "GET" && url.pathname.endsWith("/toolkits") && (sessionToolkitsStatus || sessionToolkitPages)) {
+      res.writeHead(sessionToolkitsStatus ?? 200, { "content-type": "application/json" });
+      if (sessionToolkitsStatus) return res.end(JSON.stringify({ error: "toolkit read not granted" }));
+      const page = Number(url.searchParams.get("cursor") ?? "1");
+      const slug = sessionToolkitPages === "endless" ? "app_1" : `app_${page}`;
+      return res.end(JSON.stringify({
+        items: [{ slug, is_no_auth: true }],
+        next_cursor: page === sessionToolkitPages ? null : String(page + 1),
+      }));
+    }
     if (req.method === "GET" && url.pathname.endsWith("/toolkits")) {
       res.writeHead(200, { "content-type": "application/json" });
       if (url.searchParams.get("cursor") === "toolkits-page-2") {
@@ -343,9 +374,10 @@ beforeAll(async () => {
       return res.end(JSON.stringify(page));
     }
     if (req.method === "GET" && url.pathname === "/api/v3.1/connected_accounts") {
-      if (connectedAccountsUnavailable) {
-        res.writeHead(403, { "content-type": "application/json" });
-        return res.end(JSON.stringify({ error: "connected-account read not granted" }));
+      if (connectedAccountsStatus !== null) {
+        res.writeHead(connectedAccountsStatus, { "content-type": "application/json", ...(connectedAccountsStatus === 307 ? { location: `${origin}/elsewhere` } : {}) });
+        if (connectedAccountsStatus === 502) return res.end(ERROR_PAGE);
+      return res.end(JSON.stringify({ error: connectedAccountsStatus === 503 ? "down for maintenance" : "connected-account read not granted" }));
       }
       res.writeHead(200, { "content-type": "application/json" });
       if (malformedConnectedAccounts) return res.end(JSON.stringify({ items: {} }));
@@ -559,6 +591,21 @@ describe.sequential("Composio Sessions", () => {
 
     expect(cards.map((card) => card.slug)).toEqual(["gmail", "deepgram"]);
     expect(calls.slice(before).filter((call) => call.path === "/api/v3/toolkits")).toHaveLength(2);
+  });
+
+  it.each([
+    ["ak_catalog_moved", /^The service sent this request on to another address \(a redirect\)\. Hattera does not follow one with a key\.$/],
+    ["ak_catalog_down", /^down for maintenance$/],
+    ["ak_catalog_unreadable", /could not be read/],
+    ["ak_catalog_page", /^The service answered HTTP 502\.$/],
+  ])("says why only the featured apps are listed: %s", async (apiKey, problem) => {
+    await expect(listToolkits({ composio: { apiKey } })).resolves.toMatchObject({ source: "curated", problem: expect.stringMatching(problem) });
+  });
+
+  it("names no problem but the key when the catalog refuses it", async () => {
+    const listed = await listToolkits({ composio: { apiKey: "ak_catalog_refused" } });
+    expect(listed.source).toBe("curated");
+    expect(listed.problem).toBeUndefined();
   });
 
   it("drops a managed MCP session when routing switches to a user project", async () => {
@@ -974,10 +1021,9 @@ describe.sequential("Composio Sessions", () => {
     }
   });
 
-  it("reads an unreachable connection inventory as no service slugs", async () => {
-    // No project key and no broker: the inventory cannot run, so the
-    // resolver degrades to the plain split instead of caching a failure.
-    await expect(connectedServiceSlugs({})).resolves.toEqual([]);
+  it("says that the apps are unread while there is no service to ask", async () => {
+    // No project key and no broker: that is not a list without apps.
+    await expect(connectedServiceSlugs({})).resolves.toBeNull();
   });
 
   it("validates grant patches against connected services and the catalog", async () => {
@@ -1142,11 +1188,11 @@ describe.sequential("Composio Sessions", () => {
     expect(toolkitCalls[1]?.query).toContain("cursor=toolkits-page-2");
   });
 
-  it("falls back to complete Session toolkit state without connected-account read permission", async () => {
+  it.each([401, 403])("falls back to complete Session toolkit state without connected-account read permission (%i)", async (status) => {
     const cfg: AppConfig = {
       composio: { apiKey: "ak_test", userId: "openmausbot_existing", sessionId: "trs_test" },
     };
-    connectedAccountsUnavailable = true;
+    connectedAccountsStatus = status;
     try {
       await expect(connectedServices(cfg)).resolves.toMatchObject({
         github: {
@@ -1163,24 +1209,221 @@ describe.sequential("Composio Sessions", () => {
         },
       });
     } finally {
-      connectedAccountsUnavailable = false;
+      connectedAccountsStatus = null;
     }
   });
 
-  it("falls back to session toolkit state when connected-account items is malformed", async () => {
+  it.each<[string, () => void, RegExp]>([
+    ["a redirect", () => { connectedAccountsStatus = 307; }, /accounts could not be read\. The service sent this request on.*redirect/],
+    ["an outage", () => { connectedAccountsStatus = 503; }, /accounts could not be read\. down for maintenance/],
+    ["a proxy's error page", () => { connectedAccountsStatus = 502; }, /accounts could not be read\. The service answered HTTP 502\.$/],
+    ["an answer that is no list", () => { malformedConnectedAccounts = true; }, /accounts could not be read\. The service sent an answer that could not be read/],
+  ])("never reads a failed account list as no accounts: %s", async (_name, fail, reason) => {
     const cfg: AppConfig = {
       composio: { apiKey: "ak_test", userId: "openmausbot_existing", sessionId: "trs_test" },
     };
-    malformedConnectedAccounts = true;
+    fail();
+    const before = calls.length;
     try {
-      await expect(connectionStatus(cfg, ["github", "slack"])).resolves.toEqual({
-        // the malformed list degrades to [], but the Session still names its
-        // selected account — synthesized so a poll never wipes the row
-        github: { connected: true, pending: false, status: "ACTIVE", accounts: [{ id: "ca_github", status: "ACTIVE" }] },
-        slack: { connected: false, pending: false, status: "not_connected", accounts: [] },
-      });
+      await expect(connectedServices(cfg)).rejects.toThrow(reason);
+      await expect(connectionStatus(cfg, ["github", "slack"])).rejects.toThrow(reason);
+      // No link goes out: it could replace an account nobody could see.
+      await expect(authorizeService(cfg, "github")).rejects.toThrow(reason);
+      expect(calls.slice(before).filter((call) => call.path.endsWith("/link") || call.path === "/elsewhere")).toEqual([]);
     } finally {
+      connectedAccountsStatus = null;
       malformedConnectedAccounts = false;
+    }
+  });
+
+  it.each([401, 403])("counts the apps as read with a key that may not list accounts (%i)", async (status) => {
+    connectedAccountsStatus = status;
+    try {
+      // An identity of its own: no earlier test has read its apps.
+      const slugs = await connectedServiceSlugs({ composio: { apiKey: `ak_no_account_list_${status}`, userId: "openmausbot_existing", sessionId: "trs_test" } });
+      expect(slugs).toEqual(expect.arrayContaining(["github", "gmail"]));
+    } finally {
+      connectedAccountsStatus = null;
+    }
+  });
+
+  describe("a list of apps that cannot be read", () => {
+    const withKey = (apiKey: string): AppConfig => ({ composio: { apiKey, userId: "openmausbot_existing", sessionId: "trs_test" } });
+    afterEach(() => {
+      sessionToolkitsStatus = null;
+      sessionToolkitPages = null;
+      // Another backend, so that no read of these goes on in the background.
+      setManagedBrokerAccess(null);
+    });
+
+    it.each([[401, true], [403, true], [429, false], [503, false]])("keeps the reason and whether it will pass (%i)", async (status, lasting) => {
+      const cfg = withKey(`ak_no_apps_${status}`);
+      sessionToolkitsStatus = status;
+      await expect(connectedServiceSlugs(cfg)).resolves.toBeNull();
+      expect(appsUnread(cfg)).toEqual({ reason: "toolkit read not granted", lasting });
+      sessionToolkitsStatus = null;
+      await connectedServices(cfg);
+      expect(appsUnread(cfg)).toBeNull();
+    });
+
+    it("reads a list of any length", async () => {
+      sessionToolkitPages = 130;
+      const slugs = await connectedServiceSlugs(withKey("ak_many_apps"));
+      expect(slugs).toEqual(expect.arrayContaining(["app_1", "app_130"]));
+    });
+
+    it("gives up on a list that never ends, and says that it will not pass", async () => {
+      sessionToolkitPages = "endless";
+      const before = calls.length;
+      const cfg = withKey("ak_endless_apps");
+      await expect(connectedServiceSlugs(cfg)).resolves.toBeNull();
+      expect(calls.slice(before).filter((call) => call.path.endsWith("/toolkits")).length).toBeLessThan(10);
+      expect(appsUnread(cfg)).toEqual({ reason: "The service keeps sending the same page of its list.", lasting: true });
+    });
+
+    it("takes a grant by full name under the app's own name", async () => {
+      sessionToolkitsStatus = 403;
+      const cfg = withKey("ak_no_apps_403");
+      await expect(validateConnectorGrants(cfg, { bland_ai: { tools: ["BLAND_AI_MAKE_CALL"] } })).resolves.toBeNull();
+      await expect(validateConnectorGrants(cfg, { bland_ai: { tools: ["SLACK_POST_MESSAGE"] } })).resolves.toMatch(/another service/);
+    });
+  });
+
+  it("still authorizes with a key that may not list accounts", async () => {
+    connectedAccountsStatus = 403;
+    try {
+      await expect(authorizeService({ composio: { apiKey: "ak_test", userId: "openmausbot_existing", sessionId: "trs_test" } }, "slack"))
+        .resolves.toEqual({ url: "https://connect.composio.dev/link/slack" });
+    } finally {
+      connectedAccountsStatus = null;
+    }
+  });
+
+  it("answers from the last slugs while the service fails, and asks again in the background", async () => {
+    const cfg: AppConfig = {
+      composio: { apiKey: "ak_test", userId: "openmausbot_slugs", sessionId: "trs_test" },
+    };
+    const asked = () => calls.filter((call) => call.path.endsWith("/connected_accounts")).length;
+    let now = Date.now() + 120_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const slugs = await connectedServiceSlugs(cfg);
+      expect(slugs).toContain("github");
+      connectedAccountsStatus = 503;
+      now += 61_000;
+      const before = asked();
+      expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs(cfg)))).toEqual([slugs, slugs, slugs]);
+      await expect(connectedServiceSlugs(cfg)).resolves.toEqual(slugs);
+      expect(asked() - before).toBe(1);
+      connectedAccountsStatus = null;
+      connectedAccountsOverride = [{ id: "ca_new", status: "ACTIVE", toolkit: { slug: "bland_ai" } }];
+      await vi.waitFor(async () => expect(await connectedServiceSlugs(cfg)).toContain("bland_ai"), { timeout: 4_000 });
+    } finally {
+      connectedAccountsOverride = null;
+      connectedAccountsStatus = null;
+      clock.mockRestore();
+    }
+  });
+
+  describe("before the connected apps were ever read", () => {
+    let up = false;
+    let asked = 0;
+    let service: Server;
+    beforeEach(async () => {
+      up = false;
+      asked = 0;
+      service = createServer((_req, res) => {
+        asked += 1;
+        if (!up) return void res.writeHead(503).end();
+        const state = { connected: true, status: "ACTIVE" };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ services: { bland: state, bland_ai: state } }));
+      });
+      await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+      setManagedBrokerAccess({ url: `http://127.0.0.1:${(service.address() as { port: number }).port}`, token: "d".repeat(64) });
+    });
+    afterEach(async () => {
+      setManagedBrokerAccess(null);
+      await new Promise((resolve) => { service.closeAllConnections(); service.close(resolve); });
+    });
+
+    it("asks again by itself after a failed read, and uses the first good answer", async () => {
+      expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs({})))).toEqual([null, null, null]);
+      expect(asked).toBe(1);
+      up = true;
+      // Answered at once: no call asks the service itself while the next read is due.
+      expect(await Promise.all([1, 2, 3].map(() => connectedServiceSlugs({})))).toEqual([null, null, null]);
+      expect(asked).toBe(1);
+      await vi.waitFor(async () => expect(await connectedServiceSlugs({})).toEqual(["bland", "bland_ai"]), { timeout: 4_000 });
+      expect(asked).toBe(2);
+    });
+
+    it("waits longer after each failed read", async () => {
+      const pauses: number[] = [];
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      try {
+        await connectedServiceSlugs({});
+        await vi.waitFor(() => expect(asked).toBe(2), { timeout: 4_000 });
+        await vi.waitFor(() => {
+          pauses.splice(0, pauses.length, ...timers.mock.calls.map(([, ms]) => Number(ms)));
+          expect(pauses).toContain(2_000);
+        }, { timeout: 4_000 });
+        expect(pauses.indexOf(1_000)).toBeLessThan(pauses.indexOf(2_000));
+      } finally {
+        timers.mockRestore();
+      }
+    });
+
+    it("still shows a new engine the tools a grant may cover", async () => {
+      const connectorTools: Record<string, ConnectorToolGrant> = { bland_ai: { tools: "*" } };
+      const integration = await mcpIntegration({}, { harnessUrl: "http://127.0.0.1:8799", commsToken: "secret", botId: "bot-1", threadId: "thread-1", connectorTools });
+      expect(integration?.env[CONNECTOR_ALLOWED_TOOLS_ENV]).toBe(JSON.stringify(connectorTools));
+      const slugs = parseConnectorServiceSlugsEnv(integration?.env[CONNECTOR_SERVICE_SLUGS_ENV]);
+      expect(slugs).toBeNull();
+      expect(connectorToolAdvertised("BLAND_AI_MAKE_CALL", connectorTools, slugs)).toBe(true);
+    });
+
+    it("takes the names from any good read of the connected apps", async () => {
+      await connectedServiceSlugs({});
+      up = true;
+      await connectedServices({});
+      await expect(connectedServiceSlugs({})).resolves.toEqual(["bland", "bland_ai"]);
+      expect(asked).toBe(2);
+    });
+
+    it("judges both bots by the real names once the service is back, and refuses neither for a missing grant before", async () => {
+      const judge = async (grants: Record<string, ConnectorToolGrant>) =>
+        evaluateConnectorTools(["BLAND_AI_MAKE_CALL"], grants, await connectedServiceSlugs({}));
+      const long: Record<string, ConnectorToolGrant> = { bland_ai: { tools: "*" } };
+      const short: Record<string, ConnectorToolGrant> = { bland: { tools: "*" } };
+      for (const grants of [long, short]) {
+        const verdict = await judge(grants);
+        expect(verdict.allowed).toBe(false);
+        expect(connectorRefusalText(verdict.denials)).toContain("could not read the connected apps just now");
+      }
+      up = true;
+      await connectedServices({});
+      expect((await judge(long)).allowed).toBe(true);
+      const refused = await judge(short);
+      expect(refused.allowed).toBe(false);
+      expect(connectorRefusalText(refused.denials)).toContain("not granted");
+    });
+  });
+
+  it("says in words that the service cannot be reached", async () => {
+    const old = process.env.OMB_COMPOSIO_API;
+    const gone = createServer();
+    await new Promise<void>((resolve) => gone.listen(0, "127.0.0.1", resolve));
+    const { port } = gone.address() as { port: number };
+    await new Promise((resolve) => gone.close(resolve));
+    process.env.OMB_COMPOSIO_API = `http://127.0.0.1:${port}/api/v3.1`;
+    try {
+      const cfg: AppConfig = { composio: { apiKey: "ak_test", userId: "openmausbot_existing", sessionId: "trs_test" } };
+      await expect(connectionStatus(cfg, ["github"])).rejects.toMatchObject({ message: "The service could not be reached.", status: 502 });
+      await expect(authorizeService(cfg, "github")).rejects.toThrow("The service could not be reached.");
+    } finally {
+      if (old === undefined) delete process.env.OMB_COMPOSIO_API;
+      else process.env.OMB_COMPOSIO_API = old;
     }
   });
 

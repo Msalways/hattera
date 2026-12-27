@@ -26,6 +26,7 @@
 // grants promise — "this bot may call exactly these tools" — must hold
 // even against a model that garbles the protocol.
 import { CONNECTOR_TOOL_NAME_PATTERN, type ConnectorToolGrant } from "../shared/wire.ts";
+import { connectorCallsIn } from "../shared/outbound.ts";
 import type { JsonObject, JsonValue } from "../shared/json.ts";
 import { TOOL_CALL_FIELDS, readMcpMessage, type McpRequest } from "./mcp-frame.ts";
 
@@ -105,12 +106,22 @@ export type ConnectorCall =
   | { kind: "tools"; invoked: string; names: string[] }
   | { kind: "unrecognized"; invoked: string; reason: string };
 
+/** Why the connected apps were never read. */
+export interface AppsUnread {
+  reason: string;
+  /** It will not pass by itself: a person has to change something. */
+  lasting: boolean;
+}
+
 export interface ConnectorDenial {
   tool: string;
   /** null when the name carries no service prefix at all. */
   service: string | null;
   /** the service is granted but the exact tool is not on its list. */
   onGrantedService: boolean;
+  /** a grant may cover the tool, but the connected apps could not be read, so
+   * nobody can say whose tool it is. */
+  unread?: true;
 }
 
 export interface ConnectorVerdict {
@@ -139,13 +150,36 @@ export function serviceSlugFor(tool: string): string | null {
  * keeps its own tools; with no matching candidate the caller falls back
  * to serviceSlugFor. */
 export function serviceSlugForCandidates(tool: string, candidates: readonly string[]): string | null {
+  const name = tool.toUpperCase();
   let match: string | null = null;
   for (const candidate of candidates) {
-    if (tool.startsWith(candidate.toUpperCase() + "_") && (match === null || candidate.length > match.length)) {
+    if (name.startsWith(candidate.toUpperCase() + "_") && (match === null || candidate.length > match.length)) {
       match = candidate;
     }
   }
   return match;
+}
+
+/** The grants whose service name could be the start of this tool's name. While
+ * the connected apps are unread nobody can say which one is really its own. */
+export function grantsThatMayCover(tool: string, grants: Record<string, ConnectorToolGrant>): string[] {
+  return Object.keys(grants).filter((slug) => tool.toUpperCase().startsWith(slug.toUpperCase() + "_"));
+}
+
+/** Whether a grant allows this tool, once it is known to be the grant's own. A
+ * tool is the same one in any spelling, here as in the app's own names above. */
+export function grantAllows(grant: ConnectorToolGrant, tool: string): boolean {
+  return grant.tools === "*" || grant.tools.includes(tool.toUpperCase());
+}
+
+/** Whether the grants or the scopes judge this request by the app its tool
+ * belongs to. Only then are the names of the connected apps needed. */
+export function judgedByApp(request: McpRequest, bot: { connectorTools?: unknown; connectorScopes?: unknown }): boolean {
+  if (request.method !== "tools/call") return false;
+  if (bot.connectorTools !== undefined && connectorCallFromFrame(request).kind === "tools") return true;
+  if (bot.connectorScopes === undefined) return false;
+  const { name, arguments: args } = (request.params ?? {}) as { name?: unknown; arguments?: unknown };
+  return typeof name === "string" && connectorCallsIn(name, args).some((call) => call.slug !== "COMPOSIO_PROXY_EXECUTE");
 }
 
 /** Classify one relayed JSON-RPC frame. A request that is not a tools/call,
@@ -221,14 +255,14 @@ function multiExecuteCall(invoked: string, args: unknown): ConnectorCall {
  * a grant.
  * candidates are the caller's connected-service slugs: the real backend
  * slugs, so an underscored service (bland_ai) keeps its own tools instead
- * of a plain-prefix grant (bland) capturing them. An empty list means the
- * connected-service catalog was unreachable, and the plain first-segment
- * split stands as the fallback — call-time enforcement degrades open, the
- * same way advertisement filtering does. */
+ * of a plain-prefix grant (bland) capturing them. null means that the apps were
+ * never read, unlike an empty list, which says that none is connected: nobody can
+ * say whether BLAND_AI_MAKE_CALL is bland's or bland_ai's, so only a tool the
+ * person granted by its full name runs. */
 export function evaluateConnectorTools(
   names: string[],
   grants: Record<string, ConnectorToolGrant> | undefined,
-  candidates: readonly string[] = [],
+  candidates: readonly string[] | null = [],
 ): ConnectorVerdict {
   if (grants === undefined) {
     return { allowed: true, legacy: true, denials: [], rule: "composio" };
@@ -236,11 +270,24 @@ export function evaluateConnectorTools(
   const denials: ConnectorDenial[] = [];
   let rule = "";
   for (const tool of new Set(names)) {
-    const service = serviceSlugForCandidates(tool, candidates) ?? serviceSlugFor(tool);
+    if (candidates === null) {
+      const granted = grantsThatMayCover(tool, grants);
+      const byName = granted.find((slug) => grants[slug].tools !== "*" && grantAllows(grants[slug], tool));
+      if (byName) {
+        if (!rule) rule = "connectorTools." + byName;
+        continue;
+      }
+      const whole = serviceSlugForCandidates(tool, granted.filter((slug) => grants[slug].tools === "*"));
+      if (whole) {
+        denials.push({ tool, service: whole, onGrantedService: false, unread: true });
+        continue;
+      }
+    }
+    const service = serviceSlugForCandidates(tool, candidates ?? []) ?? serviceSlugFor(tool);
     const grant = service !== null && Object.hasOwn(grants, service)
       ? grants[service]
       : undefined;
-    if (grant && (grant.tools === "*" || grant.tools.includes(tool))) {
+    if (grant && grantAllows(grant, tool)) {
       if (!rule) rule = "connectorTools." + service;
       continue;
     }
@@ -251,14 +298,45 @@ export function evaluateConnectorTools(
 
 /** Safe to hand straight to the model: names the refused tool and says who
  * can change it. It never lists what the bot could have called instead —
- * a refusal that enumerates adjacent grants teaches the model to probe. */
-export function connectorRefusalText(denials: ConnectorDenial[]): string {
+ * a refusal that enumerates adjacent grants teaches the model to probe.
+ * why is the last failed read of the apps, for the tools it left unjudged. */
+export function connectorRefusalText(denials: ConnectorDenial[], why: AppsUnread | null = null): string {
+  const unread = denials.filter((denial) => denial.unread);
+  if (unread.length) {
+    const ungranted = denials.filter((denial) => !denial.unread);
+    const them = unread.length === 1 ? "it" : "them";
+    return [
+      unread.map((denial) => '"' + denial.tool + '"').join(", ") + " could not be checked: " + unreadText(why),
+      "This call was not performed.",
+      why?.lasting
+        ? KEY_ADVICE + ", or to grant " + them + " by full name."
+        : "No grant is known to be missing for " + them + ". Try again in a minute.",
+      ...(ungranted.length ? [connectorRefusalText(ungranted)] : []),
+    ].join(" ");
+  }
   const named = denials.map((denial) => '"' + denial.tool + '"').join(", ");
   const one = denials.length === 1;
   return [
     named + " " + (one ? "is" : "are") + " not granted to this bot.",
     "This call was not performed.",
     "Ask the person to grant " + (one ? "it" : "these tools") + " in Hattera if they want " + (one ? "it" : "them") + " run.",
+  ].join(" ");
+}
+
+const KEY_ADVICE = "Trying again will not help. Ask the person to enter a key that may read the connected apps, in Plugins";
+
+function unreadText(why: AppsUnread | null): string {
+  if (!why?.lasting) return "Hattera could not read the connected apps just now.";
+  return "Hattera cannot read the connected apps. The reason: " + why.reason.replace(/[.\s]*$/, ".");
+}
+
+/** The refusal of a tool that one of the bot's app scopes may cover. A grant by
+ * full name does not widen a scope, so it is no way out here. */
+export function scopeUnreadText(label: string, why: AppsUnread | null): string {
+  return [
+    label + " could not be checked against the apps this bot may use: " + unreadText(why),
+    "This call was not performed.",
+    why?.lasting ? KEY_ADVICE + "." : "Try again in a minute.",
   ].join(" ");
 }
 

@@ -1563,6 +1563,9 @@ export interface CatalogState {
   state: CatalogStateKind;
   /** Why the catalog is empty or the probe failed; null when it is ok. */
   reason: string | null;
+  /** The address the owner configured for this engine sends requests on to
+   * another one, so the list came from elsewhere; `reason` says so. */
+  redirected?: boolean;
   /** When the last probe answered or failed; null for a catalog the driver
    * ships rather than probes. */
   observedAt: number | null;
