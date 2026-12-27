@@ -1,7 +1,7 @@
 // A routine while its form is open: what the lines hold, and the one way from
 // there to what is saved. The shared reader decides what is a routine; here
 // its answer only gets the person's language.
-import { needsValues, type RoutineCondition } from "../../../shared/routine-conditions";
+import { MAX_CONDITIONS, needsValues, type RoutineCondition } from "../../../shared/routine-conditions";
 import type { AppStart } from "../../../shared/routine-starts";
 import { ROUTINE_FIELDS, ROUTINE_TEXT_MAX, readRoutineVersion, type RoutineLine, type RoutineProblem, type RoutineVersion } from "../../../shared/routine-version";
 import type { Level } from "../../../shared/routing";
@@ -84,6 +84,8 @@ const lineOf = ({ field }: RoutineProblem): RoutineLine => (field === "other" ? 
  * start it is for: a condition that held for every start goes to each of them. */
 const pinned = ({ starts, onlyIf }: RoutineDraft): RoutineCondition[] =>
   onlyIf.flatMap((condition) => condition.start === undefined ? starts.map(({ id }) => ({ ...condition, start: id })) : [condition]);
+/** Whether there is room for that when a start or a time is added. */
+export const canPin = (draft: RoutineDraft): boolean => pinned(draft).length <= MAX_CONDITIONS;
 export function withStart(draft: RoutineDraft, timed: boolean): Partial<RoutineDraft> {
   const id = [1, 2, 3, 4].map((at) => `start-${at}`).find((one) => !draft.starts.some((start) => start.id === one))!;
   return { starts: [...draft.starts, { kind: "app", id, app: "", start: "" }], onlyIf: pinned(draft), timed };
@@ -94,6 +96,11 @@ export const withoutStart = (draft: RoutineDraft, id: string): Partial<RoutineDr
   const starts = draft.starts.filter((start) => start.id !== id);
   return { starts, onlyIf: starts.length ? draft.onlyIf.filter(({ start }) => start !== id) : [], timed: draft.timed || !starts.length };
 };
+
+/** Something a routine that starts from an app does not have, so that it is
+ * not saved with it. */
+export const leavesBehind = ({ starts, attachments, resultsThreadId, continuity, runOn }: RoutineDraft): boolean =>
+  starts.length > 0 && Boolean(attachments.length || resultsThreadId || continuity || runOn === "cloud");
 
 /** The time the form holds, if it has one. */
 export function readFormWhen(draft: RoutineDraft, now: number, saved?: { routine: Routine; draft: RoutineDraft }): WhenRead | { schedule: undefined } {

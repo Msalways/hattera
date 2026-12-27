@@ -158,9 +158,10 @@ export class RoutineWatcher {
     try {
       const { events, more } = checked(await inTime((signal) => source.past!(start, signal)), MOST_PAST);
       return {
-        events: events.map(({ key, at, fields, own }) => {
+        events: events.map(({ key, at, fields, dueAt, own }) => {
           const kept = clipped(fields);
-          return { key, at, fields: kept.fields, ...(kept.cut.length ? { cut: kept.cut } : {}), ...(own ? { own } : {}) };
+          return { key, at, fields: kept.fields, ...(kept.cut.length ? { cut: kept.cut } : {}), // One's own meeting counts, as when it is watched.
+            ...(own && dueAt === undefined ? { own } : {}) };
         }).sort((a, b) => b.at - a.at),
         ...(more ? { more } : {}),
       };

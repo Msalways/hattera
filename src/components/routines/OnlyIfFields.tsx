@@ -51,17 +51,19 @@ function Values({ condition, seen, onChange }: { condition: RoutineCondition; se
     setTyped("");
   };
   const shown = [...values, ...seen.filter((value) => !values.includes(value))];
-  return <div className="min-w-0 flex-1 basis-full space-y-2">
+  // What stands in the field when the person goes on counts as typed, but not
+  // when they go on to tick one of the values here: then that was what they meant.
+  return <div className="min-w-0 flex-1 basis-full space-y-2" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) add(); }}>
     {shown.length > 0 && <div role="group" aria-label={t("routines.if.values")} className="flex flex-wrap gap-1.5">
       {shown.map((value) => {
         const chosen = values.includes(value);
-        return <button key={String(value)} type="button" aria-pressed={chosen} disabled={!chosen && values.length >= MAX_CONDITION_VALUES} onClick={() => onChange(chosen ? values.filter((one) => one !== value) : [...values, value])}
+        return <button key={String(value)} type="button" aria-pressed={chosen} disabled={!chosen && values.length >= MAX_CONDITION_VALUES} onMouseDown={(event) => event.preventDefault()}
+          onClick={() => { setTyped(""); onChange(chosen ? values.filter((one) => one !== value) : [...values, value]); }}
           className={cn("max-w-full truncate rounded-full px-2.5 py-1.5 text-[11.5px] font-medium", chosen ? "bg-accent/15 text-accent-text ring-1 ring-accent-border" : "bg-inset text-ink-secondary hover:text-ink")}>{valueWords(kind, value)}</button>;
       })}
     </div>}
-    {/* What stands here when the person goes on counts as typed. */}
     <input aria-label={t("routines.if.value")} placeholder={t(values.length ? "routines.if.another" : "routines.if.value")} type={kind === "number" ? "number" : kind === "time" ? "datetime-local" : "text"} value={typed} autoComplete="off" spellCheck={false}
-      onChange={(event) => setTyped(event.target.value)} onBlur={add} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(); } }} className={`${fieldClass} w-full`} />
+      onChange={(event) => setTyped(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(); } }} className={`${fieldClass} w-full`} />
   </div>;
 }
 
@@ -72,8 +74,9 @@ export function OnlyIfFields({ draft, offers, lately, onChange }: { draft: Routi
   const about = (field: OfferedField, start: string | undefined): RoutineCondition =>
     ({ field: field.key, kind: field.kind, compare: COMPARISONS[field.kind][0], ...(field.kind === "yes-no" ? { values: [true] } : {}), ...(start ? { start } : {}) });
   const set = (at: number, next: RoutineCondition) => onChange(onlyIf.map((one, place) => place === at ? next : one));
-  const first = several ? starts[0]?.id : undefined;
-  const firstField = fieldsFor(draft, offers, first)[0];
+  // The first start that has something to go by: another may be unfinished.
+  const first = several ? starts.find(({ id }) => fieldsFor(draft, offers, id).length)?.id : undefined;
+  const firstField = several && first === undefined ? undefined : fieldsFor(draft, offers, first)[0];
   return <div className="space-y-3">
     {onlyIf.length > 1 && <p className="text-[12px] text-ink-secondary">{t("routines.if.all")}</p>}
     {onlyIf.map((condition, at) => {
