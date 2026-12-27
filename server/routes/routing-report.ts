@@ -3,7 +3,7 @@
 // read-only, from the live hattera.db and the usage ledger. The computation
 // is server/routing/report.ts, the same one scripts/measure-routing.ts
 // prints. Without `since` the window starts at
-// hattera.db's first boot; without `until` it ends now.
+// the routing spine's first boot; without `until` it ends now.
 //
 // GET and PUT /api/routing/review-sampling { rate }: the share of low-risk
 // lasting results Hattera reviews anyway (D6, sampling.ts), from 0 (never)

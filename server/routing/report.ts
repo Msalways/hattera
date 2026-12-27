@@ -96,8 +96,8 @@ export function parseReportTime(value: string): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
-/** The window a report covers: the given start, else hattera.db's first
- * boot (the routing spine's first day), else every record. */
+/** The window a report covers: the given start, else the first boot with the
+ * routing spine (its first day), else every record. */
 export function reportWindow(given: { since?: number; until?: number }, firstBootAt: number | null, now: number): ReportWindow {
   const until = given.until ?? now;
   if (given.since !== undefined) return { since: given.since, until, sinceSource: "given" };
@@ -120,6 +120,7 @@ interface PoolFacts {
  * applied by the computation, so a usage row in the window still finds a
  * run created just before it. */
 export interface HdbRecords {
+  /** The first boot that ran the routing spine, or null when none did. */
   firstBootAt: number | null;
   pool: PoolFacts[];
   runs: Run[];
@@ -147,9 +148,24 @@ export interface HdbRecords {
   match: MatchFacts;
 }
 
+/** The boot in which the routing spine wrote its first record. hattera.db
+ * opens on every install (hdb/store.ts), so its own first boot can be long
+ * before routing was switched on. */
+function firstSpineBoot(db: DatabaseSync): number | null {
+  // A hattera.db from before 0061 has no timers.
+  const timers = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'timers'").get() !== undefined;
+  const { first } = db.prepare(`SELECT min(at) AS first FROM (
+    SELECT min(created_at) AS at FROM runs UNION ALL SELECT min(at) FROM model_changes UNION ALL SELECT min(added_at) FROM pool_entries
+    ${timers ? "UNION ALL SELECT min(created_at) FROM timers WHERE kind <> 'backup'" : ""})`).get() as { first: number | null };
+  if (first === null) return null;
+  // A record from before every boot (the clock was set back) counts as the
+  // first one's.
+  const { at } = db.prepare("SELECT coalesce(max(CASE WHEN started_at <= ? THEN started_at END), min(started_at)) AS at FROM boots").get(first) as { at: number | null };
+  return at === null ? null : Number(at);
+}
+
 /** Reads only: nothing here writes, and the role store's writer is refused. */
 export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonly string[] }): HdbRecords {
-  const firstBoot = db.prepare("SELECT min(started_at) AS at FROM boots").get() as { at: number | null };
   const pool = (db.prepare("SELECT instance_id, model, variant, vendor, tier FROM pool_entries").all() as Array<{ instance_id: string; model: string; variant: string; vendor: string | null; tier: string }>)
     .map((row) => ({ instanceId: row.instance_id, model: row.model, variant: row.variant, vendor: row.vendor, tier: row.tier }));
   const runs = (db.prepare("SELECT * FROM runs ORDER BY created_at, id").all() as unknown as RunRow[]).map(toRun);
@@ -171,7 +187,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     ? (db.prepare("SELECT thread_id, kind FROM room_threads").all() as Array<{ thread_id: string; kind: RoomThreadKind }>).map((row) => [row.thread_id, row.kind])
     : []);
   return {
-    firstBootAt: firstBoot.at === null ? null : Number(firstBoot.at),
+    firstBootAt: firstSpineBoot(db),
     // A hattera.db from before 0031 has no target.
     pool,
     runs,

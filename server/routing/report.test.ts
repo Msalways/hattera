@@ -8,12 +8,15 @@ import { DatabaseSync } from "node:sqlite";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { HDB_FILE_NAME } from "../hdb/open.ts";
+import { closeStore, currentStore, openStore } from "../hdb/store.ts";
 import {
   ASSURANCE_RATE, ASSURANCE_WINDOW, buildReportFixture, emptyRoomTurns, expectedAssurance, EXPECTED_ROOM_TURNS, expectedReport, FIRST_BOOT, LEAD_BOT, ROOM_WINDOW, WINDOW,
   type ReportFixture,
 } from "../testing/routing-report-fixture.ts";
+import { testClock } from "../testing/test-clock.ts";
 import type { UsageRow } from "../usage-ledger.ts";
 import { computeRoutingReport, parseReportTime, readHdbRecords, reportWindow, roomTurnPromptSize, type HdbRecords } from "./report.ts";
+import { startRoutingSpine, stopRoutingSpine } from "./spine.ts";
 
 let fixture: ReportFixture;
 let records: HdbRecords;
@@ -50,6 +53,29 @@ describe("the routing report on a fixture with 30 runs", () => {
     // Section by section first, so a failure names the figure.
     for (const key of Object.keys(expected) as (keyof typeof expected)[]) expect(report[key], key).toEqual(expected[key]);
     expect(report).toEqual(expected);
+  });
+
+  it("starts at the boot routing first ran in, not at an earlier one of the store alone", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-report-first-"));
+    let clock = 1_000;
+    const store = () => openStore({ dataDir, appVersion: "9.9.9", now: () => clock, timerAlarm: testClock().alarm });
+    const firstBootAt = () => readHdbRecords(currentStore()!.hdb.db, { chiefBotIds: [] }).firstBootAt;
+    try {
+      store();
+      expect(firstBootAt()).toBeNull();
+      closeStore();
+      clock = 2_000;
+      startRoutingSpine({ store: store(), dataDir, now: () => clock });
+      expect(firstBootAt()).toBe(2_000);
+      stopRoutingSpine();
+      closeStore();
+      clock = 3_000;
+      store();
+      expect(firstBootAt()).toBe(2_000);
+    } finally {
+      stopRoutingSpine();
+      closeStore();
+    }
   });
 
   it("states its window: the given start, else the first boot, else none", () => {
