@@ -16,7 +16,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { writeFileAtomic } from "./atomic.ts";
 import { escapeAttribute, splitTranscriptAttachments } from "../src/lib/composer-attachments.ts";
 import { WORKSPACE_BACKUP_CLIENT_KEYS } from "../shared/workspace-backup-client.ts";
-import { ephemeralWorkspaceTokenPath, excludedWorkspaceAuthPath, liveDataEnginePath, portableWorkspaceConfig, redownloadedOrgLibraryPath, restoredWorkspaceConfig } from "./workspace-backup-policy.ts";
+import { ephemeralWorkspaceTokenPath, excludedWorkspaceAuthPath, liveDataEnginePath, portableWorkspaceConfig, redownloadedOrgLibraryPath, restoredWorkspaceConfig, storeCompanionPath } from "./workspace-backup-policy.ts";
 import type { WorkspaceBackupClientState, WorkspaceBackupPrivateMetadata, WorkspaceBackupSummary } from "../shared/workspace-backup.ts";
 
 export type { WorkspaceBackupSummary, WorkspaceBackupPrivateMetadata } from "../shared/workspace-backup.ts";
@@ -43,6 +43,9 @@ const EXCLUDED = new Set([
   // machine's own, kept in place by a restore, which settles what it brought.
   "cloud-owner.json",
 ]);
+/** SQLite databases the server may hold open: exported as snapshots. */
+const DATABASES = ["messages.db", "hattera.db"];
+const snapshotOf = (directory: string, name: string) => join(directory, name.replace(/\.db$/, "-snapshot.db"));
 const EXCLUSION_NOTES = [
   "Device pairing, server identity, live leases and runtime files (existing destination identities are preserved).",
   "Saved credentials, provider and MCP connections, managed provider login homes and browser login profiles are not transferred. Destination connections are preserved; reconnect on a new device.",
@@ -320,11 +323,13 @@ export async function createWorkspaceBackupSnapshot(dataDir: string, options: Cr
   let skippedWorkLinks = 0;
   try {
     const root = realpathSync(dataDir);
-    const sourceDb = join(root, "messages.db");
     // The caller closes its message handle after flushing, while maintenance
-    // remains held. The native snapshot includes any committed WAL records.
-    if (existsSync(sourceDb)) {
-      if (lstatSync(sourceDb).isSymbolicLink()) throw new Error("The message database must not be a symbolic link.");
+    // remains held; the store (hattera.db) stays open. The native snapshot
+    // includes any committed WAL records.
+    for (const name of DATABASES) {
+      const sourceDb = join(root, name);
+      if (!existsSync(sourceDb)) continue;
+      if (lstatSync(sourceDb).isSymbolicLink()) throw new Error("A workspace database must not be a symbolic link.");
       // Another connection may still open this database meanwhile: a copy's
       // status poll counts its chats (cloud-move.ts workspaceContents). Its
       // open (WAL recovery) and close (checkpoint) keep a new reader out for a
@@ -335,16 +340,17 @@ export async function createWorkspaceBackupSnapshot(dataDir: string, options: Cr
       // activity after an async scrypt. A scoped pulse prevents an idle server
       // from waiting indefinitely; it owns no data and always stops here.
       const completionPulse = setInterval(() => {}, 25);
-      try { await backup(db, join(snapshot, "messages-snapshot.db")); }
+      try { await backup(db, snapshotOf(snapshot, name)); }
+      catch (error) { throw new Error(`${name} could not be read, so no backup was made: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
       finally { clearInterval(completionPulse); db.close(); }
-      const snapshotDb = new DatabaseSync(join(snapshot, "messages-snapshot.db"));
+      const snapshotDb = new DatabaseSync(snapshotOf(snapshot, name));
       try { snapshotDb.exec("PRAGMA journal_mode = DELETE"); } finally { snapshotDb.close(); }
     }
     const walk = (directory: string, prefix = "") => {
       for (const name of readdirSync(directory).sort()) {
         if (!prefix && excluded(name)) continue;
         const path = prefix ? `${prefix}/${name}` : name;
-        if (excludedWorkspaceAuthPath(path) || ephemeralWorkspaceTokenPath(path) || redownloadedOrgLibraryPath(path) || liveDataEnginePath(path)) continue;
+        if (excludedWorkspaceAuthPath(path) || ephemeralWorkspaceTokenPath(path) || redownloadedOrgLibraryPath(path) || liveDataEnginePath(path) || storeCompanionPath(path)) continue;
         // Do not silently skip noncanonical source spellings: reject them so
         // a case-sensitive host cannot export auth paths active on Windows/Mac.
         if (forbiddenArchivePath(path)) throw new Error("A workspace filename conflicts with a protected authentication or runtime path.");
@@ -399,7 +405,7 @@ export async function createWorkspaceBackupSnapshot(dataDir: string, options: Cr
               writeJson(destination, value);
             }
             copied = { size: lstatSync(destination).size, mode: 0o600, sha256: hashFile(destination) };
-          } else copied = copyRegular(path === "messages.db" ? join(snapshot, "messages-snapshot.db") : source, destination);
+          } else copied = copyRegular(DATABASES.includes(path) ? snapshotOf(snapshot, path) : source, destination);
           bytes += copied.size;
           if (bytes > MAX_WORKSPACE_BACKUP_BYTES) throw new Error("The workspace exceeds the 10 GB backup limit.");
           entries.push({ path, type: "file", ...copied });
@@ -978,5 +984,5 @@ export function removeWorkspaceBackupJob(dataDir: string, id: string): void {
  * rules as the export walk (cloud-move.ts sizes a move with it). Symbolic
  * links are the caller's to skip. */
 export function omittedFromWorkspaceBackup(path: string): boolean {
-  return excluded(path.split("/")[0]) || excludedWorkspaceAuthPath(path) || ephemeralWorkspaceTokenPath(path) || redownloadedOrgLibraryPath(path) || liveDataEnginePath(path);
+  return excluded(path.split("/")[0]) || excludedWorkspaceAuthPath(path) || ephemeralWorkspaceTokenPath(path) || redownloadedOrgLibraryPath(path) || liveDataEnginePath(path) || storeCompanionPath(path);
 }

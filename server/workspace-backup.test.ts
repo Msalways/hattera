@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gzipSync } from "node:zlib";
 import { Header } from "tar";
+import { openHdb } from "./hdb/open.ts";
 import { SessionRegistry } from "./sessions.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -187,6 +188,29 @@ describe("encrypted full workspace backups", () => {
       }
     } finally { if (db.isOpen) db.close(); }
   });
+
+  it("exports the open store as one sound file, and a restore never leaves another store's log beside it", async () => {
+    const source = directory();
+    fixture(source).close();
+    const store = openHdb({ dataDir: source, appVersion: "test" });
+    try {
+      expect(existsSync(join(source, "hattera.db-wal"))).toBe(true);
+      const exported = await createWorkspaceBackup(source, { password: PASSWORD, appVersion: "test" });
+      const target = directory();
+      openHdb({ dataDir: target, appVersion: "test" }).close();
+      writeFileSync(join(target, "hattera.db-wal"), "another store's log");
+      const staged = await stageWorkspaceBackup(target, exported.path, { password: PASSWORD });
+      const data = join(target, ".backups", staged.id, "staged", "data");
+      expect(readdirSync(data).filter((name) => name.startsWith("hattera"))).toEqual(["hattera.db"]);
+      commitPendingWorkspaceRestore(target, staged.id);
+      expect(applyPendingWorkspaceRestore(target)).toMatchObject({ restored: true });
+      expect(readdirSync(target).filter((name) => name.startsWith("hattera"))).toEqual(["hattera.db"]);
+      const restored = openHdb({ dataDir: target, appVersion: "test" });
+      // The source's start was still only in its log.
+      expect(restored.db.prepare("SELECT 1 AS n FROM boots WHERE id = ?").get(store.bootId)).toEqual({ n: 1 });
+      restored.close();
+    } finally { store.close(); }
+  }, 30_000);
 
   it("also pauses pending chat follow-ups when restoring into the original home", async () => {
     const source = directory();
