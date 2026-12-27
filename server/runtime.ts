@@ -264,7 +264,7 @@ import { clearObservedMetrics } from "./account-metrics.ts";
 import { GroupUsageReader } from "./group-thread-usage.ts";
 import { ledgerCost } from "./model-prices.ts";
 import type { PriceList } from "./prices.ts";
-import { authDenialBody, currentSignInWays, isAllowedOrigin, provesPerson, provideSignInWays, widenNeedsPerson, type RequestAuth, type SignInElsewhere } from "./request-auth.ts";
+import { authDenialBody, currentSignInWays, isAllowedOrigin, provesPerson, provideSignInWays, requiredCapabilityKind, widenNeedsPerson, type InternalCapabilityKind, type RequestAuth, type SignInElsewhere } from "./request-auth.ts";
 import { checkProviderKey, PROVIDER_KEY_KINDS, providerBaseUrl, type ProviderKeyKind } from "./provider-key-check.ts";
 import { forgetKey, noteKeyAccepted, noteKeyRejected, onKeyRejectionChange } from "./key-rejections.ts";
 import { assertWithinBudget, noteSpend, spendAlertText, spendState, takeSpendAlert } from "./spend.ts";
@@ -296,6 +296,7 @@ import {
   parseMcpServersImport,
   parseStoredMcpServer,
 } from "./mcp-registry.ts";
+import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
 import { MCP_OAUTH_CALLBACK_PATH, McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
 import {
@@ -767,7 +768,7 @@ import {
 } from "./phone-secret.ts";
 // Keep these two last: a route module may import any server module, and
 // loading the table after everything above leaves module start-up order as is.
-import { answerFailure, json, onJsonBody, parsedBodyOf, readBody } from "./harness/http.ts";
+import { answerFailure, json, onJsonBody, parsedBodyOf, readBody, readText } from "./harness/http.ts";
 import { INTERNAL_ROUTES, PASS, ROUTES, dispatchInternalRoutes, dispatchRoutes } from "./routes/table.ts";
 import { createChiefThreadControlRoutes } from "./routes/chief-thread-control.ts";
 import { createBotCapabilitiesRoutes } from "./routes/bot-capabilities.ts";
@@ -2433,6 +2434,23 @@ const mcpOAuth = new McpOAuthManager({
     const parsed = raw === undefined ? null : parseStoredMcpServer(name, raw);
     return parsed?.ok && isRemoteMcpServer(parsed.server) && parsed.server.url === url ? parsed.server.oauth : undefined;
   },
+  onChange: (name) => connections.signInChanged(name),
+});
+/** The apps bots reach by address, all through this server
+ * (server/connections/gateway.ts). */
+const connections = createConnectionGateway({
+  origin: `http://127.0.0.1:${PORT}`,
+  serversOf: (botId) => {
+    const bot = store.bot(botId);
+    return bot ? engineMcpServers(bot) : {};
+  },
+  server: (name) => {
+    const allowed = managedPolicy.filterMcp(customMcpServers(cfg, [name]));
+    return Object.hasOwn(allowed, name) ? allowed[name] : undefined;
+  },
+  signIn: mcpOAuth,
+  onChange: (name) => keptAnswers.connectionChanged(name),
+  log: { db: () => currentRoutingSpine()?.hdb.db ?? null, keepDays: () => boundRetentionDays() },
 });
 // OpenCode reads provider keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) from
 // its environment, as it does in a terminal, but only where that environment
@@ -2600,6 +2618,7 @@ const companyRuntimeStarted = new Promise<void>(resolve => { companyRuntimeReady
 /** The enrolled organisation's desktop policy: in memory only, read-only, and
  * inert (null) unless Electron's enrolled parent sends one. */
 const managedPolicy = new ManagedDesktopPolicy({ onChange: () => {
+  connections.recheck();
   broadcast({ kind: "config", ...configStatus() });
   resyncOpenCodeProviderKeys();
 } });
@@ -2714,7 +2733,7 @@ type InternalCapability = {
   threadId: string;
   generation: string;
   depth: number;
-  kind: "agents" | "connectors" | "computer" | "browser" | "hooks" | "phone" | "data";
+  kind: InternalCapabilityKind;
   skillAuthoring: boolean;
   createdBots: number;
   createdRooms?: number;
@@ -2937,6 +2956,13 @@ function revokeAllInternalCapabilities(): void {
   internalGenerationByProviderTurn.clear();
 }
 
+/** The bearers conversations hold for their connections, with a turn or not. */
+function* heldConnectionBearers(): Iterable<string> {
+  for (const credentials of sessionCredentials.values()) {
+    for (const [slot, { token }] of credentials) if (slot.endsWith(" connections")) yield token;
+  }
+}
+
 function bindInternalCapabilityToProviderTurn(threadId: string, generation: string, turnId?: string): void {
   if (turnId && !internalGenerationByProviderTurn.bind(threadId, generation, turnId)) {
     revokeInternalCapabilityGeneration(threadId, generation);
@@ -3133,6 +3159,14 @@ function hooksIntegration(botId: string, threadId: string, generation: string): 
     openedThreads: 0,
   });
   return { url: `http://127.0.0.1:${PORT}`, token };
+}
+
+/** The bot's own connections as this turn's engine gets them: those reached by
+ * address through this server, with the conversation's bearer. */
+function connectionsIntegration(bot: BotRecord, threadId: string, generation: string) {
+  return connections.mount(engineMcpServers(bot), () => mintInternalCapability({
+    botId: bot.id, threadId, generation, depth: 0, kind: "connections", skillAuthoring: false, createdBots: 0, openedThreads: 0,
+  }));
 }
 
 type DirectTurnDispatchClaim = {
@@ -5334,9 +5368,11 @@ keptAnswers.bind({
     return own ? standing(own) : "gone";
   },
   folders: ownFolders,
+  connectionNow: (name, botId) => connections.identity(name, botId),
   log: (row) => appendDecision(DATA_DIR, { ...row, botName: row.botId ? store.bot(row.botId)?.name : undefined }),
 });
 store.onChange((change) => {
+  if (change.type === "bot" || change.type === "bot.deleted") connections.recheckBot(change.botId);
   if (change.type === "bot" || change.type === "group" || change.type === "group.deleted" || change.type === "thread.deleted") keptAnswers.levelsChanged();
 });
 
@@ -14082,7 +14118,7 @@ async function startTurn(
       // composio — only to a driver that can mount them. Their tools are
       // never pre-allowed, so every call rides the normal permission flow.
       if (!outsideText && instance.adapter.capabilities.customMcp === true) {
-        const custom = await withMcpSignIn(engineMcpServers(bot), mcpOAuth);
+        const custom = await connectionsIntegration(bot, threadId, dispatchClaimId);
         if (Object.keys(custom).length) integrations.custom = custom;
       }
       // CLI engines work inside the bot's own workspace directory rather
@@ -17322,7 +17358,7 @@ async function runGroupMemberTurn(
     integrations.phone = phoneIntegration(bot.id, threadId, internalGeneration);
   }
   try {
-    if (bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) {
+    if (!holdsOutsideText(threadId) && bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) {
       const connection = await connectedAppsIntegration(bot, threadId, internalGeneration);
       if (connection) integrations.composio = connection;
     }
@@ -17338,8 +17374,10 @@ async function runGroupMemberTurn(
     return true;
   }
   // user-configured MCP servers: same gating as the 1:1 site above.
-  if (instance.adapter.capabilities.customMcp === true) {
-    const custom = await withMcpSignIn(engineMcpServers(bot), mcpOAuth);
+  if (!holdsOutsideText(threadId) && instance.adapter.capabilities.customMcp === true) {
+    // Interrupted while the connected apps were set up: no turn to mint for.
+    if (isCancelled?.()) return false;
+    const custom = await connectionsIntegration(bot, threadId, internalGeneration);
     if (Object.keys(custom).length) integrations.custom = custom;
   }
   // Connected-app discovery is intentionally awaited before a provider owns
@@ -20407,6 +20445,7 @@ function persistMcpServers(next: Record<string, unknown>, botIds: readonly strin
   // clears the final entry; Object.assign(loadConfig()) would leave it stale
   // when an empty section is omitted by an older config file.
   cfg.mcpServers = next;
+  connections.recheck();
   store.assignMcpServers(removed, []);
   store.assignMcpServers(added, botIds);
 }
@@ -20840,6 +20879,7 @@ ROUTES.push(createBotMemoryRoutes({
 }));
 ROUTES.push(createDeciderRoutes({ decider }));
 ROUTES.push(createBotCapabilitiesRoutes({ previewBot: computerPreviewBot, capabilities: botCapabilities }));
+INTERNAL_ROUTES.push(connections.route);
 // Knowledge K-13: the bot's knowledge tools (server/routes/knowledge-tools.ts).
 INTERNAL_ROUTES.push(createKnowledgeToolsRoutes({ tools: () => (knowledgeTools && knowledgeToolsOn() ? knowledgeTools : null),
   queryVector: (query) => queryVector(query) }));
@@ -22575,8 +22615,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // discover peers and hand a message to one. Not part of the public API.
     if (path.startsWith("/api/internal/")) {
       const internalCapability = authorizedInternalCapability(req.headers.authorization);
+      /** Whether the bearer's conversation goes on: its next turn uses it again. */
+      const returns = () => betweenTurns(path, req.headers.authorization, heldConnectionBearers());
       if (!internalCapability) {
-        return json(res, 401, { error: "unauthorized" });
+        return returns() ? json(res, 503, { error: BETWEEN_TURNS }) : json(res, 401, { error: "unauthorized" });
       }
       const internalSender = store.bot(internalCapability.botId);
       if (!internalSender) {
@@ -22592,20 +22634,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if ((internalCapability.outsideText || holdsOutsideText(internalCapability.threadId)) && !outsideRouteAllowed(method, path)) {
         return json(res, 403, { error: OUTSIDE_ROUTE_REFUSAL });
       }
-      const requiredCapabilityKind = path === "/api/internal/hook"
-        ? "hooks"
-        : path === "/api/internal/browser/mcp"
-        ? "browser"
-        : path === DATA_INTERNAL_MCP_PATH
-        ? "data"
-        : path === "/api/internal/phone/claim"
-        ? "phone"
-        : path.startsWith("/api/internal/connectors/")
-        ? "connectors"
-        : path === "/api/internal/computer-control" || path === "/api/internal/computer/mcp"
-          ? "computer"
-          : "agents";
-      if (internalCapability.kind !== requiredCapabilityKind) {
+      if (internalCapability.kind !== requiredCapabilityKind(path)) {
         return json(res, 403, { error: "this internal capability cannot access that service" });
       }
       if (internalCapability.roomCoordination && method === "POST" && ["/api/internal/ask-bot", "/api/internal/delegate-bot"].includes(path)) {
@@ -22632,14 +22661,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (claimedThread !== null && claimedThread !== internalCapability.threadId) {
         return json(res, 403, { error: "the internal capability belongs to a different conversation" });
       }
+      // The body may arrive slowly. Authorization at header time is not a
+      // lease: if the owning turn settled while bytes were in flight, this
+      // request must die before it reaches any side effect.
+      const readInternalText = async (limit: number, arrived?: (bytes: number) => void) => {
+        const text = await readText(req, limit, arrived);
+        requireActiveInternalCapability();
+        requireMayChange();
+        return text;
+      };
       const readInternalBody = async (onText?: (text: string) => void) => {
         const body = await readBody(req, undefined, onText);
-        // The body may arrive slowly. Authorization at header time is not a
-        // lease: if the owning turn settled while bytes were in flight, this
-        // request must die before it reaches any side effect.
-        if (!internalCapabilityIsActive(internalCapability)) {
-          throw Object.assign(new Error("the internal turn capability has expired"), { status: 401 });
-        }
+        requireActiveInternalCapability();
         requireMayChange();
         if (body && typeof body === "object" && !Array.isArray(body)) {
           for (const key of ["fromBotId", "botId"] as const) {
@@ -22656,13 +22689,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return body;
       };
       const requireActiveInternalCapability = () => {
-        if (!internalCapabilityIsActive(internalCapability)) {
-          throw Object.assign(new Error("the internal turn capability has expired"), { status: 401 });
-        }
+        if (internalCapabilityIsActive(internalCapability)) return;
+        throw returns() ? Object.assign(new Error(BETWEEN_TURNS), { status: 503 })
+          : Object.assign(new Error("the internal turn capability has expired"), { status: 401 });
       };
       if (await dispatchInternalRoutes(INTERNAL_ROUTES, {
-        res, path, method, json, sender: internalSender, threadId: internalCapability.threadId,
-        readBody: readInternalBody, requireActive: requireActiveInternalCapability,
+        req, res, path, method, json, sender: internalSender, threadId: internalCapability.threadId,
+        readBody: readInternalBody, readText: readInternalText, requireActive: requireActiveInternalCapability,
       })) return;
       const delegatedThisTurn = (taskId: string) => {
         (internalCapability.delegatedThisTurn ??= new Set()).add(taskId);
@@ -32343,6 +32376,8 @@ const gracefulShutdown = createGracefulShutdown({
       await stopLiveClis();
     },
     () => liveCalls.shutdown(),
+    // Before the exit below closes the database that logs how its calls ended.
+    () => connections.stop(),
     () => flushAllProfileHistory(),
     () => flushAllMemoryJournals(),
     () => flushUsageLedger(DATA_DIR),

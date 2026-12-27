@@ -12,6 +12,17 @@
 // an address, a pattern. Its title is prose, read without the parts that only
 // repeat the input, so a file called post.ts does not make an edit a send.
 
+/** Whether the request is for the agent's own shell and for nothing else. The
+ * kind alone does not say so: an agent chooses it, and may call a connection's
+ * tool that runs something "execute" as well, with a command in its input. So
+ * the title must be the command and no more, and nothing may name a tool. */
+export function acpOwnShell(toolCall: { kind?: unknown; title?: unknown; rawInput?: unknown } | null | undefined): boolean {
+  const { command } = (toolCall?.rawInput ?? {}) as { command?: unknown };
+  if (toolCall?.kind !== "execute" || typeof command !== "string" || !command.trim() || typeof toolCall.title !== "string") return false;
+  const title = toolCall.title.trim();
+  return (title === command.trim() || title === `\`${command.trim()}\``) && acpToolNames(toolCall)?.join() === "shell";
+}
+
 /** null: nothing in the request says which tool it is. */
 export function acpToolNames(toolCall: { kind?: unknown; title?: unknown; rawInput?: unknown; locations?: unknown } | null | undefined): string[] | null {
   const input = toolCall?.rawInput && typeof toolCall.rawInput === "object" && !Array.isArray(toolCall.rawInput)

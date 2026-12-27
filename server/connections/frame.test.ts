@@ -29,6 +29,10 @@ describe("what a message asks of a connection", () => {
     }
   });
 
+  it("says itself which protocol is spoken here, whatever the app speaks", () => {
+    expect(readConnectionMessage(JSON.stringify(request("server/discover", {})))).toMatchObject({ ok: false, id: "1", code: -32601 });
+  });
+
   it("does not look inside a tool that is called call_tool", () => {
     expect(accepted(request("tools/call", { name: "call_tool", arguments: { name: "delete_all" } })).act).toEqual({ kind: "tool", name: "call_tool" });
   });

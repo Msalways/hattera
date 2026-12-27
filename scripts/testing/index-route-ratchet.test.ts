@@ -9,9 +9,9 @@ if (!INDEX.includes("const handleRequest = ")) throw new Error(`${ROUTE_OWNER} n
 
 const EXACT: Record<string, number> = {
   // Internal harness routes have no server/routes module yet; moving them out is the follow-up that lowers this.
-  'path === "/': 161,
+  'path === "/': 156,
   "path.match(": 87,
-  "path.startsWith(": 14,
+  "path.startsWith(": 13,
   ".exec(path)": 21,
   ".test(path)": 1,
   ".includes(path)": 4,
