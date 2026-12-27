@@ -154,6 +154,58 @@ describe("what an engine is given", () => {
   });
 });
 
+describe("the apps a turn goes on without", () => {
+  const ada = { botId: "ada", threadId: "thread" };
+  const http = (url: string): McpServerSpec => ({ type: "http", url, headers: {} });
+
+  it("are named once in a conversation, and again after a change", async () => {
+    const [mail, strict] = [await app(), await app({ requireHeader: { name: "x-key", value: KEY } })];
+    configured = { mail: http(mail.url), docs: http(strict.url), notes: { command: join(dir, "is-not-there"), args: [], env: {} } };
+    const wanted = ["mail", "docs", "notes", "waits-for-a-sign-in"];
+    const open = async (caller = ada) => gateway.open(caller, wanted, await mount());
+    const missing = [{ name: "docs", why: "sign-in" }, { name: "notes", why: "unreachable" }, { name: "waits-for-a-sign-in", why: "sign-in" }];
+    expect(await open()).toEqual({ missing, news: missing });
+    expect(await open()).toEqual({ missing, news: [] });
+    expect((await open({ ...ada, threadId: "another" })).news).toEqual(missing);
+    // What a person changed did not help, or did.
+    configured.docs = { ...http(strict.url), headers: { "X-Key": "wrong" } } as McpServerSpec;
+    expect((await open()).news).toEqual([missing[0]]);
+    configured.docs = { ...http(strict.url), headers: { "X-Key": KEY } } as McpServerSpec;
+    expect(await open()).toEqual({ missing: missing.slice(1), news: [] });
+    // It worked in between.
+    await strict.close();
+    gateway.signInChanged("docs");
+    expect((await open()).news).toEqual([{ name: "docs", why: "unreachable" }]);
+  });
+
+  it("does not hold a turn for one that never answers after the first time, nor one that is stopped", async () => {
+    let asked = 0;
+    const silent = createServer(() => { asked += 1; });
+    await new Promise<void>((ready) => silent.listen(0, "127.0.0.1", ready));
+    closing.push(() => new Promise<void>((done) => { silent.closeAllConnections(); silent.close(() => done()); }));
+    configured = { mail: http(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`) };
+    const given = await mount();
+    const stopped = gateway.open(ada, ["mail"], given);
+    await expect.poll(() => asked).toBe(1);
+    gateway.endPrograms("thread");
+    // Nobody is told of what a stopped turn did not wait for.
+    expect(await stopped).toEqual({ missing: [{ name: "mail", why: "unreachable" }], news: [] });
+    expect((await gateway.open(ada, ["mail"], given)).news).toHaveLength(1);
+    const before = Date.now();
+    await gateway.open(ada, ["mail"], given);
+    expect(Date.now() - before).toBeLessThan(15_000);
+  }, 60_000);
+
+  it("are opened in the session the engine gets", async () => {
+    const mail = await app();
+    configured = { mail: http(mail.url) };
+    expect(await gateway.open(ada, ["mail"], await mount())).toEqual({ missing: [], news: [] });
+    const client = await engine();
+    await call(client);
+    expect(mail.initializes).toHaveLength(1);
+  });
+});
+
 describe("a call", () => {
   it("reaches the app with the app's own headers, and stops with the connection", async () => {
     const mail = await app({ requireHeader: { name: "x-key", value: KEY } });

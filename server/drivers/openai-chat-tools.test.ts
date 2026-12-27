@@ -6,7 +6,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs, NATIVE_DIR } from "../config.ts";
 import { BUILT_IN_DATA_SYSTEM_PROMPT } from "../data/instructions.ts";
@@ -158,6 +158,22 @@ async function fixture(script: Script, provider: Provider = "openai-compat", api
     },
   };
 }
+
+it("goes on without an app that does not start: the model reads which, and the person once", async () => {
+  const f = await fixture((_body, response) => answer(response));
+  const custom = { ...f.integrations!.custom, wiki: { command: join(f.directory, "is-not-there"), args: [], env: {} } };
+  const notices = () => f.recorder.events.filter((event) => event.type === "runtime.notice");
+  for (const [turn, system] of ["You are Mira.", undefined].entries()) {
+    await f.start({ integrations: { custom }, ...(system ? { system } : {}) });
+    await vi.waitFor(() => expect(f.recorder.events.filter((event) => event.type === "turn.completed")).toHaveLength(turn + 1), 20_000);
+    expect(f.recorder.events.findLast((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
+    const { messages, tools } = f.requests.at(-1) as unknown as { messages: { role: string; content: string }[]; tools: { function: { name: string } }[] };
+    expect(messages[0]).toMatchObject({ role: "system", content: expect.stringContaining('Missing in this turn: "wiki"') });
+    if (system) expect(messages[0]!.content).toMatch(/^You are Mira\./);
+    expect(tools.map((tool) => tool.function.name)).toContain("audit_write");
+    expect(notices()).toEqual([expect.objectContaining({ message: expect.stringContaining('"wiki" did not start or could not be reached') })]);
+  }
+});
 
 describe("a searched MCP catalog", () => {
   it("asks about the tool call_tool runs, and never about a search", async () => {

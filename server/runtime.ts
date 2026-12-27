@@ -150,7 +150,7 @@ import { DataFailure } from "./data/types.ts";
 import { TeamComputers, teamComputerAssignment, teamComputerCreate, teamComputerOwner, type TeamComputerRecord } from "./team-computers.ts";
 import { isEffortLevel, MODEL_CHOICE_NEEDED, modelChoiceNeeded, type BotVisibility, type CardAnswerer, type ResolvedSender, type SteerQueueReason, type WireBot, type WireGroup, type WireTask } from "../shared/wire.ts";
 import { isPersistentQuestionCard, QUESTION_DISMISS_MESSAGE, shouldSettleRequestCard } from "../shared/ask-question.ts";
-import { parseToolScope, toolScopeWidens } from "../shared/tool-scope.ts";
+import { canUseMcpServer, parseToolScope, toolScopeWidens, type ToolScope } from "../shared/tool-scope.ts";
 import type { TeamComputersPayload } from "../shared/team-computer.ts";
 import { boatCreateRecoverySnapshot, retireDeletedBoatCreate } from "./boat-create-idempotency.ts";
 import { boatDeletionSnapshot } from "./boat-delete-journal.ts";
@@ -297,6 +297,7 @@ import {
   parseStoredMcpServer,
 } from "./mcp-registry.ts";
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
+import { missingAppsNotice, missingAppsPrompt } from "./connections/missing.ts";
 import { MCP_OAUTH_CALLBACK_PATH, McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
 import {
@@ -3160,6 +3161,34 @@ function connectionsIntegration(bot: BotRecord, threadId: string, generation: st
   return connections.mount(engineMcpServers(bot), () => mintInternalCapability({
     botId: bot.id, threadId, generation, depth: 0, kind: "connections", skillAuthoring: false, createdBots: 0, openedThreads: 0,
   }));
+}
+
+/** The bot's connections a turn with this tool selection may use, those that
+ * wait for a sign-in among them. */
+function connectionsWanted(bot: BotRecord, scope: ToolScope | undefined): string[] {
+  return Object.keys(managedPolicy.filterMcp(customMcpServers(cfg, bot.mcpServers))).filter((name) => !scope || canUseMcpServer(scope, name));
+}
+
+/** Opens the bot's connections where this turn works, before its engine starts.
+ * One that cannot be used never stops the turn, whatever the engine: it is
+ * taken out of `integrations`, the person is told once in this conversation,
+ * and what is returned tells the bot. */
+async function openConnections(bot: BotRecord, threadId: string, wanted: readonly string[], integrations: Pick<NonNullable<SendTurnInput["integrations"]>, "custom">,
+  place: { cwd: string | undefined; confined: boolean }, current: () => boolean): Promise<string> {
+  connections.worksIn({ botId: bot.id, threadId }, place.cwd, place.confined);
+  if (!wanted.length) return "";
+  const { missing, news } = await connections.open({ botId: bot.id, threadId }, wanted, integrations.custom ?? {});
+  if (!missing.length || !current()) return "";
+  const custom = Object.fromEntries(Object.entries(integrations.custom ?? {}).filter(([name]) => !missing.some((app) => app.name === name)));
+  if (Object.keys(custom).length) integrations.custom = custom;
+  else delete integrations.custom;
+  if (news.length) {
+    store.appendMessage(threadId, {
+      role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color },
+      tool: { name: `notice: ${missingAppsNotice(news)}`, ok: true },
+    });
+  }
+  return missingAppsPrompt(missing);
 }
 
 type DirectTurnDispatchClaim = {
@@ -10590,7 +10619,7 @@ bus.subscribe((received: RuntimeEvent) => {
       // informational: the turn carries on. The prefix keeps it a status row
       // the person always sees (src/lib/activity-runs.ts), never a tool step
       // hidden with Tool calls off.
-      pushMessage({ role: "bot", kind: "activity", tool: { name: `notice: ${event.message.slice(0, 240)}`, ok: true } });
+      pushMessage({ role: "bot", kind: "activity", tool: { name: `notice: ${event.message.slice(0, 600)}`, ok: true } });
       break;
     case "runtime.error":
       noteTurnError({ instanceId: event.providerInstanceId, threadId: event.threadId, message: event.message, resetsAt: event.quotaResetsAt, setup: event.setup });
@@ -14071,7 +14100,9 @@ async function startTurn(
       // user-configured MCP servers (config.json mcpServers): same rule as
       // composio — only to a driver that can mount them. Their tools are
       // never pre-allowed, so every call rides the normal permission flow.
+      let wantedApps: string[] = [];
       if (!outsideText && instance.adapter.capabilities.customMcp === true) {
+        wantedApps = connectionsWanted(bot, toolScope);
         const custom = await connectionsIntegration(bot, threadId, dispatchClaimId);
         if (Object.keys(custom).length) integrations.custom = custom;
       }
@@ -14708,6 +14739,11 @@ async function startTurn(
       if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
         throw new DirectTurnSetupCancelled("turn stopped before dispatch");
       }
+      const missingApps = await openConnections(bot, threadId, wantedApps, integrations, { cwd, confined: guestConfined },
+        () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId));
+      if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
+        throw new DirectTurnSetupCancelled("turn stopped while its apps were opened");
+      }
       // Mint the browser bearer at the last possible moment. The desktop
       // registration is asynchronous, so validate this exact setup claim
       // again inside browserIntegration before the capability is published.
@@ -14812,6 +14848,7 @@ async function startTurn(
         // bot whose driver actually mounted the tools
         { id: "composio", label: "Connected apps", text: integrations.composio ? composioSystemPrompt(liveBot?.connectorTools ?? bot.connectorTools) + describeConnectorScopes((liveBot ?? bot).connectorScopes) : "" },
         { id: "mcp", label: "MCP servers", text: customMcpPrompt(Object.keys(integrations.custom ?? {})) },
+        { id: "missing-apps", label: "Missing apps", text: missingApps },
         { id: "browser", label: "Browser", text: integrations.browser ? BUILT_IN_BROWSER_SYSTEM_PROMPT : "" },
         { id: "data", label: "Data", text: integrations.data ? BUILT_IN_DATA_SYSTEM_PROMPT : "" },
         { id: "coordination", label: "Team", text: coordinationPrompt ? ` ${coordinationPrompt}` : "" },
@@ -14877,7 +14914,6 @@ async function startTurn(
       // turn or a slash command skips it even when replayed context leads.
       const clock = takesTurnClock(userTurnText) ? turnClockLine(Date.now(), hostTimeZone()) : "";
       sharedExecution?.assertThread(threadId);
-      connections.worksIn({ botId: bot.id, threadId }, cwd, guestConfined);
       const dispatch = await guardTurnDispatch(engine.sendTurn({
         threadId,
         botId: bot.id,
@@ -17082,9 +17118,11 @@ async function runGroupMemberTurn(
     return true;
   }
   // user-configured MCP servers: same gating as the 1:1 site above.
+  let wantedApps: string[] = [];
   if (!holdsOutsideText(threadId) && instance.adapter.capabilities.customMcp === true) {
     // Interrupted while the connected apps were set up: no turn to mint for.
     if (isCancelled?.()) return false;
+    wantedApps = connectionsWanted(bot, toolScopeForTurn(bot.id));
     const custom = await connectionsIntegration(bot, threadId, internalGeneration);
     if (Object.keys(custom).length) integrations.custom = custom;
   }
@@ -17481,6 +17519,9 @@ async function runGroupMemberTurn(
   const cwd = workspace && cloudGuestOpened(threadId)
     ? ensureTaskWorkspace(bot.id, threadId)
     : groupTurnCwd(workspace, () => store.pinGroupCwd(readyGroup.id, threadId));
+  const missingApps = await openConnections(readyBot, threadId, wantedApps, integrations,
+    { cwd, confined: roomGuestConfined || confinedTurn(threadId) }, roomSetupIsCurrent);
+  if (!roomSetupIsCurrent()) return false;
   {
     const drift = checkSoulDrift(bot.id, bot.soul ?? "", bot.soulHash ?? "");
     if (drift.drift !== Boolean(bot.soulDrift)) store.patchBot(bot.id, { soulDrift: drift.drift });
@@ -17513,6 +17554,7 @@ async function runGroupMemberTurn(
     { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(cfg.profile) },
     { id: "files", label: "File locations", text: workspace ? workspaceLocationsPrompt(bot.id, cwd, readyBot.cwd, { attachFile: Boolean(integrations.agents) && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "" },
     { id: "mcp", label: "MCP servers", text: customMcpPrompt(Object.keys(integrations.custom ?? {})) },
+    { id: "missing-apps", label: "Missing apps", text: missingApps },
     { id: "computer", label: "Computer", text: computerPrompt(roomComputerPromptKind) },
     { id: "team-computer", label: "Team computer", text: teamComputerPrompt(roomTeamComputer) },
     { id: "plan", label: "Surface", text: surfacePrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { note: roomPlan.note, cloudHome: Boolean(CLOUD_HOME) }) },

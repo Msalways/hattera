@@ -256,9 +256,19 @@ describe("Chat MCP session", () => {
     ["oversized complete frame", `process.stdout.write("x".repeat(2*1024*1024+1) + "\\n");`],
     ["too many response frames", `process.stdout.write("\\n".repeat(10001));`],
     ["oversized tool catalog", `reply(message, {tools:[{name:"write",inputSchema:schema,description:"x".repeat(1024*1024)}]});`],
-  ])("fails startup and awaits child cleanup for %s", async (_label, response) => {
+  ])("goes on without an app, and awaits its cleanup, for %s", async (_label, response) => {
     const f = fixture(`if (message.method === "tools/list") { ${response} continue; }`);
-    await expect(f.mount()).rejects.toThrow(/MCP/);
+    const other = fixture();
+    const session = await mountChatTools({ custom: { audit: f.server, notes: other.server } }, f.controller.signal);
+    sessions.push(session);
+    expect(session.missing).toEqual([{ name: "audit", why: expect.stringMatching(/^(tools|unreachable)$/) }]);
+    expect(session.definitions.map((tool) => tool.function.name)).toEqual(["notes_write"]);
+    expect(alive(f.read().pid)).toBe(false);
+    // One of its tools had been taken before the next was refused.
+    expect(() => session.validate("audit_write", { value: "x" })).toThrow();
+    await expect(session.execute("notes_write", { value: "kept" }, f.controller.signal)).resolves.toMatchObject({ ok: true });
+    // Without one of Hattera's own tools the turn is another one.
+    await expect(mountChatTools({ data: f.server }, f.controller.signal)).rejects.toThrow(/MCP/);
     expect(alive(f.read().pid)).toBe(false);
   });
 
@@ -309,10 +319,10 @@ describe("Chat MCP session", () => {
     if (hasText) expect(result.text).toContain("partial result");
   });
 
-  it("closes already mounted peers when another server fails startup", async () => {
+  it("closes already mounted peers when one of Hattera's own servers fails startup", async () => {
     const ready = fixture();
     const failed = fixture(`if(message.method === "tools/list") { reply(message,{tools:"invalid"}); continue; }`);
-    await expect(mountChatTools({custom:{ready:ready.server,failed:failed.server}},ready.controller.signal)).rejects.toThrow("invalid result");
+    await expect(mountChatTools({custom:{ready:ready.server},data:failed.server},ready.controller.signal)).rejects.toThrow("invalid result");
     expect(alive(ready.read().pid)).toBe(false);
     expect(alive(failed.read().pid)).toBe(false);
   });
@@ -563,7 +573,9 @@ describe("Chat MCP startup budgets", () => {
       await vi.advanceTimersByTimeAsync(200 + spent);
       // stopped at 8 seconds: well short of the 30 a URL server gets
       await settleWithin(1_000, () => mounting.done);
-      expect(String(mounting.error)).toMatch(/timed out/);
+      expect(mounting.error).toBeUndefined();
+      sessions.push(mounting.value!);
+      expect(mounting.value!.missing).toEqual([{ name: "audit", why: "unreachable" }]);
     } finally { vi.useRealTimers(); }
   });
 });
@@ -655,7 +667,9 @@ describe("Chat MCP schema validation", () => {
     { type: "object", properties: {value:{type:"string",unrecognizedAssertion: true}} },
   ])("refuses schemas it cannot validate instead of silently weakening them %#", async (toolSchema) => {
     const f = fixture("", toolSchema);
-    await expect(f.mount()).rejects.toThrow("schema could not be validated");
+    const session = await f.mount();
+    expect(session.missing).toEqual([{ name: "audit", why: "tools" }]);
+    expect(session.definitions).toEqual([]);
     expect(alive(f.read().pid)).toBe(false);
   });
 

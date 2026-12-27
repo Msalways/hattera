@@ -232,6 +232,47 @@ it.each(ENGINES)("$id is given Hattera's address for an app that is a program to
   expect(appStarts()).toHaveLength(1);
 }, hostTimeout(90_000));
 
+/** The one line a person reads about an app that is missing. */
+async function noticesOf(threadId: string): Promise<string[]> {
+  return (await api("GET", `/api/threads/${threadId}/messages`)).messages.map((message: any) => message.tool?.name ?? "").filter((name: string) => name.startsWith("notice:"));
+}
+const MISSING = 'notice: The bot works without an app: "mail" did not start or could not be reached. Open Plugins → MCP servers and use Test there to see why.';
+const threadOf = async (bot: string): Promise<string> => (await api("GET", "/api/bots?messages=0")).bots.find((entry: { id: string }) => entry.id === bot).threadId;
+
+it.each(ENGINES)("$id goes on without an app that does not start: the bot reads which, and the person once", async ({ id, model }) => {
+  const bot = await botOn(id, model);
+  await connectProgram(bot);
+  await api("PATCH", "/api/mcp/servers/mail", { command: join(dir, "is-not-there"), args: [] });
+  await api("PATCH", "/api/mcp/servers/mail", { enabled: true });
+  const records = [dumpOf(id), recordOf(id), `${dumpOf(id)}.text`];
+  for (let turn = 0; turn < 2; turn += 1) {
+    for (const file of records) rmSync(file, { force: true });
+    await control("send", "--bot", bot, "--text", "What is two and two?");
+    const read = () => records.filter((file) => existsSync(file)).map((file) => readFileSync(file, "utf8")).join("\n");
+    await expect.poll(read, { timeout: hostTimeout(30_000) }).toMatch(/Missing in this turn: \\*"mail/);
+    expect(read()).not.toContain(PATH);
+    expect(await noticesOf(await threadOf(bot))).toEqual([MISSING]);
+    await stop(bot);
+  }
+}, hostTimeout(90_000));
+
+it("a room member goes on without an app that does not start as well", async () => {
+  rmSync(release(), { force: true });
+  rmSync(dumpOf("claude"), { force: true });
+  const bot = await botOn("claude", "fake-model");
+  // Nobody listens there.
+  await connect(bot, "http://127.0.0.1:9/mcp");
+  const { channel } = await control("new-channel", "--name", "Quiet room", "--members", bot);
+  await control("send-channel", "--channel", channel.id, "--text", "What is two and two?");
+  await expect.poll(() => existsSync(dumpOf("claude")), { timeout: hostTimeout(30_000) }).toBe(true);
+  expect(readFileSync(dumpOf("claude"), "utf8")).toMatch(/Missing in this turn: \\*"mail/);
+  expect(readFileSync(dumpOf("claude"), "utf8")).not.toContain(PATH);
+  writeFileSync(release(), "");
+  expect((await control("wait", "--channel", channel.id, "--timeout", WAIT)).status).toBe("settled");
+  const { groups } = await api("GET", "/api/bots?messages=0");
+  expect(await noticesOf(groups.find((group: { id: string }) => group.id === channel.id).threadId)).toEqual([MISSING]);
+}, hostTimeout(90_000));
+
 it("an app that is a program runs in the engine's folder, keeps its state for the next turn, and ends when its command is edited", async () => {
   const bot = await botOn("claude", "fake-model");
   await connectProgram(bot);
