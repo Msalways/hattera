@@ -560,7 +560,7 @@ it("only the owner's own edit renews what a routine is proven to run: a bot's ch
   expect(authors().routines[before.stale]).toMatch(/^(?!0{64})[a-f0-9]{64}$/);
 }, 90_000);
 
-it("approving a change never makes someone else's routine the owner's; a run of the owner's routine changing itself keeps it theirs", async () => {
+it("approving a change never makes someone else's routine the owner's; a run of the owner's routine cannot change it", async () => {
   const owner = await adminPairing();
   await settleAll(owner);
   const ownerKey = `p_${createHash("sha256").update("cloud-owner:3f9c2a4e-8b1d-4c6e-9a7f-2d5e8c1b0a93").digest("base64url").slice(0, 22)}`;
@@ -594,24 +594,24 @@ it("approving a change never makes someone else's routine the owner's; a run of 
   expect((await api("PATCH", `/api/routines/${before.fullOld}`, { token: owner, body: { enabled: false } })).status).toBe(200);
   expect((await api("POST", `/api/bots/${before.full.id}/interrupt`, { token: owner, body: { threadId: mine } })).status).toBe(200);
   await idle(before.full, owner);
-  // A run of the owner's own routine on the Full bot changes its own schedule: still theirs.
+  // A run of the owner's own routine on the Full bot is not the owner: it changes nothing about it.
   const own = (await api("POST", "/api/routines", { token: owner, body: { name: "Self-tuning", prompt: "Tune yourself.", botId: before.full.id,
     enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } } })).body.routine.id;
   const fingerprint = authors().routines[own];
   await turn(async () => expect((await api("POST", `/api/routines/${own}/run`, { token: owner })).status).toBe(201));
   const tuned = JSON.stringify(await (await agentTools())("propose_routine_action", { routine_id: own, action: "update",
     changes: { schedule: { type: "cron", expression: "0 9 * * 1", timeZone: "America/New_York" } } }));
-  expect(tuned).not.toContain("isError\":true");
-  expect((await api("GET", "/api/routines", { token: owner })).body.routines.find((routine: any) => routine.id === own).schedule.type, tuned).toBe("cron");
-  // …with their fingerprint on what it runs now.
+  expect(tuned).toContain("Ask me with a new message in our own chat.");
+  expect((await api("GET", "/api/routines", { token: owner })).body.routines.find((routine: any) => routine.id === own).schedule.type, tuned).toBe("interval");
+  // Still theirs, with their fingerprint on what it runs.
   expect(authors().writers[own]).toBe(ownerKey);
-  expect(authors().routines[own]).toMatch(/^[a-f0-9]{64}$/);
-  expect(authors().routines[own]).not.toBe(fingerprint);
+  expect(fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  expect(authors().routines[own]).toBe(fingerprint);
   for (const active of (await api("GET", "/api/routines", { token: owner })).body.runs ?? []) await api("POST", `/api/routine-runs/${active.id}/cancel`, { token: owner });
   await idle(before.full, owner);
 }, 120_000);
 
-it("a routine of the owner's not yet cleared for the Mac can't clear itself: its run changing its own schedule leaves it without the Mac", async () => {
+it("a routine of the owner's not yet cleared for the Mac can't clear itself: its run cannot change it", async () => {
   const owner = await adminPairing();
   await settleAll(owner);
   const ownerKey = `p_${createHash("sha256").update("cloud-owner:3f9c2a4e-8b1d-4c6e-9a7f-2d5e8c1b0a93").digest("base64url").slice(0, 22)}`;
@@ -619,12 +619,14 @@ it("a routine of the owner's not yet cleared for the Mac can't clear itself: its
   // The owner's, with no fingerprint yet.
   expect(authors().writers[before.fullApproved]).toBe(ownerKey);
   expect(authors().routines[before.fullApproved]).toBeUndefined();
-  // Its run, on the Full bot, changes its own schedule at once: that is not the owner's own edit.
+  const schedule = async () => (await api("GET", "/api/routines", { token: owner })).body.routines.find((routine: any) => routine.id === before.fullApproved).schedule;
+  const scheduled = await schedule();
+  // Its run, on the Full bot, is not the owner: it cannot change its own schedule.
   await turn(async () => expect((await api("POST", `/api/routines/${before.fullApproved}/run`, { token: owner })).status).toBe(201));
   const tuned = JSON.stringify(await (await agentTools())("propose_routine_action", { routine_id: before.fullApproved, action: "update",
     changes: { schedule: { type: "cron", expression: "0 3 * * *", timeZone: "America/New_York" } } }));
-  expect(tuned).not.toContain("isError\":true");
-  expect((await api("GET", "/api/routines", { token: owner })).body.routines.find((routine: any) => routine.id === before.fullApproved).schedule.expression, tuned).toBe("0 3 * * *");
+  expect(tuned).toContain("Ask me with a new message in our own chat.");
+  expect(await schedule(), tuned).toEqual(scheduled);
   // No fingerprint, so still no Mac; saving it once is what clears it.
   expect(authors().routines[before.fullApproved]).toBeUndefined();
   for (const active of (await api("GET", "/api/routines", { token: owner })).body.runs ?? []) await api("POST", `/api/routine-runs/${active.id}/cancel`, { token: owner });

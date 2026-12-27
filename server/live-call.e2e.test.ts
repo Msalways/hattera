@@ -323,7 +323,7 @@ posixOnly("Live call e2e", () => {
       await expect.poll(() => isBusy(bot.id), { timeout: 20_000 }).toBe(false);
 
       // A line the caller typed is read back; the relayed one before it was not.
-      expect((await post(`/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "typed on the desktop", sendId: "typed-live-call-e2e-0001" })).status).toBe(202);
+      expect((await post(`/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "typed on the desktop", sendId: "typed-live-call-e2e-0001" }, { origin: base })).status).toBe(202);
       await live.waitForCommand(session.id, (c) => c.type === "session.commentary.append" && String(c.content).includes("typed on the desktop"), 20_000);
       const said = session.commands.filter((c) => c.type === "session.commentary.append").map((c) => String(c.content));
       expect(said).toHaveLength(1);

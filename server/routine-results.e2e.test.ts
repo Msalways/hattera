@@ -181,7 +181,8 @@ it("reports a routine made in a chat into that chat once the person writes there
       } }], reply: "The routine is scheduled." },
       { steps: [], reply: "Fresh chat report" },
     ] } }));
-    await cli("send", "--bot", bot.id, "--task", chat, "--text", "Report the fixture state monthly.");
+    // Typed in the app: a script's line cannot make a routine.
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: chat, text: "Report the fixture state monthly." }, 202);
     await cli("wait", "--bot", bot.id, "--task", chat, "--timeout", "20");
     // The bot's own routine applies at once, as a receipt in that chat.
     const card = (await messages(chat)).findLast((message) => message.card?.routineRequest)?.card;
