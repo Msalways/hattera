@@ -135,7 +135,9 @@ describe("with the process table and work copies", () => {
     expect(first!.folder).not.toBe(repo);
     expect(execFileSync("git", ["log", "-1", "--format=%an <%ae> %cn <%ce> %s"], { cwd: first!.folder, encoding: "utf8" }).trim())
       .toBe(`${OWNER.name} <${OWNER.email}> ${OWNER.name} <${OWNER.email}> From the app`);
-    expect(rows(first!.pid)).toMatchObject([{ state: "live", cwd: first!.folder }]);
+    const [row, ...others] = rows(first!.pid) as { state: string; cwd: string }[];
+    // The program says its folder without links in the path, as /tmp is on a Mac.
+    expect([row!.state, realpathSync(row!.cwd), others]).toEqual(["live", realpathSync(first!.folder!), []]);
     await endTurn(`${bot.threadId}.${bot.id}`, busyOf(bot));
 
     // Another chat's copy, in which nothing was changed, may be cleared away.
@@ -150,9 +152,11 @@ describe("with the process table and work copies", () => {
     const clear = async () => (await api("POST", "/api/workspaces/janitor/apply", {})).applied as { state: string; reason: string | null }[];
     let cleared = await clear();
     // A busy Windows may not say in time what runs. The copy stays then, and
-    // goes when it is cleared again.
-    for (let again = 0; process.platform === "win32" && again < 2 && existsSync(second.folder!); again += 1) {
+    // goes when it is cleared again, however often that takes: the test's own
+    // time is the limit.
+    while (process.platform === "win32" && existsSync(second.folder!)) {
       expect(cleared).toMatchObject([{ state: "kept", reason: expect.stringContaining("may still run there") }]);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
       cleared = await clear();
     }
     expect(existsSync(second.folder!), `${JSON.stringify(cleared)}\n${h.output()}`).toBe(false);

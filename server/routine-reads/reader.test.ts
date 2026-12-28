@@ -308,6 +308,15 @@ describe("a run with it", () => {
     expect(h.run(run.id).status).toBe("cancelled");
   });
 
+  it("leaves a run waiting whose reading a stop of Hattera breaks off", async () => {
+    const h = await manager();
+    h.calendar.answer = () => { h.routines.close(); throw new Error("the connection was closed"); };
+    const run = h.routines.runNow(h.add().id)!;
+    await h.settle();
+    expect(h.run(run.id)).toMatchObject({ status: "queued" });
+    expect(h.started).toEqual([]);
+  });
+
   it("fails with the reason when it cannot be read, and starts no bot", async () => {
     const h = await manager();
     h.calendar.answer = () => { throw new WatchProblem("refused"); };
