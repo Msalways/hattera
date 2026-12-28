@@ -871,6 +871,8 @@ function prepareRestore(dataDir: string, id: string, manifest: Manifest): string
       delete node.restart;
     }
   });
+  // Nor were the turns that ran when the backup was made cut by a restart.
+  if (existsSync(join(prepared, "running-turns.json"))) writeJson(join(prepared, "running-turns.json"), { running: [], cut: [] });
   if (existsSync(join(prepared, "delegations.json"))) writeJson(join(prepared, "delegations.json"), {});
   if (existsSync(join(prepared, "browser-cleanups.json"))) writeJson(join(prepared, "browser-cleanups.json"), []);
   for (const entry of manifest.entries) {

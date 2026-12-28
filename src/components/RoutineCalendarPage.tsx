@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { ArrowLeft, CheckCheck, ChevronLeft, ChevronRight, CircleAlert, FileText, Loader2, Pause, Plus, Video, Webhook, X } from "lucide-react";
 import { CalendarSidebar } from "@/components/routines/CalendarSidebar";
 import { RoutineList } from "@/components/routines/RoutineList";
+import { SwitchedOffByArchive } from "./routines/SwitchedOffByArchive";
 import { RoutineLogs } from "@/components/routines/RoutineLogs";
 import { useAdvancedMode } from "@/lib/interface-mode";
 import { PHONE_SCREEN, useMediaQuery } from "@/lib/use-media-query";
@@ -273,6 +274,7 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
         </div>}
       </header>
       <RoutineWakeBar />
+      {shownSection !== "logs" && <div className="shrink-0 px-4 pt-3 empty:hidden sm:px-6"><SwitchedOffByArchive bots={state.bots} routines={state.routines} webhooks={state.webhooks} dispatch={dispatch} /></div>}
 
       <div className="@container/routines relative flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">

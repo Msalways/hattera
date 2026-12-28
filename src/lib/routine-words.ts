@@ -24,7 +24,7 @@ export function routineState(routine: Routine): RoutineState {
   if (routine.schedule.type === "once" && routine.nextRunAt == null && routine.schedule.at <= Date.now()) return "finished";
   if (routine.missing?.length) return "missing";
   if (!routine.enabled) return "off";
-  return routine.hold ? "hold" : "on";
+  return routine.hold || routine.botArchived ? "hold" : "on";
 }
 export const STATE_NAMES: Record<RoutineState, LocaleKey> = {
   on: "routines.state.on", off: "routines.state.off", missing: "routines.state.missing", hold: "routines.state.hold", finished: "routines.state.finished",
@@ -34,6 +34,7 @@ export const STATE_NAMES: Record<RoutineState, LocaleKey> = {
 export function routineTrouble(routine: Routine): string {
   const state = routineState(routine);
   if (state === "missing") return t(routine.missing?.includes("who.groupId") ? "routines.missing.room" : "routines.missing.bot");
+  if (state === "hold" && routine.botArchived) return t("routines.hold.archived");
   if (state !== "hold" || !routine.hold) return "";
   const level = routine.level ? t(LEVEL_NAMES[routine.level]) : "";
   switch (routine.hold.reason) {

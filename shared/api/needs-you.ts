@@ -40,8 +40,11 @@ import type { EnforcementResult, PoolPriceChange } from "../routing.ts";
  * lead's recommendation. `result`: a run of work out of the owner's sight (a
  * delegation, not a chat or room turn) ended with its worker's result in
  * (P2-11); `run_failed`: such a run failed or was interrupted (P2-07) and
- * nothing redoes it. Both inform, are listed until seen, and carry `run`. */
-export const NEEDS_YOU_BOT_KINDS = ["approval", "question", "discussion", "routine_failed", "closed_by_restart", "lead_review", "result", "run_failed"] as const;
+ * nothing redoes it. Both inform, are listed until seen, and carry `run`.
+ * `cut_by_restart`: a turn a restart cut off that nothing goes on with, listed
+ * until seen or until the person writes in that conversation; its owner-only
+ * text names the calls that may or may not have been carried out. */
+export const NEEDS_YOU_BOT_KINDS = ["approval", "question", "discussion", "routine_failed", "closed_by_restart", "lead_review", "result", "run_failed", "cut_by_restart"] as const;
 export type NeedsYouBotKind = (typeof NEEDS_YOU_BOT_KINDS)[number];
 
 /** Setup kinds (model facts), about an engine or a model, not a bot:
@@ -154,7 +157,14 @@ export type NeedsYouReviewKind = (typeof NEEDS_YOU_REVIEW_KINDS)[number];
 export const NEEDS_YOU_REVIEW_WAITS = ["no_reviewer", "no_model", "no_independent_model", "makers_unknown"] as const;
 export type NeedsYouReviewWait = (typeof NEEDS_YOU_REVIEW_WAITS)[number];
 
-export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS, ...NEEDS_YOU_CHECK_KINDS, ...NEEDS_YOU_REVIEW_KINDS] as const;
+/** Archive kinds, about bots the person put away, not one bot:
+ * - `archived_still_on`: bots archived before archiving switched routines
+ *   and webhooks off, and what of theirs is still on. It informs; seen, it
+ *   leaves the list, and it leaves when none is on any more. */
+export const NEEDS_YOU_ARCHIVE_KINDS = ["archived_still_on"] as const;
+export type NeedsYouArchiveKind = (typeof NEEDS_YOU_ARCHIVE_KINDS)[number];
+
+export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS, ...NEEDS_YOU_CHECK_KINDS, ...NEEDS_YOU_REVIEW_KINDS, ...NEEDS_YOU_ARCHIVE_KINDS] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
 export const isNeedsYouSetupKind = (kind: NeedsYouKind): kind is NeedsYouSetupKind =>
@@ -172,12 +182,15 @@ export const isNeedsYouCheckKind = (kind: NeedsYouKind): kind is NeedsYouCheckKi
 export const isNeedsYouReviewKind = (kind: NeedsYouKind): kind is NeedsYouReviewKind =>
   (NEEDS_YOU_REVIEW_KINDS as readonly string[]).includes(kind);
 
+export const isNeedsYouArchiveKind = (kind: NeedsYouKind): kind is NeedsYouArchiveKind =>
+  (NEEDS_YOU_ARCHIVE_KINDS as readonly string[]).includes(kind);
+
 /** Kinds that name no bot: the owner's own, never shown to a teammate. */
 export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind) || isNeedsYouHealthKind(kind) || isNeedsYouWorkspaceKind(kind)
-  || isNeedsYouCheckKind(kind) || isNeedsYouReviewKind(kind);
+  || isNeedsYouCheckKind(kind) || isNeedsYouReviewKind(kind) || isNeedsYouArchiveKind(kind);
 
 /** Kinds that only inform and leave the list once seen. */
-export const isNeedsYouSeenOnceKind = (kind: NeedsYouKind): boolean => kind === "closed_by_restart" || kind === "result" || kind === "run_failed" || kind === "workspace_notice";
+export const isNeedsYouSeenOnceKind = (kind: NeedsYouKind): boolean => kind === "closed_by_restart" || kind === "cut_by_restart" || kind === "result" || kind === "run_failed" || kind === "workspace_notice" || kind === "archived_still_on";
 
 /** The same for an item: a health item about a restart is over, one about
  * trouble that goes on is not. */
@@ -449,7 +462,21 @@ export interface NeedsYouReviewItem extends NeedsYouItemBase {
   run?: undefined;
 }
 
-export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouHealthItem | NeedsYouWorkspaceItem | NeedsYouCheckItem | NeedsYouReviewItem;
+/** Owner-only, whole: about archived bots. */
+export interface NeedsYouArchiveItem extends NeedsYouItemBase {
+  kind: NeedsYouArchiveKind;
+  botId?: undefined;
+  where: null;
+  subject?: undefined;
+  /** Each bot, with the names of its routines and webhooks that are on. */
+  archived: { bots: { name: string; on: string[] }[] };
+  requestId?: undefined;
+  edit?: undefined;
+  routine?: undefined;
+  run?: undefined;
+}
+
+export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouHealthItem | NeedsYouWorkspaceItem | NeedsYouCheckItem | NeedsYouReviewItem | NeedsYouArchiveItem;
 
 /** What a teammate may see of a bot item. */
 export function needsYouForPeer(item: NeedsYouBotItem): NeedsYouBotItem {
@@ -524,6 +551,12 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     kind: z.enum(NEEDS_YOU_CHECK_KINDS),
     where: z.null(),
     checks: z.object({ project: z.string(), why: z.enum(NO_GATE_REASONS), proposed: z.array(z.object({ kind: z.enum(PROJECT_COMMAND_KINDS), command: z.string(), times: z.number() })) }),
+  }),
+  z.object({
+    ...itemBase,
+    kind: z.enum(NEEDS_YOU_ARCHIVE_KINDS),
+    where: z.null(),
+    archived: z.object({ bots: z.array(z.object({ name: z.string(), on: z.array(z.string()) })) }),
   }),
   z.object({
     ...itemBase,

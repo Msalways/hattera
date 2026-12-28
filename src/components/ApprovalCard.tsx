@@ -8,6 +8,7 @@ import { useState } from "react";
 import { Check, ShieldCheck, Undo2, X } from "lucide-react";
 import { api, ApiError, type Bot, type Message, type OptionCardData } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { shortNames } from "@/lib/archived-bots";
 import { t, tFromServer } from "@/lib/i18n";
 import type { NamedSelection } from "@/lib/model-name";
 import { useModelNames } from "@/state/model-names";
@@ -318,7 +319,8 @@ function AppliedChangeLine({
           {summary.line}
           {card.modelCameBack && <span> {t("approval.applied.modelCameBack")}</span>}
           {undone && <span> · {t(card.undonePartly ? "approval.applied.undonePartly" : "approval.applied.undone")}</span>}
-          {undone && card.undoneGoOn?.length ? <span> {t("approval.applied.undoneGoOn", { names: card.undoneGoOn.map((bot) => `@${bot}`).join(", ") })}</span> : null}
+          {undone && card.undoneSwitchedOff?.length ? <span> · {t("approval.applied.undoneSwitchedOff", { names: shortNames(card.undoneSwitchedOff) })}</span> : null}
+          {undone && card.undoneGoOn?.length ? <span> · {t("approval.applied.undoneGoOn", { names: card.undoneGoOn.map((bot) => `@${bot}`).join(", ") })}</span> : null}
         </span>
         {!undone && summary.canUndo && threadId && (
           <button

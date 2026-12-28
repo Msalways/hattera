@@ -749,7 +749,7 @@ export class OrgLibrary {
       }
     }
     for (const routine of this.deps.routines.packageStamps()) {
-      if (routine.stamp.installId !== installId || !routine.enabled) continue;
+      if (routine.stamp.installId !== installId || !(routine.enabled || routine.offByArchive)) continue;
       try {
         this.deps.routines.update(routine.routineId, { enabled: false });
       } catch (error) {

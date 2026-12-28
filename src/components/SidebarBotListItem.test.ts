@@ -322,6 +322,12 @@ describe("archive / delete confirmation", () => {
     expect(copy.tone).toBe("neutral");
   });
 
+  it("archive copy says what archiving switches off, and only then", () => {
+    expect(botConfirmCopy("archive", "Juniper").body).not.toMatch(/switches off/);
+    expect(botConfirmCopy("archive", "Juniper", ["Daily code review"]).body).toContain("Archiving switches off Daily code review.");
+    expect(botConfirmCopy("archive", "Juniper", ["A", "B", "C", "D", "E"]).body).toContain("switches off A, B, C, +2.");
+  });
+
   it("delete copy names the bot and warns about its owned computer", () => {
     const copy = botConfirmCopy("delete", "Willow");
 

@@ -129,6 +129,14 @@ describe("inline tool rows", () => {
     outside.remove();
   });
 
+  it("a call a restart cut off says that nobody knows whether it was carried out", () => {
+    act(() => root.render(createElement(ToolActivity, { tool: { name: "mail__send", ok: false, outcomeUnknown: true, output: "kept for other clients" } })));
+    expect(rows()).toEqual(["unknown"]);
+    expect(host.textContent).toContain("Outcome not known");
+    expect(host.textContent).toContain("This may or may not have been carried out.");
+    expect(host.textContent).not.toContain("kept for other clients");
+  });
+
   it("a call stops reading Running once its turn is no longer active, in place", () => {
     const call = { name: "Bash" } as NonNullable<Message["tool"]>;
     act(() => root.render(createElement(ToolActivity, { tool: call, turnActive: true })));

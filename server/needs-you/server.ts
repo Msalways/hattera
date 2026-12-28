@@ -17,7 +17,7 @@ import type { V2Frame, WireMessage } from "../../shared/wire.ts";
 import type { StoreChange } from "../store.ts";
 import { createNeedsYou } from "./index.ts";
 import { createNeedsYouReadState } from "./read-state.ts";
-import { createCardSource, createDiscussionSource, createPlaces, createRoutineSource, type PlaceStore, type WaitingDiscussion } from "./sources.ts";
+import { createCardSource, createCutTurnSource, CUT_TURN_SOURCE, cutTurnItemId, createDiscussionSource, createPlaces, createRoutineSource, type OpenCutTurn, type PlaceStore, type WaitingDiscussion } from "./sources.ts";
 import { createLeadReviewSource } from "../lead-review/needs-you.ts";
 import { createSetupSource, SETUP_SOURCE, type SetupFacts } from "./setup-notices.ts";
 import { createMemorySource, MEMORY_SOURCE } from "./memory-notice.ts";
@@ -30,6 +30,8 @@ import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
 import { createWorkspaceNoticeSource, WORKSPACES_SOURCE } from "./workspace-notices.ts";
 import { createReviewWaitingSource, REVIEWS_SOURCE, type ReviewWaitingFacts } from "./review-waiting.ts";
 import { CHECK_SETUP_SOURCE, createCheckSetupSource, type CheckSetupFacts } from "./check-setup.ts";
+import { ARCHIVED_SOURCE, createArchivedSource } from "./archived-bots.ts";
+import type { ArchivedStillOn } from "../archived-bots.ts";
 import type { DeliveredNotice } from "../workspaces/notices.ts";
 
 export { createNeedsYouRoutes } from "../routes/needs-you.ts";
@@ -72,6 +74,8 @@ export interface ServerNeedsYouDeps {
   storeFailure?(): StoreFailure | null;
   /** This server's last restart after an internal error (error-restart.ts). */
   errorRestart?: { last(): CaughtError | null; seen(): void };
+  /** Turns a restart cut that the person still has to see (cut-turns.ts). */
+  cutTurns?: { open(): readonly OpenCutTurn[]; seen(turn: OpenCutTurn): void };
   /** Workspace notices the outbox delivered since `since`, or null while the
    * routing spine is off (workspace-notices.ts). */
   workspaceNotices?(since: number): readonly DeliveredNotice[] | null;
@@ -81,6 +85,9 @@ export interface ServerNeedsYouDeps {
   /** Reviews waiting on the owner, per reason, or null while the routing
    * spine is off (review-waiting.ts). */
   reviewWaiting?(): readonly ReviewWaitingFacts[] | null;
+  /** Archived bots that still have routines or webhooks on
+   * (archived-bots.ts). */
+  archivedStillOn?(): readonly ArchivedStillOn[] | null;
   broadcast(frame: V2Frame): void;
   intervalMs?: number;
   /** The clock of the dated sources; tests pass a test clock. */
@@ -101,6 +108,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       leadReviews,
       createRoutineSource({ places, runs: deps.routineRuns, reportsTo: deps.routineReportsTo }),
       createDiscussionSource({ places, waitingOwner: deps.waitingOwner }),
+      createCutTurnSource({ places, open: deps.cutTurns?.open ?? (() => []) }),
       createSetupSource({ facts: deps.setupFacts }),
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
       createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}),
@@ -109,6 +117,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
       createCheckSetupSource({ facts: deps.checkSetup ?? (() => null) }),
       createReviewWaitingSource({ facts: deps.reviewWaiting ?? (() => null) }),
+      createArchivedSource({ stillOn: deps.archivedStillOn ?? (() => null), startedAt: (deps.now ?? Date.now)() }),
     ],
     readState: createNeedsYouReadState(deps.file),
     emit: deps.broadcast,
@@ -136,6 +145,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
         botTags.set(change.botId, tag);
         // A bot hidden, shown or given other peers changes who could review.
         needsYou.changed(REVIEWS_SOURCE);
+        needsYou.changed(ARCHIVED_SOURCE);
         break;
       }
       // A bot or room that went, or moved, takes its items' places with it
@@ -151,7 +161,9 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     list: needsYou.list,
     setRead(itemIds: readonly string[], state: NeedsYouRead): void {
       const restart = errorRestartItems(deps.errorRestart?.last() ?? null)[0]?.id;
+      const cut = state === "seen" ? (deps.cutTurns?.open() ?? []).filter((turn) => itemIds.includes(cutTurnItemId(turn))) : [];
       needsYou.setRead(itemIds, state);
+      for (const turn of cut) deps.cutTurns!.seen(turn);
       // Seen is the end of that notice everywhere, the health answer included.
       if (restart && state === "seen" && itemIds.includes(restart)) {
         deps.errorRestart!.seen();
@@ -159,6 +171,8 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       }
     },
     dispose: needsYou.dispose,
+    /** A turn a restart cut was seen, answered or found. */
+    cutTurnsChanged: () => needsYou.changed(CUT_TURN_SOURCE),
     routineRunChanged: () => needsYou.changed("routine"),
     /** What waits for memory review may have changed, or the day has. */
     memoryChanged: () => needsYou.changed(MEMORY_SOURCE),
@@ -177,6 +191,8 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     checkSetupChanged: () => needsYou.changed(CHECK_SETUP_SOURCE),
     /** A review chain or the roles changed (review-waiting.ts). */
     reviewsChanged: () => needsYou.changed(REVIEWS_SOURCE),
+    /** A routine or webhook went on, off or away. */
+    archivedChanged: () => needsYou.changed(ARCHIVED_SOURCE),
   };
 }
 

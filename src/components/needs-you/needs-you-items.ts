@@ -15,8 +15,8 @@ import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type { WorkMode } from "../../../shared/shows-in";
 import {
-  isNeedsYouCheckKind, isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
-  type NeedsYouCheckItem, type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouChangedChecks, type NeedsYouReviewWait, type NeedsYouRunReview, type NeedsYouSetupItem,
+  isNeedsYouArchiveKind, isNeedsYouCheckKind, isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
+  type NeedsYouArchiveItem, type NeedsYouCheckItem, type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouChangedChecks, type NeedsYouReviewWait, type NeedsYouRunReview, type NeedsYouSetupItem,
   type NeedsYouWorkspaceItem,
 } from "../../../shared/api/needs-you";
 
@@ -26,6 +26,7 @@ export const isHealthItem = (item: NeedsYouItem): item is NeedsYouHealthItem => 
 export const isWorkspaceItem = (item: NeedsYouItem): item is NeedsYouWorkspaceItem => isNeedsYouWorkspaceKind(item.kind);
 export const isCheckItem = (item: NeedsYouItem): item is NeedsYouCheckItem => isNeedsYouCheckKind(item.kind);
 export const isReviewItem = (item: NeedsYouItem): item is NeedsYouReviewItem => isNeedsYouReviewKind(item.kind);
+export const isArchiveItem = (item: NeedsYouItem): item is NeedsYouArchiveItem => isNeedsYouArchiveKind(item.kind);
 
 export interface TrayGroups {
   /** This mode's items and those in both, newest first as the server sends them. */
@@ -66,6 +67,7 @@ const CHIP: Record<NeedsYouKind, LocaleKey> = {
   discussion: "needsYou.kind.question",
   routine_failed: "needsYou.kind.failed",
   closed_by_restart: "needsYou.kind.closed",
+  cut_by_restart: "needsYou.kind.cutOff",
   result: "needsYou.kind.result",
   run_failed: "needsYou.kind.failed",
   price_change: "needsYou.kind.setup",
@@ -77,13 +79,14 @@ const CHIP: Record<NeedsYouKind, LocaleKey> = {
   workspace_notice: "needsYou.kind.workspace",
   checks_setup: "needsYou.kind.checks",
   review_waiting: "needsYou.kind.review",
+  archived_still_on: "needsYou.kind.archived",
 };
 
 export const kindChip = (item: NeedsYouItem): string => t(CHIP[item.kind]);
 
 /** Tone of the chip: an ask, a failure, or a note. */
 export function kindTone(item: NeedsYouItem): "ask" | "failed" | "note" {
-  if (item.kind === "routine_failed" || item.kind === "run_failed" || item.kind === "health") return "failed";
+  if (item.kind === "routine_failed" || item.kind === "run_failed" || item.kind === "cut_by_restart" || item.kind === "health") return "failed";
   return item.blocking ? "ask" : "note";
 }
 
@@ -180,6 +183,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isWorkspaceItem(item)) return item.workspace.message;
   if (isCheckItem(item)) return t(NO_TEST_COMMAND[item.checks.why], { project: item.checks.project });
   if (isReviewItem(item)) return reviewWaitingLine(item);
+  if (isArchiveItem(item)) return t("needsYou.archived.stillOn");
   const bot = botName || t("needsYou.unknownBot");
   switch (item.kind) {
     case "approval": return t("needsYou.line.approval", { bot });
@@ -187,6 +191,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
     case "question": return t("needsYou.line.question", { bot });
     case "discussion": return t("needsYou.line.discussion", { bot });
     case "routine_failed": return t("needsYou.line.routineFailed", { bot });
+    case "cut_by_restart": return t(item.text ? "needsYou.line.cutOffUnknown" : "needsYou.line.cutOff", { bot });
     case "closed_by_restart": return t("needsYou.line.closedByRestart", { bot });
     case "result": {
       const review = item.run?.review;
@@ -243,10 +248,12 @@ export type MainAction =
   | { kind: "answer" }
   | { kind: "settings" }
   | { kind: "openResult" }
+  | { kind: "switchOffArchived" }
   | { kind: "acceptReview"; runId: string }
   | { kind: "open" };
 
 export function mainAction(item: NeedsYouItem): MainAction {
+  if (isArchiveItem(item)) return { kind: "switchOffArchived" };
   // A review item's Bind is per bot, on its list; its main action opens
   // the roles in Model routing.
   if (isSetupItem(item) || isMemoryItem(item) || isHealthItem(item) || isWorkspaceItem(item) || isCheckItem(item) || isReviewItem(item)) return { kind: "settings" };

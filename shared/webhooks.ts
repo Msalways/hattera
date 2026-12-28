@@ -12,6 +12,9 @@ export interface WebhookTrigger {
   botId: string;
   runOn: RoutineRunOn;
   enabled: boolean;
+  /** It was on when its bot was archived, which switched it off. Until
+   * somebody switches it on or off. */
+  offByArchive?: true;
   createdAt: number;
   updatedAt: number;
   lastReceivedAt?: number;
