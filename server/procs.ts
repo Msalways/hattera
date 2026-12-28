@@ -24,6 +24,7 @@ import type { Readable, Writable } from "node:stream";
 import { join } from "node:path";
 import { childEnv, DIRECT } from "./child-env.ts";
 import { resolveCliSpawn, type ResolvedSpawn } from "./env-path.ts";
+import type { SeenTree } from "./process-tree.ts";
 
 export function resolveCli(cli: string, args: string[] = [], env?: NodeJS.ProcessEnv): ResolvedSpawn {
   return resolveCliSpawn(cli, args, env);
@@ -108,8 +109,9 @@ export interface CliProcessOwner {
  * is closed (hdb/store.ts). */
 export interface CliProcessRecorder {
   /** `cwd`: the folder it was started in, when the spawn named one.
-   * `treeKnown` false: nobody knows whether what it started has ended too. */
-  spawned(child: { once(event: "exit", listener: (code: number | null, signal?: unknown, treeKnown?: boolean) => void): unknown }, spawn: { pid: number; pgid: number | null; owner: CliProcessOwner; cwd: string | null }): void;
+   * `treeKnown` false: nobody knows whether what it started has ended too;
+   * `tree` is what is known of that. */
+  spawned(child: { once(event: "exit", listener: (code: number | null, signal?: unknown, treeKnown?: boolean, tree?: SeenTree) => void): unknown }, spawn: { pid: number; pgid: number | null; owner: CliProcessOwner; cwd: string | null }): void;
 }
 
 let recorder: CliProcessRecorder | null = null;
@@ -121,10 +123,10 @@ export function setCliProcessRecorder(next: CliProcessRecorder | null): void {
 /** The same for a child that another process of Hattera's started with
  * spawnCli and told this one of. Answers what to call when it is gone, with
  * whether all it started is as well. */
-export function recordStartedElsewhere(pid: number, cwd: string): (treeKnown: boolean) => void {
+export function recordStartedElsewhere(pid: number, cwd: string): (treeKnown: boolean, tree?: SeenTree) => void {
   const child = new EventEmitter();
   recorder?.spawned(child, { pid, pgid: process.platform === "win32" ? null : pid, owner: {}, cwd });
-  return (treeKnown) => { child.emit("exit", null, null, treeKnown); };
+  return (treeKnown, tree) => { child.emit("exit", null, null, treeKnown, tree); };
 }
 
 /** The environment of a CLI started in `cwd`, from the one it was given

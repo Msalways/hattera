@@ -32323,6 +32323,9 @@ server.listen(PORT, "127.0.0.1", async () => {
     await looking;
     if (companyShutdown) return;
   }
+  // On Windows a folder something works in cannot go before that has ended.
+  void Promise.resolve(currentStore()?.swept).then(() => { if (!companyShutdown) store.finishDeletions(); })
+    .catch((error: unknown) => console.warn(`store: the data of deleted bots could not be removed (${error instanceof Error ? error.message : "unknown error"})`));
   // Words queued before the restart start first, ahead of anything sent from
   // now on. Their turns wait for the engines read at start like every turn.
   followupsReady = true;
