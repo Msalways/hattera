@@ -2,6 +2,7 @@ import { createPortal } from "react-dom";
 import { Archive, Trash2 } from "lucide-react";
 import { api, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { automationNames, onNow, shortNames } from "@/lib/archived-bots";
 import { t } from "@/lib/i18n";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { TeamLibraryPanel } from "../TeamLibraryPanel";
@@ -28,8 +29,9 @@ export function renderSidebarDialogs(s: SidebarController) {
     setNewRoom, newChatOpen, setNewChatOpen, newFolderBotId, setNewFolderBotId, setNewTaskFolderBotId,
     newTaskFolderBot, teamLibraryOpen, setTeamLibraryOpen, teamInstallUrl, setTeamInstallUrl,
     archivedBotsOpen, setArchivedBotsOpen, teamFeedback, setTeamFeedback, requestArchive, archiveBot,
-    undoBotArchive, windowNoDragStyle, archivedBots, pendingBotUndo,
+    undoBotArchive, windowNoDragStyle, archivedBots, pendingBotUndo, switchedOffByArchive, switchOnRestored,
   } = s;
+  const stillOff = automationNames(switchedOffByArchive);
   return (
     <>
       <BotContextMenu
@@ -50,7 +52,7 @@ export function renderSidebarDialogs(s: SidebarController) {
       }} />}
       <ConfirmDialog
         open={confirm !== null}
-        {...(confirm ? botConfirmCopy(confirm.kind, confirm.bot.name) : botConfirmCopy("archive", ""))}
+        {...(confirm ? botConfirmCopy(confirm.kind, confirm.bot.name, automationNames(onNow(state, confirm.bot.id))) : botConfirmCopy("archive", ""))}
         icon={confirm?.kind === "delete" ? <Trash2 size={18} /> : <Archive size={18} />}
         onCancel={cancelConfirm}
         returnFocusRef={sidebarRef}
@@ -166,7 +168,7 @@ export function renderSidebarDialogs(s: SidebarController) {
         <ArchivedBotsPanel
           bots={archivedBots}
           onClose={() => setArchivedBotsOpen(false)}
-          onRestored={(message) => setTeamFeedback({ error: false, text: message })}
+          onRestored={(message, botIds) => setTeamFeedback({ error: false, text: message, restored: botIds })}
         />
       )}
       {!remoteClient && teamLibraryOpen && (
@@ -205,7 +207,15 @@ export function renderSidebarDialogs(s: SidebarController) {
             )}
           >
             <div className="flex items-center gap-3">
-              <span>{teamFeedback.text}</span>
+              <span className="whitespace-pre-line">{[teamFeedback.text, ...(stillOff.length ? [t("sidebar.archived.stillOff", { names: shortNames(stillOff) })] : [])].join(". ")}</span>
+              {stillOff.length > 0 && (
+                <button
+                  onClick={() => void switchOnRestored()}
+                  className="shrink-0 rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-raised"
+                >
+                  {t("sidebar.archived.switchOnAgain")}
+                </button>
+              )}
               {pendingBotUndo && (
                 <button
                   onClick={() => void undoBotArchive(pendingBotUndo)}

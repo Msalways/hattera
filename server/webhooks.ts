@@ -57,6 +57,8 @@ export interface WebhookManagerOptions {
   now?: () => number;
   emit?: (event: WebhookManagerEvent) => void;
   botState: (botId: string) => "ready" | "busy" | "missing";
+  /** An archived bot: nothing is switched on for it. */
+  botArchived?: (botId: string) => boolean;
   enqueue: (input: {
     webhookId: string;
     webhookName: string;
@@ -141,6 +143,7 @@ const storedWebhookSchema = z.object({
   runOn: runOnSchema,
   delivery: deliverySchema.optional(),
   enabled: z.boolean(),
+  offByArchive: z.literal(true).optional().catch(undefined),
   createdAt: z.number().finite().nonnegative(),
   updatedAt: z.number().finite().nonnegative(),
   lastReceivedAt: z.number().finite().nonnegative().optional(),
@@ -360,6 +363,7 @@ export class WebhookManager {
     const clean = cleanInput(parseTriggerInput(input));
     requireInstruction(clean);
     if (this.options.botState(clean.botId) === "missing") fail(400, "That MAUS no longer exists");
+    if (clean.enabled && this.options.botArchived?.(clean.botId)) fail(409, "This bot is archived. Restore it first.");
     const now = this.now();
     const secret = newSecret();
     const trigger: StoredWebhookTrigger = {
@@ -397,9 +401,13 @@ export class WebhookManager {
     // One saved without an instruction can still be paused or renamed.
     if (patch.prompt !== undefined || patch.delivery !== undefined) requireInstruction(clean);
     if (this.options.botState(clean.botId) === "missing") fail(400, "That MAUS no longer exists");
+    const botBefore = trigger.botId;
+    if (clean.enabled && (!trigger.enabled || clean.botId !== botBefore) && this.options.botArchived?.(clean.botId)) fail(409, "This bot is archived. Restore it first.");
     Object.assign(trigger, clean, { updatedAt: this.now() });
     if (!clean.eventTypes?.length) delete trigger.eventTypes;
     if (clean.maxPendingRuns === undefined) delete trigger.maxPendingRuns;
+    // Somebody decided about it, or it is another bot's now.
+    if (patch.enabled !== undefined || clean.botId !== botBefore) delete trigger.offByArchive;
     if (patch.enabled === false) {
       this.options.cancelQueued?.(trigger.id, "The webhook was paused before this delivery started");
     }
@@ -435,17 +443,21 @@ export class WebhookManager {
     return { webhook: publicTrigger(trigger), secret };
   }
 
-  disableForBot(botId: string): void {
-    let changed = false;
+  /** Its bot was deleted, or archived: what was on is marked then. Returns
+   * the names of what this switched off. */
+  disableForBot(botId: string, why: "deleted" | "archived" = "deleted"): string[] {
+    const names: string[] = [];
     for (const trigger of this.webhooks) {
       if (trigger.botId !== botId || !trigger.enabled) continue;
       trigger.enabled = false;
+      if (why === "archived") trigger.offByArchive = true;
       trigger.updatedAt = this.now();
-      this.options.cancelQueued?.(trigger.id, "The assigned MAUS was deleted");
+      this.options.cancelQueued?.(trigger.id, why === "archived" ? "Its bot was archived" : "Its bot was deleted");
       this.emit(trigger);
-      changed = true;
+      names.push(trigger.name);
     }
-    if (changed) this.save();
+    if (names.length) this.save();
+    return names;
   }
 
   authorize(endpointId: string, secret: string): boolean {

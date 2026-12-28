@@ -60,7 +60,7 @@ export function ArchivedBotsPanel({
 }: {
   bots: Bot[];
   onClose: () => void;
-  onRestored: (message: string) => void;
+  onRestored: (message: string, botIds: string[]) => void;
 }) {
   const { state, dispatch } = useStore();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -94,7 +94,7 @@ export function ArchivedBotsPanel({
       });
       dispatch({ type: "botPatched", bot: response.bot });
       dispatch({ type: "select", id: bot.id });
-      onRestored(t("sidebar.archived.restored", { name: bot.name }));
+      onRestored(t("sidebar.archived.restored", { name: bot.name }), [bot.id]);
       if (bots.length === 1) onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -122,6 +122,7 @@ export function ArchivedBotsPanel({
         bots.length === 1
           ? t("sidebar.archived.restoredOne")
           : t("sidebar.archived.restoredMany", { count: bots.length }),
+        bots.map((bot) => bot.id),
       );
       onClose();
     } catch (cause) {

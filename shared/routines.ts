@@ -148,6 +148,9 @@ export interface Routine {
   madeFrom?: RoutineMadeFrom;
   /** It has not been on yet. */
   neverOn?: true;
+  /** It was on when its bot was archived, which switched it off. Until
+   * somebody switches it on or off. */
+  offByArchive?: true;
   /** A bot made it by itself before Hattera said so. Until the person has looked. */
   look?: true;
   /** How many earlier versions there are to go back to. */

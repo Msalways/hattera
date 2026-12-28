@@ -57,6 +57,8 @@ export interface StoredRoutine {
   switchedOn?: { by: SwitchedOnCaller | "before"; at: number; fields: RoutineFingerprint };
   hold?: RoutineHold;
   look?: true;
+  /** Archiving its bot switched it off, and nobody has decided since. */
+  offByArchive?: true;
   /** Where Hattera sends the results in place of the version's own choice:
    * a conversation it opened for them, or null when the chosen one is gone. */
   results?: { threadId: string | null };
@@ -191,6 +193,8 @@ export interface RoutineManagerOptions {
    * is what lets the server number and replay them. */
   emit?: (payload: Record<string, unknown>) => void;
   botState: (botId: string) => "ready" | "busy" | "missing";
+  /** An archived bot: nothing is switched on for it. */
+  botArchived?: (botId: string) => boolean;
   goalState?: (groupId: string, coordinatorBotId: string) => "ready" | "busy" | "missing";
   /** A task for one run (it may name who the run is for). */
   createTask: (botId: string, title: string, activate?: boolean, run?: RoutineRun) => { threadId: string } | null;
@@ -446,6 +450,7 @@ function loadRoutine(raw: unknown, now: number): { routine: StoredRoutine; old: 
       : row.switchedOn && typeof row.switchedOn === "object" ? row.switchedOn : undefined,
     hold: enabled && row.hold && typeof row.hold === "object" ? row.hold : undefined,
     look: row.look === true ? true : undefined,
+    offByArchive: !enabled && row.offByArchive === true ? true : undefined,
     results: row.results && typeof row.results === "object" ? { threadId: text(row.results.threadId) ?? null } : undefined,
     sourceThreadId: text(row.sourceThreadId),
     installedPackage: loadInstalledPackage(row.installedPackage),
@@ -674,6 +679,7 @@ export class RoutineManager {
       ...(version.madeFrom ? { madeFrom: { ...version.madeFrom } } : {}),
       ...(routine.active ? {} : { neverOn: true as const }),
       ...(routine.look ? { look: true as const } : {}),
+      ...(routine.offByArchive && this.canStillRun(version) ? { offByArchive: true as const } : {}),
       ...(routine.history?.length ? { pastVersions: routine.history.length } : {}),
       ...(routine.skippedRuns ? { skippedRuns: routine.skippedRuns } : {}),
       ...(routine.lastSkippedAt === undefined ? {} : { lastSkippedAt: routine.lastSkippedAt }),
@@ -859,6 +865,9 @@ export class RoutineManager {
     if (by !== "person" && by !== "bot") throw Object.assign(new Error("Only you, or a bot you ask, can turn a routine on"), { status: 403 });
     const before = routine.active;
     const wasOn = routine.enabled;
+    if ((!wasOn || before?.who.botId !== version.who.botId) && this.options.botArchived?.(version.who.botId)) {
+      throw Object.assign(new Error("This bot is archived. Restore it first."), { status: 409 });
+    }
     const rewritten = before ? changedFields(before, version) : [];
     const fields = routineFingerprint(version);
     const unapproved = sawAll ? [] : unapprovedFields(routine).filter((field) => !rewritten.includes(field));
@@ -883,6 +892,7 @@ export class RoutineManager {
     }
     delete routine.draft;
     this.dropTaken(routine, version);
+    delete routine.offByArchive;
     routine.active = version;
     routine.enabled = true;
     routine.switchedOn = { by, at: now, fields };
@@ -894,6 +904,12 @@ export class RoutineManager {
   /** A change that waited keeps waiting, unless it is the one taken now. */
   private dropTaken(routine: StoredRoutine, version: RoutineVersion): void {
     if (routine.proposed && changedFields(routine.proposed, version).length === 0) delete routine.proposed;
+  }
+
+  /** Whether a time of it is still to come. */
+  private canStillRun(version: RoutineVersion): boolean {
+    const { schedule } = version.when[0]!;
+    return schedule.type === "once" ? schedule.at > this.now() : this.initialOccurrence(schedule, this.now()) !== null;
   }
 
   private switchOff(routine: StoredRoutine): void {
@@ -980,6 +996,8 @@ export class RoutineManager {
         this.dropTaken(next, version);
       }
     });
+    // Somebody decided about it, or it is another bot's now.
+    if (typeof change.enabled === "boolean" || version.who.botId !== current.who.botId) delete next.offByArchive;
     const cancelledRuns: RoutineRun[] = [];
     this.commitMutation(() => {
       // `updatedAt` doubles as the optimistic revision on durable routine
@@ -1139,11 +1157,16 @@ export class RoutineManager {
     return true;
   }
 
-  disableForBot(botId: string) {
+  /** Its bot was deleted, or archived: what was on is marked then. Returns
+   * the names of what this switched off. */
+  disableForBot(botId: string, why: "deleted" | "archived" = "deleted"): string[] {
     let changed = false;
+    const names: string[] = [];
     for (const routine of this.routines) {
       if (shownVersion(routine).who.botId !== botId || !routine.enabled) continue;
+      names.push(shownVersion(routine).name);
       this.switchOff(routine);
+      if (why === "archived") routine.offByArchive = true;
       routine.updatedAt = Math.max(this.now(), routine.updatedAt + 1);
       this.emitRoutine(routine);
       changed = true;
@@ -1154,7 +1177,7 @@ export class RoutineManager {
       if (run.target === "room-goal") run.goalStatus = "stopped";
       run.attention = undefined;
       run.finishedAt = this.now();
-      run.error = "The assigned bot was deleted";
+      if (why === "deleted") run.error = "The assigned bot was deleted";
       this.emitRun(run);
       if (run.threadId) {
         if (run.target === "room-goal" && run.groupId) {
@@ -1166,6 +1189,7 @@ export class RoutineManager {
       changed = true;
     }
     if (changed) this.save();
+    return names;
   }
 
   disableForGroup(groupId: string) {
@@ -2071,6 +2095,11 @@ export function changeRoutineFromScreen(routines: RoutineManager, id: string, bo
   if (now && now.updatedAt !== seen) throw Object.assign(new Error("This routine changed meanwhile. Look at the change before you save."), { status: 409 });
   if (typeof body?.goBackTo === "number") return routines.goBack(id, body.goBackTo, "person");
   if (body?.proposed === "use" || body?.proposed === "drop") return routines.settleProposed(id, body.proposed === "use", "person");
+  if (body?.again === true) {
+    if (!routines.listRoutines().find((routine) => routine.id === id)?.offByArchive) throw Object.assign(new Error("This routine changed meanwhile. Look at it before you turn it on."), { status: 409 });
+    // As it was: nothing is approved with it that was not before.
+    return routines.update(id, { enabled: true }, { by: "person", undo: true });
+  }
   return routines.update(id, change, { by: "person" });
 }
 

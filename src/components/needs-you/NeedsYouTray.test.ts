@@ -407,6 +407,21 @@ describe("the tray", () => {
     expect(trayGroups([waiting]).count).toBe(1);
   });
 
+  it("archived bots with something still on: names them, and one button switches it off", async () => {
+    server.handle = () => ({ ok: true });
+    await render([{ id: "archived:still_on", kind: "archived_still_on", where: null, link: "/routines", createdAt: NOW - 60_000, mode: "both", blocking: false, durable: true, read: "new",
+      archived: { bots: [{ name: "Mira", on: ["Daily code review"] }, { name: "Juno", on: ["Family reminder", "School mail"] }] } }]);
+    await openTray();
+    const item = itemOf("archived_still_on");
+    expect(item.textContent).toContain("Archived bots still have routines or webhooks switched on.");
+    expect(item.textContent).toContain("Mira: Daily code review");
+    expect(item.textContent).toContain("Juno: Family reminder, School mail");
+    expect(item.textContent).toContain("Dismiss");
+    expect(main(item).textContent).toBe("Switch off");
+    await click(main(item));
+    expect(server.calls.filter((call) => call.path.includes("switch-off"))).toMatchObject([{ path: "/api/routines/switch-off-archived", method: "POST" }]);
+  });
+
   it("no model can review: the item points to the pool and offers no bot", async () => {
     const noModel: NeedsYouReviewItem = {
       id: "reviews:no_model", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",

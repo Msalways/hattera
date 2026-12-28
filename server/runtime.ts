@@ -804,6 +804,7 @@ import type { SetupFacts } from "./needs-you/setup-notices.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutineRoutes } from "./routes/routines.ts";
+import { createBotArchiving } from "./archived-bots.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
@@ -10021,13 +10022,16 @@ ROUTES.push(createBrowserSignInRoutes({
   unavailable: () => SIGN_IN_ELSEWHERE,
   workingBots: workingBotNames,
 }));
-ROUTES.push(createRoutineRoutes({ routines: () => routines!, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
+/** What archiving a bot does to its routines and webhooks. */
+const botArchiving = createBotArchiving({ bots: () => store.bots, routines: () => routines, webhooks: () => webhooks });
+ROUTES.push(createRoutineRoutes({ routines: () => routines!, switchOffArchived: botArchiving.switchOffAll, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 /** The last restart after an internal error, until the owner has seen it. */
 const errorRestarts = createErrorRestartReport(DATA_DIR);
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null,
   setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
+  archivedStillOn: botArchiving.stillOn,
   memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCounts(knowledgeSpine.hdb.db) : null),
   runs: () => currentRoutingSpine()?.runs ?? null,
   runMentions: (text, run) => mentionsIn(text, run),
@@ -15431,11 +15435,12 @@ const commsBus: CommsBus = {
 _loadPending();
 
 routines = new RoutineManager({
-  emit: broadcast,
+  emit: (event) => { broadcast(event); if (event.kind !== "routine.run") needsYou.archivedChanged(); },
   hasPendingDelegations: (threadId) => pendingThreads().includes(threadId) ||
     [...delegationWatch.values()].some((watch) => watch.sourceThreadId === threadId) ||
     pendingDelegationWakes.has(threadId),
   botState: unattendedDispatchState,
+  botArchived: (botId) => Boolean(store.bot(botId)?.hidden),
   goalState: (groupId, coordinatorBotId) => {
     const group = store.group(groupId);
     const coordinator = store.bot(coordinatorBotId);
@@ -15718,7 +15723,8 @@ async function cloudRoutineReadiness(botId: string, threadId?: string): Promise<
   // gives way to the bot's when the turn starts (healThreadModel).
   const selection = threadId ? turnSelection(botId, threadId) : projected?.modelSelection;
   const bot = projected && selection ? { ...projected, modelSelection: selection } : projected;
-  if (!bot || bot.hidden) return { ready: false, reason: "The routine's target bot no longer exists." };
+  if (!bot) return { ready: false, reason: "The routine's target bot no longer exists." };
+  if (bot.hidden) return { ready: false, reason: "The routine's bot is archived. Restore it first." };
   if (!boat.boatConfigured(cfg)) {
     return {
       ready: false,
@@ -16168,13 +16174,10 @@ function roomChangeForPerson({ botId, threadId, roomId, changes }: RoomRequestCa
  * for it is dropped, and its routines and webhooks are switched off. They
  * stay off when the bot is restored. A teammate that already works on
  * something for it goes on with that: those come back, for the notice. */
-function archiveUndoneBot(botId: string): string[] {
+function archiveUndoneBot(botId: string): { goOn: string[]; switchedOff: string[] } {
   const bot = store.patchBot(botId, { hidden: true });
-  if (!bot) return [];
-  const stops = (routines?.listRuns() ?? []).filter((run) => run.botId === botId && ["queued", "running", "waiting"].includes(run.status))
-    .map((run) => routines!.cancelRun(run.id) as Promise<unknown>);
-  routines?.disableForBot(botId);
-  webhooks.disableForBot(botId);
+  if (!bot) return { goOn: [], switchedOff: [] };
+  const switchedOff = botArchiving.switchOff(botId);
   // Before the stop: a turn that ends starts on what waits.
   cancelSteeredMessagesOf(botId);
   cancelAsidesOf(botId);
@@ -16189,8 +16192,7 @@ function archiveUndoneBot(botId: string): string[] {
   }
   const asked = cancelSpineUnstartedOf(botId, "owner", "the bot that asked for it was archived", stopCancelledRun);
   for (const { noticeId } of asked) if (noticeId) currentRoutingSpine()?.outbox.deliver(noticeId);
-  stops.push(interruptAllDirectThreads(botId), stopGroupTurnsForBot(bot));
-  void Promise.allSettled(stops).then((results) => {
+  void Promise.allSettled([interruptAllDirectThreads(botId), stopGroupTurnsForBot(bot)]).then((results) => {
     for (const result of results) if (result.status === "rejected") console.error(`undo of a new bot: could not stop all of its work: ${redactSecretsInText(result.reason instanceof Error ? result.reason.message : String(result.reason))}`);
   });
   const helping = [
@@ -16204,7 +16206,7 @@ function archiveUndoneBot(botId: string): string[] {
     const from = node.parentId ? roomHandoffs.nodes.get(node.parentId) : undefined;
     if (from?.botId === botId && !from.groupId && ["running", "waiting", "resume"].includes(node.status)) helping.push(node.botId);
   }
-  return helping;
+  return { goOn: helping, switchedOff };
 }
 
 const profileRequests = new ProfileRequestService({
@@ -16803,8 +16805,9 @@ function undoAppliedChange(res: ServerResponse, threadId: string, requestId: str
 // delivery joins the same RoutineManager queue. That keeps unattended work
 // ordered behind a busy MAUS and gives webhook runs the same durable receipts.
 const webhooks = new WebhookManager({
-  emit: broadcast,
+  emit: (event) => { broadcast(event); if (event.kind !== "webhook.attempt") needsYou.archivedChanged(); },
   botState: unattendedDispatchState,
+  botArchived: (botId) => Boolean(store.bot(botId)?.hidden),
   enqueue: (input) => routines!.enqueueWebhook(input),
   findRun: (webhookId, deliveryId) => routines!.webhookRunReceipt(webhookId, deliveryId),
   cancelQueued: (webhookId, message) => routines!.cancelQueuedWebhook(webhookId, message),
@@ -27680,6 +27683,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const selectedTask = existingBot ? requestedTaskBot(existingBot.id, undefined) : null;
       const beforeProfile = existingBot ? profileSnapshot(existingBot) : undefined;
       const beforeVisibility = existingBot?.visibility;
+      const wasArchived = Boolean(existingBot?.hidden);
       if (body.requireAvailableModel !== undefined && typeof body.requireAvailableModel !== "boolean") {
         return json(res, 400, { error: "requireAvailableModel must be true or false" });
       }
@@ -28237,6 +28241,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         bot = modelChanges.patchBot({ source: "person", actor: "person" }, m[1], patch);
       }
       if (!bot) return json(res, 404, { error: "no such bot" });
+      const switchedOff = bot.hidden && !wasArchived ? botArchiving.switchOff(bot.id) : [];
       if (body.memoryUpkeep === false || body.memoryEnabled === false) memoryUpkeep.dropBot(bot.id);
       // A defined Works on is the newest explicit choice: this bot's
       // auto-recorded pins that now point elsewhere give way immediately, so
@@ -28273,7 +28278,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         audienceChanged();
       }
       const botLevelAnswer = botLevelChanges ? await applyBotLevelToFollowingTurns(bot.id, currentApprovalMode, requestedApprovalMode) : undefined;
-      return json(res, 200, { bot: wireBot(store.bot(bot.id)!), ...(botLevelAnswer ? { levelChange: botLevelAnswer } : {}) });
+      return json(res, 200, { bot: wireBot(store.bot(bot.id)!), ...(botLevelAnswer ? { levelChange: botLevelAnswer } : {}), ...(switchedOff.length ? { switchedOff } : {}) });
     }
 
     if (method === "POST" && path === "/api/local-computer/interrupt") {

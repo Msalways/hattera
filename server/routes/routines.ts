@@ -1,6 +1,7 @@
 // What the screens ask about routines besides the list and its changes:
 // POST /api/routines/preview (the next times of a schedule not saved yet),
-// POST /api/routines/looked (the person has seen what a bot made by itself)
+// POST /api/routines/looked (the person has seen what a bot made by itself),
+// POST /api/routines/switch-off-archived (what archived bots still have on)
 // and GET /api/routines/:id/versions (the earlier ones). The contracts are in
 // shared/api/routines.ts; who may see the routine itself is settled before
 // any route runs (pathSubject, server/bot-visibility.ts).
@@ -12,6 +13,9 @@ import { PASS, type RouteHandler } from "./table.ts";
 export interface RoutineRouteDeps {
   routines(): Pick<RoutineManager, "markLooked" | "pastVersions">;
   visibleFor(auth: RequestAuth): VisibleSet;
+  /** Switches off the routines and webhooks of archived bots, for the bots
+   * the asker may see. */
+  switchOffArchived(may: (botId: string) => boolean): void;
 }
 
 const VERSIONS = /^\/api\/routines\/([\w-]+)\/versions$/;
@@ -27,6 +31,11 @@ export function createRoutineRoutes(deps: RoutineRouteDeps): RouteHandler {
       const shown = Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
       const visible = deps.visibleFor(auth);
       deps.routines().markLooked(shown, (routine) => routineVisible(routine, visible));
+      return json(res, 200, { ok: true });
+    }
+    if (path === "/api/routines/switch-off-archived" && method === "POST") {
+      const visible = deps.visibleFor(auth);
+      deps.switchOffArchived((botId) => visible.bot(botId));
       return json(res, 200, { ok: true });
     }
     const id = method === "GET" ? VERSIONS.exec(path)?.[1] : undefined;

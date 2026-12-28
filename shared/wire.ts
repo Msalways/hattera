@@ -695,6 +695,8 @@ export interface OptionCardData {
   undonePartly?: boolean;
   /** Names of the bots that go on with work an undone new bot gave them. */
   undoneGoOn?: string[];
+  /** Names of the routines and webhooks that were switched off with it. */
+  undoneSwitchedOff?: string[];
   /** Saved, but not in use: the check before it did not pass it, or it is
    * one the person makes. Nobody is waited for (`dismissed` is set too), and
    * the person can still take it up, by answering the card. */
