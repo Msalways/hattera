@@ -175,8 +175,8 @@ export interface GitKindDeps {
    * every caller (review-checkouts.ts reviewCheckoutUse). Without it, a
    * review checkout is discarded whenever asked. */
   reviewInUse?: (workspaceId: string, path: string) => string | null;
-  /** Ends the apps' programs that work in a folder which is deleted next
-   * (connections/supervisor.ts). One left running would write into it, and
+  /** Ends the apps' programs that work in a folder which is deleted next, and
+   * the engines that rest in it (spine.ts endProgramsAnd). One left running would write into it, and
    * on Windows keep it from going. */
   endProgramsIn?: (folder: string) => Promise<{ ended: number; left: number }>;
   /** Where Hattera's own git folders for its calls on work copies are made
@@ -799,11 +799,11 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   const recover = async (located: Located) => own.recover(located.workspace.id, (await sourceOf(located, false)).source.data);
   const headOf = async (git: WorkCopyGit) => (await runGit(git.gitDir, ["rev-parse", "HEAD"], git.options())).trim();
 
-  /** Why the folder cannot go because of an app's program, or null: none ran
-   * there, or they have ended. */
+  /** Why the folder cannot go because of what runs there, or null: nothing
+   * did, or it has ended. */
   async function endPrograms(path: string): Promise<{ why: string | null; ended: number }> {
     const { ended, left } = await deps.endProgramsIn?.(path) ?? { ended: 0, left: 0 };
-    return { ended, why: left ? "a program of an app, or something it started, may still run there" : null };
+    return { ended, why: left ? "an engine at work, a program of an app, or something one of them started, may still run there" : null };
   }
 
   /** Takes a worktree's folder away and has git forget it, or says why not.

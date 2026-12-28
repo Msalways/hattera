@@ -243,8 +243,9 @@ export function startRoutingSpine(options: {
    * where they were made. */
   workspaceRoot?: string;
   /** The apps' programs (connections/gateway.ts): ended before the folder they
-   * work in is deleted. */
-  programs?: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }>; isProgram(pid: number): boolean };
+   * work in is deleted. `working`: whether a turn runs in an engine session;
+   * an engine without one is ended as well. */
+  programs?: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }>; isProgram(pid: number): boolean; working(sessionKey: string): boolean };
   /** The ports Hattera itself listens on, which a confined command never
    * reaches. Without them no command can be confined (sandbox.ts). */
   ports?: readonly number[];
@@ -348,7 +349,7 @@ export function startRoutingSpine(options: {
     const ownerSetup = createOwnerSetup({ env: commandEnv, launch });
     const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, ownerSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
       after: sweep.looked, reviewInUse: reviewCheckoutUse({ runs, processes, ...(options.programs ? { isProgram: options.programs.isProgram } : {}) }),
-      ...(options.programs ? { endProgramsIn: endProgramsAnd(options.programs, processes) } : {}), ...reviewStore });
+      ...(options.programs ? { endProgramsIn: endProgramsAnd(options.programs, processes, options.programs.working) } : {}), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
     activeReviewCheckouts = reviewCheckouts;
     const endedCheckouts = reviewCheckouts;
@@ -582,14 +583,17 @@ export function spineAfterWake(): Promise<{ rerun: Run[]; interrupted: Run[] }> 
     (spine) => reconcileAfterWake({ db: spine.hdb.db, runs: spine.runs, timers: spine.timers, outbox: spine.outbox, now: Date.now, bootId: spine.hdb.bootId, processes: spine.processes }));
 }
 
-/** Ends the programs in a folder that is to go, and counts as left those that
- * have ended but may have left something that runs, asked about once more:
- * the list of processes may have come too late before. */
-export function endProgramsAnd(programs: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }> }, processes: Pick<ProcessStore, "treeUnknownUnder" | "settleTrees">) {
+/** Ends what runs in a folder that is to go: the apps' programs, and the
+ * engines that only wait there for the next message. Counted as left are also
+ * those that have ended but may have left something that runs, asked about
+ * once more: the list of processes may have come too late before. */
+export function endProgramsAnd(programs: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }> }, processes: Pick<ProcessStore, "treeUnknownUnder" | "settleTrees" | "endResting">, working: (sessionKey: string) => boolean) {
   return async (folder: string) => {
-    const { ended, left } = await programs.endProgramsIn(folder);
+    const ofApps = await programs.endProgramsIn(folder);
+    const engines = await processes.endResting(folder, working);
+    const left = ofApps.left + engines.left;
     if (!left) await processes.settleTrees(folder);
-    return { ended, left: left + processes.treeUnknownUnder(folder).length };
+    return { ended: ofApps.ended + engines.ended, left: left + processes.treeUnknownUnder(folder).length };
   };
 }
 

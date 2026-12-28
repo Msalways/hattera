@@ -145,6 +145,11 @@ export interface ProcessStore {
    * then SIGKILL after the grace for what is left of its group. Answers at
    * once with the rows it stops. */
   stopRun(runId: string, options?: { graceMs?: number }): { stopped: ProcessRow[]; done: Promise<void> };
+  /** Ends the engines kept ready between turns whose folder is `folder` or
+   * inside it; a later turn starts its engine anew and goes on where the
+   * conversation was. One at work, as `working` says of its session, is left
+   * alone and counted as left, like one that does not end. */
+  endResting(folder: string, working: (sessionKey: string) => boolean, options?: { graceMs?: number }): Promise<{ ended: number; left: number }>;
   /** At the start: stop earlier boots' orphans. */
   sweep(options?: { graceMs?: number }): SweepReport;
 }
@@ -310,6 +315,17 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
         for (const row of rows) if (live(row)) control.signal(row, "SIGKILL");
       };
       return { stopped: rows, done: rows.length ? stop() : Promise.resolve() };
+    },
+    async endResting(folder, working, { graceMs = ORPHAN_GRACE_MS } = {}) {
+      const engines = this.liveUnder(folder).filter((row) => row.bootId === bootId && row.sessionKey !== null && signalable(row));
+      const resting = engines.filter((row) => !working(row.sessionKey!));
+      const live = () => db.isOpen ? resting.filter((row) => get(row.id)?.state === "live") : [];
+      for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+        for (const row of live()) control.signal(row, signal);
+        for (const until = Date.now() + graceMs; live().length && Date.now() < until;) await pause(50);
+      }
+      const left = live().length;
+      return { ended: resting.length - left, left: engines.length - resting.length + left };
     },
     sweep({ graceMs = ORPHAN_GRACE_MS } = {}) {
       const rows = (db.prepare("SELECT * FROM run_processes WHERE state = 'live' AND boot_id != ? ORDER BY started_at, id").all(bootId) as unknown as Row[]).map(toProcess);

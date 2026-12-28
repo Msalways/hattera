@@ -211,7 +211,7 @@ describe("process table and orphan sweep (P2-09)", () => {
     spine.processes.prune(Date.now() + 60_000);
     expect(spine.processes.treeUnknownUnder("/somewhere")).toHaveLength(1);
     // On Windows the system is asked, and can say it.
-    const endProgramsIn = endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, spine.processes);
+    const endProgramsIn = endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, spine.processes, () => false);
     if (process.platform !== "win32") expect([await endProgramsIn("/somewhere"), await endProgramsIn("/elsewhere")]).toEqual([{ ended: 1, left: 1 }, { ended: 1, left: 0 }]);
     // Hattera was gone before them: only a group can still be asked about.
     const [grouped, alone] = [spine.processes.register({ pid: 990_003, pgid: 990_003, cwd: "/somewhere" }), spine.processes.register({ pid: 990_004, pgid: null, cwd: "/somewhere" })];
@@ -231,7 +231,7 @@ describe("process table and orphan sweep (P2-09)", () => {
     const trees: ProcessTreeSystem = { list: async () => { asked += 1; return list; }, kill: (pid) => { killed.push(pid); list = list?.filter((one) => one.pid !== pid); } };
     const { hdb } = twoBoots();
     const store = createProcessStore(hdb, Date.now, { ...control, trees });
-    const end = endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, store);
+    const end = endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, store, () => false);
     const started = new Date().toISOString().replace("Z", "0000Z");
     const row = store.register({ pid: 990_001, pgid: null, cwd: "/somewhere/inner" });
     store.exited(row.id, 0, false, { own: [[990_001, started], [990_005, started]], maybe: [], seen: true, ended: started });
@@ -342,6 +342,26 @@ describe("process table and orphan sweep (P2-09)", () => {
     await report.done;
     expect(signals.filter((line) => line.startsWith("SIGKILL"))).toEqual(["SIGKILL 9001"]);
     expect(said.mock.calls.flat().filter((line) => /left alone/.test(String(line)))).toEqual([expect.stringContaining("process 9002")]);
+  });
+
+  it("ends the engines that rest in a folder that is to go, insists where one does not go, and leaves those at work", async () => {
+    const { hdb } = twoBoots();
+    const { control, signals } = watched(() => undefined);
+    const store = createProcessStore(hdb, Date.now, { ...control, signal: (row, signal) => {
+      control.signal(row, signal);
+      if (row.pid === 9_001 || signal === "SIGKILL" && row.pid === 9_002) store.exited(ids.get(row.pid)!, 0);
+    } });
+    const engine = (pid: number, sessionKey: string | null, cwd: string) => store.register({ pid, pgid: process.platform === "win32" ? null : pid, sessionKey, cwd });
+    const ids = new Map([engine(9_001, "resting", "/copies/one"), engine(9_002, "deaf", "/copies/one/inner"), engine(9_003, "elsewhere", "/copies/one-more")].map(({ pid, id }) => [pid, id]));
+    const working = (key: string) => key === "at work";
+    expect(await store.endResting("/copies/one", working, { graceMs: 100 })).toEqual({ ended: 2, left: 0 });
+    expect(signals).toEqual(["SIGTERM 9001", "SIGTERM 9002", "SIGKILL 9002"]);
+    // One at work, and one that nothing ends, keep the folder.
+    engine(9_004, "at work", "/copies/one");
+    engine(9_005, "stays", "/copies/one");
+    expect(await store.endResting("/copies/one", working, { graceMs: 100 })).toEqual({ ended: 0, left: 2 });
+    expect(signals.slice(3)).toEqual(["SIGTERM 9005", "SIGKILL 9005"]);
+    expect(await endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, store, () => true)("/copies/one")).toEqual({ ended: 1, left: 2 });
   });
 
   /** A run that runs, for stopRun. */

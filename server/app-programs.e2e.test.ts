@@ -155,6 +155,10 @@ describe("with the process table and work copies", () => {
     expect(lines().filter((line) => line.pid === second.pid).at(-1)).toMatchObject({ there: true });
     // The other chat's program is not touched by that.
     expect([alive(first!.pid), existsSync(first!.folder!)]).toEqual([true, true]);
+    // The chat whose copy went goes on, though its engine was ended as well.
+    await say(bot, task.threadId);
+    expect(await call(`${task.threadId}.${bot.id}`, "count")).toContain("count 1");
+    await endTurn(`${task.threadId}.${bot.id}`, busyOf(bot));
   }, hostTimeout(120_000));
 
   it("gives each bot of a room its own program in the room's folder, and deleting the room ends them", async () => {
