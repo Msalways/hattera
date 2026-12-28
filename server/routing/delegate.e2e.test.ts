@@ -215,7 +215,7 @@ beforeAll(async () => {
   const gated = join(home, "gated-claude.mjs");
   writeFileSync(gated, [
     "#!/usr/bin/env node",
-    'import { readFileSync } from "node:fs";',
+    'import { existsSync, readFileSync } from "node:fs";',
     'import { join } from "node:path";',
     'import { PassThrough } from "node:stream";',
     'const at = process.argv.indexOf("--mcp-config");',
@@ -245,7 +245,10 @@ beforeAll(async () => {
     '  held = "";',
     "});",
     'real.on("end", () => relay.end());',
-    'process.env.FAKE_CLAUDE_MODE = "slow";',
+    // <gates>/<key>.no-tools: the turn holds before its first tool call.
+    `const quiet = existsSync(join(${JSON.stringify(gates)}, (thread ?? "peer") + ".no-tools"));`,
+    `if (quiet) process.env.FAKE_CLAUDE_FINISH_GATE = join(${JSON.stringify(gates)}, thread + ".gate");`,
+    'process.env.FAKE_CLAUDE_MODE = quiet ? "hang" : "slow";',
     `await import(${JSON.stringify(pathToFileURL(FAKE_CLAUDE).href)});`,
   ].join("\n"), { mode: 0o700 });
   writeFileSync(join(data, "config.json"), JSON.stringify({
@@ -771,25 +774,50 @@ posixOnly("the lead's wake while its other runs go on", () => {
     expect(wakesOf(lead.threadId)).toHaveLength(3);
   }, 120_000);
 
-  it.each(["SIGKILL", "SIGTERM"] as const)("a run a restart cut goes on by the routing's own rule: once, with no line that it failed and nothing in Needs you (%s)", async (signal) => {
-    const { lead, team: [worker], delegate } = await startTeam(`restart ${signal}`, 1);
+  /** A run that holds in its worker's turn while the server is stopped and
+   * started again, and what the conversations and Needs you say then. */
+  const cutByRestart = async (name: string, signal: NodeJS.Signals, toolCalled: boolean) => {
+    const { lead, team: [worker], delegate } = await startTeam(name, 1);
     const run = await delegate(worker!, "the cut slice");
+    if (!toolCalled) writeFileSync(join(gates, `${run.threadId}.no-tools`), "");
     release(lead.threadId);
     await expect.poll(() => statusOf(run.runId), { timeout: 20_000 }).toBe("running");
     await liveToken(run.threadId);
+    if (toolCalled) await expect.poll(async () => (await messages(run.threadId)).some((message) => message.tool?.ok === true), { timeout: 20_000 }).toBe(true);
     await expect.poll(async () => Boolean((await taskOf(lead.id, lead.threadId))?.busy), { timeout: 20_000 }).toBe(false);
     rmSync(join(gates, `${run.threadId}.json`), { force: true });
     await waitForExit(child, { signal });
     await startServer();
+    const rows = async (threadId: string) => (await messages(threadId)).map((message) => message.tool?.name ?? "").filter((row) => /^error:|failed|Hattera restarted/.test(row));
+    const listed = async () => ((await api("GET", "/api/needs-you")).body.items as any[]).filter((item) => item.botId === worker!.id || item.kind === "cut_by_restart");
+    return { lead, run, rows, listed };
+  };
+
+  it.each(["SIGKILL", "SIGTERM"] as const)("a run a restart cut before any tool call runs again: once, with no line that it failed and nothing in Needs you (%s)", async (signal) => {
+    const { lead, run, rows, listed } = await cutByRestart(`again ${signal}`, signal, false);
     // Its worker's turn runs again.
     await liveToken(run.threadId);
     expect(statusOf(run.runId)).toBe("running");
-    const rows = async (threadId: string) => (await messages(threadId)).map((message) => message.tool?.name ?? "").filter((name) => /^error:|failed|Hattera restarted/.test(name));
     expect(await rows(run.threadId)).toEqual([]);
     expect(await rows(lead.threadId)).toEqual([]);
-    expect(((await api("GET", "/api/needs-you")).body.items as any[]).filter((item) => item.botId === worker!.id || item.kind === "cut_by_restart")).toEqual([]);
+    expect(await listed()).toEqual([]);
     expect(wakesOf(lead.threadId)).toEqual([]);
     await finish(run, done);
     await expect.poll(() => wakesOf(lead.threadId).length, { timeout: 20_000 }).toBe(1);
+    await quiet();
+    expect(wakesOf(lead.threadId)).toHaveLength(1);
+  }, 120_000);
+
+  it.each(["SIGKILL", "SIGTERM"] as const)("a run a restart cut after a tool call does not run again: its chat says so, and its lead is told once (%s)", async (signal) => {
+    const { lead, run, rows, listed } = await cutByRestart(`told ${signal}`, signal, true);
+    await expect.poll(() => wakesOf(lead.threadId).length, { timeout: 20_000 }).toBe(1);
+    expect(statusOf(run.runId)).toBe("interrupted");
+    expect(wakesOf(lead.threadId)[0]).toContain(`Delegated run interrupted (${signal === "SIGTERM" ? "Hattera restarted" : "Hattera stopped unexpectedly"}) [run id: ${run.runId}]`);
+    expect(await rows(run.threadId)).toEqual(["error: turn interrupted — Hattera restarted"]);
+    // Needs you has it once, as the run that failed, not as a cut turn too.
+    expect(await listed()).toMatchObject([{ kind: "run_failed", run: { runId: run.runId } }]);
+    await quiet();
+    expect(dumpOf(run.threadId)).toBeUndefined();
+    expect(wakesOf(lead.threadId)).toHaveLength(1);
   }, 120_000);
 });

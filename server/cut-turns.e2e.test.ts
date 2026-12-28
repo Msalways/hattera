@@ -76,6 +76,12 @@ async function fixture(test: (f: any) => Promise<void>, options: { routing?: boo
     const appLog = join(dataDir, "desk.log");
     await api("PATCH", "/api/config", { openaiCompat: { key: "synthetic-fixture-key", url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`, model: "fixture-model" } });
     await api("POST", "/api/instances/openaiCompat/refresh-models", {});
+    // With routing on, an account of a key waits for the person's yes to spend,
+    // and a new chat starts on the first model of the normal level.
+    if (options.routing) {
+      await api("PATCH", "/api/routing/pool", { accountYes: { instanceId: "openaiCompat", yes: true } });
+      await api("PATCH", "/api/routing/pool", { groups: { extra_hard: [], hard: [], normal: [{ instanceId: "openaiCompat", model: "fixture-model" }], easy: [], very_easy: [] } });
+    }
     await api("POST", "/api/mcp/servers", { name: "desk", command: process.execPath, args: [join(dataDir, "desk.mjs"), appLog], enabled: true });
     await api("PATCH", "/api/mcp/servers/desk", { enabled: true });
     const newBot = async (name: string, more: Record<string, unknown> = {}) => {
@@ -161,7 +167,8 @@ it.each([false, true])("a plain answer cut off by a kill ends, and Needs you let
   await f.say(ada, play("Tell me a story.", { hang: true }));
   await f.turns(1);
   await f.restart();
-  expect(await f.rows(ada.threadId)).toEqual([CUT]);
+  // With routing on, a line before it names the model the chat runs on.
+  expect((await f.rows(ada.threadId)).filter((name: string) => !name.startsWith("notice: This conversation runs on"))).toEqual([CUT]);
   const [item] = await f.needs();
   expect(item).toMatchObject({ kind: "cut_by_restart", botId: ada.id });
   expect(item).not.toHaveProperty("text");
