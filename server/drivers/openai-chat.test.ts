@@ -524,6 +524,40 @@ describe("createOpenAIChatRuntime mid-turn steer", () => {
     // Once the turn settled the seam refuses: late words go back to the queue.
     await expect(instance.adapter.steer!("t", "late")).resolves.toBe("refused");
   }, 20_000);
+
+  it("answers a line that comes while the model writes its last words, and takes none after them", async () => {
+    const answer = (text: string) => new Response(`data: {"choices":[{"index":0,"delta":{"content":"${text}"}}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const asked: { role: string; content?: unknown }[][] = [];
+    let release!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/models")) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      asked.push(JSON.parse(String(init?.body)).messages);
+      return asked.length === 1 ? await gate : answer("And that.");
+    }));
+    const instance = await OpenAICompatDriver.create({
+      instanceId: "compat", displayName: "Compat", enabled: true,
+      config: OpenAICompatDriver.decodeConfig({ url: "https://api.example.com/v1", apiKeyEnv: "K", model: "m" }),
+      environment: { K: "secret" },
+    });
+    const events: RuntimeEvent[] = [];
+    let late: Promise<unknown> | undefined;
+    instance.adapter.onEvent((event) => {
+      events.push(event);
+      // The turn is not over yet, but the model is asked nothing more.
+      if (event.type === "item.completed" && event.itemType === "assistant_text" && event.text === "And that.") setImmediate(() => { late ??= instance.adapter.steer!("t", "too late"); });
+    });
+    await instance.adapter.sendTurn({ threadId: "t", text: "hi", approvalMode: "full", integrations: { custom: { fx: toolServer() } } });
+    await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 10_000 });
+    await expect(instance.adapter.steer!("t", "one more thing")).resolves.toBe("steered");
+    release(answer("Done."));
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: "turn.completed", ok: true }), { timeout: 10_000 });
+    await instance.dispose();
+    expect(asked).toHaveLength(2);
+    expect(asked[1]!.slice(-2)).toEqual([{ role: "assistant", content: "Done." }, { role: "user", content: "one more thing" }]);
+    expect(events.flatMap((event) => event.type === "item.completed" && event.itemType === "assistant_text" ? [event.text] : [])).toEqual(["Done.", "And that."]);
+    expect(await late).toBe("refused");
+  }, 20_000);
 });
 
 describe("createOpenAIChatRuntime stream termination", () => {
