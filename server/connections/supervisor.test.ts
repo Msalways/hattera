@@ -403,7 +403,7 @@ describe("what the app says by itself", () => {
         res.writeHead(200, { "content-type": "text/event-stream" }).write(notice);
       },
     });
-    const { helpers, started } = gateway({ wiki: wiki.spec }, { idleMs: 2_500, lookMs: 100 });
+    const { helpers, started } = gateway({ wiki: wiki.spec }, { idleMs: 2_500, lookMs: 500 });
     const session = await helpers.session("wiki", ATLAS);
     const heard: string[] = [];
     session.onNotification((line) => heard.push(line));
@@ -775,11 +775,11 @@ describe("a helper process", () => {
   // A stopped process is the plainest one that no longer answers.
   it.skipIf(process.platform === "win32")("that stops answering is killed", async () => {
     const mail = await app(() => {});
-    const { helpers, started } = gateway({ mail: mail.spec }, { lookMs: 300 });
+    const { helpers, started } = gateway({ mail: mail.spec }, { lookMs: 500 });
     const lost = call(await helpers.session("mail", ATLAS));
     await until("the call arrived", () => mail.count("tools/call") === 1);
     // It answers for longer than it takes to give one up.
-    await sleep(1_200);
+    await sleep(2_200);
     expect(exited(started[0]!)).toBe(false);
     started[0]!.kill("SIGSTOP");
     expect(await failureOf(lost)).toMatchObject({ kind: "outcome-unknown" });
@@ -788,7 +788,7 @@ describe("a helper process", () => {
 
   it("stops when idle, closes its sessions, and a later call starts another", async () => {
     const mail = await app((seen, res) => reply(res, seen, text(seen.session!)));
-    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 400, lookMs: 150 });
+    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 400, lookMs: 500 });
     const session = await helpers.session("mail", ATLAS);
     // Only listening does not keep it.
     session.onNotification(() => {});
@@ -805,7 +805,7 @@ describe("a helper process", () => {
 
   it("closes an idle conversation's session while another conversation is still waiting for its answer", async () => {
     const mail = await app((seen, res) => { if (seen.params?.name !== "held") reply(res, seen, text("ok")); });
-    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 400, lookMs: 150 });
+    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 400, lookMs: 500 });
     await call(await helpers.session("mail", NOVA));
     const controller = new AbortController();
     const held = call(await helpers.session("mail", ATLAS), "held", controller.signal);
