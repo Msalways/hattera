@@ -8,10 +8,11 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { npmReadme } from "./npm-readme.mjs";
+import { npmDescription, npmReadme } from "./npm-readme.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(root, "release", "npm");
+const readme = readFileSync(join(root, "README.md"), "utf8");
 const app = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const serverDist=resolve(process.env.HATTERA_SERVER_DIST || join(root,"dist-server"));
 const webDist=resolve(process.env.HATTERA_WEB_DIST || join(root,"dist"));
@@ -64,7 +65,7 @@ writeFileSync(
     {
       name: app.name,
       version: app.version,
-      description: "Run the Hattera server anywhere and pair your devices to it",
+      description: npmDescription(readme),
       license: "SEE LICENSE IN LICENSING.md",
       type: "module",
       bin: { hattera: "cli.js", openmausbot: "cli.js" },
@@ -98,5 +99,5 @@ writeFileSync(
   ) + "\n",
 );
 
-writeFileSync(join(out, "README.md"), npmReadme(readFileSync(join(root, "README.md"), "utf8")));
+writeFileSync(join(out, "README.md"), npmReadme(readme));
 console.log(`npm package assembled at ${out} (${app.name}@${app.version})`);

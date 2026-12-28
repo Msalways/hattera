@@ -5,7 +5,8 @@
 // argv, auth method, model catalog, sign-in check) live in a small support
 // object. Adding a harness = write server/drivers/acp/<name>.ts.
 //
-// One live agent process per (thread, spawn contract): the ACP handshake
+// One live agent process per session key (the thread unless the turn names
+// another), as long as the spawn contract stays the same: the ACP handshake
 // (initialize, authenticate) and the native session are established once,
 // and later turns prompt the live session directly instead of paying the
 // full handshake per message. The pool mirrors the Claude driver: a session
@@ -14,7 +15,8 @@
 // changes, when the child crashes, when an interrupt's cancel goes
 // unanswered, and on stopAll/dispose. A resume cursor left by an earlier
 // session resumes through session/load|resume when the process had to
-// respawn.
+// respawn. A turn whose process could not reach its own service before it was
+// given the message is started again on a fresh one, a few times.
 //
 // ACP has no `turn/completed` notification: the `session/prompt` RPC *result*
 // is the completion signal (it carries stopReason + usage). Permission
@@ -233,7 +235,7 @@ interface AcpConnection {
   close(): void;
 }
 
-/** One live ACP agent process per thread, kept across turns. The spawn
+/** One live ACP agent process per session key, kept across turns. The spawn
  *  handshake (initialize/authenticate) and the native session are paid once;
  *  later turns prompt the live session. The pool shape is the Claude
  *  driver's: spawn contract in, quiet-timeout out, crash drops the record. */
@@ -255,10 +257,11 @@ interface AcpSession {
   /** the engine changed while this process ran a turn: it closes when
    * that turn ends instead of staying pooled (retireSessions) */
   retireAfterTurn?: boolean;
-  /** the establishment inputs (mcpServers) the live native session was built
-   *  with. They ride session/new and session/load, not the process argv, and
-   *  the harness rotates integration bearer tokens every turn — so a change
-   *  here re-establishes the session on the same child instead of respawning. */
+  /** the establishment inputs (mcpServers, the tool selection) the live
+   *  native session was built with. They ride session/new and session/load,
+   *  not the process argv, and stay the same until a turn's integrations or
+   *  grants change. A change re-establishes the session on the same child,
+   *  or on a fresh one where the support asks for it (restartOnMcpChange). */
   sessionKey: string | null;
   /** the live native session id, or null until one is established */
   sessionId: string | null;
