@@ -48,7 +48,7 @@ import type {
   SteerOutcome,
   TextGenerationOptions,
 } from "../contracts.ts";
-import { gateServer, resultBudget } from "../mcp-gate-config.ts";
+import { gateServer, resultBudget, withResultBudget } from "../mcp-gate-config.ts";
 import { directLoopback } from "../proxy-env.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
 import { THIS_ACTION, type LastingAllow } from "../../shared/lasting-allow.ts";
@@ -2126,6 +2126,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (!canUseMcpServer(turn.toolScope, name)) { delete mcpServers[name]; continue; }
         const gated = gateServer({ name, server: mcpServers[name], threadId, budget: botOwned.has(name) ? budget : 0, nodeEnv: NODE_ENV_FLAG, toolScope: turn.toolScope });
         if (gated) mcpServers[name] = { ...gated, ...((mcpServers[name] as { alwaysLoad?: unknown })?.alwaysLoad === true ? { alwaysLoad: true } : {}) };
+        // Without a gate, whoever runs the program cuts its results.
+        else if (botOwned.has(name)) mcpServers[name] = withResultBudget(mcpServers[name], budget);
       }
       allowed.splice(0, allowed.length, ...allowed.filter((name) => Object.hasOwn(mcpServers, name.slice("mcp__".length))));
       // Keep ask_user available even in Full access. Native bypass skips

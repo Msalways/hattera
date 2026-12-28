@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { spawnWithSecrets } from "./cloud-home-start.ts";
 import { cloudPairingSignature } from "./cloud-home.ts";
+import { RemoteMcpClient } from "./mcp-http.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { markLeftBehind } from "./testing/cloud-left-behind.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
@@ -133,6 +134,7 @@ syncBuiltinESMExports();
       OMB_CLOUD_ROLE: "home", OMB_CLOUD_MACHINE_ID: "3f9c2a4e-8b1d-4c6e-9a7f-2d5e8c1b0a93", OMB_CLOUD_ADMIN_URL: "https://cloud.example.test",
       OMB_PUBLIC_URL: `https://${HOST}`, OMB_CLOUD_BOAT_URL: "https://cloud.example.test/api/cloud/services/boat/api/box/v1",
       OMB_CLOUD_SECRETS_FD: "3",
+      DISPLAY: ":fixture",
     }, { OMB_CLOUD_BOOTSTRAP_SECRET: secret, OMB_CLOUD_BOAT_TOKEN: relayToken }, undefined, true);
     for (const stream of [child.stdout, child.stderr]) stream?.on("data", (chunk) => { log += chunk; });
     const deadline = Date.now() + 20_000;
@@ -314,6 +316,46 @@ it("work a guest's turn hands a teammate is the guest's too: the teammate runs c
     .every((node) => ["completed", "failed", "cancelled"].includes(node.status)), { timeout: hostTimeout(20_000) }).toBe(true);
   rmSync(join(home, "release"), { force: true });
 }, hostTimeout(60_000));
+
+it("a program of an app gets the owner's screen in the owner's turn, and not in a guest's, in a chat and in a room", async () => {
+  const program = join(home, "screen-program.mjs"), seen = join(home, "screens.log"), dump = join(home, "claude.json");
+  writeFileSync(program, `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === "tools/call") appendFileSync(process.argv[2], (process.env.DISPLAY ?? "none") + "\\n");
+  if (id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id, result: method === "initialize"
+    ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "screen", version: "1" } } : { content: [] } }));
+});
+`);
+  const bot = await newBot("Screen bot", "held");
+  const saved = await api("POST", "/api/mcp/servers", { token: owner, body: { name: "screen", command: process.execPath, args: [program, seen], bots: [bot.id] } });
+  expect(saved.status, JSON.stringify(saved.body)).toBeLessThan(300);
+  expect((await api("PATCH", "/api/mcp/servers/screen", { token: owner, body: { enabled: true } })).status).toBe(200);
+  const guests = await guestThread(bot);
+  const room = await api("POST", "/api/groups", { token: owner, body: { memberIds: [bot.id], name: "Guest's screen room", setup: { bulletin: "", defaultResponder: { kind: "everyone" } } } });
+  await leftBehind({ threadId: room.body.group.threadId });
+  const mine = await ownThread(bot);
+  const used = async (send: () => Promise<{ status: number; body: any }>) => {
+    rmSync(seen, { force: true });
+    rmSync(dump, { force: true });
+    const sent = await send();
+    expect(sent.status, JSON.stringify(sent.body)).toBeLessThan(300);
+    const given = () => existsSync(dump) ? JSON.parse(readFileSync(dump, "utf8")).mcpConfig.mcpServers.screen : undefined;
+    await expect.poll(given, { timeout: hostTimeout(15_000) }).toBeDefined();
+    // The test calls in the engine's place.
+    const client = new RemoteMcpClient({ type: given().type, url: given().url, headers: given().headers });
+    await client.initialize("engine", AbortSignal.timeout(hostTimeout(15_000)));
+    await client.request("tools/call", { name: "look", arguments: {} }, AbortSignal.timeout(hostTimeout(15_000)));
+    writeFileSync(join(home, "release"), "");
+    await expect.poll(async () => (await api("GET", "/api/bots", { token: owner })).body.bots.find((candidate: any) => candidate.id === bot.id)?.busy, { timeout: hostTimeout(15_000) }).toBe(false);
+    rmSync(join(home, "release"), { force: true });
+    return readFileSync(seen, "utf8").trim();
+  };
+  expect(await used(() => say(owner, bot, "Look.", guests))).toBe("none");
+  expect(await used(() => api("POST", `/api/groups/${room.body.group.id}/messages`, { token: owner, body: { text: "Look." } }))).toBe("none");
+  expect(await used(() => say(owner, bot, "Look.", mine))).toBe(":fixture");
+}, hostTimeout(120_000));
 
 it("a run of a guest's routine is the guest's: confined, and so is work it hands a teammate", async () => {
   const bot = await newBot("Routine bot", "held");

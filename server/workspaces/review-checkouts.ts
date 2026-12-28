@@ -34,14 +34,16 @@ const ON_DISK: ReadonlySet<Workspace["state"]> = new Set(["creating", "ready", "
 
 /** Why a review checkout is still in use, or null: a run that works there
  * has not ended, an engine process tagged with one has not exited, or any
- * live process was started inside the checkout. GitKind's `reviewInUse`. */
-export function reviewCheckoutUse(deps: { runs: Pick<RunStore, "list" | "ended">; processes?: Pick<ProcessStore, "liveForRun" | "liveUnder"> }): (workspaceId: string, path: string) => string | null {
+ * live process was started inside the checkout. GitKind's `reviewInUse`. An
+ * app's program (`isProgram`) holds nothing up: it belongs to a conversation
+ * and may stay for long after the run, and `remove` ends it. */
+export function reviewCheckoutUse(deps: { runs: Pick<RunStore, "list" | "ended">; processes?: Pick<ProcessStore, "liveForRun" | "liveUnder">; isProgram?: (pid: number) => boolean }): (workspaceId: string, path: string) => string | null {
   return (workspaceId, path) => {
     for (const run of deps.runs.list({ workspaceId })) {
       if (!deps.runs.ended(run)) return `run ${run.id} works there and has not ended`;
       if (deps.processes?.liveForRun(run.id).length) return `the engine of run ${run.id} has not exited`;
     }
-    const inside = deps.processes?.liveUnder(path) ?? [];
+    const inside = (deps.processes?.liveUnder(path) ?? []).filter((row) => !deps.isProgram?.(row.pid));
     if (inside.length) return `process ${inside[0]!.pid} was started there and has not exited`;
     return null;
   };

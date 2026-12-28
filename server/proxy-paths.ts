@@ -49,7 +49,7 @@ export const SPAWNED_PROXIES = {
   hook: resolveProxy("hooks/hattera-hook"),
   // K-18: the embedder child process of the vector search add-on.
   embedder: resolveProxy("knowledge/embedder/process"),
-  // One per connection reached by address (connections/supervisor.ts).
+  // One per connection of the bots to an app (connections/supervisor.ts).
   connection: resolveProxy("connections/child"),
   // Loaded by the external `pi` process via `-e`, not by this server — but
   // resolved through the same single source of truth so the packaged layout

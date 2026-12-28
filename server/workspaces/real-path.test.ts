@@ -5,7 +5,7 @@ import { join, relative, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { temp } from "../testing/workspace-fixture.ts";
-import { canonicalPath, comparablePath, realPath, type PathSystem } from "./real-path.ts";
+import { canonicalPath, comparablePath, folderHolds, realPath, type PathSystem } from "./real-path.ts";
 
 /** Windows with a short name for the folder `runneradmin`: the plain
  * realpath keeps it, the native one writes it out. */
@@ -19,6 +19,15 @@ describe("comparing paths", () => {
   it("on Windows a short name and the long one git reports are the same folder", () => {
     const [ours, gits] = ["/Users/RUNNER~1/Temp/root", "/Users/runneradmin/Temp/root/p/w"];
     for (const spelled of [realPath, canonicalPath, comparablePath]) expect(relative(spelled(ours, windows), spelled(gits, windows))).toBe(join("p", "w"));
+  });
+
+  it("a folder holds itself and what is in it, by any name, and not one whose name begins alike", () => {
+    const base = temp("omb-holds-");
+    for (const name of ["work", "work/..notes", "work-2"]) mkdirSync(join(base, name));
+    symlinkSync(join(base, "work"), join(base, "link"), "junction");
+    const held = (path: string) => folderHolds(join(base, "work"), join(base, path));
+    expect(["work", "work/..notes", "link/..notes", "work/gone"].map(held)).toEqual([true, true, true, true]);
+    expect(["work-2", ".", "gone"].map(held)).toEqual([false, false, false]);
   });
 
   it("a path with nothing there is text for a comparison, and an error where it must exist", () => {
@@ -37,7 +46,7 @@ describe("comparing paths", () => {
   it("off Windows a link is followed only where it was before, and nothing asks for the native spelling", () => {
     const root = temp("omb-real-path-");
     mkdirSync(join(root, "real"));
-    symlinkSync(join(root, "real"), join(root, "link"));
+    symlinkSync(join(root, "real"), join(root, "link"), "junction");
     const here: PathSystem = { platform: "linux", real: () => join(root, "real"), native: () => { throw new Error("not asked"); } };
     expect([realPath(join(root, "link"), here), canonicalPath(join(root, "link"), here)]).toEqual([join(root, "real"), join(root, "real")]);
     expect(comparablePath(join(root, "link", "..", "link"), here)).toBe(join(root, "link"));

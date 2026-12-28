@@ -3162,6 +3162,7 @@
   "mcp.probe.toolsOne": "· 1 項工具：{names}",
   "mcp.probe.toolsMany": "· {count} 項工具：{names}",
   "mcp.probe.noTools": "· 未提供任何工具",
+  "mcp.probe.limits": "機器人透過工具使用此應用程式。應用程式本身無法向你提問，無法詢問機器人在哪些資料夾中工作，也無法讓機器人的模型為它撰寫內容。",
   "mcp.transport.stdio": "執行指令",
   "mcp.transport.remote": "連線至 URL",
   "mcp.field.url": "伺服器 URL",

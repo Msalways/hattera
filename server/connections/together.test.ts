@@ -224,9 +224,9 @@ it("says so when a crash leaves a call unknown, sends it once, and serves the ne
 });
 
 it.each([
-  ["the turn ended", () => { over.add("ada"); }],
-  ["the bot lost the connection", () => { connected = false; }],
-])("sends nothing when %s while the helper was starting", async (_what, change) => {
+  ["the turn ended", () => { over.add("ada"); }, "This call was not sent"],
+  ["the bot lost the connection", () => { connected = false; }, "does not have this app any more"],
+])("sends nothing when %s while the helper was starting", async (_what, change, words) => {
   let known = () => {};
   const asked = new Promise<void>((reached) => {
     address = () => new Promise((resolve) => { known = resolve; reached(); });
@@ -238,7 +238,7 @@ it.each([
   await asked;
   change();
   known();
-  expect(await refused).toContain("This call was not sent");
+  expect(await refused).toContain(words);
   expect(seen.filter((frame) => frame.method === "tools/call")).toEqual([]);
   expect(rows()).toEqual([{ bot_id: "ada", name: "send", outcome: "cancelled" }]);
 });

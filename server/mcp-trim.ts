@@ -10,7 +10,7 @@
 // what it cut and where the whole thing is. Nothing is lost — the untrimmed
 // text is written to a file the bot can read or grep with its ordinary tools.
 //
-// This module is pure. The process that uses it is mcp-gate.ts.
+// This module is pure. What saves the whole of a result is mcp-result-trim.ts.
 
 /** Characters of a single tool result that may enter the model's context.
  * ~4 chars per token, so ~2k tokens: enough for a page of results, far below

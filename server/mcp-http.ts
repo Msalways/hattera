@@ -9,6 +9,7 @@ import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
 import type { RemoteMcpSpec } from "./contracts.ts";
 import { idValue } from "./mcp-frame.ts";
 import { JsonText, textField, textMessages } from "./mcp-message-text.ts";
@@ -22,6 +23,9 @@ export class McpHttpError extends Error {
   readonly wwwAuthenticate: string | undefined;
   /** No connection was made, so the server never saw the request. */
   readonly neverSent: boolean;
+  /** What stood in NOT_PERFORMED_HEADER. Only from Hattera's gateway does it
+   * mean anything. */
+  notPerformed: string | undefined;
 
   constructor(kind: McpHttpFailure, message: string, status?: number, wwwAuthenticate?: string, neverSent = false) {
     super(message);
@@ -30,6 +34,16 @@ export class McpHttpError extends Error {
     this.status = status;
     this.wwwAuthenticate = wwwAuthenticate;
     this.neverSent = neverSent;
+  }
+}
+
+/** The server does not know the session this request belonged to: the
+ * protocol's meaning of a 404 to a request that carried one. It asks for a new
+ * session, and did not take the request. */
+export class McpSessionGoneError extends McpHttpError {
+  constructor() {
+    super("status", "HTTP 404", 404);
+    this.name = "McpSessionGoneError";
   }
 }
 
@@ -126,7 +140,8 @@ export function remoteMcpSpec(value: unknown): RemoteMcpSpec | undefined {
   } catch { return; }
 }
 
-function unwrap(message: JsonRpcMessage): unknown {
+/** What an answer holds. Throws the server's own error. */
+export function unwrap(message: JsonRpcMessage): unknown {
   if (message.error !== undefined) {
     const detail = isRecord(message.error) && typeof message.error.message === "string" ? message.error.message : "request failed";
     const code = isRecord(message.error) && Number.isSafeInteger(message.error.code) ? message.error.code as number : undefined;
@@ -374,6 +389,20 @@ function sentOnTo(response: Response, from: URL): URL | undefined {
   return meant.href === from.href ? to : meant;
 }
 
+/** Said to a bot about a call that went out and has no answer. */
+export const OUTCOME_UNKNOWN = "The call may or may not have been carried out: check before making it again.";
+
+/** Whether this failure is an HTTP status that refuses the request, so that
+ * nothing came of it. Not every 4xx does: 408 says only that the app gave up,
+ * and a 404 to a request without a session may be of the app's own making,
+ * after it did something (`reads`: with a request that changes nothing that is
+ * no matter). */
+export function refusesRequest(failure: unknown, reads = false): boolean {
+  if (!(failure instanceof McpHttpError) || failure.status === undefined) return false;
+  const { status } = failure;
+  return status >= 400 && status < 500 && status !== 408 && (status !== 404 || reads || failure instanceof McpSessionGoneError);
+}
+
 /** Asked at the moment a request would leave, each time one does. It throws
  * when the request is not to go. */
 export type BeforeSending = () => Promise<void>;
@@ -390,17 +419,22 @@ interface Reached {
   /** Who gave it: another address than the one asked for after a redirect. */
   url: URL;
   elsewhere: Elsewhere | undefined;
+  /** Whether it belonged to a session. */
+  inSession: boolean;
 }
 
 /** How long to wait before the stream for a server's own messages is opened
  * again after it ended, at first and at most. */
 const REOPEN_MS = [1_000, 60_000] as const;
+/** How long a server may take to say whether it knows a session. */
+const PING_MS = 5_000;
 
 export class RemoteMcpClient {
   private readonly target: RemoteMcpSpec;
   private readonly fetchImpl: typeof fetch;
   private readonly bounds: Bounds;
   private readonly onNotification: ((message: JsonRpcMessage) => void) | undefined;
+  private readonly onAsked: ((method: string) => void) | undefined;
   private readonly keptOpen: boolean;
   private sessionId: string | null = null;
   /** Who gave out the session: nobody else is told of it. */
@@ -418,11 +452,12 @@ export class RemoteMcpClient {
    * conversation lasts. An answer is then given as its JSON text, on one line,
    * and a notification with its `line`; `maxBytes` bounds one answer on the
    * older transport's single stream, not all it ever carries. */
-  constructor(target: RemoteMcpSpec, options: { fetch?: typeof fetch; maxBytes?: number; room?: AnswerRoom; onNotification?: (message: JsonRpcMessage) => void; keptOpen?: boolean } = {}) {
+  constructor(target: RemoteMcpSpec, options: { fetch?: typeof fetch; maxBytes?: number; room?: AnswerRoom; onNotification?: (message: JsonRpcMessage) => void; onAsked?: (method: string) => void; keptOpen?: boolean } = {}) {
     this.target = target;
     this.fetchImpl = options.fetch ?? patientFetch;
     this.bounds = { maxBytes: options.maxBytes ?? MAX_REMOTE_MCP_BYTES, room: options.room };
     this.onNotification = options.onNotification;
+    this.onAsked = options.onAsked;
     this.keptOpen = options.keptOpen ?? false;
   }
 
@@ -434,11 +469,7 @@ export class RemoteMcpClient {
 
   /** The MCP handshake: initialize, then the initialized notification. */
   async initialize(clientName: string, signal: AbortSignal): Promise<unknown> {
-    const result = await this.request("initialize", {
-      protocolVersion: PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: clientName, version: "1" },
-    }, signal);
+    const result = await this.request("initialize", handshake(clientName), signal);
     const version = this.keptOpen ? textField(String(result), "protocolVersion") : isRecord(result) ? result.protocolVersion : undefined;
     if (typeof version === "string") this.protocolVersion = version;
     await this.notify("notifications/initialized", undefined, signal);
@@ -467,6 +498,21 @@ export class RemoteMcpClient {
   async notify(method: string, params: unknown, signal: AbortSignal, before?: BeforeSending): Promise<void> {
     if (this.closed.signal.aborted) throw new McpHttpError("protocol", "client closed");
     await this.deliver(frameText({ method }, params), signal, before);
+  }
+
+  /** Whether the server refused this request because it does not know its
+   * session, so that a new one is needed. A 404 says so by the protocol. Some
+   * servers answer 400, as they do to anything they find wrong: then a ping in
+   * the same session, with which nothing can be wrong, tells the two apart. */
+  async lostSession(failure: unknown, signal: AbortSignal): Promise<boolean> {
+    if (failure instanceof McpSessionGoneError) return true;
+    if (!(failure instanceof McpHttpError) || failure.status !== 400 || failure.notPerformed !== undefined || !this.sessionId) return false;
+    try {
+      await this.request("ping", undefined, AbortSignal.any([signal, AbortSignal.timeout(PING_MS)]));
+      return false;
+    } catch (error) {
+      return error instanceof McpHttpError && (error.status === 400 || error.status === 404);
+    }
   }
 
   async close(): Promise<void> {
@@ -500,7 +546,8 @@ export class RemoteMcpClient {
     for (let redirects = 0; ; redirects += 1) {
       const headers = new Headers(own ? this.target.headers : {});
       headers.set("accept", accept);
-      if (this.sessionId && this.sessionOrigin === url.origin) headers.set("mcp-session-id", this.sessionId);
+      const inSession = this.sessionId !== null && this.sessionOrigin === url.origin;
+      if (inSession) headers.set("mcp-session-id", this.sessionId!);
       if (this.protocolVersion) headers.set("mcp-protocol-version", this.protocolVersion);
       if (body !== undefined) headers.set("content-type", "application/json");
       await before?.();
@@ -522,7 +569,7 @@ export class RemoteMcpClient {
           this.sessionOrigin = url.origin;
         }
         const origin = next && next.origin !== url.origin ? next.origin : configured && !own ? url.origin : undefined;
-        return { response, url, elsewhere: origin === undefined ? undefined : { origin, unencrypted } };
+        return { response, url, elsewhere: origin === undefined ? undefined : { origin, unencrypted }, inSession };
       }
       drain(response);
       url = next;
@@ -533,11 +580,14 @@ export class RemoteMcpClient {
   /** The same, for a request that must succeed. */
   private async sendOk(...request: Parameters<RemoteMcpClient["send"]>): Promise<Reached> {
     const reached = await this.send(...request);
-    const { response, elsewhere } = reached;
+    const { response, elsewhere, inSession } = reached;
     if (response.ok) return reached;
     drain(response);
+    if (response.status === 404 && inSession) throw new McpSessionGoneError();
     if (elsewhere) throw new McpMovedError(elsewhere, response.status);
-    throw new McpHttpError("status", `HTTP ${response.status}`, response.status, response.headers.get("www-authenticate") ?? undefined);
+    const refusal = new McpHttpError("status", `HTTP ${response.status}`, response.status, response.headers.get("www-authenticate") ?? undefined);
+    refusal.notPerformed = response.headers.get(NOT_PERFORMED_HEADER) ?? undefined;
+    throw refusal;
   }
 
   /** Send a message whose own HTTP answer says nothing. */
@@ -702,32 +752,43 @@ export class RemoteMcpClient {
   }
 
   /** Server messages that are not this client's responses: notifications
-   * go to the caller; a ping is answered, as every MCP party must; any other
-   * request (elicitation, sampling, roots…) is refused at once, since this
-   * client offers none of them. Left unanswered, a server waiting on one
-   * holds its own reply until the call times out. */
+   * go to the caller, requests are answered (answerTo). */
   private hear(messages: JsonRpcMessage[]): void {
     for (const message of messages) {
       if (typeof message.method !== "string") continue;
       if (message.id === undefined) this.onNotification?.(message);
-      else if (["string", "number"].includes(typeof idValue(message.id))) void this.answerRequest(message.id, message.method);
+      else if (["string", "number"].includes(typeof idValue(message.id))) {
+        this.onAsked?.(message.method);
+        void this.answerRequest(message.id, message.method);
+      }
     }
   }
 
   private async answerRequest(id: unknown, method: string): Promise<void> {
     if (this.closed.signal.aborted) return;
-    const frame = method === "ping"
-      ? { jsonrpc: "2.0", id, result: {} }
-      : { jsonrpc: "2.0", id, error: { code: -32601, message: "Method not supported by this client" } };
     try {
-      await this.deliver(JSON.stringify(frame), AbortSignal.timeout(10_000));
+      await this.deliver(answerTo(id, method), AbortSignal.timeout(10_000));
     } catch {
       // the server's own timeout ends what it was waiting for
     }
   }
 }
 
-function frameText(head: { id?: number; method: string }, params: unknown): string {
+/** The params of Hattera's own initialize, the least a client may say. */
+export const handshake = (clientName: string) => ({ protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: clientName, version: "1" } });
+
+/** The answer to a request of the server's own: a ping is answered, as every
+ * MCP party must; any other (elicitation, sampling, roots…) is refused at once,
+ * since this client offers none of them. Left unanswered, a server waiting on
+ * one holds its own reply until the call times out. */
+export function answerTo(id: unknown, method: string): string {
+  return JSON.stringify(method === "ping"
+    ? { jsonrpc: "2.0", id, result: {} }
+    : { jsonrpc: "2.0", id, error: { code: -32601, message: "Method not supported by this client" } });
+}
+
+/** One message as text. `params` are a value to write, or a JsonText. */
+export function frameText(head: { id?: number; method: string }, params: unknown): string {
   const frame = JSON.stringify({ jsonrpc: "2.0", ...head });
   if (params === undefined) return frame;
   return `${frame.slice(0, -1)},"params":${JsonText.textOf(params) ?? JSON.stringify(params)}}`;

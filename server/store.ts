@@ -2122,7 +2122,10 @@ export class Store {
     // transcripts: deleting a bot deletes what it knew
     try {
       rmSync(workspaceDir(id), { recursive: true, force: true });
-    } catch {}
+    } catch (error) {
+      // On Windows, while something still works in it.
+      console.warn(`store: the folder of deleted bot ${id} could not be removed (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`);
+    }
     // The journal lives outside the workspace, so removing the workspace
     // does not take it. It is this bot's record of what its memory used to
     // say, and it goes with the bot — the same rule as a thread's event log.

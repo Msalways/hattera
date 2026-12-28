@@ -174,6 +174,10 @@ export interface GitKindDeps {
    * every caller (review-checkouts.ts reviewCheckoutUse). Without it, a
    * review checkout is discarded whenever asked. */
   reviewInUse?: (workspaceId: string, path: string) => string | null;
+  /** Ends the apps' programs that work in a folder which is deleted next
+   * (connections/supervisor.ts). One left running would write into it, and
+   * on Windows keep it from going. */
+  endProgramsIn?: (folder: string) => Promise<{ ended: number; left: number }>;
   /** Where Hattera's own git folders for its calls on work copies are made
    * (own-git.ts), in the data folder for the same reason. */
   ownGitFolder: string;
@@ -788,6 +792,13 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   const recover = async (located: Located) => own.recover(located.workspace.id, (await sourceOf(located, false)).source.data);
   const headOf = async (git: WorkCopyGit) => (await runGit(git.gitDir, ["rev-parse", "HEAD"], git.options())).trim();
 
+  /** Why the folder cannot go because of an app's program, or null: none ran
+   * there, or they have ended. */
+  async function endPrograms(path: string): Promise<{ why: string | null; ended: number }> {
+    const { ended, left } = await deps.endProgramsIn?.(path) ?? { ended: 0, left: 0 };
+    return { ended, why: left ? "a program of an app, or something it started, may still run there" : null };
+  }
+
   /** Takes a worktree's folder away and has git forget it, or says why not.
    * `worktree remove` on a folder that is there runs a `git status` in it,
    * through its own `.git`; so what that looks for is asked here first, and
@@ -798,6 +809,13 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     if ((await inCopy(located, async (git) => readIndex(git, await git.theirs()))).some((entry) => entry.mode === SUBMODULE_MODE)) return "it holds a submodule";
     const refused = madePathRefusal(path, workspace);
     if (refused) return refused;
+    const programs = await endPrograms(path);
+    if (programs.why) return programs.why;
+    if (programs.ended) {
+      // What one wrote as it ended cannot be had back either.
+      const held = await uncommitted(workspace.id, { everyFile: true });
+      if (held.tracked.length || held.untracked.length) return "uncommitted changes";
+    }
     await deleteTree(path);
     await runGit(gitDir, ["worktree", "remove", path], quiet());
     await own.forget(workspace.id);
@@ -870,6 +888,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
           const why = await dropWorktree(locate(workspace.id));
           if (why !== null) return keep(`not discarded: ${why}`);
         } else {
+          const { why } = await endPrograms(path);
+          if (why !== null) return keep(`not discarded: ${why}`);
           await deleteTree(path);
           await own.forget(workspace.id);
         }
@@ -1681,7 +1701,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       try {
         if (existsSync(path) || isLink(path)) {
           const refused = madePathRefusal(path, workspace);
-          if (refused) return keep(refused);
+          const why = refused ?? (await endPrograms(path)).why;
+          if (why) return keep(why);
           await deleteTree(path);
         }
         // The folder is gone, so git only forgets the worktree: no force.

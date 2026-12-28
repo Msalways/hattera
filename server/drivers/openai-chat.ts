@@ -19,6 +19,7 @@ import { ASK_USER_TOOL, ASK_USER_TOOL_DEFINITION, askQuestionSummary, parseAskQu
 import { allowsTool, parseToolScope } from "../../shared/tool-scope.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { toolDetailPreview } from "../tool-summary.ts";
+import { missingAppsNotice, missingAppsPrompt } from "../connections/missing.ts";
 import { ChatToolSessionError, mountChatTools, type ChatToolDefinition, type ChatToolSession, type ChatToolResult } from "./chat-mcp-tools.ts";
 import { assertImageTransport, chatImageBudget, chatToolImages, chatUserContent, type ChatContentPart } from "./chat-images.ts";
 import { promptHalves, volatileContextNote, withContextNote } from "./prompt-split.ts";
@@ -354,6 +355,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
    * the stored text would rewrite history the provider has cached. In memory
    * only: after a restart a thread replays as stored, as it always did. */
   const delivered = new Map<string, DeliveredUserMessage[]>();
+  /** The apps each conversation's last turn went without, by thread. */
+  const missingApps = new Map<string, Set<string>>();
   const kept = (input.keptAnswers ?? new KeptAnswers()).forEngine(input.instanceId);
 
   const emit = (event: RuntimeEvent) => {
@@ -702,6 +705,18 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         // A model its provider says cannot call tools gets none, ask_user included.
         const toolsOn = options.tools !== false && (options.toolsFor?.(model) ?? true);
         tools = await mountChatTools(toolsOn ? turn.integrations : undefined, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs);
+        if (tools.missing.length) {
+          const words = missingAppsPrompt(tools.missing);
+          if (typeof messages[0]?.content === "string" && messages[0].role === "system") messages[0].content += words;
+          else messages.unshift({ role: "system", content: words.trim() });
+        }
+        // The person reads it once in a conversation, and again after it worked.
+        const missing = new Set(tools.missing.map(({ name }) => name));
+        const news = tools.missing.filter(({ name }) => !missingApps.get(turn.threadId)?.has(name));
+        missingApps.delete(turn.threadId);
+        if (missing.size) missingApps.set(turn.threadId, missing);
+        if (missingApps.size > MAX_DELIVERED_THREADS) missingApps.delete(missingApps.keys().next().value!);
+        if (news.length) emit({ ...base(turn.threadId, turnId), type: "runtime.notice", message: missingAppsNotice(news) });
         const questionAllowed = toolsOn && allowsTool(scope, { kind: "native", name: ASK_USER_TOOL });
         let optionalQuestionOnly = questionAllowed && tools.definitions.length === 0;
         // The runtime's one built-in tool rides the same list: ask_user is

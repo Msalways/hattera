@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs, NATIVE_DIR } from "../config.ts";
+import { BUDGET_HEADER, EDITION_HEADER } from "../connections/types.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { encodeInjectId, localHost } from "./local-inject.ts";
@@ -224,6 +225,15 @@ describe("buildMcpServers", () => {
     expect(scoped.args[0]).toContain("mcp-gate");
     expect(scoped.env.OMB_GATE_DIRECTORY).toBe("1");
     expect(JSON.parse(JSON.parse(scoped.env.OMB_GATE_UPSTREAM).env.OMB_REMOTE_MCP_DIRECTORY)).toEqual({ name: "whop", toolScope });
+  });
+
+  it("says how much of a result it takes where no gate cuts one", () => {
+    const notes = { type: "http" as const, url: "http://127.0.0.1:1/api/internal/connections/notes", headers: { [EDITION_HEADER]: "a" } };
+    const mounted = (toolScope?: { allow: string[] }) => buildMcpServers({ threadId: "t", text: "hi", ...(toolScope ? { toolScope } : {}), integrations: { custom: { notes } } })?.notes as { env: Record<string, string> };
+    expect(JSON.parse(mounted().env.OMB_REMOTE_MCP_SERVER!).headers).toEqual({ [EDITION_HEADER]: "a", [BUDGET_HEADER]: "8000" });
+    const { env } = mounted({ allow: ["mcp:notes:*"] });
+    expect(env.OMB_GATE_BUDGET).toBe("8000");
+    expect(env.OMB_GATE_UPSTREAM).not.toContain(BUDGET_HEADER);
   });
 
   it("marks a host computer with scope so the extension gates its tools", () => {

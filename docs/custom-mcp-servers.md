@@ -187,7 +187,7 @@ lists 425. Claude Code, and Codex signed in with its own account, look tools
 up as they need them, so they get every server whole, as before. Other
 engines would read every tool's description on every message, and the
 API-model engines stop at 128 tools. So for bots on API models, on Pi, and on
-Codex with a ChatGPT plan, a big URL server shows up as three tools: one that
+Codex with a ChatGPT plan, a big server shows up as three tools: one that
 searches its tools, one that reads a tool's exact inputs, and one that runs a
 tool by name. The search tool says what the server covers, area by area.
 
@@ -196,18 +196,32 @@ A server counts as big when it has more than 40 tools, or more than about
 searching on its own). Smaller servers are listed as they always were. There
 is nothing to configure. A bot's tool selection still holds: it can find and
 run only the tools you chose for it, and an approval card names the tool
-being run, never the search. A big URL server also gets 30 seconds to start
-on a bot's turn, like the Test button gives it; command servers keep eight.
+being run, never the search.
 
-Known limits:
+Known limit:
 
 - **Codex with a ChatGPT plan, on Approve for me, asks about every call.**
   Codex lets a server's read-only tools run without asking, but here every
   tool runs through the one tool that runs them all, which cannot carry each
   tool's own read-only hint. Each Whop call shows a card, naming the tool.
-- **Command servers are not searched yet.** Only URL servers are. A command
-  server with hundreds of tools is still listed whole, and API-model bots
-  refuse more than 128 tools in one turn.
+
+### When a server cannot be used
+
+Hattera opens a bot's servers before its turn starts, and gives each up to 30
+seconds. One that does not start, cannot be reached or needs a new sign-in
+never stops the turn, on any engine: the turn goes on without it. The bot reads
+which server is missing and that it must not act as if it had used it. The chat
+says once which server it was and what to do, and says it again only after
+something changed. A server that could not be opened the last time, in any
+chat, gets five seconds until it was opened or changed. When a turn waits longer
+than two seconds, the chat says for which server.
+
+A server that opens but does not list its tools is named in the chat as well,
+when the engine asks for them, and to the bot from its next turn on. Hattera asks
+it again before each turn, and the bot has its tools once it lists them.
+
+A bot on an API model also goes on without a server whose tools its model
+cannot take, for one because all of them together would be more than 128.
 
 ### Which engines reach which servers
 
@@ -228,8 +242,7 @@ Through the connector, a server's own error for a call (a missing argument,
 an unknown id) reaches the bot with its code and words, so it can fix the
 call; the server's address and header values are removed from it first, and
 connection failures stay generic. A tool call may take as long as the
-engine allows (the connector adds no deadline of its own, except for the
-tool search used by bots that cannot search tools themselves, two minutes).
+engine allows (the connector adds no deadline of its own).
 An HTTP 401 tells the bot to send the message again (a sign-in is refreshed
 when a message starts) and, if that fails, to sign in again or check the
 server's header values in Plugins → MCP servers.
@@ -337,17 +350,21 @@ other, it is given to none.
 - **Credentials are write-only in the UI.** The API returns environment and
   header names, never their values. Leaving an existing value blank keeps it
   saved; removing its line deletes it.
-- **Credentials stay off argv.** `env` values travel in the child
-  environment (Codex argv carries env *names* only; Claude uses the private
-  0600 mcp-config file; ACP passes them in the session payload with the
-  wire log redacted). Header values do the same: Hattera's connector
-  reads them from a private environment record (Codex names only the
-  record's variable on argv; ACP gets it in the session payload), Claude
-  Code from the 0600 file. They do persist as plaintext in the 0600 config file — prefer
-  tokens scoped to the one server. Codex gives its MCP servers their
-  variables from the same environment it runs the bot's shell commands in,
-  so each variable a server needs there is excluded from that shell; a value
-  you already had in your own environment, like a proxy setting, stays.
+- **An engine never has a server's credentials.** It is given an address of
+  Hattera's own on this computer for each server, and a token that is worth
+  something only while that bot works. Hattera starts the command or calls the
+  URL itself, in a process of its own, with the `env` or header values you
+  saved. They are not in the engine's settings, arguments or environment. They
+  do persist as plaintext in Hattera's 0600 config file: prefer tokens scoped
+  to the one server.
+- **A server offers tools, and cannot ask back.** MCP lets a server ask three
+  things of the program that uses it: a question to the person (*elicitation*),
+  the folders it may work in (*roots*), and a text written by the model
+  (*sampling*). Through Hattera a server gets a no to each. Its tools work,
+  except those that cannot go on without such an answer. A bot is told when a
+  server it called asked for one of them. A server that looks first whether it
+  may ask says so in its own words, or leaves the question out. Give it the
+  folder or the answer in its own settings or in the message to the bot.
 - **Proxies.** Where Hattera's own remote proxy connects to a URL
   server, an `https://` server goes through your `HTTPS_PROXY` /
   `HTTP_PROXY` (CONNECT), with this computer's loopback names always added
@@ -357,10 +374,15 @@ other, it is given to none.
   Node 24's fetch hangs on a plain http request sent through it); loopback
   and `NO_PROXY` hosts are reached directly. Proxies set only in macOS
   System Settings are not read.
+  A command gets the same variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+  `ALL_PROXY`, `NO_PROXY`), and on Linux your desktop session (`DISPLAY` and
+  the like) unless the turn is a guest's or holds text from outside. Any other
+  variable of your shell has to be in its `env`, which also comes first.
 - **Testing is bounded.** A command is stopped after the handshake (or eight
   seconds), its output is capped, and its stderr is never sent to the UI. It
-  inherits none of Hattera's workspace or provider credentials; only the
-  environment variables configured for that MCP server are added. A test
+  inherits none of Hattera's workspace or provider credentials; only your
+  proxy settings, your desktop session and the environment variables
+  configured for that MCP server are added. A test
   reads at most 32 MB (Whop's tool list alone is 1.2 MB), and a URL test
   reports only the HTTP status of a refusal.
 - **Addresses are checked.** A URL server needs a full `http://` or

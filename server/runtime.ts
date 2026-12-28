@@ -150,7 +150,7 @@ import { DataFailure } from "./data/types.ts";
 import { TeamComputers, teamComputerAssignment, teamComputerCreate, teamComputerOwner, type TeamComputerRecord } from "./team-computers.ts";
 import { isEffortLevel, MODEL_CHOICE_NEEDED, modelChoiceNeeded, type BotVisibility, type CardAnswerer, type ResolvedSender, type SteerQueueReason, type WireBot, type WireGroup, type WireTask } from "../shared/wire.ts";
 import { isPersistentQuestionCard, QUESTION_DISMISS_MESSAGE, shouldSettleRequestCard } from "../shared/ask-question.ts";
-import { parseToolScope, toolScopeWidens } from "../shared/tool-scope.ts";
+import { canUseMcpServer, parseToolScope, toolScopeWidens, type ToolScope } from "../shared/tool-scope.ts";
 import type { TeamComputersPayload } from "../shared/team-computer.ts";
 import { boatCreateRecoverySnapshot, retireDeletedBoatCreate } from "./boat-create-idempotency.ts";
 import { boatDeletionSnapshot } from "./boat-delete-journal.ts";
@@ -297,6 +297,8 @@ import {
   parseStoredMcpServer,
 } from "./mcp-registry.ts";
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
+import { notPerformed } from "./routes/connections.ts";
+import { type MissingApp, missingAppsNotice, missingAppsPrompt, openingApps } from "./connections/missing.ts";
 import { MCP_OAUTH_CALLBACK_PATH, McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
 import {
@@ -2438,7 +2440,7 @@ const mcpOAuth = new McpOAuthManager({
   },
   onChange: (name) => connections.signInChanged(name),
 });
-/** The apps bots reach by address, all through this server
+/** The apps bots are connected to, all through this server
  * (server/connections/gateway.ts). */
 const connections = createConnectionGateway({
   origin: `http://127.0.0.1:${PORT}`,
@@ -2452,6 +2454,7 @@ const connections = createConnectionGateway({
   },
   signIn: mcpOAuth,
   onChange: (name) => keptAnswers.connectionChanged(name),
+  working: ({ threadId }) => activeInternalGenerationByThread.has(threadId),
   log: { db: () => currentStore()?.hdb.db ?? null, keepDays: () => boundRetentionDays() },
 });
 // OpenCode reads provider keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) from
@@ -2941,10 +2944,12 @@ function revokeEarlierTurnCapabilities(threadId: string): void {
 }
 
 /** Stop, a stall, a deleted bot or thread, a provider change: the thread's
- * bearers are retired too, so nothing that still holds one is honoured again. */
+ * bearers are retired too, so nothing that still holds one is honoured again,
+ * and the apps that run here for it end with the engine. */
 function revokeInternalCapabilitiesForThread(threadId: string): void {
   revokeEarlierTurnCapabilities(threadId);
   sessionCredentials.delete(threadId);
+  connections.endPrograms(threadId);
 }
 
 function revokeAllInternalCapabilities(): void {
@@ -3163,12 +3168,46 @@ function hooksIntegration(botId: string, threadId: string, generation: string): 
   return { url: `http://127.0.0.1:${PORT}`, token };
 }
 
-/** The bot's own connections as this turn's engine gets them: those reached by
- * address through this server, with the conversation's bearer. */
+/** The bot's own connections as this turn's engine gets them: through this
+ * server, with the conversation's bearer. */
 function connectionsIntegration(bot: BotRecord, threadId: string, generation: string) {
   return connections.mount(engineMcpServers(bot), () => mintInternalCapability({
     botId: bot.id, threadId, generation, depth: 0, kind: "connections", skillAuthoring: false, createdBots: 0, openedThreads: 0,
   }));
+}
+
+/** The bot's connections a turn with this tool selection may use, those that
+ * wait for a sign-in among them. */
+function connectionsWanted(bot: BotRecord, scope: ToolScope | undefined): string[] {
+  return Object.keys(managedPolicy.filterMcp(customMcpServers(cfg, bot.mcpServers))).filter((name) => !scope || canUseMcpServer(scope, name));
+}
+
+/** Opens the bot's connections where this turn works, before its engine starts.
+ * One that cannot be used never stops the turn, whatever the engine: it is
+ * taken out of `integrations`, the person is told once in this conversation,
+ * and what is returned tells the bot. */
+async function openConnections(bot: BotRecord, threadId: string, wanted: readonly string[], integrations: Pick<NonNullable<SendTurnInput["integrations"]>, "custom">,
+  place: { cwd: string | undefined; confined: boolean; engine: { builtInTools?: boolean } }, current: () => boolean): Promise<string> {
+  connections.worksIn({ botId: bot.id, threadId }, place.cwd, place.confined);
+  if (!wanted.length) return "";
+  const from = { botId: bot.id, name: bot.name, color: bot.color };
+  const tellMissing = (apps: MissingApp[]) => {
+    store.appendMessage(threadId, { role: "bot", kind: "activity", from, tool: { name: `notice: ${missingAppsNotice(apps)}`, ok: true } });
+  };
+  let waits: Message | undefined;
+  const { missing, news } = await connections.open({ botId: bot.id, threadId }, wanted, integrations.custom ?? {}, {
+    // `ok` stays undefined while it waits, so the live label says it.
+    waits: (names) => { waits = store.appendMessage(threadId, { role: "bot", kind: "activity", from, tool: openingApps(names) }); },
+    // An engine whose every tool is mounted by Hattera says it itself (openai-chat.ts).
+    ...(place.engine.builtInTools === false ? {} : { unlisted: (app: MissingApp) => tellMissing([app]) }),
+  });
+  if (waits?.tool) store.patchMessage(threadId, waits.id, { tool: { ...waits.tool, ok: true } });
+  if (!missing.length || !current()) return "";
+  const custom = Object.fromEntries(Object.entries(integrations.custom ?? {}).filter(([name]) => !missing.some((app) => app.name === name)));
+  if (Object.keys(custom).length) integrations.custom = custom;
+  else delete integrations.custom;
+  if (news.length) tellMissing(news);
+  return missingAppsPrompt(missing);
 }
 
 type DirectTurnDispatchClaim = {
@@ -4757,7 +4796,7 @@ try {
 // GET /api/routing/health and Settings (A3).
 if (routingSpineEnabled(cfg)) {
   try {
-    startRoutingSpine({ store: currentStore(), dataDir: DATA_DIR, ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
+    startRoutingSpine({ store: currentStore(), dataDir: DATA_DIR, programs: connections, ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
       const engine = threadEngine(instanceId);
       return engine ? signedOut(engine) : false;
     }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
@@ -5382,6 +5421,7 @@ keptAnswers.bind({
 });
 store.onChange((change) => {
   if (change.type === "bot" || change.type === "bot.deleted") connections.recheckBot(change.botId);
+  if (change.type === "thread.deleted") connections.endPrograms(change.threadId);
   if (change.type === "bot" || change.type === "group" || change.type === "group.deleted" || change.type === "thread.deleted") keptAnswers.levelsChanged();
 });
 
@@ -10645,7 +10685,7 @@ bus.subscribe((received: RuntimeEvent) => {
       // informational: the turn carries on. The prefix keeps it a status row
       // the person always sees (src/lib/activity-runs.ts), never a tool step
       // hidden with Tool calls off.
-      pushMessage({ role: "bot", kind: "activity", tool: { name: `notice: ${event.message.slice(0, 240)}`, ok: true } });
+      pushMessage({ role: "bot", kind: "activity", tool: { name: `notice: ${event.message.slice(0, 600)}`, ok: true } });
       break;
     case "runtime.error":
       noteTurnError({ instanceId: event.providerInstanceId, threadId: event.threadId, message: event.message, resetsAt: event.quotaResetsAt, setup: event.setup });
@@ -14134,7 +14174,9 @@ async function startTurn(
       // user-configured MCP servers (config.json mcpServers): same rule as
       // composio — only to a driver that can mount them. Their tools are
       // never pre-allowed, so every call rides the normal permission flow.
+      let wantedApps: string[] = [];
       if (!outsideText && instance.adapter.capabilities.customMcp === true) {
+        wantedApps = connectionsWanted(bot, toolScope);
         const custom = await connectionsIntegration(bot, threadId, dispatchClaimId);
         if (Object.keys(custom).length) integrations.custom = custom;
       }
@@ -14771,6 +14813,11 @@ async function startTurn(
       if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
         throw new DirectTurnSetupCancelled("turn stopped before dispatch");
       }
+      const missingApps = await openConnections(bot, threadId, wantedApps, integrations, { cwd, confined: guestConfined, engine: instance.adapter.capabilities },
+        () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId));
+      if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
+        throw new DirectTurnSetupCancelled("turn stopped while its apps were opened");
+      }
       // Mint the browser bearer at the last possible moment. The desktop
       // registration is asynchronous, so validate this exact setup claim
       // again inside browserIntegration before the capability is published.
@@ -14875,6 +14922,7 @@ async function startTurn(
         // bot whose driver actually mounted the tools
         { id: "composio", label: "Connected apps", text: integrations.composio ? composioSystemPrompt(liveBot?.connectorTools ?? bot.connectorTools) + describeConnectorScopes((liveBot ?? bot).connectorScopes) : "" },
         { id: "mcp", label: "MCP servers", text: customMcpPrompt(Object.keys(integrations.custom ?? {})) },
+        { id: "missing-apps", label: "Missing apps", text: missingApps },
         { id: "browser", label: "Browser", text: integrations.browser ? BUILT_IN_BROWSER_SYSTEM_PROMPT : "" },
         { id: "data", label: "Data", text: integrations.data ? BUILT_IN_DATA_SYSTEM_PROMPT : "" },
         { id: "coordination", label: "Team", text: coordinationPrompt ? ` ${coordinationPrompt}` : "" },
@@ -15962,6 +16010,9 @@ async function deleteBotWithLifecycle(botId: string, revalidate: () => void = ()
           const target = perBotLocalVmTarget(bot.id);
           localVmIdles.get(target.key)?.cancel();
           localVmIdles.delete(target.key);
+          // Its folder goes with it, and a program that works there would keep
+          // that from being deleted on Windows.
+          await connections.endProgramsIn(workspaceDir(bot.id));
           // Provider and local-computer teardown above can await for an
           // arbitrary amount of time. A reviewed Chief deletion is bound to
           // the exact target profile it presented; re-check that receipt at
@@ -17420,9 +17471,11 @@ async function runGroupMemberTurn(
     return true;
   }
   // user-configured MCP servers: same gating as the 1:1 site above.
+  let wantedApps: string[] = [];
   if (!holdsOutsideText(threadId) && instance.adapter.capabilities.customMcp === true) {
     // Interrupted while the connected apps were set up: no turn to mint for.
     if (isCancelled?.()) return false;
+    wantedApps = connectionsWanted(bot, toolScopeForTurn(bot.id));
     const custom = await connectionsIntegration(bot, threadId, internalGeneration);
     if (Object.keys(custom).length) integrations.custom = custom;
   }
@@ -17819,6 +17872,9 @@ async function runGroupMemberTurn(
   const cwd = workspace && cloudGuestOpened(threadId)
     ? ensureTaskWorkspace(bot.id, threadId)
     : groupTurnCwd(workspace, () => store.pinGroupCwd(readyGroup.id, threadId));
+  const missingApps = await openConnections(readyBot, threadId, wantedApps, integrations,
+    { cwd, confined: roomGuestConfined || confinedTurn(threadId), engine: instance.adapter.capabilities }, roomSetupIsCurrent);
+  if (!roomSetupIsCurrent()) return false;
   {
     const drift = checkSoulDrift(bot.id, bot.soul ?? "", bot.soulHash ?? "");
     if (drift.drift !== Boolean(bot.soulDrift)) store.patchBot(bot.id, { soulDrift: drift.drift });
@@ -17851,6 +17907,7 @@ async function runGroupMemberTurn(
     { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(cfg.profile) },
     { id: "files", label: "File locations", text: workspace ? workspaceLocationsPrompt(bot.id, cwd, readyBot.cwd, { attachFile: Boolean(integrations.agents) && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "" },
     { id: "mcp", label: "MCP servers", text: customMcpPrompt(Object.keys(integrations.custom ?? {})) },
+    { id: "missing-apps", label: "Missing apps", text: missingApps },
     { id: "computer", label: "Computer", text: computerPrompt(roomComputerPromptKind) },
     { id: "team-computer", label: "Team computer", text: teamComputerPrompt(roomTeamComputer) },
     { id: "plan", label: "Surface", text: surfacePrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { note: roomPlan.note, cloudHome: Boolean(CLOUD_HOME) }) },
@@ -18037,6 +18094,7 @@ async function runGroupMemberTurn(
     // was sent with, a Chief's delegated level included (request.opened).
     const turnApprovalMode = roomTurnApprovalMode(readyBot, threadId, orchestration, preparedSelection);
     if (!done) releaseTurnLevel = roomTurnLevels.dispatched(threadId, readyBot.id, turnApprovalMode);
+    connections.worksIn({ botId: readyBot.id, threadId }, cwd, roomGuestConfined || confinedTurn(threadId));
     guardTurnDispatch(engine.sendTurn({
         threadId,
         ...(roomSessionKey ? { sessionKey: roomSessionKey } : {}),
@@ -22666,7 +22724,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (path.startsWith("/api/internal/")) {
       const internalCapability = authorizedInternalCapability(req.headers.authorization);
       /** Whether the bearer's conversation goes on: its next turn uses it again. */
-      const returns = () => betweenTurns(path, req.headers.authorization, heldConnectionBearers());
+      const returns = () => {
+        const held = betweenTurns(path, req.headers.authorization, heldConnectionBearers());
+        if (held) notPerformed(res, BETWEEN_TURNS);
+        return held;
+      };
       if (!internalCapability) {
         return returns() ? json(res, 503, { error: BETWEEN_TURNS }) : json(res, 401, { error: "unauthorized" });
       }
