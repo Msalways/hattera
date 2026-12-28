@@ -9,6 +9,10 @@ export const MOVE_ASIDE = "move hattera.db, hattera.db-wal and hattera.db-shm ou
 export const ONLY_IN_STORE = "model routing's choices, runs, projects, knowledge memory, and what routines saw in apps";
 export const DAMAGED = `hattera.db is damaged. Stop Hattera, ${MOVE_ASIDE} Lost with the old one: ${ONLY_IN_STORE}. Bots and chats stay.`;
 
+/** What the owner reads about a failure of hattera.db. Whoever it failed for
+ * words it with SQLite's own two sentences for damage, which say no way out. */
+export const storeWords = (why: string): string => /database disk image is malformed|file is not a database/.test(why) ? DAMAGED : why;
+
 /** Throws, as damage, when the pages of an open database do not hold together. */
 export function assertSound(db: DatabaseSync): void {
   const { integrity_check: result } = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };

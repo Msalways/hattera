@@ -196,6 +196,26 @@ describe("durable timers (P2-10)", () => {
     expect(reports.at(-1)).toContain("is not tried again");
   });
 
+  it("does a timer again whose failure could not be written down either", async () => {
+    const clock = testClock();
+    const hdb = open();
+    const timers = createTimerService(hdb, { now: clock.now, alarm: clock.alarm, report: () => undefined });
+    let calls = 0;
+    timers.handle("backup", () => {
+      if (++calls > 1) return;
+      // The disk fills up between the claim and the work.
+      hdb.db.exec("PRAGMA query_only = ON");
+      hdb.db.exec("DELETE FROM timers");
+    });
+    timers.schedule("backup", "daily", clock.now() + 1_000);
+    await timers.start();
+    await clock.advance(1_000);
+    expect(timers.pending({ kind: "backup", ref: "daily" })).toEqual([]);
+    hdb.db.exec("PRAGMA query_only = OFF");
+    await clock.advance(24 * 3_600_000);
+    expect(calls).toBe(2);
+  });
+
   it("keeps the alarm to at most an hour, so a far timer is reached in steps", async () => {
     const clock = testClock();
     const timers = createTimerService(open(), { now: clock.now, alarm: clock.alarm });

@@ -241,8 +241,16 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
     report(`timer ${timer.id} (${timer.kind} for ${timer.ref}) failed on try ${timer.attempts}; tried again later: ${why}`);
   }
 
+  /** Kept until it is written: a disk that fills up meanwhile must not leave
+   * a timer fired that never did its work, with none after it. */
+  const owed: [Timer, unknown][] = [];
+  function settleOwed(): void {
+    for (; owed.length; owed.shift()) failed(...owed[0]!);
+  }
+
   async function fireLoop(): Promise<Timer[]> {
     const fired: Timer[] = [];
+    settleOwed();
     do {
       again = false;
       for (let timer = claimNext(); timer && !stopped; timer = claimNext()) {
@@ -250,7 +258,8 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
         try {
           await handlers.get(timer.kind)!(timer);
         } catch (error) {
-          failed(timer, error);
+          owed.push([timer, error]);
+          settleOwed();
         }
       }
       reportUnhandled(now());

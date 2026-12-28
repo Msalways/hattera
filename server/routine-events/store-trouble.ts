@@ -22,7 +22,7 @@ export function storeTroubleWords(app: string, file: StoreTrouble | undefined): 
   const start = `Hattera cannot keep what it sees in ${app}`;
   switch (file) {
     case "full": return `${start}: the disk is full. Make room. If it goes on, restart Hattera.`;
-    case "damaged": return `${start}: its file for this is damaged. Needs you says what to do.`;
+    case "damaged": return `${start}: its file for this is damaged. The owner sees in Needs you what to do.`;
     case "newer": return `${start}: a newer Hattera made its file for this. Update Hattera.`;
     case undefined: return `${start}: it cannot use its file for this. Check that the disk has room. If it goes on, restart Hattera.`;
   }
