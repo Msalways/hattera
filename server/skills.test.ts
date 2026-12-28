@@ -479,6 +479,18 @@ describe("install → review → enable lifecycle", () => {
 });
 
 describe("staged skill writes", () => {
+  it("lets a newer write take the place of one that lies aside, never of one that waits for an answer", () => {
+    const stage = (text: string, aside?: true) => stageSkillWrite(bot, { action: "create", files: [{ path: "SKILL.md", content: SKILL("aside-skill", text) }], ...(aside ? { aside } : {}) });
+    const first = stage("First.", true), second = stage("Second.", true);
+    if ("error" in first || "error" in second) throw new Error("not staged");
+    expect(listStagedSkillWrites(bot).map(({ id }) => id)).toEqual([second.id]);
+    expect(applyStagedSkillWrite(bot, first.id, { expectedSha256: first.sha256 })).toHaveProperty("error");
+    const waiting = stage("Third.");
+    if ("error" in waiting) throw new Error(waiting.error);
+    expect(stage("Fourth.", true)).toHaveProperty("error");
+    expect(listStagedSkillWrites(bot).map(({ id }) => id)).toContain(waiting.id);
+  });
+
   it("lands a create as staged and only enables the reviewed bytes on approval", () => {
     const staged = stageSkillWrite(bot, {
       action: "create",

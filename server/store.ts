@@ -2,6 +2,7 @@
 // thread→instance binding and per-instance resume cursors — upstream's
 // ProviderSessionDirectory, recipe step 6: persist the binding from day
 // one). messages-<threadId>.json holds the folded transcript.
+import type { ModelOnTrial } from "./model-watch.ts";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, mkdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -435,6 +436,9 @@ export interface BotRecord extends Omit<WireBot, "avatarUrl" | "tasks"> {
   lastProfileRequestId?: string;
   /** Receipt committed with a reviewed team batch; prevents replay after a lost response. */
   lastTeamSetupReceipt?: { requestId: string; result: TeamSetupResult };
+  /** A checked change of model whose first run has not come yet: the old
+   * model comes back if that run cannot start (model-watch.ts). */
+  modelOnTrial?: ModelOnTrial;
   /** Organization library only: each part's release and written hashes
    * (server/package-parts.ts), for the later automatic update. */
   packageBase?: Partial<Record<AgentPart, PartPair>>;
@@ -448,7 +452,7 @@ export interface BotRecord extends Omit<WireBot, "avatarUrl" | "tasks"> {
  * WireTask[], avatarUrl is coerced to always-present). The exactness
  * assertion fails to compile when either side drifts, so a new server
  * field forces a decision — wire-visible or private here. */
-export type BotWirePrivateKeys = "resumeCursors" | "tasks" | "avatarUrl" | "approvalGrant" | "lastProfileRequestId" | "lastTeamSetupReceipt" | "packageBase" | "assignedSkills";
+export type BotWirePrivateKeys = "resumeCursors" | "tasks" | "avatarUrl" | "approvalGrant" | "lastProfileRequestId" | "lastTeamSetupReceipt" | "modelOnTrial" | "packageBase" | "assignedSkills";
 export type BotWireProjection = Pick<BotRecord, Exclude<keyof BotRecord, BotWirePrivateKeys>>;
 export type BotWireProjectionIsExact = AssertExact<Omit<WireBot, "avatarUrl" | "tasks">, BotWireProjection> & AssertSameKeys<Omit<WireBot, "avatarUrl" | "tasks">, BotWireProjection>;
 export const botWireProjectionIsExact: BotWireProjectionIsExact = true;
@@ -2005,7 +2009,10 @@ export class Store {
         const previous = nextBots[at];
         next = { ...previous, ...operation.fields };
         if (next.name !== previous.name) renamed.add(next.id);
-        if (operation.fields.modelSelection) next.tasks = this.withDefaultModel(previous, operation.fields.modelSelection);
+        if (operation.fields.modelSelection) {
+          next.tasks = this.withDefaultModel(previous, operation.fields.modelSelection);
+          if (!sameModelSelection(previous.modelSelection, operation.fields.modelSelection)) delete next.modelOnTrial;
+        }
         nextBots[at] = next;
       }
       if (operation.fields.chiefOfStaff === false) delete next.managedSections;
@@ -2069,7 +2076,8 @@ export class Store {
   applyModelDefault(id: string, modelSelection: ModelSelection): BotRecord | null {
     const previous = this.bot(id);
     if (!previous) return null;
-    const next: BotRecord = { ...previous, modelSelection: structuredClone(modelSelection), tasks: this.withDefaultModel(previous, modelSelection) };
+    // Whoever chose this model, the one that was watched is not in question any more.
+    const next: BotRecord = { ...previous, modelSelection: structuredClone(modelSelection), modelOnTrial: undefined, tasks: this.withDefaultModel(previous, modelSelection) };
     this.saveBots(this.bots.map((candidate) => candidate.id === id ? next : candidate));
     this.bots = this.bots.map((candidate) => candidate.id === id ? next : candidate);
     this.emit({ type: "bot", botId: id });
@@ -2146,6 +2154,8 @@ export class Store {
     // store normalizes them itself: API patches arrive pre-validated, import
     // paths pass {}, and an internal caller that skips the parser still
     // lands canonical data or stops here.
+    // A model someone chose here ends the watch on the one before.
+    if (patch.modelSelection && !Object.hasOwn(patch, "modelOnTrial")) patch = { ...patch, modelOnTrial: undefined };
     if (patch.connectorTools !== undefined) {
       const parsed = parseConnectorTools(patch.connectorTools);
       if (!parsed.ok) throw new Error(parsed.error);
@@ -2493,6 +2503,7 @@ export class Store {
         if (bot.computer === undefined && keepsCloud) patch.computer = "cloud";
         if (needsAsk(bot)) { Object.assign(patch, structuredClone(askNow)); botAsk = true; }
         patch.modelSelection = structuredClone(replacement);
+        patch.modelOnTrial = undefined;
       }
       if (bot.fallback?.some(retired)) {
         const kept = bot.fallback.filter(candidate => !retired(candidate));
@@ -2925,7 +2936,7 @@ export class Store {
     // every other thread keeps its model and the level it runs at now.
     const others = updateBotDefault ? this.withDefaultModel(bot, selection)! : bot.tasks!;
     const nextTasks = bot.tasks!.map((candidate, index) => candidate === task ? nextTask : others[index]!);
-    const botPatch = updateBotDefault ? { modelSelection: structuredClone(selection), ...approval } : {};
+    const botPatch = updateBotDefault ? { modelSelection: structuredClone(selection), modelOnTrial: undefined, ...approval } : {};
     this.saveBots(this.bots.map((candidate) => candidate === bot ? { ...bot, ...botPatch, tasks: nextTasks } : candidate));
     bot.tasks!.forEach((candidate, index) => Object.assign(candidate, nextTasks[index]));
     Object.assign(bot, botPatch);
@@ -2949,14 +2960,17 @@ export class Store {
       const fallback = backups?.filter((choice, index, all) => all.findIndex((other) => other.instanceId === choice.instanceId && other.model === choice.model) === index);
       const tasks = (bot.tasks ?? []).map((task) => (task.modelSelection ? swap(task.modelSelection, { botId: bot.id, threadId: task.threadId }) : undefined));
       const same = modelSelection === bot.modelSelection && !backups?.some((choice, index) => choice !== bot.fallback![index]) && (bot.tasks ?? []).every((task, index) => task.modelSelection === tasks[index]);
-      return same ? [] : [{ bot, modelSelection, fallback, tasks }];
+      // A watched model goes by its new name too.
+      const trial = bot.modelOnTrial && { ...bot.modelOnTrial, from: swap(bot.modelOnTrial.from, { botId: bot.id }), to: swap(bot.modelOnTrial.to, { botId: bot.id }) };
+      return same ? [] : [{ bot, modelSelection, fallback, tasks, trial }];
     });
     if (!changes.length) return false;
-    const next = new Map(changes.map(({ bot, modelSelection, fallback, tasks }) => [bot, { ...bot, modelSelection, ...(fallback ? { fallback } : {}),
+    const next = new Map(changes.map(({ bot, modelSelection, fallback, tasks, trial }) => [bot, { ...bot, modelSelection, ...(trial ? { modelOnTrial: trial } : {}), ...(fallback ? { fallback } : {}),
       ...(bot.tasks ? { tasks: bot.tasks.map((task, index) => (tasks[index] ? { ...task, modelSelection: tasks[index] } : task)) } : {}) }]));
     this.saveBots(this.bots.map((bot) => next.get(bot) ?? bot));
-    for (const { bot, modelSelection, fallback, tasks } of changes) {
+    for (const { bot, modelSelection, fallback, tasks, trial } of changes) {
       bot.modelSelection = modelSelection;
+      if (trial) bot.modelOnTrial = trial;
       if (fallback) bot.fallback = fallback;
       bot.tasks?.forEach((task, index) => { if (tasks[index]) task.modelSelection = tasks[index]; });
       this.emit({ type: "bot", botId: bot.id });

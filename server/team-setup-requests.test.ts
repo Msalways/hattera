@@ -43,9 +43,12 @@ function harness(caps?: Record<string, { driverKind: string; agentsMcp: boolean 
   const autoApply = vi.fn(() => false);
   const targetBusy = vi.fn((id: string, _sourceThreadId?: string) => Boolean(store.bot(id)?.busy));
   const validateChange = vi.fn();
-  const canPersist = vi.fn((): { ok: true } | { ok: false; status: number; error: string } => ({ ok: true }));
+  const archiveBot = vi.fn((_botId: string): string[] => []);
+  const startsCharging = vi.fn((_selection: { instanceId: string }) => false);
+  const widerLevel = vi.fn(() => false);
+  const canPersist = vi.fn((_botId: string, _threadId: string, _opensCard: boolean): { ok: true } | { ok: false; status: number; error: string } => ({ ok: true }));
   const service = new TeamSetupRequestService({ store, teams: () => teams, maxBots: 100, canAccessTeam,
-    canPersist, ownsThread: () => sourceExists, targetBusy, deleteBot, autoApply, validateChange,
+    canPersist, ownsThread: () => sourceExists, targetBusy, deleteBot, autoApply, validateChange, archiveBot, startsCharging, widerLevel,
     validateModel: (selection, current) => {
       if (!({ claude: ["sonnet", "opus"], codex: ["gpt-fixture"] }[selection.instanceId]?.includes(selection.model))) return "Model is not in the current catalog";
       return current?.approvalMode === "full" && selection.instanceId !== current.modelSelection.instanceId ? "Existing permissions are incompatible" : null;
@@ -55,7 +58,7 @@ function harness(caps?: Record<string, { driverKind: string; agentsMcp: boolean 
   const propose = (operations: unknown[], newTeams: string[] = []) => service.propose({ botId: chief.id, threadId: chief.threadId, plan: { reason: "Requested specialist setup", operations, newTeams } });
   const submit = (operations: unknown[], newTeams: string[] = []) => service.submit({ botId: chief.id, threadId: chief.threadId, plan: { reason: "Requested specialist setup", operations, newTeams } });
   const resolve = (requestId: string, behavior = "allow") => service.resolve({ botId: chief.id, threadId: chief.threadId, requestId, behavior });
-  return { service, store, chief, peer, bot, teams, propose, submit, resolve, apply, deleteBot, messages, autoApply, targetBusy, validateChange, canPersist, removeSource: () => { sourceExists = false; } };
+  return { service, store, chief, peer, bot, teams, propose, submit, resolve, apply, deleteBot, messages, autoApply, targetBusy, validateChange, canPersist, archiveBot, startsCharging, widerLevel, removeSource: () => { sourceExists = false; } };
 }
 const specialist = (key: string, section: string, modelSelection = { instanceId: "claude", model: "sonnet" }) => ({ action: "create", key,
   fields: { name: key, title: "Specialist", soul: "Finish the assigned work.", section, modelSelection } });
@@ -555,5 +558,126 @@ describe("Full Access team setup", () => {
     expect(h.chief.lastTeamSetupReceipt?.result.state).toBe("applied");
     expect(h.apply).toHaveBeenCalledTimes(1);
     expect(h.messages).toHaveLength(0);
+  });
+});
+
+describe("a setup that is checked before it is used", () => {
+  const lay = (h: ReturnType<typeof harness>, operations: unknown[], newTeams: string[] = [], suggestion?: true) => h.service.layAside({ botId: h.chief.id, threadId: h.chief.threadId,
+    ...(suggestion ? { suggestion } : {}), plan: { reason: "Because\u200b I say so", operations, newTeams } });
+  const undo = (h: ReturnType<typeof harness>, requestId: string) => h.service.undo({ botId: h.chief.id, threadId: h.chief.threadId, requestId });
+
+  it("is saved without being used, then applied with a notice, and put back whole by Undo", async () => {
+    const h = harness();
+    const proposal = lay(h, [{ action: "update", botId: h.peer.id, fields: { title: "Checker", soul: "Check." } }, specialist("Theo", "Work")]);
+    expect(proposal.personOnly()).toBeNull();
+    expect(h.peer.title).toBe("");
+    expect(h.messages.at(-1)?.card).toMatchObject({ dismissed: true, aside: { reason: "unfinished" } });
+    expect(proposal.detail).toContain("“Because[U+200B] I say so”");
+    // The bot's reason is on the card and not in what is checked.
+    expect(`${proposal.change.before}${proposal.change.after}`).not.toContain("I say so");
+
+    await proposal.use();
+    expect(h.peer).toMatchObject({ title: "Checker", soul: "Check." });
+    expect(h.messages.at(-1)?.card).toMatchObject({ autoApplied: true, answered: "allow", aside: undefined });
+    const theo = h.store.bots.find((bot) => bot.name === "Theo")!;
+    expect(undo(h, proposal.requestId)).toMatchObject({ state: "undone" });
+    expect(h.peer).toMatchObject({ title: "", soul: "" });
+    expect(h.archiveBot).toHaveBeenCalledExactlyOnceWith(theo.id);
+    expect(undo(h, proposal.requestId)).toMatchObject({ state: "already_undone" });
+  });
+
+  it("is not used over a change made meanwhile, and not undone over one made since", async () => {
+    const h = harness();
+    const first = lay(h, [{ action: "update", botId: h.peer.id, fields: { title: "Checker" } }]);
+    h.peer.title = "The person's title";
+    await expect(async () => first.use()).rejects.toThrow();
+    expect(h.peer.title).toBe("The person's title");
+    const second = lay(h, [{ action: "update", botId: h.peer.id, fields: { title: "Checker" } }]);
+    await second.use();
+    h.peer.title = "Mine again";
+    expect(undo(h, second.requestId)).toMatchObject({ state: "invalid", stale: true });
+    expect(h.peer.title).toBe("Mine again");
+
+    // Value by value, and a new bot someone changed since stays.
+    const third = lay(h, [{ action: "update", botId: h.peer.id, fields: { title: "Checker", soul: "Check." } }, specialist("Theo", "Work"), specialist("Una", "Work")]);
+    await third.use();
+    h.peer.title = "Mine once more";
+    h.store.bots.find((bot) => bot.name === "Theo")!.soul = "The person's words.";
+    expect(undo(h, third.requestId)).toMatchObject({ state: "undone", partly: true });
+    expect(h.peer).toMatchObject({ title: "Mine once more", soul: "" });
+    expect(h.archiveBot).toHaveBeenCalledExactlyOnceWith(h.store.bots.find((bot) => bot.name === "Una")!.id);
+    expect(h.messages.at(-1)?.card).toMatchObject({ undonePartly: true });
+  });
+
+  it("archives a new bot on Undo although it is working", async () => {
+    const h = harness();
+    const proposal = lay(h, [specialist("Theo", "Work")]);
+    await proposal.use();
+    const theo = h.store.bots.find((bot) => bot.name === "Theo")!;
+    theo.busy = true;
+    h.archiveBot.mockReturnValue([h.peer.id, theo.id]);
+    expect(undo(h, proposal.requestId)).toMatchObject({ state: "undone" });
+    expect(h.archiveBot).toHaveBeenCalledExactlyOnceWith(theo.id);
+    expect(h.messages.at(-1)?.card).toMatchObject({ undone: true, undoneGoOn: [h.peer.name] });
+  });
+
+  it("gives a renamed bot its name back when the new bot that has it goes", async () => {
+    const h = harness();
+    const name = h.peer.name;
+    const proposal = lay(h, [{ action: "update", botId: h.peer.id, fields: { name: "Older" } }, specialist(name, "Work")]);
+    await proposal.use();
+    expect(undo(h, proposal.requestId)).toMatchObject({ state: "undone" });
+    expect(h.peer.name).toBe(name);
+  });
+
+  it("leaves to the person who leads, which teams there are, what costs, and what cannot be undone", () => {
+    const h = harness();
+    h.startsCharging.mockImplementation((selection) => selection.instanceId === "codex");
+    const update = (fields: object) => lay(h, [{ action: "update", botId: h.peer.id, fields }]).personOnly();
+    h.peer.section = "Engineering";
+    expect(update({ chiefOfStaff: true })).toBe("lead");
+    h.peer.section = "Work";
+    expect(update({ section: "Engineering" })).toBe("team");
+    expect(update({ modelSelection: { instanceId: "codex", model: "gpt-fixture" } })).toBe("pays-per-use");
+    expect(update({ title: "Checker" })).toBeNull();
+    h.widerLevel.mockReturnValueOnce(true);
+    expect(update({ title: "Reviewer" })).toBe("wider-level");
+    expect(lay(h, [specialist("Mira", "Research")], ["Research"]).personOnly()).toBe("team");
+    // It opens no card, so it neither needs a free place nor blocks the next.
+    expect(lay(h, [specialist("Theo", "Work")], [], true).personOnly()).toBe("suggestion");
+    expect(lay(h, [specialist("Una", "Work")], [], true).personOnly()).toBe("suggestion");
+    expect(h.canPersist.mock.lastCall?.[2]).toBe(false);
+    expect(h.service.layAside({ botId: h.chief.id, threadId: h.chief.threadId, targetBotId: h.peer.id, reason: "Not needed" }).personOnly()).toBe("deletion");
+    expect(h.apply).not.toHaveBeenCalled();
+    expect(h.deleteBot).not.toHaveBeenCalled();
+  });
+
+  it("can be taken up by the person later, and stays when a bot is busy", async () => {
+    const h = harness();
+    const proposal = lay(h, [{ action: "update", botId: h.peer.id, fields: { title: "Checker" } }]);
+    h.peer.busy = true;
+    await expect(h.resolve(proposal.requestId)).rejects.toMatchObject({ status: 409 });
+    expect(h.messages.at(-1)?.card?.aside).toBeDefined();
+    h.peer.busy = false;
+    expect((await h.resolve(proposal.requestId))?.result.state).toBe("applied");
+    expect(h.peer.title).toBe("Checker");
+  });
+
+  it("names a changed model for the watch, and Undo leaves the model alone once it came back", async () => {
+    const h = harness();
+    const proposal = lay(h, [{ action: "update", botId: h.peer.id, fields: { title: "Checker", modelSelection: { instanceId: "claude", model: "opus" } } }]);
+    expect(await proposal.use()).toMatchObject({ models: [{ botId: h.peer.id, from: { model: "sonnet" }, to: { model: "opus" } }] });
+    h.peer.modelSelection = { instanceId: "claude", model: "sonnet" };
+    h.service.modelCameBack({ threadId: h.chief.threadId, requestId: proposal.requestId, targetBotId: h.peer.id });
+    expect(h.messages.at(-1)?.card?.modelCameBack).toBe(true);
+    expect(undo(h, proposal.requestId)).toMatchObject({ state: "undone" });
+    expect(h.peer).toMatchObject({ title: "", modelSelection: { model: "sonnet" } });
+
+    // The model was all it changed: nothing is left to put back.
+    const only = lay(h, [{ action: "update", botId: h.peer.id, fields: { modelSelection: { instanceId: "claude", model: "opus" } } }]);
+    await only.use();
+    h.peer.modelSelection = { instanceId: "claude", model: "sonnet" };
+    h.service.modelCameBack({ threadId: h.chief.threadId, requestId: only.requestId, targetBotId: h.peer.id });
+    expect(undo(h, only.requestId)).toEqual({ claimed: true, state: "undone" });
   });
 });

@@ -28,7 +28,8 @@ it("applies the bot's own alert and voice changes at once, refuses a stale Undo,
   };
   try {
     const bot = (await api("POST", "/api/bots", { name: "Profile fixture" }, 201)).bot;
-    await control("send", "--bot", bot.id, "--task", bot.threadId, "--text", "Review my profile preferences.");
+    // Typed in the app, so these are the person's own turns.
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Review my profile preferences." }, 202);
     let token = "";
     await expect.poll(() => {
       try { token = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN; }
@@ -47,13 +48,13 @@ it("applies the bot's own alert and voice changes at once, refuses a stale Undo,
     writeFileSync(gate, "finish");
     await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).bots.find((candidate: any) => candidate.id === bot.id).busy,
       { timeout: 15_000 }).toBe(false);
-    // The profile moved since, so Undo refuses and changes nothing.
+    // Every title but the last was replaced since, so Undo leaves it alone.
     const undo = (requestId: string, expected = 200) => api("POST", `/api/threads/${bot.threadId}/undo`, { requestId }, expected);
-    expect(await undo(applied.at(-1)!.requestId, 409)).toMatchObject({ code: "changed-since" });
+    expect(await undo(applied.at(-2)!.requestId, 409)).toMatchObject({ code: "changed-since" });
     expect((await control("wait", "--bot", bot.id, "--task", bot.threadId, "--timeout", "20")).status).toBe("settled");
     const previousPid = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid;
     unlinkSync(gate);
-    await control("send", "--bot", bot.id, "--task", bot.threadId, "--text", "Propose fresh preferences after the old cards expired.");
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Propose fresh preferences after the old cards expired." }, 202);
     await expect.poll(() => JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).pid,
       { timeout: 15_000 }).not.toBe(previousPid);
     token = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
