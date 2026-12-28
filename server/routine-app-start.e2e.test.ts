@@ -28,6 +28,8 @@ it.skipIf(!process.env.CI)("keeps a routine that starts from an app off without 
     const home = (await wire()).threadId as string;
     await api("PATCH", "/api/config", { features: { routinesInConversation: true } });
 
+    // No app here can start a routine yet, so none is offered.
+    expect(await api("GET", "/api/routines/starts")).toEqual({ starts: [] });
     const starts = [{ kind: "app", app: "postbox", start: "mail-arrived", connection: "invented:mine" }];
     const onlyIf = [{ field: "subject", kind: "text", compare: "contains", values: ["invoice"], start: "start-1" }];
     const wanted = { name: "Bills", prompt: "Sort the bills.", botId: bot.id, starts, onlyIf, schedule: { type: "daily", time: "09:00", weekdays: [1] } };
@@ -38,8 +40,11 @@ it.skipIf(!process.env.CI)("keeps a routine that starts from an app off without 
     // This server routes nothing, and what is too old is cleared here too.
     expect((await api("GET", "/api/config")).features?.routingSpine).not.toBe(true);
     const hattera = new DatabaseSync(join(dataDir, "hattera.db"), { readOnly: true });
-    try { expect(hattera.prepare("SELECT state, count(*) AS n FROM timers WHERE kind = 'old_records' GROUP BY state ORDER BY state").all()).toEqual([{ state: "fired", n: 1 }, { state: "pending", n: 1 }]); }
-    finally { hattera.close(); }
+    try {
+      expect(hattera.prepare("SELECT state, count(*) AS n FROM timers WHERE kind = 'old_records' GROUP BY state ORDER BY state").all()).toEqual([{ state: "fired", n: 1 }, { state: "pending", n: 1 }]);
+      // Nothing is watched, so nothing about it is kept.
+      expect(hattera.prepare("SELECT (SELECT count(*) FROM routine_watches) AS watches, (SELECT count(*) FROM routine_events) AS events").get()).toEqual({ watches: 0, events: 0 });
+    } finally { hattera.close(); }
 
     writeFileSync(planPath, JSON.stringify({ [bot.id]: { turns: [{ steps: [{ tool: "propose_profile", arguments: { title: "Owned", reason: "asked" }, expectError: true }], reply: "The bills are sorted." },
       { steps: [{ tool: "propose_routine_action", arguments: { action: "resume", routine_id: routine.id }, expectError: true }], reply: "Someone with all rights has to do that." }] } }));
