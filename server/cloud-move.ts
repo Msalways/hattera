@@ -91,12 +91,6 @@ export function workspaceMoveSize(dataDir: string): { bytes: number; files: numb
   return { bytes, files };
 }
 
-export function freeVolumeBytes(path: string): number {
-  const disk = statfsSync(path, { bigint: true });
-  const free = disk.bavail * disk.bsize;
-  return free > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(free);
-}
-
 /** The whole volume, so the app can tell how far a disk that grows may still grow. */
 export function totalVolumeBytes(path: string): number {
   const disk = statfsSync(path, { bigint: true });

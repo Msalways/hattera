@@ -29,7 +29,8 @@ import type { RunRisk } from "./risk.ts";
 import { listRunsText } from "./run-tools.ts";
 import type { Run } from "./runs.ts";
 import { writeSampleRate } from "./sampling.ts";
-import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { settleDelegatedRun, type RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 // The chain's mechanics, with every model known. What an unknown one leads to
 // is independent-review.test.ts's.

@@ -72,6 +72,13 @@ export function ephemeralWorkspaceTokenPath(path: string): boolean {
   return /^(?:hook-tokens(?:\/|$)|sessions\.json\.open$)/.test(path);
 }
 
+/** What SQLite keeps beside the store while it is open (hdb/store.ts). The
+ * export takes hattera.db as a snapshot that holds what they held. An older
+ * archive that carries them still restores. */
+export function storeCompanionPath(path: string): boolean {
+  return /^hattera\.db-(?:wal|shm|journal)$/.test(path);
+}
+
 /** A bot's DuckDB database (`bots/<id>/data.duckdb`, its WAL, its spill
  * directory; server/data/engine.ts). Copying the file while the engine holds
  * it open is not a consistent snapshot (an unflushed WAL), it can run to

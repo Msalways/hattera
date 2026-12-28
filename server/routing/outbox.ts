@@ -9,7 +9,8 @@
 // before the handler acts, so a restart after a delivery never repeats it.
 // A handler that throws un-claims its row, and an `outbox_retry` timer
 // (P2-10) tries again later, up to MAX_DELIVERY_ATTEMPTS. Rows a stopped server did not deliver are
-// delivered when the runtime starts delivery at boot.
+// delivered when the runtime starts delivery at boot. A row whose kind has
+// no handler (its owner, the routing spine, is off) waits as it is.
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -131,6 +132,9 @@ export function createOutbox(hdb: { db: DatabaseSync }, timers: TimerService, op
     undelivered,
     handle(kind, handler) {
       if (handlers.has(kind)) throw new Error(`Outbox rows of kind ${kind} already have a handler.`);
+      // With the first handler, so that no retry is used up while nobody
+      // could deliver its row.
+      if (!handlers.size) timers.handle("outbox_retry", (timer) => void deliver(timer.ref));
       handlers.set(kind, handler);
     },
     deliver,

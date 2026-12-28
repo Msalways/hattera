@@ -3,7 +3,7 @@
 // .../:instanceId/check runs the check now ("Check again"), and PUT
 // .../:instanceId/override records the owner's word for the engine version
 // it runs now (source `owner`). Answers only while the routing spine is on:
-// the facts live in hattera.db.
+// the facts are its own.
 import { EnforcementCheckRefused, type EnforcementChecks } from "../routing/enforcement-checks.ts";
 import type { EnforcementOverrideRequest } from "../../shared/routing.ts";
 import { PASS, type RouteHandler } from "./table.ts";

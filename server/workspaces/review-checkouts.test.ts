@@ -22,7 +22,8 @@ import { chainReport, checkoutRules, type ChainStepRow, type ReviewChain } from 
 import { decide, type RouterWorld } from "../routing/router.ts";
 import type { Run } from "../routing/runs.ts";
 import { engineCapability } from "../routing/capabilities.ts";
-import { noteTurnError, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "../routing/spine.ts";
+import { noteTurnError, settleDelegatedRun, type RoutingSpine } from "../routing/spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { saveLevels } from "../testing/pool-admission.ts";
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { EngineCapability } from "../../shared/routing.ts";

@@ -16,6 +16,7 @@ import { LEVELS, type Level } from "../../shared/routing.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import type { TerminalReason } from "../drivers/retry.ts";
+import { firstSpineBoot } from "../hdb/boots.ts";
 import type { UsageRow } from "../usage-ledger.ts";
 import {
   ROOM_THREAD_KINDS,
@@ -96,8 +97,8 @@ export function parseReportTime(value: string): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
-/** The window a report covers: the given start, else hattera.db's first
- * boot (the routing spine's first day), else every record. */
+/** The window a report covers: the given start, else the first boot with the
+ * routing spine (its first day), else every record. */
 export function reportWindow(given: { since?: number; until?: number }, firstBootAt: number | null, now: number): ReportWindow {
   const until = given.until ?? now;
   if (given.since !== undefined) return { since: given.since, until, sinceSource: "given" };
@@ -120,6 +121,7 @@ interface PoolFacts {
  * applied by the computation, so a usage row in the window still finds a
  * run created just before it. */
 export interface HdbRecords {
+  /** The first boot that ran the routing spine, or null when none did. */
   firstBootAt: number | null;
   pool: PoolFacts[];
   runs: Run[];
@@ -149,7 +151,6 @@ export interface HdbRecords {
 
 /** Reads only: nothing here writes, and the role store's writer is refused. */
 export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonly string[] }): HdbRecords {
-  const firstBoot = db.prepare("SELECT min(started_at) AS at FROM boots").get() as { at: number | null };
   const pool = (db.prepare("SELECT instance_id, model, variant, vendor, tier FROM pool_entries").all() as Array<{ instance_id: string; model: string; variant: string; vendor: string | null; tier: string }>)
     .map((row) => ({ instanceId: row.instance_id, model: row.model, variant: row.variant, vendor: row.vendor, tier: row.tier }));
   const runs = (db.prepare("SELECT * FROM runs ORDER BY created_at, id").all() as unknown as RunRow[]).map(toRun);
@@ -171,7 +172,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     ? (db.prepare("SELECT thread_id, kind FROM room_threads").all() as Array<{ thread_id: string; kind: RoomThreadKind }>).map((row) => [row.thread_id, row.kind])
     : []);
   return {
-    firstBootAt: firstBoot.at === null ? null : Number(firstBoot.at),
+    firstBootAt: firstSpineBoot(db)?.startedAt ?? null,
     // A hattera.db from before 0031 has no target.
     pool,
     runs,

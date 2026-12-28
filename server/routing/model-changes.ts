@@ -11,7 +11,7 @@
 // never two. A test fails when another file calls those setters, or hands
 // the store's patchBot a modelSelection.
 //
-// While the routing spine is off there is no hattera.db: the setters run
+// While the routing spine is off there is no ledger: the setters run
 // exactly as before and nothing is recorded. The store write comes first; a
 // row that cannot be written is logged, recorded in the spine's health
 // (a "may" failure), and never undoes or fails the change

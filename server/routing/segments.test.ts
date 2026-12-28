@@ -15,9 +15,8 @@ import { writtenFilesOf } from "./segments.ts";
 import { createOutbox } from "./outbox.ts";
 import { reconcile } from "./reconcile.ts";
 import { createTimerService } from "./timers.ts";
-import {
-  noteDelegatedRunStarting, noteRunToolCall, noteSessionStarted, settleDelegatedRun, spineUsageFields, startRoutingSpine, stopRoutingSpine,
-} from "./spine.ts";
+import { noteDelegatedRunStarting, noteRunToolCall, noteSessionStarted, settleDelegatedRun, spineUsageFields } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
