@@ -583,10 +583,12 @@ export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
 }
 
 /** Ends the programs in a folder that is to go, and counts as left those that
- * have ended but may have left something that runs. */
-export function endProgramsAnd(programs: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }> }, processes: Pick<ProcessStore, "treeUnknownUnder">) {
+ * have ended but may have left something that runs, asked about once more:
+ * the list of processes may have come too late before. */
+export function endProgramsAnd(programs: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }> }, processes: Pick<ProcessStore, "treeUnknownUnder" | "settleTrees">) {
   return async (folder: string) => {
     const { ended, left } = await programs.endProgramsIn(folder);
+    if (!left) await processes.settleTrees(folder);
     return { ended, left: left + processes.treeUnknownUnder(folder).length };
   };
 }

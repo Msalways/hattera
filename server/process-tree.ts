@@ -70,7 +70,7 @@ export function oneAtATime<T>(read: () => Promise<T>): () => Promise<T> {
   return () => next ?? (now ? (next = now.then(start, start)) : start());
 }
 
-const windows: ProcessTreeSystem = {
+export const windowsProcesses: ProcessTreeSystem = {
   // A PowerShell, which costs as much as a small program.
   list: oneAtATime(async () => parseProcessList(await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", LIST]))),
   // Not taskkill with its tree: that goes by the parent's id alone, and so
@@ -78,68 +78,115 @@ const windows: ProcessTreeSystem = {
   kill: (pid) => { try { process.kill(pid, "SIGKILL"); } catch { /* it has ended, or the next look finds it */ } },
 };
 
+/** What is known of a program's processes, to ask again after it has ended
+ * (routing/processes.ts). */
+export interface SeenTree {
+  /** By id and start time, as ListedProcess has it: those that were its own,
+   * and those that may be. */
+  own: [number, string][];
+  maybe: [number, string][];
+  /** Whether a list was read while it ran. */
+  seen: boolean;
+  /** When it had ended. */
+  ended: string;
+}
+
+/** A time as text that comes before any the system writes for the same one. */
+const asListed = (ms: number) => new Date(ms).toISOString().slice(0, -1);
+/** The system's clock for processes may be a little behind. */
+const CLOCK_MS = 1_000;
+
 export class ProcessTree {
   private readonly root: number;
   private readonly rootRuns: () => boolean;
   private readonly system: ProcessTreeSystem;
   /** When each process that was seen to belong to it was started. */
-  private readonly own = new Map<number, string>();
-  private rootSeen = false;
+  private readonly own: Map<number, string>;
+  /** The same of what may belong to it, or to another program: such a one is
+   * left alone, and as long as it runs nobody knows. */
+  private readonly maybe: Map<number, string>;
+  private rootSeen: boolean;
+  private readonly since: string;
+  private ended: string | undefined;
 
   /** `rootRuns`: whether the program itself has not ended, by who started it,
-   * which was just now. */
-  constructor(root: number, rootRuns: () => boolean, system: ProcessTreeSystem = windows, now = Date.now()) {
+   * which was at `started`. `before`: what is known of one that has ended. */
+  constructor(root: number, rootRuns: () => boolean, system: ProcessTreeSystem = windowsProcesses, started = Date.now(), before?: SeenTree) {
     this.root = root;
     this.rootRuns = rootRuns;
     this.system = system;
-    // Until a list says when, this is before anything it can have started, so
-    // one that ended before it was seen is judged too. The system's clock for
-    // processes may be a little behind.
-    this.own.set(root, new Date(now - 1_000).toISOString().slice(0, -1));
+    this.since = asListed(started - CLOCK_MS);
+    // Until a list says when, this is before anything it can have started.
+    this.own = new Map(before?.own ?? [[root, this.since]]);
+    this.maybe = new Map(before?.maybe);
+    this.rootSeen = before?.seen ?? false;
+    this.ended = before?.ended;
+  }
+
+  /** One that ended at `ended`, of which nothing else is known. */
+  static unseen(root: number, started: number, ended: number, system?: ProcessTreeSystem): ProcessTree {
+    return new ProcessTree(root, () => false, system, started, { own: [[root, asListed(started - CLOCK_MS)]], maybe: [], seen: false, ended: asListed(ended + CLOCK_MS) });
+  }
+
+  known(): SeenTree {
+    return { own: [...this.own], maybe: [...this.maybe], seen: this.rootSeen, ended: this.ended ?? asListed(Date.now() + CLOCK_MS) };
   }
 
   /** Looks once after a while, by when a wrapper such as npx has started the
-   * app itself, and only if the program still runs then. */
+   * app itself, and only if the program still runs then. A look that failed
+   * is made again, each time after a longer while. */
   lookLater(ms = FIRST_LOOK_MS): void {
-    setTimeout(() => { if (this.rootRuns()) void this.look(); }, ms).unref();
+    setTimeout(() => {
+      if (this.rootRuns()) void this.look().then((seen) => { if (!seen) this.lookLater(ms * 10); });
+    }, ms).unref();
   }
 
   /** Notes what belongs to it now. Answers which of that runs, and whether
    * something else may belong to it; undefined when nobody can tell. */
   async look(): Promise<{ running: number[]; unsure: boolean } | undefined> {
+    const ran = this.rootRuns();
+    if (!ran) this.ended ??= asListed(Date.now() + CLOCK_MS);
     const all = await this.system.list();
-    const now = new Map(all?.map((one) => [one.pid, one.started]));
+    if (!all) return undefined;
+    const now = new Map(all.map((one) => [one.pid, one.started]));
     // Its id is its own for as long as it runs.
     if (!this.rootSeen && this.rootRuns() && now.has(this.root)) {
       this.own.set(this.root, now.get(this.root)!);
       this.rootSeen = true;
     }
-    // Never seen, it is known only when it has ended and nothing has its id.
-    if (!all || (!this.rootSeen && (this.rootRuns() || now.has(this.root)))) return undefined;
-    const runs = (pid: number) => this.own.has(pid) && now.get(pid) === this.own.get(pid);
-    const fromOurs = (one: ListedProcess) => !runs(one.pid) && this.own.has(one.parent) && one.started >= this.own.get(one.parent)!;
+    // It may be in this list or not, and the next one says more.
+    if (!this.rootSeen && ran) return undefined;
+    const runs = (of: Map<number, string>, pid: number) => of.has(pid) && now.get(pid) === of.get(pid);
+    const from = (of: Map<number, string>, one: ListedProcess) => of.has(one.parent) && one.started >= of.get(one.parent)!;
     for (let found = true; found;) {
       found = false;
-      for (const one of all) if (fromOurs(one) && runs(one.parent)) {
-        this.own.set(one.pid, one.started);
+      for (const one of all) {
+        if (!one.started || runs(this.own, one.pid) || runs(this.maybe, one.pid)) continue;
+        // One that has its parent's id now, and is older than it, is that parent.
+        const parentRuns = (now.get(one.parent) ?? "~") <= one.started;
+        // Of a program that was never seen, nobody knows either which others
+        // it had started: any that lost its parent may come from them.
+        const orphan = () => from(this.own, one) || from(this.maybe, one) || (!this.rootSeen && one.started >= this.since && one.started <= (this.ended ?? "~"));
+        const of = parentRuns ? [this.own, this.maybe].find((known) => runs(known, one.parent)) : orphan() ? this.maybe : undefined;
+        if (!of) continue;
+        of.set(one.pid, one.started);
         found = true;
       }
     }
-    // Its parent has ended. One that has that id now, and is older than it,
-    // is its real parent. Without a start time nothing can be told.
-    const unsure = all.some((one) => (one.started ? fromOurs(one) && !((now.get(one.parent) ?? "~") <= one.started) : this.own.has(one.pid) || this.own.has(one.parent)));
-    return { running: [...this.own.keys()].filter(runs), unsure };
+    // Without a start time nothing can be told.
+    const unsure = all.some(({ pid, parent, started }) => (started ? runs(this.maybe, pid) : [this.own, this.maybe].some((known) => known.has(pid) || known.has(parent))));
+    return { running: [...this.own.keys()].filter((pid) => runs(this.own, pid)), unsure };
   }
 
   /** Ends all of it. Whether all of it is known to be gone, at the latest `ms`
    * after it was told to: a list that comes late takes nothing from that. */
-  async end(ms: number): Promise<boolean> {
+  async end(ms: number, tries = TRIES): Promise<boolean> {
     let failed = 0;
     for (let until = Infinity; ;) {
       const seen = await this.look();
       if (!seen) {
         failed += 1;
-        if (failed === TRIES) return false;
+        if (failed >= tries) return false;
         await new Promise((resolve) => setTimeout(resolve, TRY_AGAIN_MS));
         continue;
       }
