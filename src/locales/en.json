@@ -4570,6 +4570,7 @@
   "routines.look.text": "A bot turned these on by itself before. They keep running. Look at them once to see whether you want them.",
   "routines.look.done": "I have looked",
   "routines.archived.title": "Switched off by archiving",
+  "routines.archived.keepOff": "Leave off",
   "routines.archived.text": "Switched off when {bot} was archived: {names}.",
   "routines.arrived.title": "Routines that came along",
   "routines.arrived.text": "Routines that came along are off until you turn them on.",

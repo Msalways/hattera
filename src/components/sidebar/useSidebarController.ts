@@ -251,11 +251,12 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
 
   const switchedOffByArchive = offByArchive(state, teamFeedback?.restored ?? []);
   const switchOnRestored = async () => {
+    const restored = teamFeedback?.restored;
+    setTeamFeedback(null);
     try {
       await switchOnAgain(switchedOffByArchive, dispatch);
-      setTeamFeedback(null);
     } catch (cause) {
-      setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
+      setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause), restored });
     }
   };
 

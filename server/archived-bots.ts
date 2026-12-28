@@ -15,6 +15,8 @@ export function createBotArchiving(deps: {
   bots(): ReadonlyArray<{ id: string; name: string; hidden?: boolean }>;
   routines(): Pick<RoutineManager, "listRoutines" | "disableForBot"> | null;
   webhooks(): Pick<WebhookManager, "list" | "disableForBot">;
+  /** Takes the archiving back: it was not possible to switch everything off. */
+  restore(botId: string): void;
 }) {
   /** Switches off what the bot has on and stops its runs. Returns the names. */
   const switchOff = (botId: string): string[] =>
@@ -33,7 +35,11 @@ export function createBotArchiving(deps: {
     });
   };
   return {
-    switchOff,
+    /** For a bot that was just archived. If it cannot be saved, the bot is not
+     * archived either: archived with something still on, nobody would see it. */
+    archived(botId: string): string[] {
+      try { return switchOff(botId); } catch (error) { deps.restore(botId); throw error; }
+    },
     stillOn,
     /** The person's one button for those. */
     switchOffAll(may: (botId: string) => boolean = () => true): void {

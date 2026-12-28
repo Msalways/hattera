@@ -239,7 +239,8 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
   };
 
   const go = (item: NeedsYouItem) => {
-    if (item.read === "new") void saveRead([item.id], "seen");
+    // Seen, the archived bots' item would leave with its button.
+    if (item.read === "new" && !isArchiveItem(item)) void saveRead([item.id], "seen");
     onClose(false);
     openNeedsYouLink(item.link);
   };

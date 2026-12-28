@@ -168,7 +168,7 @@ export function renderSidebarDialogs(s: SidebarController) {
         <ArchivedBotsPanel
           bots={archivedBots}
           onClose={() => setArchivedBotsOpen(false)}
-          onRestored={(message, botIds) => setTeamFeedback({ error: false, text: message, restored: botIds })}
+          onRestored={(message, botIds) => setTeamFeedback((shown) => ({ error: false, text: message, restored: [...(shown?.restored ?? []), ...botIds] }))}
         />
       )}
       {!remoteClient && teamLibraryOpen && (

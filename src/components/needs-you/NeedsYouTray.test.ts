@@ -412,11 +412,16 @@ describe("the tray", () => {
     await render([{ id: "archived:still_on", kind: "archived_still_on", where: null, link: "/routines", createdAt: NOW - 60_000, mode: "both", blocking: false, durable: true, read: "new",
       archived: { bots: [{ name: "Mira", on: ["Daily code review"] }, { name: "Juno", on: ["Family reminder", "School mail"] }] } }]);
     await openTray();
-    const item = itemOf("archived_still_on");
+    let item = itemOf("archived_still_on");
     expect(item.textContent).toContain("Archived bots still have routines or webhooks switched on.");
     expect(item.textContent).toContain("Mira: Daily code review");
     expect(item.textContent).toContain("Juno: Family reminder, School mail");
     expect(item.textContent).toContain("Dismiss");
+    // Looking at it does not take its button away.
+    await click([...item.querySelectorAll("button")].find((button) => button.textContent!.startsWith("Archived bots still"))!);
+    expect(server.calls.filter((call) => call.path.includes("read"))).toEqual([]);
+    await openTray();
+    item = itemOf("archived_still_on");
     expect(main(item).textContent).toBe("Switch off");
     await click(main(item));
     expect(server.calls.filter((call) => call.path.includes("switch-off"))).toMatchObject([{ path: "/api/routines/switch-off-archived", method: "POST" }]);

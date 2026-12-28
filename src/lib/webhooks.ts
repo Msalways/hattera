@@ -1,4 +1,4 @@
-import type { WebhookTrigger, WebhookTriggerInput } from "../../shared/webhooks";
+import type { WebhookTriggerInput } from "../../shared/webhooks";
 
 /** Webhook wire shapes — triggers and delivery attempts as they ride the REST
  * snapshot and the `webhook` / `webhook.attempt` live frames — live in
@@ -20,14 +20,12 @@ export interface WebhookCredential {
   url: string;
 }
 
-/** New local webhooks are ready to execute immediately. Editing an existing
- * webhook must preserve its current pause/verification state. */
-export function webhookActivationDefaults(
-  webhook?: Pick<WebhookTrigger, "enabled" | "verificationPending">,
-): Pick<WebhookTriggerInput, "enabled" | "verificationPending"> {
+/** New local webhooks are ready to execute immediately. A change to an
+ * existing one leaves these out: it does not decide whether it is on. */
+export function webhookActivationDefaults(): Pick<WebhookTriggerInput, "enabled" | "verificationPending"> {
   return {
-    enabled: webhook?.enabled ?? true,
-    verificationPending: webhook?.verificationPending ?? false,
+    enabled: true,
+    verificationPending: false,
   };
 }
 

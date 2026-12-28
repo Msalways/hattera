@@ -319,8 +319,8 @@ function AppliedChangeLine({
           {summary.line}
           {card.modelCameBack && <span> {t("approval.applied.modelCameBack")}</span>}
           {undone && <span> · {t(card.undonePartly ? "approval.applied.undonePartly" : "approval.applied.undone")}</span>}
-          {undone && card.undoneSwitchedOff?.length ? <span> {t("approval.applied.undoneSwitchedOff", { names: shortNames(card.undoneSwitchedOff) })}</span> : null}
-          {undone && card.undoneGoOn?.length ? <span> {t("approval.applied.undoneGoOn", { names: card.undoneGoOn.map((bot) => `@${bot}`).join(", ") })}</span> : null}
+          {undone && card.undoneSwitchedOff?.length ? <span> · {t("approval.applied.undoneSwitchedOff", { names: shortNames(card.undoneSwitchedOff) })}</span> : null}
+          {undone && card.undoneGoOn?.length ? <span> · {t("approval.applied.undoneGoOn", { names: card.undoneGoOn.map((bot) => `@${bot}`).join(", ") })}</span> : null}
         </span>
         {!undone && summary.canUndo && threadId && (
           <button

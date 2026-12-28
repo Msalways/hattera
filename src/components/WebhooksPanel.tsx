@@ -137,7 +137,7 @@ export function WebhookEditor({ webhook, bots, onClose, onCredential }: { webhoo
       setError(`Unfinished tasks at once must be a whole number from 1 to ${WEBHOOK_MAX_PENDING_RUNS_LIMIT}.`);
       return;
     }
-    const input: WebhookTriggerInput = { name: name.trim() || suggestedName(prompt, bot), prompt: prompt.trim(), botId, ...webhookActivationDefaults(webhook), eventTypes: eventTypes.split(",").map((value) => value.trim()).filter(Boolean), maxPendingRuns: pendingLimit };
+    const input: Partial<WebhookTriggerInput> = { name: name.trim() || suggestedName(prompt, bot), prompt: prompt.trim(), botId, ...(webhook ? {} : webhookActivationDefaults()), eventTypes: eventTypes.split(",").map((value) => value.trim()).filter(Boolean), maxPendingRuns: pendingLimit };
     setSaving(true);
     setError("");
     try {

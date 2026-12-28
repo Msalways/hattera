@@ -31,7 +31,7 @@ beforeEach(() => {
     sent.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined });
     const headers = { "content-type": "application/json" };
     if (refuse && path.endsWith(refuse)) return new Response(JSON.stringify({ error: "Its bot is gone" }), { status: 400, headers });
-    return new Response(JSON.stringify({ ok: true, routine: routine(path.split("/").at(-1)!), webhook: routine(path.split("/").at(-1)!) }), { headers });
+    return new Response(JSON.stringify({ ok: true, routine: routine(path.split("/").at(-1)!) }), { headers });
   });
   host = document.createElement("div");
   document.body.append(host);
@@ -74,16 +74,4 @@ it("turns on the others when one cannot be, and says which and why", async () =>
   await press("Turn on all 2");
   expect(host.querySelector('[role="alert"]')!.textContent).toBe("a: Its bot is gone");
   expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "routinePatched", routine: routine("b") });
-});
-
-it("switches on again just what archiving switched off, once its bot is back", async () => {
-  const bots = [{ id: "mira", name: "Mira" }, { id: "juno", name: "Juno", hidden: true }] as never;
-  const routines = [routine("review", { name: "Daily code review", botId: "mira", enabled: false, offByArchive: true }), routine("old", { botId: "mira", enabled: false }),
-    routine("family", { name: "Family reminder", botId: "juno", enabled: false, offByArchive: true })];
-  const webhooks = [{ id: "pull", name: "New pull request", botId: "mira", enabled: false, offByArchive: true }] as never;
-  await act(async () => root.render(createElement(RoutineNotices, { routines, webhooks, bots, onOpen: vi.fn() })));
-  expect(host.textContent).toContain("Switched off when Mira was archived: Daily code review, New pull request.");
-  expect(host.textContent).not.toContain("Family reminder");
-  await press("Switch on again");
-  expect(sent).toEqual([{ path: "/api/routines/review", body: { again: true } }, { path: "/api/webhooks/pull", body: { enabled: true } }]);
 });

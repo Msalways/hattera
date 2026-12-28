@@ -107,7 +107,7 @@ export function ArchivedBotsPanel({
     setRestoringAll(true);
     setError("");
     try {
-      const responses = await Promise.all(
+      const results = await Promise.allSettled(
         bots.map((bot) =>
           api(`/api/bots/${bot.id}`, {
             method: "PATCH",
@@ -115,15 +115,20 @@ export function ArchivedBotsPanel({
           }),
         ),
       );
-      for (const response of responses) dispatch({ type: "botPatched", bot: response.bot });
-      const first = bots[0];
-      if (first) dispatch({ type: "select", id: first.id });
-      onRestored(
-        bots.length === 1
-          ? t("sidebar.archived.restoredOne")
-          : t("sidebar.archived.restoredMany", { count: bots.length }),
-        bots.map((bot) => bot.id),
-      );
+      const back = bots.filter((_, at) => results[at]?.status === "fulfilled");
+      for (const result of results) if (result.status === "fulfilled") dispatch({ type: "botPatched", bot: result.value.bot });
+      const first = back[0];
+      if (first) {
+        dispatch({ type: "select", id: first.id });
+        onRestored(
+          back.length === 1
+            ? t("sidebar.archived.restoredOne")
+            : t("sidebar.archived.restoredMany", { count: back.length }),
+          back.map((bot) => bot.id),
+        );
+      }
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
