@@ -41,6 +41,7 @@ import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { baseUrlInEnv } from "./catalog-vendor.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { createCommandCalls, piToolFacts } from "./tool-facts.ts";
+import { type AwakeLimit, awakeLimit } from "../awake-limit.ts";
 import { inReviewFolder, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
 
 import type {
@@ -69,7 +70,7 @@ import {
 import { appendNative } from "./native.ts";
 import { canUseMcpServer, parseToolScope } from "../../shared/tool-scope.ts";
 import { gateServer, mcpStdioServer, resultBudget, withResultBudget } from "../mcp-gate-config.ts";
-import { remoteMcpSpec } from "../mcp-http.ts";
+import { REMOTE_MCP_STARTUP_MS, remoteMcpSpec } from "../mcp-http.ts";
 
 const DRIVER_KIND = "piAgent";
 const PI_ARGS = ["--mode", "rpc", "--no-session"];
@@ -967,7 +968,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       // write below so a compacted-around delivery is never claimed
       let compactionObserved = false;
       // resolve one-shot RPC responses (new_session / switch_session / set_model)
-      const responseWaiters = new Map<string, { resolve: (data: unknown) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }>();
+      const responseWaiters = new Map<string, { resolve: (data: unknown) => void; reject: (err: Error) => void; limit: AwakeLimit }>();
       // Steer frames correlate by a unique per-request id, not the shared
       // "steer" command name: two concurrent steers would otherwise overwrite
       // each other's waiter, and a refusal response could reject the wrong
@@ -976,19 +977,18 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       let steerSeq = 0;
       const rejectWaiters = (err: Error) => {
         for (const waiter of responseWaiters.values()) {
-          clearTimeout(waiter.timer);
+          waiter.limit.cancel();
           waiter.reject(err);
         }
         responseWaiters.clear();
       };
       const awaitResponse = (command: string, timeoutMs = 20_000, key = command) =>
         new Promise<unknown>((resolve, reject) => {
-          const timer = setTimeout(() => {
+          const limit = awakeLimit(timeoutMs, () => {
             responseWaiters.delete(key);
             reject(new Error(`pi ${command} timed out`));
-          }, timeoutMs);
-          timer.unref?.();
-          responseWaiters.set(key, { resolve, reject, timer });
+          });
+          responseWaiters.set(key, { resolve, reject, limit });
         });
       child.stdin.on("error", () => rejectWaiters(new Error("pi stdin closed")));
       const send = (obj: Record<string, unknown>) => {
@@ -1128,7 +1128,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
             if (key && responseWaiters.has(key)) {
               const waiter = responseWaiters.get(key)!;
               responseWaiters.delete(key);
-              clearTimeout(waiter.timer);
+              waiter.limit.cancel();
               if (evt.success) waiter.resolve(evt.data);
               else waiter.reject(new PiRpcRefusalError(`pi ${evt.command} failed`));
             }
@@ -1367,7 +1367,9 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       let sessionReady = false;
       try {
         const command = sessionPath ? "switch_session" : "new_session";
-        const hsPromise = awaitResponse(command);
+        // Pi answers once its tools are up. A wait shorter than their own
+        // limit would go on without the conversation so far.
+        const hsPromise = awaitResponse(command, (mcpTempDir ? REMOTE_MCP_STARTUP_MS : 0) + 20_000);
         send(sessionPath ? { type: "switch_session", sessionPath } : { type: "new_session" });
         const hs = (await hsPromise) as { sessionFile?: string; sessionId?: string } | undefined;
         if (hs?.sessionFile) sessionFile = hs.sessionFile;

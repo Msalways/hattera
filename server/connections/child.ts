@@ -14,6 +14,7 @@
 // for being idle, or crashed.
 import { homedir } from "node:os";
 
+import { awakeSignal } from "../awake-limit.ts";
 import type { McpServerSpec } from "../contracts.ts";
 import { AnswerRoom, McpHttpError, McpRpcError, OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch, refusesRequest } from "../mcp-http.ts";
 import { JsonText, oneLine, textField } from "../mcp-message-text.ts";
@@ -111,7 +112,7 @@ function sessionOf(call: ConnectionCall): AppSession {
   const client = clientFor(call);
   // Under a deadline of its own: several requests may wait for it, and one
   // that is cancelled does not cancel it for the others.
-  const opened = client.initialize("Hattera", AbortSignal.timeout(REMOTE_MCP_STARTUP_MS)).then((result) => served(String(result ?? "{}")));
+  const opened = client.initialize("Hattera", awakeSignal(REMOTE_MCP_STARTUP_MS)).then((result) => served(String(result ?? "{}")));
   const session: AppSession = { client, place, opened, uses: 0, left: false };
   sessions.set(key, session);
   opened.catch(() => leave(key, session));

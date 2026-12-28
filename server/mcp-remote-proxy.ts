@@ -40,6 +40,7 @@ import {
   refusesRequest,
   remoteMcpSpec,
 } from "./mcp-http.ts";
+import { awakeSignal } from "./awake-limit.ts";
 import { EDITION_HEADER, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE } from "./connections/types.ts";
 import { CREDENTIALS_REFUSED, addressProblem, remoteErrorCleaner } from "./mcp-remote-errors.ts";
 import { NEGOTIATED_TOOL_CALL_FIELDS, idValue, mcpLine, misspellsToolMethod, readMcpMessage, type McpRequest } from "./mcp-frame.ts";
@@ -162,7 +163,7 @@ async function session(): Promise<RemoteMcpClient> {
   if (client.streamEnded || client === gone) {
     void client.close();
     const next = client = connect();
-    opened = next.initialize(NAME, AbortSignal.timeout(REMOTE_MCP_STARTUP_MS));
+    opened = next.initialize(NAME, awakeSignal(REMOTE_MCP_STARTUP_MS));
     opened.catch(() => {
       gone = next;
       return next.close();
