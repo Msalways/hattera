@@ -56,6 +56,7 @@ describe.skipIf(process.platform === "win32")("archiving a bot", () => {
     const mira = await bot("Mira"), juno = await bot("Juno");
     const review = await routine("Daily code review", mira, [1, 2, 3, 4, 5]), old = await routine("Old report", mira, [1], false), pushed = await webhook("New pull request", mira);
     const family = await routine("Family reminder", juno, [0]);
+    expect((await api("PATCH", `/api/bots/${mira}`, { hidden: 1 }, 400)).error).toBe("hidden must be true or false");
     expect(await api("PATCH", `/api/bots/${mira}`, { hidden: true })).toMatchObject({ bot: { hidden: true }, switchedOff: ["Daily code review", "New pull request"] });
     for (const id of [review, pushed]) expect(await one(id)).toMatchObject({ enabled: false, offByArchive: true });
     expect(await one(old)).not.toHaveProperty("offByArchive");

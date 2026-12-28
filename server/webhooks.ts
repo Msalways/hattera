@@ -447,18 +447,28 @@ export class WebhookManager {
   /** Its bot was deleted, or archived: what was on is marked then. Returns
    * the names of what this switched off. */
   disableForBot(botId: string, why: "deleted" | "archived" = "deleted"): string[] {
-    const switchedOff: string[] = [];
-    for (const trigger of this.webhooks) {
-      if (trigger.botId !== botId || !trigger.enabled) continue;
+    const on = this.webhooks.filter((trigger) => trigger.botId === botId && trigger.enabled);
+    if (!on.length) return [];
+    const before = this.webhooks.map((trigger) => ({ ...trigger }));
+    for (const trigger of on) {
       trigger.enabled = false;
       if (why === "archived") trigger.offByArchive = true;
       trigger.updatedAt = this.now();
+    }
+    // As in RoutineManager.disableForBot.
+    let failed: unknown;
+    try {
+      this.save();
+    } catch (error) {
+      if (why === "archived") { this.webhooks = before; throw error; }
+      failed = error;
+    }
+    for (const trigger of on) {
       this.options.cancelQueued?.(trigger.id, why === "archived" ? "Its bot was archived" : "Its bot was deleted");
       this.emit(trigger);
-      switchedOff.push(trigger.name);
     }
-    if (switchedOff.length) this.save();
-    return switchedOff;
+    if (failed) throw failed;
+    return on.map(({ name }) => name);
   }
 
   authorize(endpointId: string, secret: string): boolean {

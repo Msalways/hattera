@@ -16186,9 +16186,11 @@ function roomChangeForPerson({ botId, threadId, roomId, changes }: RoomRequestCa
  * stay off when the bot is restored. A teammate that already works on
  * something for it goes on with that: those come back, for the notice. */
 function archiveUndoneBot(botId: string): { goOn: string[]; switchedOff: string[] } {
-  const bot = store.patchBot(botId, { hidden: true });
+  const bot = store.bot(botId);
   if (!bot) return { goOn: [], switchedOff: [] };
+  // First, so that a bot is not archived with something still on.
   const switchedOff = botArchiving.switchOff(botId);
+  store.patchBot(botId, { hidden: true });
   // Before the stop: a turn that ends starts on what waits.
   cancelSteeredMessagesOf(botId);
   cancelAsidesOf(botId);
@@ -27946,6 +27948,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!checked.ok) return json(res, 400, { error: checked.error });
         patch.cwd = checked.cwd ?? undefined;
       }
+      if (body.hidden !== undefined && typeof body.hidden !== "boolean") return json(res, 400, { error: "hidden must be true or false" });
       if (body.hidden === true && existingBot?.chiefOfStaff && body.chiefOfStaff !== false) {
         return json(res, 400, { error: "choose another Chief of Staff before hiding this bot" });
       }
@@ -28240,8 +28243,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           (freshBrowserBot.busy || browserRuntime.heldBy(currentBrowserSession(freshBrowserBot.id, freshBrowserBot.browserProfile)))) {
         return json(res, 409, { error: "Stop the bot and release browser control before changing its profile." });
       }
+      if (freshBrowserBot) assertTeamComputerChangeIdle(freshBrowserBot, { ...freshBrowserBot, ...patch } as BotRecord);
+      // First, so that a bot is not archived with something still on.
+      const switchedOff = freshBrowserBot && body.hidden === true ? botArchiving.switchOff(freshBrowserBot.id) : [];
       if (profile.patch.soul !== undefined) {
-        if (freshBrowserBot) assertTeamComputerChangeIdle(freshBrowserBot, { ...freshBrowserBot, ...patch } as BotRecord);
         // A mixed settings request must not turn a runtime revocation into
         // a persist-first edit. Apply runtime fields with their existing
         // fail-closed semantics; atomically commit only the profile fields.
@@ -28251,11 +28256,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (Object.keys(runtimePatch).length) modelChanges.patchBot({ source: "person", actor: "person" }, m[1], runtimePatch);
         bot = store.patchBotProfile(m[1], profile.patch);
       } else {
-        if (freshBrowserBot) assertTeamComputerChangeIdle(freshBrowserBot, { ...freshBrowserBot, ...patch } as BotRecord);
         bot = modelChanges.patchBot({ source: "person", actor: "person" }, m[1], patch);
       }
       if (!bot) return json(res, 404, { error: "no such bot" });
-      const switchedOff = body.hidden === true ? botArchiving.switchOff(bot.id) : [];
       if (body.memoryUpkeep === false || body.memoryEnabled === false) memoryUpkeep.dropBot(bot.id);
       // A defined Works on is the newest explicit choice: this bot's
       // auto-recorded pins that now point elsewhere give way immediately, so

@@ -1,7 +1,7 @@
 // Archiving a bot switches its routines and webhooks off, and one button
 // switches on again just those. Two kinds of bot: one with a daily code
 // review, one with a weekly family reminder. No server is started.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -182,9 +182,33 @@ it("says of a room's routine that its lead is archived, not gone, and lets it be
   // As an earlier Hattera left it: archived, and still on.
   hide("juno");
   expect(seen(room.id)).not.toHaveProperty("missing");
+  expect(seen(room.id)).toMatchObject({ enabled: true, botArchived: true });
   now = (seen(room.id) as { nextRunAt: number }).nextRunAt;
   await routines.tick();
   expect(routines.listRuns()[0]).toMatchObject({ status: "failed", error: "This bot is archived. Restore it first." });
   expect(routines.update(room.id, { enabled: false }, { by: "person" })).toMatchObject({ enabled: false });
-  expect(() => routines.update(room.id, { enabled: true }, { by: "person" })).toThrow("This bot is archived. Restore it first.");
+  expect(seen(room.id)).not.toHaveProperty("botArchived");
+  // Refused, not a fault of Hattera's.
+  expect(() => routines.update(room.id, { enabled: true }, { by: "person" })).toThrow(expect.objectContaining({ message: "This bot is archived. Restore it first.", status: 409 }));
+});
+
+it("switches off all or nothing when it cannot be saved, so that archiving again finishes it", async () => {
+  const review = routine("Daily code review", "mira"), pushed = webhook("New pull request", "mira");
+  routines.runNow(review.id);
+  await expect.poll(() => routines.listRuns()[0]?.status).toBe("running");
+  // A folder where the file belongs: it cannot be written.
+  const blocked = (file: string, act: () => void) => {
+    const path = join(dir, file);
+    renameSync(path, `${path}.kept`);
+    mkdirSync(path);
+    try { act(); } finally { rmSync(path, { recursive: true }); renameSync(`${path}.kept`, path); }
+  };
+  blocked("routines.json", () => expect(() => archiving.switchOff("mira")).toThrow());
+  for (const { id } of [review, pushed]) { expect(seen(id).enabled).toBe(true); expect(seen(id)).not.toHaveProperty("offByArchive"); }
+  expect(routines.listRuns()[0]!.status).toBe("running");
+  expect(stopped).toEqual([]);
+  blocked("webhooks.json", () => expect(() => archiving.switchOff("mira")).toThrow());
+  expect(seen(pushed.id).enabled).toBe(true);
+  expect(archiving.switchOff("mira")).toEqual(["New pull request"]);
+  for (const { id } of [review, pushed]) expect(seen(id)).toMatchObject({ enabled: false, offByArchive: true });
 });

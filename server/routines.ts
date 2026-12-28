@@ -677,6 +677,7 @@ export class RoutineManager {
       ...(routine.switchedOn && routine.enabled ? { switchedOn: { by: routine.switchedOn.by, at: routine.switchedOn.at } } : {}),
       ...(routine.hold ? { hold: structuredClone(routine.hold) } : {}),
       ...(missing.length ? { missing } : {}),
+      ...(routine.enabled && this.options.botArchived?.(flat.botId) ? { botArchived: true as const } : {}),
       ...(routine.proposed ? { proposed: structuredClone(routine.proposed) } : {}),
       ...(version.madeFrom ? { madeFrom: { ...version.madeFrom } } : {}),
       ...(routine.active ? {} : { neverOn: true as const }),
@@ -931,7 +932,10 @@ export class RoutineManager {
   private assertTarget(version: RoutineVersion): void {
     const { botId, groupId } = version.who;
     const target = groupId ? "room-goal" : "bot";
-    if (this.targetState({ target, botId, groupId }) === "missing") throw new Error(this.missingTargetMessage(target, botId));
+    if (this.targetState({ target, botId, groupId }) === "missing") {
+      this.assertNotArchived(botId);
+      throw new Error(this.missingTargetMessage(target, botId));
+    }
   }
 
   /** Changes a routine. A change by the person or their bot is in use at once
@@ -1165,24 +1169,33 @@ export class RoutineManager {
   /** Its bot was deleted, or archived: what was on is marked then. Returns
    * the names of what this switched off. */
   disableForBot(botId: string, why: "deleted" | "archived" = "deleted"): string[] {
-    const switchedOff: string[] = [];
-    let changed = false;
-    for (const routine of this.routines) {
-      if (shownVersion(routine).who.botId !== botId || !routine.enabled) continue;
-      this.switchOff(routine);
-      if (why === "archived") routine.offByArchive = true;
-      routine.updatedAt = Math.max(this.now(), routine.updatedAt + 1);
-      this.emitRoutine(routine);
-      switchedOff.push(shownVersion(routine).name);
-      changed = true;
+    const on = this.routines.filter((routine) => routine.enabled && shownVersion(routine).who.botId === botId);
+    const open = this.runs.filter((run) => run.botId === botId && ["queued", "running", "waiting"].includes(run.status));
+    if (!on.length && !open.length) return [];
+    const switchOffAll = () => {
+      for (const routine of on) {
+        this.switchOff(routine);
+        if (why === "archived") routine.offByArchive = true;
+        routine.updatedAt = Math.max(this.now(), routine.updatedAt + 1);
+      }
+      for (const run of open) {
+        run.status = "cancelled";
+        if (run.target === "room-goal") run.goalStatus = "stopped";
+        run.attention = undefined;
+        run.finishedAt = this.now();
+        if (why === "deleted") run.error = "The assigned bot was deleted";
+      }
+    };
+    // Not saved, nothing is switched off, and archiving can be done again. A
+    // deleted bot is gone already, so what it had goes off all the same.
+    let failed: unknown;
+    if (why === "archived") this.commitMutation(switchOffAll);
+    else {
+      switchOffAll();
+      try { this.save(); } catch (error) { failed = error; }
     }
-    for (const run of this.runs) {
-      if (run.botId !== botId || !["queued", "running", "waiting"].includes(run.status)) continue;
-      run.status = "cancelled";
-      if (run.target === "room-goal") run.goalStatus = "stopped";
-      run.attention = undefined;
-      run.finishedAt = this.now();
-      if (why === "deleted") run.error = "The assigned bot was deleted";
+    for (const routine of on) this.emitRoutine(routine);
+    for (const run of open) {
       this.emitRun(run);
       if (run.threadId) {
         if (run.target === "room-goal" && run.groupId) {
@@ -1191,10 +1204,9 @@ export class RoutineManager {
           void this.options.interruptTurn?.(run.botId, run.threadId).catch(() => {});
         }
       }
-      changed = true;
     }
-    if (changed) this.save();
-    return switchedOff;
+    if (failed) throw failed;
+    return on.map((routine) => shownVersion(routine).name);
   }
 
   disableForGroup(groupId: string) {

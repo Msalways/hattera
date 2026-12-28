@@ -143,6 +143,8 @@ export interface Routine {
   hold?: RoutineHold;
   /** What it lacks to be switched on: its bot or its room is gone. */
   missing?: RoutineField[];
+  /** It is on, and its bot is archived, so none of its runs starts. */
+  botArchived?: true;
   /** A change that waits beside the version in use. */
   proposed?: RoutineVersion;
   madeFrom?: RoutineMadeFrom;
