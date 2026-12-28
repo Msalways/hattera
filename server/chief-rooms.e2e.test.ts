@@ -25,7 +25,7 @@ it("creates and manages an own-section room through the mounted Chief MCP proxy"
   };
   const api = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
     const response = await fetch(`${fixture.info.url}${path}`, {
-      method, headers: { "content-type": "application/json" },
+      method, headers: { "content-type": "application/json", origin: fixture.info.url },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     expect(response.ok, `${method} ${path}`).toBe(true);
@@ -43,7 +43,8 @@ it("creates and manages an own-section room through the mounted Chief MCP proxy"
     // What one bot's turn mounts, then that agents proxy spawned the same way.
     const mount = async (bot: Bot, text: string): Promise<Mounted> => {
       rmSync(fixture.fixtureDumpPath, { force: true });
-      await control(["send", "--bot", bot.id, "--text", text]);
+      // Typed in the app: what a script sends is checked first (checked-changes.e2e.test.ts).
+      await api("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId });
       await expect.poll(() => existsSync(fixture.fixtureDumpPath), { timeout: 15_000 }).toBe(true);
       const { mcpConfig } = z.object({ mcpConfig: z.object({ mcpServers: z.object({
         agents: z.object({ command: z.string(), args: z.array(z.string()), env: z.record(z.string(), z.string()) }),

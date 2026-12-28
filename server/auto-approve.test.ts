@@ -15,6 +15,7 @@ import {
   deliverFullAccessApproval,
   delegatedApprovalMode,
   levelChangeVerdict,
+  mayDoMore,
 } from "./auto-approve.ts";
 
 describe("Full access delivery", () => {
@@ -240,5 +241,14 @@ describe("levelChangeVerdict (a card already waiting when the level is raised)",
   });
   it("still honours what the app already grants a fresh ask", () => {
     expect(levelChangeVerdict("edits", "Bash", { commandAllowed: true }).source).toBe("command-allowlist");
+  });
+});
+
+describe("whether one level may do more without asking than another", () => {
+  it.each([
+    ["ask", "full", false], ["ask", "custom", false], ["auto", "ask", true], ["auto", "auto", false],
+    ["edits", "full", false], ["custom", "full", true], ["auto", "custom", true],
+  ] as const)("%s than %s: %s", (level, than, more) => {
+    expect(mayDoMore(level, than)).toBe(more);
   });
 });

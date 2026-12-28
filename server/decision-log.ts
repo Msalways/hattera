@@ -62,7 +62,9 @@ export type DecisionKind =
  * auto-review sources the isolated model reviewer, `lead-review` a room's lead
  * or the owner's Chief deciding one request under Approve for me
  * (server/lead-review; the row's `reviewer` says who and why), `kept-answer` a
- * lasting yes the owner gave earlier (server/kept-answers.ts). connector-scope rows
+ * lasting yes the owner gave earlier (server/kept-answers.ts), `change-check`
+ * a bot's change that was checked before use, or that only the person makes
+ * (server/checked-changes.ts). connector-scope rows
  * come from the connected-app grants verdict: the person pre-decided them
  * by editing a bot's connectorTools, so the call itself needed no card. */
 export type DecisionSource =
@@ -83,6 +85,7 @@ export type DecisionSource =
   | "auto-review-shadow"
   | "lead-review"
   | "kept-answer"
+  | "change-check"
   | "outside-text";
 
 /** A lead's part in a decision (server/lead-review): its verdict and reason,

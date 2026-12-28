@@ -19,6 +19,10 @@ import { niceDate, niceTime, scheduleLabel } from "@/lib/schedule-label";
 import { cronScheduleLabel } from "../../shared/cron-label";
 import { PROFILE_REQUEST_FIELDS, type ProfileRequestField } from "../../shared/profile-request";
 import type { RoutineRequestSchedule } from "../../shared/routine-request";
+import { ASIDE_REASONS, quotedWords, visibleText, type AsideReason } from "../../shared/change-aside";
+import { reviewedSkillSha256 } from "../../shared/skill-request";
+import { roomRoutes } from "../../shared/api/rooms";
+import { request } from "@/lib/api";
 
 interface ToolLabels {
   [tool: string]: LocaleKey;
@@ -67,12 +71,14 @@ const PROFILE_FIELD_LABEL: Record<ProfileRequestField, LocaleKey> = {
  * so a chat that ends on the card never says one thing in each place. */
 export function approvalCardOutcome(card: OptionCardData): string | undefined {
   if (card.expired === true) return t("approval.status.expired");
-  if (!card.answered) return undefined;
+  if (!card.answered) return card.aside ? t("approval.status.aside") : undefined;
+  if (card.modelCameBack === true && card.modelRequest) return t("approval.status.modelCameBack");
   if (card.undone === true) return t("approval.status.undone");
   if (card.resolvedBy === "level-change" && card.answered === "allow") return t("approval.status.levelChange");
-  const isProposal = Boolean(card.routineRequest || card.skillRequest || card.profileRequest || card.modelRequest || card.teamSetupRequest);
+  const isProposal = Boolean(card.routineRequest || card.skillRequest || card.profileRequest || card.modelRequest || card.teamSetupRequest || card.roomChange);
   if (card.answered !== "allow") return card.teamSetupRequest?.suggestion ? t("approval.status.notNow") : isProposal ? t("approval.status.cancelled") : t("approval.status.denied");
   if (card.teamSetupRequest) return card.teamSetupRequest.deletion ? "Bot deleted" : "Team setup applied";
+  if (card.roomChange) return t(card.roomChange.action === "create" ? "approval.status.roomMade" : "approval.status.roomChanged");
   const routineAction = card.routineRequest?.operation.action;
   if (routineAction) return t(ROUTINE_SETTLED_LABEL[routineAction]);
   const skillAction = card.skillRequest?.action;
@@ -185,7 +191,94 @@ export function appliedChange(card: OptionCardData, name: string, modelName: (se
       : t("approval.applied.modelOther", { name, target: `@${model.targetName}`, title });
     return { line, canUndo: true };
   }
+  const room = card.roomChange;
+  if (room) {
+    return { line: t(room.action === "create" ? "approval.applied.room.create" : "approval.applied.room.update", { name, title: quotedWords(room.roomName) }), canUndo: room.exactBefore };
+  }
+  const team = card.teamSetupRequest;
+  if (team) return { line: t("approval.applied.team", { name, title: teamBots(team) }), canUndo: Boolean(team.undo) };
   return undefined;
+}
+
+const teamBots = (team: NonNullable<OptionCardData["teamSetupRequest"]>): string =>
+  [...new Set([...team.operations.map(({ fields }) => fields.name), ...(team.result?.bots ?? []).map((bot) => bot.name), team.deletion?.name])]
+    .filter((name): name is string => Boolean(name)).map((name) => `@${visibleText(name)}`).join(", ");
+
+const ASIDE_REASON_LABEL = Object.fromEntries(Object.keys(ASIDE_REASONS).map((reason) => [reason, `approval.aside.reason.${reason}`])) as Record<AsideReason, LocaleKey>;
+
+/** What a change that is saved but not in use reads as. */
+export function asideChange(card: OptionCardData, name: string): { line: string; why: string } | undefined {
+  if (!card.aside || card.answered || card.expired) return undefined;
+  const line = card.skillRequest ? t("approval.aside.skill", { name, title: visibleText(card.skillRequest.name) })
+    : card.profileRequest ? t("approval.aside.profile", { name, target: `@${card.profileRequest.targetName}` })
+      : card.modelRequest ? t("approval.aside.model", { name, target: `@${card.modelRequest.targetName}` })
+        : card.roomChange ? t("approval.aside.room", { name, title: quotedWords(card.roomChange.roomName) })
+          : t("approval.aside.team", { name, title: card.teamSetupRequest ? teamBots(card.teamSetupRequest) : "" });
+  const { reason, note } = card.aside;
+  return { line, why: `${t(ASIDE_REASON_LABEL[reason])}${note ? ` ${quotedWords(note)}` : ""}` };
+}
+
+/** Everything the bot wants to be in place, for someone who opens it. A
+ * skill's card names it only, so its full text comes along. */
+const fullText = (card: OptionCardData): string => [card.subtitle, card.skillRequest?.preview && visibleText(card.skillRequest.preview)].filter(Boolean).join("\n\n");
+
+/** A change that is not in use: what it is and why, and nobody is waited
+ * for. "Use it" stands under the full text, so it is read first. */
+function AsideChangeLine({ card, name, threadId, change }: { card: OptionCardData; name: string; threadId?: string; change: { line: string; why: string } }) {
+  const [open, setOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string>();
+  const use = () => {
+    if (!threadId || !card.requestId || sending) return;
+    setSending(true);
+    setError(undefined);
+    request(roomRoutes.respond, { params: { threadId }, body: { requestId: card.requestId, behavior: "allow",
+      ...(card.skillRequest ? { reviewedSha256: reviewedSkillSha256(card.skillRequest) } : {}) } })
+      .catch((failure: unknown) => setError(t("approval.aside.useFailed", { error: failure instanceof Error ? failure.message : String(failure) })))
+      .finally(() => setSending(false));
+  };
+  return (
+    <div className="w-full max-w-[840px] text-[13px] text-ink-secondary" data-aside-change={name}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <X size={14} className="shrink-0" />
+        <span className="min-w-0 break-words">{change.line} {change.why}</span>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="rounded-md px-1.5 py-0.5 text-ink-tertiary hover:bg-inset hover:text-ink-secondary"
+        >
+          {open ? t("approval.applied.hideDetails") : t("approval.applied.details")}
+        </button>
+      </div>
+      {open && <AsideChangeDetails text={fullText(card)} sending={sending} onUse={threadId ? use : undefined} />}
+      {error && <div role="alert" className="mt-1 text-[12.5px] text-warning">{error}</div>}
+    </div>
+  );
+}
+
+export function AsideChangeDetails({ text, sending, onUse }: { text: string; sending: boolean; onUse?: () => void }) {
+  return (
+    <>
+      <pre
+        tabIndex={0}
+        aria-label={t("approval.aria.appliedDetails")}
+        className="mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset px-3 py-2 font-mono text-[12.5px] leading-relaxed text-ink"
+      >
+        {text}
+      </pre>
+      {onUse && (
+        <button
+          type="button"
+          onClick={onUse}
+          disabled={sending}
+          className="mt-1 rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-inset disabled:opacity-60"
+        >
+          {sending ? t("approval.aside.using") : t("approval.aside.use")}
+        </button>
+      )}
+    </>
+  );
 }
 
 /** A change the bot made without a person, as one plain line with Undo
@@ -223,7 +316,9 @@ function AppliedChangeLine({
         {undone ? <Undo2 size={14} className="shrink-0" /> : <Check size={14} className="shrink-0 text-success" />}
         <span className="min-w-0 break-words">
           {summary.line}
-          {undone && <span> · {t("approval.applied.undone")}</span>}
+          {card.modelCameBack && <span> {t("approval.applied.modelCameBack")}</span>}
+          {undone && <span> · {t(card.undonePartly ? "approval.applied.undonePartly" : "approval.applied.undone")}</span>}
+          {undone && card.undoneGoOn?.length ? <span> {t("approval.applied.undoneGoOn", { names: card.undoneGoOn.map((bot) => `@${bot}`).join(", ") })}</span> : null}
         </span>
         {!undone && summary.canUndo && threadId && (
           <button
@@ -251,7 +346,7 @@ function AppliedChangeLine({
           aria-label={t("approval.aria.appliedDetails")}
           className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset px-3 py-2 font-mono text-[12.5px] leading-relaxed text-ink"
         >
-          {card.subtitle}
+          {fullText(card)}
         </pre>
       )}
     </div>
@@ -279,6 +374,8 @@ export function ApprovalCard({
 }) {
   const card = message.card;
   if (!card) return null;
+  const aside = asideChange(card, bot?.name ?? t("approval.someone"));
+  if (aside) return <AsideChangeLine card={card} name={bot?.name ?? t("approval.someone")} threadId={threadId} change={aside} />;
   // A change that applied without a person reads as one line with Undo.
   const applied = card.autoApplied === true && card.answered === "allow" && !card.held
     ? appliedChange(card, bot?.name ?? t("approval.someone"))
@@ -292,7 +389,8 @@ export function ApprovalCard({
   const isRoutineRequest = Boolean(card.routineRequest);
   const isSkillRequest = Boolean(card.skillRequest);
   const isProfileRequest = Boolean(card.profileRequest);
-  const isTeamSetup = Boolean(card.teamSetupRequest);
+  // Both are named by the card's own title.
+  const isTeamSetup = Boolean(card.teamSetupRequest || card.roomChange);
   const routineAction = card.routineRequest?.operation.action;
   const skillAction = card.skillRequest?.action;
   const heldNote = tFromServer(card.heldCode, card.held);
