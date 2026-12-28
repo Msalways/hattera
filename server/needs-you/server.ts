@@ -17,7 +17,7 @@ import type { V2Frame, WireMessage } from "../../shared/wire.ts";
 import type { StoreChange } from "../store.ts";
 import { createNeedsYou } from "./index.ts";
 import { createNeedsYouReadState } from "./read-state.ts";
-import { createCardSource, createDiscussionSource, createPlaces, createRoutineSource, type PlaceStore, type WaitingDiscussion } from "./sources.ts";
+import { createCardSource, createCutTurnSource, CUT_TURN_SOURCE, cutTurnItemId, createDiscussionSource, createPlaces, createRoutineSource, type OpenCutTurn, type PlaceStore, type WaitingDiscussion } from "./sources.ts";
 import { createLeadReviewSource } from "../lead-review/needs-you.ts";
 import { createSetupSource, SETUP_SOURCE, type SetupFacts } from "./setup-notices.ts";
 import { createMemorySource, MEMORY_SOURCE } from "./memory-notice.ts";
@@ -74,6 +74,8 @@ export interface ServerNeedsYouDeps {
   storeFailure?(): StoreFailure | null;
   /** This server's last restart after an internal error (error-restart.ts). */
   errorRestart?: { last(): CaughtError | null; seen(): void };
+  /** Turns a restart cut that the person still has to see (cut-turns.ts). */
+  cutTurns?: { open(): readonly OpenCutTurn[]; seen(turn: OpenCutTurn): void };
   /** Workspace notices the outbox delivered since `since`, or null while the
    * routing spine is off (workspace-notices.ts). */
   workspaceNotices?(since: number): readonly DeliveredNotice[] | null;
@@ -106,6 +108,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       leadReviews,
       createRoutineSource({ places, runs: deps.routineRuns, reportsTo: deps.routineReportsTo }),
       createDiscussionSource({ places, waitingOwner: deps.waitingOwner }),
+      createCutTurnSource({ places, open: deps.cutTurns?.open ?? (() => []) }),
       createSetupSource({ facts: deps.setupFacts }),
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
       createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}),
@@ -158,7 +161,9 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     list: needsYou.list,
     setRead(itemIds: readonly string[], state: NeedsYouRead): void {
       const restart = errorRestartItems(deps.errorRestart?.last() ?? null)[0]?.id;
+      const cut = state === "seen" ? (deps.cutTurns?.open() ?? []).filter((turn) => itemIds.includes(cutTurnItemId(turn))) : [];
       needsYou.setRead(itemIds, state);
+      for (const turn of cut) deps.cutTurns!.seen(turn);
       // Seen is the end of that notice everywhere, the health answer included.
       if (restart && state === "seen" && itemIds.includes(restart)) {
         deps.errorRestart!.seen();
@@ -166,6 +171,8 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       }
     },
     dispose: needsYou.dispose,
+    /** A turn a restart cut was seen, answered or found. */
+    cutTurnsChanged: () => needsYou.changed(CUT_TURN_SOURCE),
     routineRunChanged: () => needsYou.changed("routine"),
     /** What waits for memory review may have changed, or the day has. */
     memoryChanged: () => needsYou.changed(MEMORY_SOURCE),

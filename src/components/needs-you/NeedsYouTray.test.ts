@@ -291,6 +291,20 @@ describe("the tray", () => {
     expect(sent).toContainEqual({ type: "markRoutineRunSeen", runId: "run-1" });
   });
 
+  it("says that a restart cut a bot off, and which act nobody knows about", async () => {
+    await render([
+      bot("cut:t-pepper:pepper:1", { kind: "cut_by_restart", blocking: false, durable: true, text: "mail__send: to Eli" }),
+      bot("cut:t-pepper:pepper:2", { kind: "cut_by_restart", blocking: false, durable: true }),
+    ]);
+    await openTray();
+    expect(items()[0]!.textContent).toContain("A restart cut Pepper off. This may or may not have been carried out:");
+    expect(items()[0]!.textContent).toContain("mail__send: to Eli");
+    expect(items()[1]!.textContent).toContain("A restart cut Pepper off before it finished.");
+    expect(button(items()[0]!, "Dismiss")).toBeTruthy();
+    await click(main(items()[0]!));
+    expect(routes).toEqual([{ view: { kind: "bot", botId: "pepper", threadId: "t-pepper" } }]);
+  });
+
   it("Open on a restart notice goes to its thread", async () => {
     await render([restart]);
     await openTray();

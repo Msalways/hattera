@@ -67,6 +67,7 @@ const CHIP: Record<NeedsYouKind, LocaleKey> = {
   discussion: "needsYou.kind.question",
   routine_failed: "needsYou.kind.failed",
   closed_by_restart: "needsYou.kind.closed",
+  cut_by_restart: "needsYou.kind.cutOff",
   result: "needsYou.kind.result",
   run_failed: "needsYou.kind.failed",
   price_change: "needsYou.kind.setup",
@@ -85,7 +86,7 @@ export const kindChip = (item: NeedsYouItem): string => t(CHIP[item.kind]);
 
 /** Tone of the chip: an ask, a failure, or a note. */
 export function kindTone(item: NeedsYouItem): "ask" | "failed" | "note" {
-  if (item.kind === "routine_failed" || item.kind === "run_failed" || item.kind === "health") return "failed";
+  if (item.kind === "routine_failed" || item.kind === "run_failed" || item.kind === "cut_by_restart" || item.kind === "health") return "failed";
   return item.blocking ? "ask" : "note";
 }
 
@@ -190,6 +191,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
     case "question": return t("needsYou.line.question", { bot });
     case "discussion": return t("needsYou.line.discussion", { bot });
     case "routine_failed": return t("needsYou.line.routineFailed", { bot });
+    case "cut_by_restart": return t(item.text ? "needsYou.line.cutOffUnknown" : "needsYou.line.cutOff", { bot });
     case "closed_by_restart": return t("needsYou.line.closedByRestart", { bot });
     case "result": {
       const review = item.run?.review;

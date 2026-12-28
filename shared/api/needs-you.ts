@@ -40,8 +40,11 @@ import type { EnforcementResult, PoolPriceChange } from "../routing.ts";
  * lead's recommendation. `result`: a run of work out of the owner's sight (a
  * delegation, not a chat or room turn) ended with its worker's result in
  * (P2-11); `run_failed`: such a run failed or was interrupted (P2-07) and
- * nothing redoes it. Both inform, are listed until seen, and carry `run`. */
-export const NEEDS_YOU_BOT_KINDS = ["approval", "question", "discussion", "routine_failed", "closed_by_restart", "lead_review", "result", "run_failed"] as const;
+ * nothing redoes it. Both inform, are listed until seen, and carry `run`.
+ * `cut_by_restart`: a turn a restart cut off that nothing goes on with, listed
+ * until seen or until the person writes in that conversation; its owner-only
+ * text names the calls that may or may not have been carried out. */
+export const NEEDS_YOU_BOT_KINDS = ["approval", "question", "discussion", "routine_failed", "closed_by_restart", "lead_review", "result", "run_failed", "cut_by_restart"] as const;
 export type NeedsYouBotKind = (typeof NEEDS_YOU_BOT_KINDS)[number];
 
 /** Setup kinds (model facts), about an engine or a model, not a bot:
@@ -187,7 +190,7 @@ export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSe
   || isNeedsYouCheckKind(kind) || isNeedsYouReviewKind(kind) || isNeedsYouArchiveKind(kind);
 
 /** Kinds that only inform and leave the list once seen. */
-export const isNeedsYouSeenOnceKind = (kind: NeedsYouKind): boolean => kind === "closed_by_restart" || kind === "result" || kind === "run_failed" || kind === "workspace_notice" || kind === "archived_still_on";
+export const isNeedsYouSeenOnceKind = (kind: NeedsYouKind): boolean => kind === "closed_by_restart" || kind === "cut_by_restart" || kind === "result" || kind === "run_failed" || kind === "workspace_notice" || kind === "archived_still_on";
 
 /** The same for an item: a health item about a restart is over, one about
  * trouble that goes on is not. */

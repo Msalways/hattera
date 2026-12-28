@@ -522,6 +522,10 @@ export interface WireMessage {
     settingsLink?: string;
     /** Provider item identity, scoped to the owning turn. */
     itemId?: string;
+    /** A restart came before the answer (server/cut-turns.ts): the call may
+     * or may not have been carried out. `ok` is false beside it, so a client
+     * that does not know this never shows it as running. */
+    outcomeUnknown?: boolean;
     /** Whether the harness captured the full redacted result. Private
      * server-local spill paths are not exposed to clients. */
     fullResult?: boolean;
