@@ -8,6 +8,7 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { npmReadme } from "./npm-readme.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(root, "release", "npm");
@@ -97,5 +98,5 @@ writeFileSync(
   ) + "\n",
 );
 
-writeFileSync(join(out, "README.md"), "# Hattera\n\nYour own team of AI agents. Requires Node.js 24 or later.\n\nInstall the tarball built from https://github.com/Msalways/hattera (the public npm name must be configured before registry publishing):\n\n```sh\nnpm install -g ./hattera-VERSION.tgz\nhattera web\n```\n\nThe local web launcher opens the app directly and keeps a background runtime. `hattera web --cli-only` starts without opening a browser. Provider accounts still require their own authorization. The legacy `openmausbot` command remains an alias.\n\nFor self-hosting, use `hattera serve`. Hosted sign-in and pairing remain required; local CLI mode does not disable remote authentication. Use `hattera --help` for setup, pairing, sessions, service and browser-engine commands.\n\nNew installations use ~/.hattera. Existing ~/.openmausbot workspaces are reused without moving or deleting data. HATTERA_* environment settings take precedence over matching OMB_* settings; legacy OMB_* remains supported.\n\nSource, setup and capabilities: https://github.com/Msalways/hattera\n\nOriginal Hattera contributions are under MIT where contributors hold the licensing rights (LICENSE). Component-specific license terms and copyright notices are documented in LICENSING.md and NOTICE.\n" );
+writeFileSync(join(out, "README.md"), npmReadme(readFileSync(join(root, "README.md"), "utf8")));
 console.log(`npm package assembled at ${out} (${app.name}@${app.version})`);
