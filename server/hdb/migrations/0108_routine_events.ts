@@ -9,6 +9,9 @@
 // are deleted. `outcome`, `state` and `failure` have no CHECK, since SQLite can only
 // change one by building the table again.
 //
+// `told`: which troubles the person was told of since it last went well, by
+// name.
+//
 // timers: the new kind `old_records`, the daily clearing of records that are
 // too old to keep; the ref says which (server/old-records.ts). The table is
 // built again for its CHECK, with its rows and indexes, as in 0082 and 0086.
@@ -31,7 +34,7 @@ export const migration0108RoutineEvents: HdbMigration = {
       failing_since INTEGER,
       failures INTEGER NOT NULL DEFAULT 0,
       failure TEXT,
-      told INTEGER NOT NULL DEFAULT 0,
+      told TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(told)),
       missed_at INTEGER,
       PRIMARY KEY (routine_id, start_key)
     ) STRICT;
@@ -53,6 +56,7 @@ export const migration0108RoutineEvents: HdbMigration = {
       settled_at INTEGER
     ) STRICT;
     CREATE INDEX routine_events_by_routine ON routine_events(routine_id, outcome, happened_at);
+    CREATE INDEX routine_events_by_start ON routine_events(routine_id, start_key, saved_at);
     CREATE INDEX routine_events_seen ON routine_events(seen_at);
 
     CREATE TABLE timers_next (
