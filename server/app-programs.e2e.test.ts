@@ -156,9 +156,14 @@ describe("with the process table and work copies", () => {
     // The other chat's program is not touched by that.
     expect([alive(first!.pid), existsSync(first!.folder!)]).toEqual([true, true]);
     // The chat whose copy went goes on, though its engine was ended as well.
+    const key = `${task.threadId}.${bot.id}`;
+    for (const kind of ["gate", "json"]) rmSync(join(h.gates, `${key}.${kind}`));
     await say(bot, task.threadId);
-    expect(await call(`${task.threadId}.${bot.id}`, "count")).toContain("count 1");
-    await endTurn(`${task.threadId}.${bot.id}`, busyOf(bot));
+    expect(await call(key, "count")).toContain("count 1");
+    const again = starts().at(-1)!.folder!;
+    expect([again === repo, again === second.folder, existsSync(again)]).toEqual([false, false, true]);
+    expect((await h.messages(task.threadId)).map((message) => message.tool?.name).filter((name) => name?.includes("was cleared away"))).toHaveLength(1);
+    await endTurn(key, busyOf(bot));
   }, hostTimeout(120_000));
 
   it("gives each bot of a room its own program in the room's folder, and deleting the room ends them", async () => {

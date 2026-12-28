@@ -13,9 +13,9 @@ import type { RequestAuth } from "../request-auth.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createChatWorktreeRoutes } from "../routes/workspaces-chat.ts";
 import { mainGit, temp, unbornRepo, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { chatBranch, chatWorktreeState, componentAt, componentContaining, conversationProject, ensureChatWorktree, workedComponent, type ChatWorktreeTask } from "./chat-worktree.ts";
+import { chatBranch, chatWorktreeCleared, chatWorktreeState, componentAt, componentContaining, conversationProject, ensureChatWorktree, workedComponent, type ChatWorktreeTask } from "./chat-worktree.ts";
 import { createWorktreeTurns } from "./turn-checkpoints.ts";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createProjectStore } from "./projects.ts";
 import { createGitKind } from "./git-kind.ts";
 import { createWorkspaceStore } from "./workspaces.ts";
@@ -36,6 +36,27 @@ function worktree<T extends { workspace: unknown }>(made: T | { skipped: string 
 }
 
 describe("a chat's own worktree (ui-plan 8.2 Q2)", () => {
+  it.each([["with its branch", {}, "removed"], ["and its branch kept", { keepBranch: true }, "archived"]])("is made anew once it was cleared away %s", async (_, options, state) => {
+    const fixture = await workspaceFixture(opened, { setup: null });
+    const made = worktree(await ensureChatWorktree(fixture, fixture.repo, "thread-abc", {}));
+    const task = { workspaceId: made.workspace.id, cwd: made.path };
+    expect(chatWorktreeCleared(fixture, task)).toBe(false);
+    if (state === "archived") {
+      writeFileSync(join(made.path, "more.txt"), "not merged\n");
+      worktreeGit(made.path, "add", "more.txt");
+      worktreeGit(made.path, "commit", "-q", "-m", "not merged");
+    }
+    expect((await fixture.gitKind.remove(made.workspace.id, options)).state).toBe(state);
+    expect(chatWorktreeCleared(fixture, task)).toBe(true);
+    // One that went on in the project's folder is not asked about again.
+    expect(chatWorktreeCleared(fixture, { ...task, cwd: fixture.repo })).toBe(false);
+    const next = worktree(await ensureChatWorktree(fixture, fixture.repo, "thread-abc", { workspaceId: task.workspaceId }));
+    expect(next.workspace).toMatchObject({ state: "ready", purpose: "scratch" });
+    expect(next.path).not.toBe(made.path);
+    // What was not merged yet is in the new one.
+    expect(existsSync(join(next.path, "more.txt"))).toBe(state === "archived");
+  });
+
   it("is made at a new chat's first turn when its bot works in a registered project, on a branch of its own", async () => {
     const fixture = await workspaceFixture(opened, { setup: null });
     expect(componentAt(fixture.projects, fixture.repo)).toEqual({ projectId: fixture.projectId, componentId: "app" });

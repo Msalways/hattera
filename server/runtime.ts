@@ -820,7 +820,7 @@ import { narrowAlwaysAllow } from "./always-allow.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
 import { createWorkspaceChangesRoutes } from "./routes/workspace-changes.ts";
-import { conversationProject, ensureChatWorktree, workedComponent } from "./workspaces/chat-worktree.ts";
+import { conversationProject, chatWorktreeCleared, ensureChatWorktree, workedComponent } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
 import { checkSetupFacts } from "./needs-you/check-setup.ts";
 import { ownChecksNotices } from "./needs-you/own-checks.ts";
@@ -14258,7 +14258,7 @@ async function startTurn(
       // ui-plan 8.2 Q2: a new chat whose bot works in a registered project
       // gets its own worktree at its first turn, unless the owner switched
       // that off; a failure says so here and the chat works in the folder.
-      if (privateWorkspace && !keptApart(threadId)) await pinChatWorktree(bot, threadId);
+      if (privateWorkspace && !keptApart(threadId)) await pinChatWorktree(bot, threadId, privateWorkspace);
       const pinnedCwd =
         privateWorkspace
           ? store.pinTaskCwd(bot.id, threadId, privateWorkspace, { privateOnly: keptApart(threadId) })
@@ -21440,16 +21440,20 @@ ROUTES.push(createProjectRoutes({ dataDir: DATA_DIR, hdb: () => currentRoutingSp
   tries: () => currentRoutingSpine()?.commandTries ?? null,
   sandbox: () => currentRoutingSpine()?.sandbox ?? null,
   checksChanged: () => needsYou.checkSetupChanged() }));
-/** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2). */
-async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> {
+/** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2), and anew
+ * at the next one after it was cleared away. */
+async function pinChatWorktree(bot: BotRecord, threadId: string, privateFolder: string): Promise<void> {
   const spine = currentRoutingSpine();
   const task = store.taskByThread(bot.id, threadId);
-  if (!spine || !task || task.cwd !== undefined) return;
+  if (!spine || !task) return;
+  const cleared = chatWorktreeCleared(spine, task);
+  if (task.cwd !== undefined && !cleared) return;
   // The owner's own chats only: a delegated run works where its lead said
   // (P2-20, "not isolated" without a workspace), a routine where it always has.
   if (task.routineRunId || delegatedRunFor(threadId, bot.id)) return;
   try {
-    const made = await ensureChatWorktree(spine, bot.cwd, threadId, task);
+    const made = await ensureChatWorktree(spine, bot.cwd, threadId, { ...task, cwd: undefined });
+    if (cleared) store.unpinTaskCwd(threadId);
     if (!made) return;
     if ("skipped" in made) {
       store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Working in the project folder: ${made.skipped}`, ok: true } });
@@ -21457,10 +21461,16 @@ async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> 
     }
     store.setChatWorktree(bot.id, threadId, { workspaceId: made.workspace.id });
     store.pinTaskCwdTo(bot.id, threadId, made.path);
+    if (cleared) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: "This chat's work copy was cleared away. It goes on in a new one", ok: true } });
   } catch (error) {
+    if (cleared) store.unpinTaskCwd(threadId);
     const why = error instanceof Error ? error.message : String(error);
     console.error(`[workspaces] chat ${threadId} works in its project folder: its own worktree could not be made: ${why}`);
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Working in the project folder: this chat's own worktree could not be made (${why.slice(0, 160)})`, ok: false } });
+  } finally {
+    // As at a first turn; a chat that has run would be taken for one from
+    // before folders were kept (pinTaskCwd).
+    if (cleared) store.pinTaskCwdTo(bot.id, threadId, bot.cwd ?? privateFolder);
   }
 }
 ROUTES.push(createChatWorktreeRoutes({
