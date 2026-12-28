@@ -14,7 +14,7 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 
-import { hasBranch, headBranch } from "./git.ts";
+import { hasBranch, headBranch, runGit } from "./git.ts";
 
 import type { GitKind } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
@@ -88,10 +88,13 @@ export function workedComponent(deps: Pick<ChatWorktreeDeps, "projects" | "works
   return componentContaining(deps.projects, task?.cwd);
 }
 
-/** Whether the chat's folder is a worktree of its own that was cleared away. */
+/** Whether the chat's folder is a worktree of its own that is gone. The folder
+ * says so, not the recorded state: a removal that stopped half way leaves
+ * another one. While the place of all worktrees is missing too (a disk that is
+ * not connected), nothing was cleared away. */
 export function chatWorktreeCleared(deps: Pick<ChatWorktreeDeps, "workspaces">, task: ChatWorktreeTask): boolean {
-  const state = task.workspaceId ? deps.workspaces.get(task.workspaceId)?.state : undefined;
-  return (state === "removed" || state === "archived") && typeof task.cwd === "string" && !existsSync(task.cwd);
+  const workspace = task.workspaceId ? deps.workspaces.get(task.workspaceId) : null;
+  return workspace !== null && typeof task.cwd === "string" && !existsSync(task.cwd) && (workspace.root === null || existsSync(workspace.root));
 }
 
 /** The branch a chat's worktree starts: one per chat, never a slice's. */
@@ -116,9 +119,15 @@ export function chatWorktreeState(deps: Pick<ChatWorktreeDeps, "projects" | "wor
   };
 }
 
-function gitDirOf(projects: Pick<ProjectStore, "list">, where: { projectId: string; componentId: string }): string {
-  const { path, gitDirName } = projects.list().find((project) => project.id === where.projectId)!.components.find((item) => item.componentId === where.componentId)!;
-  return join(path!, gitDirName);
+function repositoryOf(projects: Pick<ProjectStore, "list">, where: { projectId: string; componentId: string }): { gitDir: string; defaultBranch: string } {
+  const { path, gitDirName, defaultBranch } = projects.list().find((project) => project.id === where.projectId)!.components.find((item) => item.componentId === where.componentId)!;
+  return { gitDir: join(path!, gitDirName), defaultBranch };
+}
+
+/** Whether `branch` exists and has commits the default branch lacks. */
+async function holdsMore({ gitDir, defaultBranch }: { gitDir: string; defaultBranch: string }, branch: string): Promise<boolean> {
+  if (!(await hasBranch(gitDir, branch))) return false;
+  return Number((await runGit(gitDir, ["rev-list", "--count", `refs/heads/${branch}`, "--not", `refs/heads/${defaultBranch}`])).trim()) > 0;
 }
 
 /** At a chat's first turn: its own worktree, made now, when the switch is
@@ -137,11 +146,12 @@ export async function ensureChatWorktree(deps: ChatWorktreeDeps, botFolder: stri
     const reason = await noCommitYet(deps.projects, component);
     if (reason) return { skipped: reason };
   }
-  // Cleared away with work that is not merged, its branch was kept: the next
-  // one goes on from there.
-  const kept = existing?.state === "archived" && existing.branch && await hasBranch(gitDirOf(deps.projects, component), existing.branch) ? existing.branch : null;
-  const workspace = existing && existing.state === "ready" ? existing
-    : await deps.gitKind.create({ ...component, purpose: "scratch", branch: chatBranch(threadId), freeBranch: true, sliceKey: `chat:${threadId}`, ...(kept ? { baseRef: `refs/heads/${kept}` } : {}) });
+  const usable = existing?.state === "ready" && existsSync(deps.gitKind.pathOf(existing.id)) ? existing : null;
+  // One that is gone may have left a branch with work that is not merged: the
+  // next one goes on from there.
+  const kept = existing?.branch && !usable && await holdsMore(repositoryOf(deps.projects, component), existing.branch) ? existing.branch : null;
+  const workspace = usable
+    ?? await deps.gitKind.create({ ...component, purpose: "scratch", branch: chatBranch(threadId), freeBranch: true, sliceKey: `chat:${threadId}`, ...(kept ? { baseRef: `refs/heads/${kept}` } : {}) });
   if (workspace.state !== "ready") throw new Error(`the chat's worktree was made but its setup did not finish: ${workspace.stateReason ?? workspace.state}`);
   return { workspace, path: deps.gitKind.pathOf(workspace.id) };
 }

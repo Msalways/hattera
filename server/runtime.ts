@@ -4799,7 +4799,8 @@ try {
 // GET /api/routing/health and Settings (A3).
 if (routingSpineEnabled(cfg)) {
   try {
-    startRoutingSpine({ store: currentStore(), dataDir: DATA_DIR, programs: { endProgramsIn: connections.endProgramsIn, isProgram: connections.isProgram, working: (key) => registry.instances().some((instance) => instance.adapter.hasSession(key)) }, ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
+    startRoutingSpine({ store: currentStore(), dataDir: DATA_DIR, programs: { endProgramsIn: connections.endProgramsIn, isProgram: connections.isProgram, working: (key) => registry.instances().some((instance) => instance.adapter.hasSession(key)),
+      chatAtWork: (folder) => store.bots.some((bot) => (bot.tasks ?? []).some((task) => task.cwd === folder && threadBusy(bot.id, task.threadId))) }, ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
       const engine = threadEngine(instanceId);
       return engine ? signedOut(engine) : false;
     }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),

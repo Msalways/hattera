@@ -632,7 +632,27 @@ async function deleteTree(path: string): Promise<void> {
   if (process.platform !== "win32" || !existsSync(path)) return rm(path, { recursive: true, force: true });
   const gone = `${path}.gone`;
   await retryOnWindowsFileLock(() => rename(path, gone));
-  await retryOnWindowsFileLock(() => rm(gone, { recursive: true, force: true }));
+  // Moved aside, the copy is gone. What cannot be deleted yet is deleted at the
+  // next start (clearMovedAside).
+  await retryOnWindowsFileLock(() => rm(gone, { recursive: true, force: true })).catch((error: unknown) =>
+    console.error(`[workspaces] ${gone} is left to delete at the next start: ${error instanceof Error ? error.message : String(error)}`));
+}
+
+/** Deletes what an earlier process moved aside (deleteTree) and did not get to
+ * delete; the folders deleted. */
+export async function clearMovedAside(workspaces: Pick<WorkspaceStore, "list">, legacyRoot: string): Promise<string[]> {
+  const cleared: string[] = [];
+  for (const workspace of workspaces.list()) {
+    const gone = `${workspaceFolder(workspace, legacyRoot)}.gone`;
+    if (!existsSync(gone)) continue;
+    try {
+      await rm(gone, { recursive: true, force: true });
+      cleared.push(gone);
+    } catch (error) {
+      console.error(`[workspaces] ${gone} could not be deleted: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return cleared;
 }
 
 /** Most names `newBranchName` tries before it refuses. */

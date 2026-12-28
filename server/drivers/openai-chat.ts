@@ -778,6 +778,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
           // batch) and the provider sees it as the newest input.
           const parked = turnEntry.asides.splice(0);
           if (parked.length) messages.push({ role: "user", content: parked.join("\n\n") });
+          // No round is left to answer a line that comes now: it is refused, and
+          // starts a turn of its own.
+          if (round === MAX_CHAT_ROUNDS - 1) turnEntry.settled = true;
           native("out", options.nativeLog.outgoing(turn, messages, model, tools.definitions));
           let attempt = 0;
           let completion: Completion;

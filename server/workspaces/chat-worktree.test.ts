@@ -17,7 +17,7 @@ import { chatBranch, chatWorktreeCleared, chatWorktreeState, componentAt, compon
 import { createWorktreeTurns } from "./turn-checkpoints.ts";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createProjectStore } from "./projects.ts";
-import { createGitKind } from "./git-kind.ts";
+import { clearMovedAside, createGitKind } from "./git-kind.ts";
 import { createWorkspaceStore } from "./workspaces.ts";
 import { openHdb } from "../hdb/open.ts";
 import { OWNER } from "../testing/workspace-fixture.ts";
@@ -55,6 +55,31 @@ describe("a chat's own worktree (ui-plan 8.2 Q2)", () => {
     expect(next.path).not.toBe(made.path);
     // What was not merged yet is in the new one.
     expect(existsSync(join(next.path, "more.txt"))).toBe(state === "archived");
+  });
+
+  it("is made anew whenever its folder is gone, whatever is recorded, but not while the place of all of them is missing", async () => {
+    const fixture = await workspaceFixture(opened, { setup: null });
+    const made = worktree(await ensureChatWorktree(fixture, fixture.repo, "thread-abc", {}));
+    // Merged, while the owner's checkout is on a branch from before: git keeps
+    // the chat's branch, and the removal ends as "kept" without a folder.
+    mainGit(fixture.repo, "checkout", "-q", "-b", "older");
+    writeFileSync(join(made.path, "more.txt"), "merged\n");
+    worktreeGit(made.path, "add", "more.txt");
+    worktreeGit(made.path, "commit", "-q", "-m", "merged");
+    mainGit(fixture.repo, "branch", "-f", "main", chatBranch("thread-abc"));
+    expect(await fixture.gitKind.remove(made.workspace.id)).toMatchObject({ state: "kept", stateReason: expect.stringContaining("worktree removed") });
+    const task = { workspaceId: made.workspace.id, cwd: made.path };
+    for (const state of ["kept", "failed", "ready"] as const) {
+      fixture.workspaces.setState(made.workspace.id, state);
+      expect(chatWorktreeCleared(fixture, task)).toBe(true);
+    }
+    expect(chatWorktreeCleared({ workspaces: { get: (id) => ({ ...fixture.workspaces.get(id)!, root: join(fixture.repo, "not-connected") }) } }, task)).toBe(false);
+    const next = worktree(await ensureChatWorktree(fixture, fixture.repo, "thread-abc", { workspaceId: task.workspaceId }));
+    expect([next.workspace.id === made.workspace.id, next.workspace.branch, next.workspace.baseRef, existsSync(join(next.path, "more.txt"))]).toEqual([false, `${chatBranch("thread-abc")}-2`, "main", true]);
+    // What a removal moved aside and could not delete goes at the next start.
+    mkdirSync(join(`${made.path}.gone`, "inner"), { recursive: true });
+    expect(await clearMovedAside(fixture.workspaces, "")).toEqual([`${made.path}.gone`]);
+    expect([existsSync(`${made.path}.gone`), existsSync(next.path)]).toEqual([false, true]);
   });
 
   it("is made at a new chat's first turn when its bot works in a registered project, on a branch of its own", async () => {

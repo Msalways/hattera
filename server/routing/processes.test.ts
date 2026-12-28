@@ -362,6 +362,10 @@ describe("process table and orphan sweep (P2-09)", () => {
     expect(await store.endResting("/copies/one", working, { graceMs: 100 })).toEqual({ ended: 0, left: 2 });
     expect(signals.slice(3)).toEqual(["SIGTERM 9005", "SIGKILL 9005"]);
     expect(await endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, store, () => true)("/copies/one")).toEqual({ ended: 1, left: 2 });
+    // The turn of its chat may only be starting: nothing is ended for it.
+    const asked: string[] = [];
+    const starting = endProgramsAnd({ endProgramsIn: async (folder) => { asked.push(folder); return { ended: 1, left: 0 }; } }, store, working, (folder) => folder === "/copies/one");
+    expect([await starting("/copies/one"), asked, signals.length]).toEqual([{ ended: 0, left: 1 }, [], 5]);
   });
 
   /** A run that runs, for stopRun. */
