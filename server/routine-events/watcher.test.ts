@@ -1029,6 +1029,33 @@ describe("on a full disk", () => {
     expect(h.runs()).toHaveLength(1);
   });
 
+  it("starts Hattera also when what is wrong is not the file", async () => {
+    const h = await ready();
+    await h.on();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = vi.spyOn(h.store, "unsettled").mockImplementation(() => { throw new TypeError("a mistake"); });
+    undo.push(() => { h.watcher.stop(); failing.mockRestore(); said.mockRestore(); });
+    expect(() => h.watcher.start()).not.toThrow();
+    expect(said).toHaveBeenCalled();
+    expect(h.told).toEqual([]);
+  });
+
+  it.each([
+    ["what is watched", "UPDATE routine_watches SET start = '{\"kind'"],
+    ["what an app said", "UPDATE routine_events SET fields = '{\"subject', outcome = 'waiting'"],
+  ])("says that its file is damaged when a saved row cannot be read: %s", async (_what, damage) => {
+    const h = await ready(), id = await h.on();
+    h.post.items.push(mail("m1", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    undo.push(() => said.mockRestore());
+    h.db.exec(damage);
+    await h.at(start + 10 * MINUTE);
+    expect(h.one(id).notWatching).toMatchObject({ why: "no-store", file: "damaged" });
+    expect(h.told).toEqual(["Postbox: no-store"]);
+    expect(h.used).toEqual(["fails"]);
+  });
+
   it("deletes a routine all the same, and its events once it can", async () => {
     const h = await ready(), id = await h.on(), stays = await h.on();
     h.post.items.push(mail("m1", start + MINUTE));

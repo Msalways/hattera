@@ -100,9 +100,9 @@ export class RoutineWatcher {
     this.slept = true;
     this.startedAt = this.now();
     this.inOrder = false;
-    // A full disk must not stop the start; a later round does it then.
+    // Nothing here may stop the start of Hattera; a later round does it then.
     try { this.putInOrder(); }
-    catch (error) { if (!this.couldNotKeep(error)) throw error; }
+    catch (error) { if (!this.couldNotKeep(error)) console.error("routine: what the last stop left could not be put in order", error); }
     void this.readOffers();
     this.timer = setInterval(() => this.wake(), TICK_MS);
     this.timer.unref?.();
