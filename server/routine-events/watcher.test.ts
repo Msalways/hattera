@@ -278,7 +278,7 @@ describe("a stop in between", () => {
       h.manager.startFromEvent(id, h.store.waiting(id, start + MINUTE)[0]!.id);
     }
     await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "running" }]));
-    const [{ id: runId }] = h.runs() as [{ id: string }];
+    const runId = h.runs()[0]!.id;
     for (let restart = 1; restart <= 2; restart++) {
       h.close();
       const close = h.open();
@@ -301,7 +301,9 @@ describe("a stop in between", () => {
     await vi.waitFor(() => expect(states()).toEqual(["queued", "queued", "running"]));
     const first = h.runs().find(({ status }) => status === "running")!;
     h.manager.close();
-    h.manager.handleRuntimeEvent({ type: "turn.completed", threadId: first.threadId!, ok: false, stopReason: "interrupted" } as never);
+    const cut = h.manager.handleRuntimeEvent({ type: "turn.completed", threadId: first.threadId!, ok: false, stopReason: "interrupted" } as never);
+    // Still known as the turn of that run, so that it is not told as done.
+    expect(cut).toMatchObject({ id: first.id, status: "running" });
     h.manager.failThread(first.threadId!, "This provider was removed");
     for (let i = 0; i < 5; i++) await h.manager.tick();
     expect([states(), h.failed, h.prompts.length]).toEqual([["queued", "queued", "running"], [], 1]);
@@ -319,6 +321,18 @@ describe("a stop in between", () => {
     await h.at(start + 10 * MINUTE);
     expect(states()).toEqual(["completed", "completed", "failed"]);
     expect([h.failed.length, h.prompts.length, h.outcomes(id)]).toEqual([1, 3, ["started", "started", "started"]]);
+  });
+
+  it("ends no run for its time limit while Hattera stops", async () => {
+    const h = await ready();
+    await h.on({ timeoutMinutes: 5 });
+    h.post.items.push(mail("one", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "running" }]));
+    h.manager.close();
+    h.now += HOUR;
+    await h.manager.tick();
+    expect([h.runs()[0]!.status, h.failed]).toEqual(["running", []]);
   });
 
   it("keeps the result of a run that still finishes while Hattera stops", async () => {
