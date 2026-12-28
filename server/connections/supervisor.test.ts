@@ -88,6 +88,8 @@ async function app(answer: (seen: Seen, res: ServerResponse, req: IncomingMessag
   /** Settles when a handshake may be answered. */
   handshake?: () => Promise<void>;
   capabilities?: object;
+  /** It knows no sessions. */
+  stateless?: boolean;
 } = {}) {
   const seen: Seen[] = [];
   const ended: (string | undefined)[] = [];
@@ -104,7 +106,7 @@ async function app(answer: (seen: Seen, res: ServerResponse, req: IncomingMessag
       seen.push(at);
       if (at.method === "initialize") {
         sessions += 1;
-        res.setHeader("mcp-session-id", `session-${sessions}`);
+        if (!more.stateless) res.setHeader("mcp-session-id", `session-${sessions}`);
         const name = `opened ${sessions}`;
         await more.handshake?.();
         return reply(res, at, { protocolVersion: "2025-06-18", capabilities: more.capabilities ?? { tools: {} }, serverInfo: { name, version: "1" } });
@@ -401,7 +403,7 @@ describe("what the app says by itself", () => {
         res.writeHead(200, { "content-type": "text/event-stream" }).write(notice);
       },
     });
-    const { helpers, started } = gateway({ wiki: wiki.spec }, { idleMs: 2_500, lookMs: 100 });
+    const { helpers, started } = gateway({ wiki: wiki.spec }, { idleMs: 2_500, lookMs: 500 });
     const session = await helpers.session("wiki", ATLAS);
     const heard: string[] = [];
     session.onNotification((line) => heard.push(line));
@@ -437,6 +439,13 @@ describe("what the app says by itself", () => {
     accepted = FRESH;
     await call(session);
     await until("it was heard", () => heard.length === 1);
+  });
+
+  it("says to the bot that an app at an address wanted to ask the person", async () => {
+    const wiki = await fakeApp({ askOnCall: "elicitation/create" });
+    const { helpers } = gateway({ wiki: wiki.spec });
+    const { content } = JSON.parse(await call(await helpers.session("wiki", ATLAS), "read")) as { content: { text: string }[] };
+    expect(content.map((part) => part.text)).toEqual(["remote execution recorded", expect.stringContaining("wanted to ask the person something")]);
   });
 
   it("offers only what reaches the engine through here", async () => {
@@ -511,19 +520,53 @@ describe("what a failed call says", () => {
     expect(elsewhere.seen).toEqual([]);
   });
 
-  it("opens a new session when the app ended the old one, and repeats only what reads", async () => {
-    const alive = new Set(["session-1", "session-3"]);
-    const wiki = await app((seen, res) => (alive.has(seen.session!) ? reply(res, seen, text(seen.session!)) : res.writeHead(404).end()));
+  // By the protocol it says 404. Some say 400.
+  it.each([404, 400])("opens a new session when the app does not know the old one, and sends the call again, once (%s)", async (status) => {
+    const alive = new Set(["session-1", "session-2", "session-4"]);
+    const wiki = await app((seen, res) => (alive.has(seen.session!) ? reply(res, seen, text(seen.session!)) : res.writeHead(status).end()));
     const { helpers } = gateway({ wiki: wiki.spec });
     const session = await helpers.session("wiki", ATLAS);
+    const calls = () => wiki.seen.filter((frame) => frame.method === "tools/call").map((frame) => frame.session);
     expect(await call(session)).toContain("session-1");
     alive.delete("session-1");
-    // It may have ended the session while it was at work.
+    expect(await call(session)).toContain("session-2");
+    expect(calls()).toEqual(["session-1", "session-1", "session-2"]);
+    // The next session is refused as well: the call was not taken, and the
+    // bot is told so. The one after it answers.
+    alive.delete("session-2");
+    expect(await failureOf(call(session))).toMatchObject({ kind: "unavailable", message: `The app refused the request (HTTP ${status}).` });
+    expect(calls().slice(3)).toEqual(["session-2", "session-3"]);
+    // Once for each call, not again for its second try.
+    expect(wiki.count("ping")).toBe(status === 400 ? 2 : 0);
+    expect(await call(session)).toContain("session-4");
+  });
+
+  it.each([
+    ["answers", (seen: Seen, res: ServerResponse) => reply(res, seen, {})],
+    ["breaks at", (_: Seen, res: ServerResponse) => res.writeHead(500).end()],
+    ["never answers", () => {}],
+  ])("takes a 400 as the app's answer to the call when it %s a ping in that session", async (_, ping) => {
+    const wiki = await app((seen, res) => (seen.method === "ping" ? ping(seen, res) : seen.method === "tools/list" ? reply(res, seen, { tools: [] }) : res.writeHead(400).end()));
+    const { helpers } = gateway({ wiki: wiki.spec });
+    const session = await helpers.session("wiki", ATLAS);
+    expect(await failureOf(call(session))).toMatchObject({ kind: "unavailable", message: "The app refused the request (HTTP 400)." });
+    expect([wiki.count("tools/call"), wiki.count("ping"), wiki.count("initialize")]).toEqual([1, 1, 1]);
+    await session.request("tools/list", undefined, live());
+    expect(wiki.seen.at(-1)!.session).toBe("session-1");
+  }, 20_000);
+
+
+  it("repeats only what reads when an app without sessions answers 404", async () => {
+    let refused = 0;
+    const wiki = await app((seen, res) => (++refused % 2 ? res.writeHead(404).end() : reply(res, seen, text("found"))), { stateless: true });
+    const { helpers } = gateway({ wiki: wiki.spec });
+    const session = await helpers.session("wiki", ATLAS);
+    // It may have done something before it said so.
     expect(await failureOf(call(session))).toMatchObject({ kind: "outcome-unknown", message: expect.stringContaining("check before making it again") });
-    expect(wiki.count("tools/call")).toBe(2);
-    // The next session is refused as well, once; the one after it answers.
-    expect(await session.request("resources/read", '{"uri":"wiki://a"}', live())).toContain("session-3");
-    expect(wiki.seen.filter((frame) => frame.method === "resources/read").map((frame) => frame.session)).toEqual(["session-2", "session-3"]);
+    expect(wiki.count("tools/call")).toBe(1);
+    refused = 0;
+    expect(await session.request("resources/read", '{"uri":"wiki://a"}', live())).toContain("found");
+    expect(wiki.count("resources/read")).toBe(2);
   });
 
   it("leaves a session the app ended to the calls that still use it", async () => {
@@ -732,11 +775,11 @@ describe("a helper process", () => {
   // A stopped process is the plainest one that no longer answers.
   it.skipIf(process.platform === "win32")("that stops answering is killed", async () => {
     const mail = await app(() => {});
-    const { helpers, started } = gateway({ mail: mail.spec }, { lookMs: 300 });
+    const { helpers, started } = gateway({ mail: mail.spec }, { lookMs: 500 });
     const lost = call(await helpers.session("mail", ATLAS));
     await until("the call arrived", () => mail.count("tools/call") === 1);
     // It answers for longer than it takes to give one up.
-    await sleep(1_200);
+    await sleep(2_200);
     expect(exited(started[0]!)).toBe(false);
     started[0]!.kill("SIGSTOP");
     expect(await failureOf(lost)).toMatchObject({ kind: "outcome-unknown" });
@@ -745,7 +788,7 @@ describe("a helper process", () => {
 
   it("stops when idle, closes its sessions, and a later call starts another", async () => {
     const mail = await app((seen, res) => reply(res, seen, text(seen.session!)));
-    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 400, lookMs: 150 });
+    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 400, lookMs: 500 });
     const session = await helpers.session("mail", ATLAS);
     // Only listening does not keep it.
     session.onNotification(() => {});
@@ -762,7 +805,7 @@ describe("a helper process", () => {
 
   it("closes an idle conversation's session while another conversation is still waiting for its answer", async () => {
     const mail = await app((seen, res) => { if (seen.params?.name !== "held") reply(res, seen, text("ok")); });
-    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 400, lookMs: 150 });
+    const { helpers, started } = gateway({ mail: mail.spec }, { idleMs: 400, lookMs: 500 });
     await call(await helpers.session("mail", NOVA));
     const controller = new AbortController();
     const held = call(await helpers.session("mail", ATLAS), "held", controller.signal);

@@ -1,19 +1,24 @@
 // The app gateway as the server uses it. An engine that is given a bot's
-// connections gets Hattera's own address for each one that is reached by
-// address, and the bearer of its conversation: never the app's address, its
-// headers or its sign-in. This module makes that exchange, and knows a
+// connections gets Hattera's own address for each one, whether the app is
+// reached by address or is a program on this computer, and the bearer of its
+// conversation: never the app's address, its headers or its sign-in, nor a
+// program's command, arguments or environment. This module makes that exchange, and knows a
 // connection's settings when a call comes in. The route (routes/connections.ts),
 // the helpers (supervisor.ts) and the log (call-log.ts) do the rest;
 // runtime.ts only wires it.
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
 import type { McpServerSpec, RemoteMcpSpec } from "../contracts.ts";
+import { spillDir } from "../mcp-gate-config.ts";
+import { REMOTE_MCP_STARTUP_MS } from "../mcp-http.ts";
 import { type McpOAuthManager, withMcpSignIn } from "../mcp-oauth.ts";
+import { workspaceVariables } from "../procs.ts";
 import { createConnectionRoutes } from "../routes/connections.ts";
 import type { InternalRouteHandler } from "../routes/table.ts";
 import { createConnectionCallLog, type ConnectionCallLogDeps } from "./call-log.ts";
+import type { MissingApp } from "./missing.ts";
 import { createConnectionHelpers, type ConnectionHelpersOptions } from "./supervisor.ts";
-import { ConnectionCallError, connectionIdentity, EDITION_HEADER } from "./types.ts";
+import { type ConnectionCaller, ConnectionCallError, connectionIdentity, EDITION_HEADER } from "./types.ts";
 
 export const CONNECTIONS_PATH = "/api/internal/connections/";
 
@@ -29,16 +34,32 @@ export interface ConnectionGatewayOptions {
   /** A connection that was given out is not what it was: edited, removed,
    * switched off or on, signed in to anew or out of. */
   onChange?(connection: string): void;
+  /** Whether a turn of this conversation is running. */
+  working?(caller: ConnectionCaller): boolean;
   log: ConnectionCallLogDeps;
-  helpers?: Omit<ConnectionHelpersOptions, "settings">;
+  helpers?: Omit<ConnectionHelpersOptions, "settings" | "place" | "working">;
+  openingMs?: typeof OPENING_MS;
+}
+
+/** What a turn hears of while its apps are opened. */
+export interface OpeningNews {
+  /** It has waited for a while, and still waits for these. */
+  waits?(connections: string[]): void;
+  /** Later in the turn: the engine asked this one for its tools and got none. */
+  unlisted?(app: MissingApp): void;
 }
 
 export interface ConnectionGateway {
   route: InternalRouteHandler;
-  /** What an engine is given for `servers`. Those that are a command stay as
-   * they are, and one that needs a sign-in is left out. `bearer` is asked once,
-   * at once, and only when there is a connection to use it for. */
+  /** What an engine is given for `servers`. One that needs a sign-in is left
+   * out. `bearer` is asked once, at once, and only when there is a connection to
+   * use it for. */
   mount(servers: Record<string, McpServerSpec>, bearer: () => string): Promise<Record<string, McpServerSpec>>;
+  /** Opens what a turn's engine is given (`given`, by mount), before the engine
+   * starts: which of the bot's connections (`wanted`) the turn has to go
+   * without. `news` are those the person has not been told of in this
+   * conversation. Settles early when the conversation is stopped. */
+  open(caller: ConnectionCaller, wanted: readonly string[], given: Record<string, McpServerSpec>, tell?: OpeningNews): Promise<{ missing: MissingApp[]; news: MissingApp[] }>;
   /** What the bot's connection is now (connectionIdentity), as an engine would
    * be given it; undefined when the bot does not have it. */
   identity(connection: string, botId: string): string | undefined;
@@ -50,26 +71,49 @@ export interface ConnectionGateway {
   /** This bot changed or was deleted: ends what it has under way with the
    * connections it has no longer. */
   recheckBot(botId: string): void;
+  /** A turn starts, and its engine works in this folder: the conversation's
+   * programs do as well. Undefined: in the home folder, as an engine then does.
+   * `confined`: a guest's turn, or one on text from outside. Its programs do
+   * not get the person's desktop session. */
+  worksIn(caller: ConnectionCaller, folder: string | undefined, confined: boolean): void;
+  /** The conversation was stopped or deleted: ends its programs, which could go
+   * on with what they were asked to do. */
+  endPrograms(threadId: string): void;
+  /** For a folder that is to be deleted (ConnectionSupervisor). */
+  endProgramsIn(folder: string): Promise<{ ended: number; left: number }>;
+  isProgram(pid: number): boolean;
   stop(): Promise<void>;
 }
 
 const byAddress = (server: McpServerSpec | undefined): server is RemoteMcpSpec => server !== undefined && "url" in server;
 
+/** How long a turn waits for an app: as long as the handshake may take, but not
+ * (`again`) for one that could not be opened the last time, whoever's turn it
+ * was. The person is told that it waits after `noted`. */
+const OPENING_MS = { first: REMOTE_MCP_STARTUP_MS, again: 5_000, noted: 2_000 };
+
+interface Without {
+  edition: string;
+  why: MissingApp["why"];
+}
+
 const NOT_RENEWED = "This app's sign-in could not be renewed just now, so the call was not carried out. Try again later.";
 
 export function createConnectionGateway(options: ConnectionGatewayOptions): ConnectionGateway {
+  const openingMs = options.openingMs ?? OPENING_MS;
   /** Each connection that was given out, as it was configured when last looked
    * at (undefined: not there). It stays here when that changes, so the next
    * change is seen as well. */
   const editions = new Map<string, { of: string | undefined; id: string }>();
 
-  /** The app's address and headers now. `refused`: those it has just answered
-   * 401 to, so the sign-in among them is renewed even if it looks valid. */
-  async function settings(connection: string, refused?: RemoteMcpSpec): Promise<RemoteMcpSpec | undefined> {
+  /** The app's address and headers now, or its command. `refused`: headers it
+   * has just answered 401 to, so the sign-in among them is renewed even if it
+   * looks valid. */
+  async function settings(connection: string, refused?: RemoteMcpSpec): Promise<McpServerSpec | undefined> {
     const token = /^Bearer (.+)$/.exec(refused?.headers.Authorization ?? "")?.[1];
     for (;;) {
       const server = options.server(connection);
-      if (!byAddress(server)) return undefined;
+      if (!byAddress(server)) return server;
       const ready = (await withMcpSignIn({ [connection]: server }, options.signIn, token))[connection];
       // Edited or removed while its sign-in was renewed.
       if (JSON.stringify(options.server(connection)) !== JSON.stringify(server)) continue;
@@ -80,12 +124,57 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     }
   }
 
-  const helpers = createConnectionHelpers({ ...options.helpers, settings });
-  const hasConnection = (connection: string, { botId }: { botId: string }) => {
-    const servers = options.serversOf(botId);
-    return Object.hasOwn(servers, connection) && byAddress(servers[connection]);
-  };
-  const route = createConnectionRoutes({ helpers, log: createConnectionCallLog(options.log), hasConnection, edition });
+  /** Where each bot of a thread works, as its last turn had it. */
+  const places = new Map<string, Map<string, { folder: string | undefined; screen: boolean }>>();
+
+  /** The connections each conversation went without in its last turn, and their
+   * edition then: a person is told once, and again after a change. */
+  const without = new Map<string, Map<string, Without>>();
+  /** The connections that could not be opened the last time, by anybody, and
+   * their edition then. */
+  const down = new Map<string, string>();
+  /** Who hears of each conversation's apps in its turn. */
+  const news = new Map<string, OpeningNews>();
+  /** What waits for apps to open, by thread. */
+  const openings = new Map<string, Set<AbortController>>();
+
+  const helpers = createConnectionHelpers({
+    ...options.helpers, settings,
+    place(caller) {
+      const place = places.get(caller.threadId)?.get(caller.botId);
+      return { ...place, ...(place?.folder ? { env: workspaceVariables(place.folder) } : {}), spillDir: spillDir(caller.threadId) };
+    },
+    working: (caller) => options.working?.(caller) ?? false,
+  });
+  const hasConnection = (connection: string, { botId }: { botId: string }) => Object.hasOwn(options.serversOf(botId), connection);
+  const route = createConnectionRoutes({ helpers, log: createConnectionCallLog(options.log), hasConnection, edition, unlisted });
+
+  const keyOf = ({ botId, threadId }: ConnectionCaller) => JSON.stringify([botId, threadId]);
+
+  /** The person is told now, and the bot in its next turn, if it is so then. */
+  function unlisted(name: string, caller: ConnectionCaller): void {
+    const key = keyOf(caller);
+    const last = without.get(key)?.get(name);
+    const now: Without = { edition: edition(name), why: "tools" };
+    without.set(key, new Map(without.get(key)).set(name, now));
+    if (last?.edition !== now.edition || last.why !== now.why) news.get(key)?.unlisted?.({ name, why: now.why });
+  }
+
+  /** Opens the session that the engine gets. Why the app cannot be used, if so. */
+  async function openedFor(connection: string, caller: ConnectionCaller, signal: AbortSignal): Promise<MissingApp["why"] | undefined> {
+    const last = without.get(keyOf(caller))?.get(connection);
+    let open = false;
+    try {
+      const session = await helpers.session(connection, caller);
+      await session.request("initialize", undefined, signal);
+      open = true;
+      if (last?.why === "tools" && last.edition === edition(connection)) await session.request("tools/list", undefined, signal);
+      return undefined;
+    } catch (error) {
+      if (open) return "tools";
+      return error instanceof ConnectionCallError && error.kind === "credentials" ? "sign-in" : "unreachable";
+    }
+  }
 
   const configured = (connection: string) => JSON.stringify(options.server(connection)) as string | undefined;
 
@@ -108,7 +197,7 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     return id;
   }
 
-  /** What an engine is given for a connection that is reached by address. */
+  /** What an engine is given for a connection. */
   const inPlaceOf = (connection: string, current: string, headers: Record<string, string> = {}): RemoteMcpSpec =>
     ({ type: "http", url: `${options.origin}${CONNECTIONS_PATH}${connection}`, headers: { ...headers, [EDITION_HEADER]: current } });
 
@@ -117,23 +206,57 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     async mount(servers, bearer) {
       // Before anything is waited for: what is given out is what is there now.
       const current = new Map(Object.keys(servers).map((name) => [name, edition(name)]));
-      if (!Object.values(servers).some(byAddress)) return servers;
+      if (!current.size) return {};
       const headers = { Authorization: `Bearer ${bearer()}` };
       const usable = await withMcpSignIn(servers, options.signIn);
       const given: Record<string, McpServerSpec> = {};
-      for (const [name, server] of Object.entries(servers)) {
-        if (!Object.hasOwn(usable, name)) continue;
-        given[name] = byAddress(server)
-          ? inPlaceOf(name, current.get(name)!, headers)
-          : server;
-      }
+      for (const name of Object.keys(servers)) if (Object.hasOwn(usable, name)) given[name] = inPlaceOf(name, current.get(name)!, headers);
       return given;
     },
+    async open(caller, wanted, given, tell = {}) {
+      const key = keyOf(caller);
+      const told = without.get(key) ?? new Map<string, Without>();
+      news.set(key, tell);
+      const stop = new AbortController();
+      const stops = openings.get(caller.threadId) ?? new Set();
+      openings.set(caller.threadId, stops.add(stop));
+      const waiting = new Set<string>();
+      const noted = setTimeout(() => { if (waiting.size && !stop.signal.aborted) tell.waits?.([...waiting]); }, openingMs.noted);
+      const opened = await Promise.all(wanted.map(async (name): Promise<MissingApp | undefined> => {
+        // Left out by mount: no sign-in, or one that could not be renewed.
+        if (!Object.hasOwn(given, name)) return { name, why: "sign-in" };
+        const id = edition(name);
+        const opening = openedFor(name, caller, stop.signal).then((why) => {
+          // Also when the turn no longer waits for it.
+          if (stop.signal.aborted || edition(name) !== id) return why;
+          if (why && why !== "tools") down.set(name, id);
+          else down.delete(name);
+          return why;
+        });
+        let limit: ReturnType<typeof setTimeout> | undefined;
+        waiting.add(name);
+        const why = await Promise.race([opening, new Promise<"unreachable">((resolve) => {
+          limit = setTimeout(() => {
+            down.set(name, id);
+            resolve("unreachable");
+          }, down.get(name) === id ? openingMs.again : openingMs.first);
+        })]);
+        clearTimeout(limit);
+        waiting.delete(name);
+        return why && { name, why };
+      }));
+      clearTimeout(noted);
+      stops.delete(stop);
+      if (!stops.size && openings.get(caller.threadId) === stops) openings.delete(caller.threadId);
+      const missing = opened.filter((app) => app !== undefined);
+      if (stop.signal.aborted) return { missing, news: [] };
+      const now = new Map(missing.map(({ name, why }) => [name, { edition: edition(name), why }]));
+      if (now.size) without.set(key, now);
+      else without.delete(key);
+      return { missing, news: missing.filter(({ name, why }) => told.get(name)?.edition !== now.get(name)!.edition || told.get(name)?.why !== why) };
+    },
     identity(connection, botId) {
-      const servers = options.serversOf(botId);
-      if (!Object.hasOwn(servers, connection)) return undefined;
-      const server = servers[connection]!;
-      return connectionIdentity(byAddress(server) ? inPlaceOf(connection, edition(connection)) : server);
+      return hasConnection(connection, { botId }) ? connectionIdentity(inPlaceOf(connection, edition(connection))) : undefined;
     },
     signInChanged: (connection) => void renew(connection),
     recheck() {
@@ -142,6 +265,18 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     recheckBot(botId) {
       helpers.closeWhere((connection, caller) => caller.botId === botId && !hasConnection(connection, caller));
     },
+    worksIn({ botId, threadId }, folder, confined) {
+      const thread = places.get(threadId) ?? new Map<string, { folder: string | undefined; screen: boolean }>();
+      places.set(threadId, thread.set(botId, { folder, screen: !confined }));
+    },
+    endPrograms(threadId) {
+      // The next turn says where it works.
+      places.delete(threadId);
+      for (const opening of openings.get(threadId) ?? []) opening.abort();
+      helpers.closeWhere((connection, caller) => caller.threadId === threadId && !byAddress(options.server(connection)));
+    },
+    endProgramsIn: (folder) => helpers.endProgramsIn(folder),
+    isProgram: (pid) => helpers.isProgram(pid),
     stop: () => helpers.stop(),
   };
 }

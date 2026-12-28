@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { gateServer, mcpStdioServer } from "./mcp-gate-config.ts";
+import { BUDGET_HEADER, EDITION_HEADER } from "./connections/types.ts";
+import { gateServer, mcpStdioServer, withResultBudget } from "./mcp-gate-config.ts";
 
 const server = { command: "example-mcp", args: ["--stdio"], env: { TOKEN: "disposable-test-token" } };
 const input = { name: "notes", server, threadId: "disposable-thread", budget: 0 };
@@ -20,6 +21,18 @@ describe("MCP scope configuration", () => {
   it("rejects malformed scopes and unmountable scoped servers instead of returning a bypass", () => {
     expect(() => gateServer({ ...input, toolScope: { allow: null } as never })).toThrow(/tool selection/i);
     expect(() => gateServer({ ...input, server: {}, toolScope: { allow: [] } })).toThrow(/MCP server/i);
+  });
+});
+
+describe("the budget of a mount without a gate", () => {
+  it("goes with Hattera's own address for a connection, and with nothing else", () => {
+    const given = { type: "http" as const, url: "http://127.0.0.1:1/api/internal/connections/notes", headers: { Authorization: "Bearer t", [EDITION_HEADER]: "a" } };
+    expect(withResultBudget(given, 8_000)).toEqual({ ...given, headers: { ...given.headers, [BUDGET_HEADER]: "8000" } });
+    expect(given.headers).not.toHaveProperty(BUDGET_HEADER);
+    expect(withResultBudget(given, 0)).toBe(given);
+    // A project's own servers are somebody else's: they are told nothing.
+    expect(withResultBudget(remote, 8_000)).toBe(remote);
+    expect(withResultBudget(server, 8_000)).toBe(server);
   });
 });
 

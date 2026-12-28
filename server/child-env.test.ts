@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, NETWORK, NPM_SETTINGS, PROJECT_COMMAND, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
+import { childEnv, CONFIGURED_SERVER, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, NETWORK, NPM_SETTINGS, PROJECT_COMMAND, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
 import { PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "./config.ts";
 import { terminalEnv } from "./terminal/env.ts";
 import { plantSecrets } from "./testing/planted-env.ts";
@@ -59,7 +59,7 @@ describe("childEnv", () => {
 
   it("passes on no name that is known to hold a credential", () => {
     const known = new Set<string>([...WORKSPACE_CREDENTIAL_ENV, ...PROVIDER_CREDENTIAL_ENV]);
-    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT, ...NETWORK, ...NPM_SETTINGS, ...PROJECT_COMMAND].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASS/.test(name)))
+    expect([...DIRECT, ...DESKTOP_SESSION, ...CONTAINER_CLIENT, ...NETWORK, ...NPM_SETTINGS, ...PROJECT_COMMAND, ...CONFIGURED_SERVER].filter((name) => known.has(name) || /KEY|TOKEN|SECRET|PASS/.test(name)))
       // The path of podman's key file, not a key.
       .toEqual(["CONTAINER_SSHKEY"]);
   });

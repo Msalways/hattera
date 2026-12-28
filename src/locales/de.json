@@ -1684,6 +1684,7 @@
   "mcp.probe.toolsOne": "· 1 Tool: {names}",
   "mcp.probe.toolsMany": "· {count} Tools: {names}",
   "mcp.probe.noTools": "· keine Tools angekündigt",
+  "mcp.probe.limits": "Bots nutzen diese App über ihre Tools. Die App selbst kann dir keine Frage stellen, nicht fragen, in welchen Ordnern ein Bot arbeitet, und das Modell eines Bots nichts für sich schreiben lassen.",
   "engineSetup.chatgpt.description": "Nutze deinen ChatGPT-Tarif für geeignete KI-Anfragen in Hattera. Das ist getrennt von Hattera Cloud und der API-Abrechnung.",
   "engineSetup.chatgpt.welcomeBody": "Geeignete KI-Anfragen in Hattera nutzen deinen ChatGPT-Tarif. Nutzung und Zugriff verwaltest du in den ChatGPT-Einstellungen. Dein ChatGPT-Tarif ist getrennt von Hattera Cloud.",
   "remote.serverPairing.title": "Ein Telefon oder einen weiteren Computer koppeln",

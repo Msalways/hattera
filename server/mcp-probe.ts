@@ -1,11 +1,11 @@
-import { childEnv, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "./child-env.ts";
+import { childEnv, CONFIGURED_SERVER, DESKTOP_SESSION } from "./child-env.ts";
 import { augmentedPath } from "./env-path.ts";
 import { createLineSplitter } from "./mcp-bridge.ts";
 import { isAnswer } from "./mcp-frame.ts";
 import { MAX_REMOTE_MCP_BYTES, McpHttpError, REMOTE_MCP_STARTUP_MS, RemoteMcpClient } from "./mcp-http.ts";
 import { discoverMcpAuth } from "./mcp-oauth-discovery.ts";
 import { isRemoteMcpServer, type StoredMcpServer, type StoredRemoteMcpServer, type StoredStdioMcpServer } from "./mcp-registry.ts";
-import { addressProblem } from "./mcp-remote-errors.ts";
+import { addressProblem, proxyCleaner } from "./mcp-remote-errors.ts";
 import { killCliTree, spawnCli } from "./procs.ts";
 
 export interface McpProbeTool {
@@ -32,7 +32,8 @@ export const STDIO_PROBE_TIMEOUT_MS = 8_000;
 export const REMOTE_PROBE_TIMEOUT_MS = REMOTE_MCP_STARTUP_MS;
 
 function probeEnvironment(server: StoredStdioMcpServer): NodeJS.ProcessEnv {
-  return childEnv({ pass: [...DIRECT, ...TOOL_HOMES, ...TOOL_SETTINGS], set: { PATH: augmentedPath(), ...server.env } });
+  // The person tests it, so with what it has in a turn of theirs.
+  return childEnv({ pass: [...CONFIGURED_SERVER, ...DESKTOP_SESSION], set: { PATH: augmentedPath(), ...server.env } });
 }
 
 function publicProbeError(kind: "spawn" | "timeout" | "protocol" | "closed" | "cancelled"): string {
@@ -153,10 +154,12 @@ function probeStdioMcpServer(
     }
 
     let child: ReturnType<typeof spawnCli>;
+    const env = probeEnvironment(server);
+    const clean = proxyCleaner(env);
     try {
       child = spawnCli(server.command, server.args, {
         cwd: process.cwd(),
-        env: probeEnvironment(server),
+        env,
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch {
@@ -188,7 +191,7 @@ function probeStdioMcpServer(
       if (settled || !line.trim()) return;
       let frame: unknown;
       try {
-        frame = JSON.parse(line);
+        frame = JSON.parse(clean(line));
       } catch {
         return;
       }

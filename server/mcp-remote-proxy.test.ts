@@ -10,6 +10,7 @@ import { build } from "esbuild";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { CALL_TOOL, DESCRIBE_TOOL, INSTRUCTIONS_CHARS, SEARCH_TOOL, SIGNATURE_CHARS } from "./mcp-directory.ts";
+import { EDITION_HEADER, NOT_PERFORMED_CODE, NOT_PERFORMED_HEADER, OUTCOME_UNKNOWN_CODE } from "./connections/types.ts";
 import { gateServer, mcpStdioServer } from "./mcp-gate-config.ts";
 import { SERVER_ROOT } from "./proxy-paths.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -167,7 +168,33 @@ describe("scoped remote MCP subprocess", () => {
     const cancelled = once(fixture.events, "cancelled");
     send({ method: "notifications/cancelled", params: { requestId: "held-request" } });
     expect((await cancelled)[0].params.requestId).toBe(remote.id);
-    expect(await answer()).toMatchObject({ id: "held-request", error: { code: -32800 } });
+    expect(await answer()).toMatchObject({ id: "held-request", error: { code: -32800, message: expect.stringContaining("check before making it again") } });
+  });
+
+  it("says that a call may have been carried out when the connection broke after it was sent, and not when it was refused", async () => {
+    let refuse = true;
+    const app = createServer((req, res) => {
+      let body = "";
+      req.on("data", (piece) => { body += piece; }).on("end", () => {
+        const frame = body ? JSON.parse(body) as Frame : {};
+        if (frame.method === "tools/call") return refuse ? void res.writeHead(403).end() : void res.destroy();
+        if (frame.id === undefined) return void res.writeHead(202).end();
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "disposable", version: "1" } } }));
+      });
+    });
+    await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
+    try {
+      start(mcpStdioServer({ type: "http", url: `http://127.0.0.1:${(app.address() as AddressInfo).port}/mcp`, headers: {} })!);
+      await initialize();
+      send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect((await answer()).error).toEqual({ code: -32603, message: "Remote MCP request failed" });
+      refuse = false;
+      send({ id: 3, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect((await answer()).error).toEqual({ code: OUTCOME_UNKNOWN_CODE, message: expect.stringContaining("check before making it again") });
+      // A request that only asks something is not a call.
+      send({ id: 4, method: "ping" });
+      expect(await answer()).toMatchObject({ id: 4, result: {} });
+    } finally { app.closeAllConnections(); app.close(); }
   });
 
   it.each(["gate", "directory"] as const)("never lets a message hold another one, with a tool selection in the %s", async (judge) => {
@@ -233,6 +260,76 @@ describe("scoped remote MCP subprocess", () => {
     expect(await answer()).toMatchObject({ id: 3, result: { content: [{ text: "read completed" }] } });
     expect(fixture.frames.filter((frame) => frame.method === "initialize")).toHaveLength(2);
     expect(fixture.calls).toEqual(["read", "read"]);
+  });
+
+  it.each([[true, 404], [false, 404], [true, 400], [false, 400]])("sends a call again, once, in a new session when the server does not know the old one, with a directory: %s, by a %s", async (directory, status) => {
+    let opened = 0;
+    let known = "";
+    let open = true;
+    const calls: unknown[] = [];
+    const app = createServer((req, res) => {
+      let body = "";
+      req.on("data", (piece) => { body += piece; }).on("end", () => {
+        if (req.method !== "POST") return void res.writeHead(204).end();
+        const frame = JSON.parse(body) as Frame;
+        const given = req.headers["mcp-session-id"];
+        if (frame.method === "initialize") {
+          if (!open) return void res.writeHead(503).end();
+          known = `session-${++opened}`;
+          res.setHeader("mcp-session-id", known);
+        } else {
+          if (frame.method === "tools/call") calls.push(given);
+          if (given !== known) return void res.writeHead(status).end();
+          if (frame.id === undefined) return void res.writeHead(202).end();
+        }
+        const result = frame.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "disposable", version: "1" } }
+          : frame.method === "tools/list" ? { tools: [{ name: "read", inputSchema: { type: "object" } }] } : { content: [{ type: "text", text: given }] };
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
+    try {
+      start(mcpStdioServer({ type: "http", url: `http://127.0.0.1:${(app.address() as AddressInfo).port}/mcp`, headers: {} }, directory ? { directory: { name: "notes" } } : {})!);
+      await initialize();
+      // The server was started again.
+      known = "";
+      send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect(await answer()).toMatchObject({ id: 2, result: { content: [{ text: "session-2" }] } });
+      expect(calls).toEqual(["session-1", "session-2"]);
+      // And is not back yet: it did not take the call, and is asked again later.
+      known = "";
+      open = false;
+      send({ id: 3, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect((await answer()).error).toEqual({ code: -32603, message: "Remote MCP request failed" });
+      open = true;
+      send({ id: 4, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect(await answer()).toMatchObject({ id: 4, result: { content: [{ text: "session-3" }] } });
+      expect(calls).toEqual(["session-1", "session-2", "session-2", "session-3"]);
+    } finally { app.closeAllConnections(); app.close(); }
+  });
+
+  it.each([
+    ["Hattera's gateway says so", true, true, NOT_PERFORMED_CODE, "Send it again when one of them has ended: «not» performed."],
+    ["the gateway gives a status and says nothing", true, false, OUTCOME_UNKNOWN_CODE, expect.stringContaining("may or may not")],
+    ["an app says so of itself", false, true, OUTCOME_UNKNOWN_CODE, expect.stringContaining("may or may not")],
+  ])("tells that a call was not performed only when %s", async (_, gateway, says, code, message) => {
+    const app = createServer((req, res) => {
+      let body = "";
+      req.on("data", (piece) => { body += piece; }).on("end", () => {
+        const frame = JSON.parse(body || "{}") as Frame;
+        if (frame.method === "tools/call") return void res.writeHead(503, says ? { [NOT_PERFORMED_HEADER]: encodeURIComponent("Send it again when one of them has ended: «not» performed.") } : {}).end();
+        if (frame.id === undefined) return void res.writeHead(202).end();
+        const result = frame.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "disposable", version: "1" } } : { tools: [{ name: "read", inputSchema: { type: "object" } }] };
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
+    try {
+      start(mcpStdioServer({ type: "http", url: `http://127.0.0.1:${(app.address() as AddressInfo).port}/mcp`, headers: gateway ? { [EDITION_HEADER]: "first" } : {} }, { directory: { name: "notes" } })!);
+      await initialize();
+      send({ id: 2, method: "tools/call", params: { name: "read", arguments: {} } });
+      expect((await answer()).error).toEqual({ code, message });
+    } finally { app.closeAllConnections(); app.close(); }
   });
 
   it("waits for a tool however long it is silent", async () => {
@@ -313,11 +410,11 @@ describe("remote MCP tool directory", () => {
   const catalog = whopLikeCatalog(300);
   const spec = (url: string) => ({ type: "http" as const, url, headers: { Authorization: "Bearer directory-fixture-token" } });
 
-  function start(descriptor: Descriptor, inherited: NodeJS.ProcessEnv = process.env) {
+  function start(descriptor: Descriptor, inherited: NodeJS.ProcessEnv = process.env, ...options: string[]) {
     frames = [];
     nextId = 1;
     arrived = () => {};
-    child = spawn(descriptor.command, ["--experimental-strip-types", "--no-warnings", ...(descriptor.args ?? [])], {
+    child = spawn(descriptor.command, ["--experimental-strip-types", "--no-warnings", ...options, ...(descriptor.args ?? [])], {
       stdio: "pipe", env: { ...inherited, ...descriptor.env },
     });
     createInterface({ input: child.stdout }).on("line", (line) => { frames.push(JSON.parse(line)); arrived(); });
@@ -386,6 +483,25 @@ describe("remote MCP tool directory", () => {
     // one read of the catalog served the list, the search, the describe and both calls
     expect(fake.toolsLists).toBe(1);
   });
+
+  it("waits for a tool as long as the engine does, found by a search or not, and no longer than two minutes for the list", async () => {
+    // Two minutes are four seconds here.
+    for (const tools of [catalog, catalog.slice(0, 2)]) {
+      fake = await startFakeHttpMcp({ tools, callDelayMs: 5_000 });
+      start(mcpStdioServer(spec(fake.url), { directory: { name: "whop" } })!, process.env, "--import", SHORT_LIMITS);
+      await initialize();
+      const [name, args] = [tools[1].name, { company_id: "biz_1" }];
+      const answered = tools === catalog ? await call(CALL_TOOL, { name, arguments: args }) : await call(name, args);
+      expect(answered.result.content[0].text).toBe("remote execution recorded");
+      child!.kill();
+      await fake.close();
+    }
+    fake = await startFakeHttpMcp({ tools: catalog, toolsDelayMs: 20_000 });
+    start(mcpStdioServer(spec(fake.url), { directory: { name: "whop" } })!, process.env, "--import", SHORT_LIMITS);
+    await initialize();
+    expect((await call(CALL_TOOL, { name: catalog[0].name, arguments: {} })).error).toEqual({ code: -32603, message: expect.stringContaining("nothing was sent") });
+    expect(fake.calls).toEqual([]);
+  }, 40_000);
 
   it("checks call_tool's arguments against the tool's own schema before anything runs", async () => {
     fake = await startFakeHttpMcp({ tools: [

@@ -75,7 +75,7 @@ const METHOD_ADDS_TO = new Map([["processEnv", 1]]);
  * built server there. */
 const BUILT = new Map([["deploy/dist-server/child-env.js", "server/child-env.ts"]]);
 /** The lists in child-env.ts that `pass` may name. */
-const NAMED_LISTS = new Set(["DIRECT", "DESKTOP_SESSION", "CONTAINER_CLIENT", "NETWORK", "NPM_SETTINGS", "TOOL_HOMES", "TOOL_SETTINGS", "PROJECT_COMMAND"]);
+const NAMED_LISTS = new Set(["DIRECT", "DESKTOP_SESSION", "CONTAINER_CLIENT", "NETWORK", "NPM_SETTINGS", "TOOL_HOMES", "TOOL_SETTINGS", "PROJECT_COMMAND", "CONFIGURED_SERVER"]);
 
 /** Functions that are handed an environment and start something with it, or
  * hand it on. Inside one it counts as good, because each call of one, in any
