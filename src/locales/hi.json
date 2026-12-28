@@ -1802,5 +1802,10 @@
   "team.retryHint": "अपना कनेक्शन जाँचें, फिर दोबारा कोशिश करें।",
   "chat.usage.details.titleSimple": "उपयोग",
   "chat.usage.details.subtitleSimple": "मौजूदा खाते के लिए प्रदाता द्वारा बताई गई सीमा और रीसेट समय।",
-  "chat.usage.details.openAriaSimple": "उपयोग विवरण खोलें"
+  "chat.usage.details.openAriaSimple": "उपयोग विवरण खोलें",
+  "error.plain.serviceUnreachable": "Hattera को जिस सेवा की ज़रूरत है, उसने जवाब नहीं दिया। इंटरनेट कनेक्शन जाँचें और फिर से कोशिश करें।",
+  "error.plain.modelNoAnswer": "{name} ने जवाब नहीं दिया। इंटरनेट कनेक्शन जाँचें और फिर से कोशिश करें।",
+  "error.plain.modelCut": "जवाब के बीच में {name} से कनेक्शन टूट गया। फिर से कोशिश करें।",
+  "error.plain.modelSilent": "{name} ने बहुत देर तक कुछ नहीं भेजा। फिर से कोशिश करें।",
+  "error.plain.stepsRan": "इससे पहले के चरण पूरे हो चुके हैं, इसलिए केवल बाकी काम के लिए कहें।"
 }

@@ -6,9 +6,13 @@
 // line, and the caller keeps the original under a Details disclosure.
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
+import { readLostModelConnection, type ModelConnectionLoss } from "../../shared/model-connection";
 
 /** The browser's own words when a request never reached the server. */
-const UNREACHABLE = /^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError when attempting to fetch resource\.?|Load failed|fetch failed)$/i;
+const UNREACHABLE = /^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError when attempting to fetch resource\.?|Load failed)$/i;
+/** Node's words, so Hattera or an engine did run, and something it asked did
+ * not answer: the model's provider, or another service. */
+const SERVICE_UNREACHABLE = /^(?:TypeError:\s*)?fetch failed$/i;
 /** An AbortSignal.timeout firing, in each browser's words. */
 const TIMED_OUT = /^(?:TimeoutError:\s*)?(?:The operation was aborted due to timeout|signal timed out|The operation timed out\.?)$/i;
 
@@ -16,6 +20,7 @@ const TIMED_OUT = /^(?:TimeoutError:\s*)?(?:The operation was aborted due to tim
  * mentions "timeout" or "rate limit" is still a sentence. */
 const TECHNICAL: RegExp[] = [
   UNREACHABLE,
+  SERVICE_UNREACHABLE,
   TIMED_OUT,
   // api()'s fallback when a refusal has no `error`: "502 Bad Gateway"
   /^\d{3}(?: [A-Za-z][\w '-]*)?$/,
@@ -45,6 +50,7 @@ const STATUS_BUSY = /\b(?:529|503)\b|overloaded/i;
 
 const KINDS: Array<[RegExp, LocaleKey]> = [
   [UNREACHABLE, "error.plain.unreachable"],
+  [SERVICE_UNREACHABLE, "error.plain.serviceUnreachable"],
   [/\b429\b|rate.?limit|too many requests/i, "error.plain.rateLimited"],
   [/overloaded|\b529\b|\b503\b|capacity|service unavailable/i, "error.plain.busy"],
   [/ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|socket hang up|connection (?:reset|refused)/i, "error.plain.connection"],
@@ -69,11 +75,20 @@ const STATUS_PREFIX = /^(?:[\w-]+ ){0,2}(?:API Error|HTTP|status(?: code)?)[:\s]
 /** An HTTP reason phrase on its own: "Bad Gateway", "Service Unavailable". */
 const REASON_PHRASE = /^(?:[A-Z][a-z]+ ?){1,4}\.?$/;
 
+const LOST_MODEL: Record<ModelConnectionLoss, LocaleKey> = {
+  "no-answer": "error.plain.modelNoAnswer", cut: "error.plain.modelCut", silent: "error.plain.modelSilent",
+};
+
 /** One plain line for a technical error, or undefined when `raw` already
  * reads as a sentence and should be shown as it is. A sentence behind a
  * status code ("API Error: 400 Claude Code 2.1.268 does not support this
- * model…") keeps its words without the code: they are the precise cause. */
-export function plainErrorLine(raw: string): string | undefined {
+ * model…") keeps its words without the code: they are the precise cause.
+ * `engine`: the name of the engine whose turn failed, which is then the side
+ * that got no answer. */
+export function plainErrorLine(raw: string, engine?: string): string | undefined {
+  const lost = readLostModelConnection(raw.trim());
+  if (lost) return [t(LOST_MODEL[lost.loss], { name: lost.name }), ...(lost.stepsRan ? [t("error.plain.stepsRan")] : [])].join(" ");
+  if (engine && SERVICE_UNREACHABLE.test(raw.trim())) return t("error.plain.modelNoAnswer", { name: engine });
   if (!isTechnicalError(raw)) return undefined;
   const text = raw.trim();
   const rest = text.replace(STATUS_PREFIX, "").trim();
