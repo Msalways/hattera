@@ -901,6 +901,32 @@ describe("without anything that can be watched", () => {
     }
   });
 
+  it("deletes a routine's events later when the file could not be written, also after a pause, and rests again", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    undo.push(() => vi.useRealTimers());
+    const h = await ready(), used: unknown[] = [];
+    await h.on();
+    const { routineId } = h.store.watches()[0]!;
+    const watcher = new RoutineWatcher({ store: () => h.store, sources: [], manager: () => h.manager, now: () => h.now, onTrouble: () => {}, onStoreUse: (error) => used.push(error) });
+    watcher.start();
+    watcher.stop();
+    watcher.start();
+    expect(vi.getTimerCount()).toBe(0);
+    const full = Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 });
+    const locked = [vi.spyOn(h.store, "forget"), vi.spyOn(h.store, "tryWriting")].map((one) => one.mockImplementation(() => { throw full; }));
+    h.manager.remove(routineId);
+    watcher.removed(routineId);
+    expect(used).toEqual([full]);
+    watcher.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    watcher.start();
+    vi.advanceTimersByTime(5 * MINUTE);
+    expect([used, h.store.watches().length]).toEqual([[full, full], 1]);
+    for (const one of locked) one.mockRestore();
+    vi.advanceTimersByTime(5 * MINUTE);
+    expect([used.at(-1), h.store.watches().length, vi.getTimerCount()]).toEqual([null, 0, 0]);
+  });
+
   it("does not let a routine that waits for an app look as if it were watched", async () => {
     const h = await ready(), id = await h.on();
     const without = new RoutineWatcher({ store: () => h.store, sources: [], manager: () => h.manager, now: () => h.now, onTrouble: () => {} });
