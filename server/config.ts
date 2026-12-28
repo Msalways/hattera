@@ -647,8 +647,13 @@ const appConfigSchema = z.object({
    * file on a schema error, and one bad server entry must degrade to a
    * skipped entry (customMcpServers), never to a vanished config. */
   mcpServers: z.record(z.string(), z.unknown()).optional(),
+  /** What a person said only changes things, for every bot: by the app (appKey
+   * in mcp-registry.ts) and by the tool, with the input it was said for. Not in
+   * the app's own entry, whose shape an older version checks strictly. */
+  onlyChanges: z.record(z.string(), z.unknown()).optional(),
 });
 const storedAppConfigSchema = appConfigSchema.extend({
+  onlyChanges: appConfigSchema.shape.onlyChanges.catch(undefined),
   browserProfiles: storedBrowserProfilesSchema.optional(),
   /** Read loosely, like mcpServers: a hand-edited provider key that isn't
    * text is dropped here, and a bad name or key later
@@ -660,7 +665,7 @@ const storedAppConfigSchema = appConfigSchema.extend({
       .optional(),
   }).optional(),
 });
-const appConfigPatchSchema = appConfigSchema.omit({ instances: true, mcpServers: true, cliStartup: true, customDomain: true, approvals: true })
+const appConfigPatchSchema = appConfigSchema.omit({ instances: true, mcpServers: true, onlyChanges: true, cliStartup: true, customDomain: true, approvals: true })
   .extend({ threads: threadsPatchSchema.optional(), newBots: newBotsPatchSchema.optional() });
 const jsonObjectSchema = z.record(z.string(), z.json());
 
@@ -681,6 +686,7 @@ export interface AppConfig {
     phone?: "ios" | "android";
   };
   mcpServers?: Record<string, unknown>;
+  onlyChanges?: Record<string, unknown>;
   language?: string;
   xai?: { key?: string; url?: string };
   mistral?: { key?: string };
@@ -1591,6 +1597,7 @@ export function saveConfig(
   if (checkedPatch.mcpServers !== undefined) {
     disk.mcpServers = jsonObjectSchema.parse(checkedPatch.mcpServers);
   }
+  if (checkedPatch.onlyChanges !== undefined) disk.onlyChanges = jsonObjectSchema.parse(checkedPatch.onlyChanges);
   // the whole list is the unit of change: an add or a delete arrives as the
   // new list, never as a per-item merge
   if (checkedPatch.browserProfiles !== undefined) {

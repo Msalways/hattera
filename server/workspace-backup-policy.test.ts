@@ -56,7 +56,7 @@ describe("workspace backup data boundary", () => {
   });
 
   it("never exports or restores MCP sign-in tokens", () => {
-    for (const path of ["mcp-oauth.json", "mcp-oauth.json.4242.05a7b3e0-1234-4abc-8def-0123456789ab.tmp"]) expect(excludedWorkspaceAuthPath(path)).toBe(true);
+    for (const path of ["mcp-oauth.json", "mcp-oauth.json.4242.05a7b3e0-1234-4abc-8def-0123456789ab.tmp", "mcp-oauth.json.damaged-2026-12-28T02-55-00-000Z", "mcp-oauth.json.damaged-2026-12-28t02-55-00-000z"]) expect(excludedWorkspaceAuthPath(path)).toBe(true);
     for (const path of ["mcp-oauth.json.md", "workspaces/bot/mcp-oauth.json"]) expect(excludedWorkspaceAuthPath(path)).toBe(false);
   });
 

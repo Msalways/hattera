@@ -114,3 +114,20 @@ describe("Connecting Whop from its card", () => {
     expect(card().querySelector('[role="alert"]')).toBeNull();
   });
 });
+
+describe("Signing in to a server of one's own", () => {
+  it("says that the other apps need a new sign-in when the saved ones were damaged", async () => {
+    const docs = { ...whop, name: "docs", url: "https://mcp.example.com/mcp" };
+    fixture.api.mockImplementation(() => Promise.resolve({ servers: [docs] }));
+    for (const [startedOver, notice] of [[{ startedOver: true }, "Your other apps need a new sign-in."], [{}, "Test it, then turn it on."]] as const) {
+      fixture.runMcpSignIn.mockResolvedValue({ phase: "succeeded", flowId: "00000000-0000-4000-8000-000000000000", authorizationUrl: null, ...startedOver });
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(createElement(() => McpServersPanel({}))));
+      await settle();
+      await act(async () => [...host.querySelectorAll("button")].find((element) => element.textContent?.trim() === "Sign in")!.click());
+      await settle();
+      expect([...host.querySelectorAll('[role="status"]')].map((element) => element.textContent).join(" ")).toContain(notice);
+    }
+  });
+});
