@@ -12,6 +12,8 @@
 // `told`: which troubles the person was told of since it last went well, by
 // name. `not_before`: until then the app itself wants no question. `left_at`:
 // since when an app never confirmed that something is off there.
+// Nothing here writes these two yet: they are for the part that watches the
+// first app, and are here since a table is easier to make than to change.
 //
 // timers: the new kind `old_records`, the daily clearing of records that are
 // too old to keep; the ref says which (server/old-records.ts). The table is
