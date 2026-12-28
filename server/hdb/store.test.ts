@@ -18,6 +18,7 @@ import { testClock } from "../testing/test-clock.ts";
 import { BACKUP_KEEP, scheduledBackups } from "./backup.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { HDB_FILE_NAME, HdbOpenError, openHdb } from "./open.ts";
+import { recordStoreUse } from "./store-health.ts";
 import { closeStore, currentStore, onStoreFailureChanged, openStore, storeFailure } from "./store.ts";
 
 const selection = { instanceId: "instance-a", model: "model-a" };
@@ -240,6 +241,20 @@ describe("a store that fails while it runs", () => {
     expect(storeFailure()).toBeNull();
     quiet();
   }, 60_000);
+
+  it("says the newer reason of what goes on failing, and is told of it", () => {
+    const changes: unknown[] = [];
+    const quiet = onStoreFailureChanged(() => changes.push((storeFailure()?.error as Error | undefined)?.message));
+    expect(recordStoreUse("one", "full", 1)).toBe(true);
+    expect(recordStoreUse("one", "full", 2)).toBe(false);
+    expect(recordStoreUse("one", "damaged", 3)).toBe(false);
+    expect(storeFailure()).toMatchObject({ at: 1 });
+    recordStoreUse("two", "locked", 4);
+    recordStoreUse("one", null, 5);
+    recordStoreUse("two", null, 6);
+    expect(changes).toEqual(["full", "damaged", "locked", undefined]);
+    quiet();
+  });
 
   it("tries a copy that could not be made again every hour, and says so until there is one", async () => {
     const said = vi.spyOn(console, "error").mockImplementation(() => {});

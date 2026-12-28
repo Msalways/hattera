@@ -4652,7 +4652,7 @@
   "routines.watch.unavailable": "Nothing here can watch {app}. Connect it, or choose another start.",
   "routines.watch.noStore": "Hattera cannot keep what it sees in {app}: it cannot use its file for this. Check that the disk has room. If it goes on, restart Hattera.",
   "routines.watch.storeFull": "Hattera cannot keep what it sees in {app}: the disk is full. Make room. If it goes on, restart Hattera.",
-  "routines.watch.storeDamaged": "Hattera cannot keep what it sees in {app}: its file for this is damaged. Needs you says what to do.",
+  "routines.watch.storeDamaged": "Hattera cannot keep what it sees in {app}: its file for this is damaged. The owner sees in Needs you what to do.",
   "routines.watch.storeNewer": "Hattera cannot keep what it sees in {app}: a newer Hattera made its file for this. Update Hattera.",
   "routines.onBy.before": "It was on from before.",
   "routines.onBy.person": "Turned on by a person on {date}.",

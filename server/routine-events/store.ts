@@ -9,9 +9,11 @@ import type { DatabaseSync } from "node:sqlite";
 import type { EventFields, EventValue } from "../../shared/routine-conditions.ts";
 import { EVENT_MAX_AGE_MS, type AppStart, type RoutineEventOutcome, type RoutineEventRow, type WatchTrouble } from "../../shared/routine-starts.ts";
 import { currentStore } from "../hdb/store.ts";
+import { inTransaction } from "../routing/transaction.ts";
 import type { FoundEvent, Look, Watch } from "./source.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
+export const TOO_OLD = "What started this run was too old by the time it could start";
 /** What an event said is kept this long, and that it was seen as long as the
  * app may still list it, and then this long. */
 const FIELDS_KEPT_MS = 30 * DAY_MS;
@@ -86,16 +88,10 @@ export class RoutineEventStore {
   private readonly db: DatabaseSync;
   constructor(db: DatabaseSync) { this.db = db; }
 
+  /** On a full disk SQLite ends the transaction itself: what is thrown stays
+   * the reason then, which the watcher goes by. */
   private together<T>(work: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = work();
-      this.db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    return inTransaction(this.db, work);
   }
 
   /** Throws while nothing can be written here. It leaves nothing behind. */
@@ -244,7 +240,7 @@ export class RoutineEventStore {
     for (const id of ids) {
       const row = this.db.prepare("SELECT happened_at, due_at FROM routine_events WHERE id = ?").get(id) as Row | undefined;
       if (!row || !isLate({ at: row.happened_at as number, dueAt: (row.due_at as number | null) ?? undefined }, now)) continue;
-      return row.due_at === null ? "What started this run was too old by the time it could start" : "What this run was for had begun by the time it could start";
+      return row.due_at === null ? TOO_OLD : "What this run was for had begun by the time it could start";
     }
     return null;
   }
