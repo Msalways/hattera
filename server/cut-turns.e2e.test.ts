@@ -156,7 +156,7 @@ it.each(["SIGKILL", "SIGTERM"] as const)("a call to an app cut off by a restart 
   expect(f.acts()).toHaveLength(2);
 }), hostTimeout(120_000));
 
-it("a plain answer cut off by a kill ends, and Needs you lets it go once seen", () => fixture(async (f) => {
+it.each([false, true])("a plain answer cut off by a kill ends, and Needs you lets it go once seen (model routing: %s)", (routing) => fixture(async (f) => {
   const ada = await f.newBot("Ada");
   await f.say(ada, play("Tell me a story.", { hang: true }));
   await f.turns(1);
@@ -175,7 +175,7 @@ it("a plain answer cut off by a kill ends, and Needs you lets it go once seen", 
   await f.say(ada, play("Once more, please.", { say: "Once upon a time." }));
   await f.replied(ada.threadId, "Once upon a time.");
   expect(f.asked.at(-1)).toContain("Hattera restarted while your previous turn here was running and cut it off");
-}), hostTimeout(120_000));
+}, { routing }), hostTimeout(120_000));
 
 it.each(["SIGKILL", "SIGTERM"] as const)("a bot cut off in a room says so there, and is told when it speaks there again (%s)", (signal) => fixture(async (f) => {
   const bots = [await f.newBot("Rel"), await f.newBot("Doc")];
