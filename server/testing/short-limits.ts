@@ -3,7 +3,9 @@
 const code = (atLeast: number, fetchMs: number) => `
 // A deadline of 30 seconds comes after one, or after the least that is asked for.
 const timeout = AbortSignal.timeout;
-AbortSignal.timeout = (ms) => timeout.call(AbortSignal, Math.min(ms, Math.max(${atLeast}, Math.ceil(ms / 30))));
+// Up to a second it is one step of a deadline (awake-limit.ts), shorter by as much.
+AbortSignal.timeout = (ms) => timeout.call(AbortSignal, ms > 1_000
+  ? Math.min(ms, Math.max(${atLeast}, Math.ceil(ms / 30))) : Math.ceil(ms * Math.max(${atLeast} / 30_000, 1 / 30)));
 // fetch's own limits on a silent server, 300 seconds each, come after ${fetchMs} ms.
 void new Headers();
 const name = Symbol.for("undici.globalDispatcher.1");

@@ -173,7 +173,7 @@ export function FailedTurnRow({ tool, engine, onRetry, botId, threadId }: {
   return (
     <ErrorRow
       message={cause}
-      headline={signedOut ? t("chat.error.signedOut", { name: signedOut.displayName }) : plainErrorLine(cause)}
+      headline={signedOut ? t("chat.error.signedOut", { name: signedOut.displayName }) : plainErrorLine(cause, engine?.displayName)}
       onRetry={onRetry}
       {...(settingsLink ? { action: { label: t("chat.error.openSettings"), onClick: () => openAppLink(settingsLink) } } : {})}
       setupInstance={tool.setup ? engine : undefined}

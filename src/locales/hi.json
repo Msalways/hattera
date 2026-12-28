@@ -1807,5 +1807,10 @@
   "toolRow.outcomeUnknown": "जवाब आने से पहले Hattera रुक गया। हो सकता है यह काम हुआ हो, या न हुआ हो।",
   "needsYou.kind.cutOff": "बीच में रुका",
   "needsYou.line.cutOff": "रीस्टार्ट ने {bot} को काम पूरा होने से पहले रोक दिया।",
-  "needsYou.line.cutOffUnknown": "रीस्टार्ट ने {bot} को बीच में रोक दिया। हो सकता है यह काम हुआ हो, या न हुआ हो:"
+  "needsYou.line.cutOffUnknown": "रीस्टार्ट ने {bot} को बीच में रोक दिया। हो सकता है यह काम हुआ हो, या न हुआ हो:",
+  "error.plain.serviceUnreachable": "Hattera को जिस सेवा की ज़रूरत है, उसने जवाब नहीं दिया। इंटरनेट कनेक्शन जाँचें और फिर से कोशिश करें।",
+  "error.plain.modelNoAnswer": "{name} ने जवाब नहीं दिया। इंटरनेट कनेक्शन जाँचें और फिर से कोशिश करें।",
+  "error.plain.modelCut": "जवाब के बीच में {name} से कनेक्शन टूट गया। फिर से कोशिश करें।",
+  "error.plain.modelSilent": "{name} ने बहुत देर तक कुछ नहीं भेजा। फिर से कोशिश करें।",
+  "error.plain.stepsRan": "इससे पहले के चरण पूरे हो चुके हैं, इसलिए केवल बाकी काम के लिए कहें।"
 }

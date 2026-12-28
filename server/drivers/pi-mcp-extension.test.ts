@@ -266,7 +266,7 @@ describe("Pi MCP startup budgets", () => {
     return state;
   }
 
-  it("gives a searched URL server 30 seconds to start, the same server mounted plainly 8", async () => {
+  it("gives a server 30 seconds to start, searched or mounted plainly", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const remote = await startFakeHttpMcp({ tools: whopLikeCatalog(300), toolsDelayMs: 20_000 });
     try {
@@ -283,9 +283,19 @@ describe("Pi MCP startup budgets", () => {
 
       const plain = new StdioMcp(server);
       clients.push(plain);
-      const failing = watch(plain.init().then(() => plain.listTools()));
+      const plainly = watch(plain.init().then(() => plain.listTools()));
       await untilReal(() => remote.delayedToolsLists === 2);
-      await vi.advanceTimersByTimeAsync(8_000);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await untilReal(() => plainly.done);
+      expect(plainly.error).toBeUndefined();
+      expect(plainly.value).toHaveLength(3);
+
+      // One that never answers is given up after 30, however slowly it comes up.
+      const silent = createClient("setInterval(() => {}, 1000);");
+      const failing = watch(silent.init().then(() => silent.listTools()));
+      await vi.advanceTimersByTimeAsync(29_900);
+      expect(failing.done).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
       await untilReal(() => failing.done);
       expect(String(failing.error)).toMatch(/timed out/);
     } finally {

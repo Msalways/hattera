@@ -1807,5 +1807,10 @@
   "toolRow.outcomeUnknown": "Hattera s'est arrêté avant que la réponse n'arrive. Cela a peut-être été fait, ou non.",
   "needsYou.kind.cutOff": "Interrompu",
   "needsYou.line.cutOff": "Un redémarrage a interrompu {bot} avant la fin.",
-  "needsYou.line.cutOffUnknown": "Un redémarrage a interrompu {bot}. Cela a peut-être été fait, ou non :"
+  "needsYou.line.cutOffUnknown": "Un redémarrage a interrompu {bot}. Cela a peut-être été fait, ou non :",
+  "error.plain.serviceUnreachable": "Un service dont Hattera a besoin n'a pas répondu. Vérifiez la connexion internet et réessayez.",
+  "error.plain.modelNoAnswer": "{name} n'a pas répondu. Vérifiez la connexion internet et réessayez.",
+  "error.plain.modelCut": "La connexion à {name} a été perdue au milieu de la réponse. Réessayez.",
+  "error.plain.modelSilent": "{name} n'a rien envoyé pendant trop longtemps. Réessayez.",
+  "error.plain.stepsRan": "Les étapes précédentes ont déjà été exécutées : demandez seulement ce qui reste."
 }

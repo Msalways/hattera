@@ -2668,5 +2668,10 @@
   "toolRow.outcomeUnknown": "Hattera 在收到回复前就停止了。这项操作可能已执行，也可能没有。",
   "needsYou.kind.cutOff": "已中断",
   "needsYou.line.cutOff": "重新启动让 {bot} 在完成前中断。",
-  "needsYou.line.cutOffUnknown": "重新启动中断了 {bot}。这项操作可能已执行，也可能没有："
+  "needsYou.line.cutOffUnknown": "重新启动中断了 {bot}。这项操作可能已执行，也可能没有：",
+  "error.plain.serviceUnreachable": "Hattera 需要的一项服务没有响应。请检查网络连接后重试。",
+  "error.plain.modelNoAnswer": "{name} 没有响应。请检查网络连接后重试。",
+  "error.plain.modelCut": "回答到一半时与 {name} 的连接断开了。请重试。",
+  "error.plain.modelSilent": "{name} 太长时间没有发送任何内容。请重试。",
+  "error.plain.stepsRan": "之前的步骤已经执行，请只要求完成剩下的部分。"
 }
