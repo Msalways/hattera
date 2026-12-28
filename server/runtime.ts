@@ -28321,7 +28321,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         bot = modelChanges.patchBot({ source: "person", actor: "person" }, m[1], patch);
       }
       if (!bot) return json(res, 404, { error: "no such bot" });
-      if (body.hidden !== undefined) routines?.showAgain(bot.id);
       if (body.memoryUpkeep === false || body.memoryEnabled === false) memoryUpkeep.dropBot(bot.id);
       // A defined Works on is the newest explicit choice: this bot's
       // auto-recorded pins that now point elsewhere give way immediately, so
@@ -28344,6 +28343,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           ? store.setChiefOfStaff(bot.id)
           : [];
       if (chiefChanges === null) return json(res, 404, { error: "no such bot" });
+      // A Chief is restored as well.
+      if (body.hidden !== undefined || chiefChanges.length) routines?.showAgain(bot.id);
       if (beforeProfile) {
         const now = store.bot(bot.id)!;
         recordProfileChange(bot.id, "user", "api", beforeProfile, profileSnapshot(now));

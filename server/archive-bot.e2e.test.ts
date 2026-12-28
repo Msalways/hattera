@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { waitForServerReady } from "./testing/server-ready.ts";
+import { openSse } from "./testing/sse.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -73,6 +74,17 @@ describe.skipIf(process.platform === "win32")("archiving a bot", () => {
     for (const id of [review, pushed]) { expect(await one(id)).toMatchObject({ enabled: true }); expect(await one(id)).not.toHaveProperty("offByArchive"); }
     expect(await one(old)).toMatchObject({ enabled: false });
     expect(await shown()).toEqual([]);
+    // An open screen gets the routines of a bot that is restored, also when
+    // it is restored by being made Chief.
+    for (const back of [{ hidden: false }, { chiefOfStaff: true }]) {
+      await api("PATCH", `/api/bots/${juno}`, { hidden: true });
+      const stream = await openSse(`${base}/api/events`, { origin: base });
+      try {
+        const told = stream.until((frame) => frame.kind === "routine" && frame.routine.id === family);
+        expect(await api("PATCH", `/api/bots/${juno}`, back)).toMatchObject({ bot: { hidden: false } });
+        await told;
+      } finally { stream.close(); }
+    }
   }, 120_000);
 
   it("shows a bot archived earlier with something still on, changes nothing by itself, and switches it off by one button", async () => {
