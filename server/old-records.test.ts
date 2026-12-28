@@ -6,8 +6,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { HDB_MIGRATIONS } from "./hdb/migrations/index.ts";
 import { openHdb } from "./hdb/open.ts";
 import { clearOldRecordsDaily } from "./old-records.ts";
-import { openRoutineEventStore, routineEventStore } from "./routine-events/store.ts";
-import { createTimerService, TIMER_KINDS } from "./routing/timers.ts";
+import { closeStore, openStore } from "./hdb/store.ts";
+import { RoutineEventStore, routineEventStore } from "./routine-events/store.ts";
+import { currentRoutingSpine } from "./routing/spine.ts";
+import { createTimerService, SPINE_TIMER_KINDS, TIMER_KINDS } from "./routing/timers.ts";
+import { testClock } from "./testing/test-clock.ts";
 
 const DAY = 24 * 60 * 60_000;
 const start = Date.UTC(2026, 11, 1, 8);
@@ -59,9 +62,7 @@ it("goes on the next day after a clearing that failed, and beside other records"
 
 it("keeps what a run was told for 30 days, and that an event was seen for 90 after it was last told", async () => {
   const { db, timers, clock, now } = opened();
-  openRoutineEventStore(db);
-  undo.push(() => openRoutineEventStore(null));
-  const store = routineEventStore()!;
+  const store = new RoutineEventStore(db);
   const watch = { routineId: "r", key: "k", start: { kind: "app" as const, id: "mail", app: "postbox", start: "mail-arrived" } };
   store.begin(watch, start, { events: [] }, start, undefined);
   store.save(watch, start, { events: [{ key: "run", at: start, fields: { subject: "x" } }, { key: "waits", at: start, fields: {} }] }, start);
@@ -77,6 +78,32 @@ it("keeps what a run was told for 30 days, and that an event was seen for 90 aft
   clock.now = start + 91 * DAY;
   await timers.fireDue();
   expect(store.list("r", 10).map(({ outcome }) => outcome)).toEqual(["waiting"]);
+});
+
+it("clears on every install, with routing off", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  undo.push(() => vi.useRealTimers());
+  const clock = testClock({ now: Date.now, moveTo: (at) => vi.setSystemTime(at) });
+  expect(routineEventStore()).toBeNull();
+  const { hdb: { db }, timers, start: begin } = openStore({ dataDir: folder(), appVersion: "9.9.9", timerAlarm: clock.alarm });
+  undo.push(closeStore);
+  expect(currentRoutingSpine()).toBeNull();
+  expect(SPINE_TIMER_KINDS).not.toContain("old_records");
+  const events = routineEventStore()!;
+  const watch = { routineId: "r", key: "k", start: { kind: "app" as const, id: "mail", app: "postbox", start: "mail-arrived" } };
+  events.begin(watch, start, { events: [] }, start, undefined);
+  events.save(watch, start, { events: [{ key: "one", at: start, fields: {} }] }, start);
+  events.settle(events.unsettled()[0]!, "started", start, { runId: "run-1" });
+  clearOldRecordsDaily({ db, timers });
+  await begin();
+  await clock.advance(80 * DAY);
+  expect(events.list("r", 10)).toHaveLength(1);
+  await clock.advance(20 * DAY);
+  expect(events.list("r", 10)).toEqual([]);
+  // One each day, and its own old ones go too.
+  expect(timers.history("old_records", "routine_events").length).toBeLessThan(94);
+  closeStore();
+  expect(routineEventStore()).toBeNull();
 });
 
 it("keeps every timer of an existing database as it was", () => {

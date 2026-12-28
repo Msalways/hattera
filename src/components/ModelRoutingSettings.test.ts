@@ -563,7 +563,7 @@ describe("Model routing settings", () => {
     it("names the backups folder for a database another build wrote, and the cause for anything else", async () => {
       health = failed({ code: "schema_too_new" });
       expect((await open(true)).querySelector("[data-routing-health-way-out]")!.textContent)
-        .toContain("Install the build that wrote it, or restore a copy from /data/backups in place of /data/hattera.db");
+        .toContain("move /data/hattera.db and the -wal and -shm files beside it to another folder, start Hattera once, stop it, and run \"hattera db restore\" with a copy from /data/backups.");
       health = failed({ code: null, reason: "EACCES: permission denied, mkdir '/data'" });
       const notice = await open(true);
       expect(notice.querySelector("[data-routing-health-reason]")!.textContent).toBe("EACCES: permission denied, mkdir '/data'");

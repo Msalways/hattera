@@ -4,7 +4,7 @@ import { LEVEL_NAMES } from "@/components/model-groups/level-names";
 import type { LocaleKey } from "@/locales";
 import type { Bot, Group } from "@/state/store";
 import { appStarts, changedFields, ROUTINE_FIELDS, timeOf, type RoutineLine, type RoutineVersion } from "../../shared/routine-version";
-import type { WatchTrouble } from "../../shared/routine-starts";
+import type { StoreTrouble, WatchTrouble } from "../../shared/routine-starts";
 import type { Level } from "../../shared/routing";
 import { t } from "./i18n";
 import { routineDateTime } from "./routine-display";
@@ -38,13 +38,15 @@ const WATCH_WORDS: Record<WatchTrouble, LocaleKey> = {
   changed: "routines.watch.changed", gone: "routines.watch.gone", unavailable: "routines.watch.unavailable", "no-store": "routines.watch.noStore",
 };
 
+const STORE_WORDS: Record<StoreTrouble, LocaleKey> = { full: "routines.watch.storeFull", damaged: "routines.watch.storeDamaged", newer: "routines.watch.storeNewer" };
+
 /** Why it does not run, and what ends that. Empty when nothing is wrong. */
 export function routineTrouble(routine: Routine): string {
   const state = routineState(routine);
   if (state === "missing") return t(routine.missing?.includes("who.groupId") ? "routines.missing.room" : "routines.missing.bot");
   if (state === "blind") {
-    const { since, why, app } = routine.notWatching!;
-    return t("routines.notWatching", { time: routineDateTime(since), why: t(WATCH_WORDS[why], { app }) });
+    const { since, why, app, file } = routine.notWatching!;
+    return t("routines.notWatching", { time: routineDateTime(since), why: t(why === "no-store" && file ? STORE_WORDS[file] : WATCH_WORDS[why], { app }) });
   }
   if (state === "off" && routine.wentOff) return t("routines.wentOff", { why: t(WATCH_WORDS[routine.wentOff.why], { app: routine.wentOff.app }) });
   if (state !== "hold" || !routine.hold) return "";

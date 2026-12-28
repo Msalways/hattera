@@ -20,7 +20,8 @@ import type { OutboxRow } from "./outbox.ts";
 import { createProcessStore, type ProcessControl } from "./processes.ts";
 import { CUT_BY_SLEEP, reconcileAfterWake } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
-import { startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { startSpineTimers, type RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 
@@ -106,6 +107,8 @@ async function spineWithProcesses() {
   const alive = new Set<number>();
   const control: ProcessControl = {
     facts: (pids) => new Map(pids.filter((pid) => alive.has(pid)).map((pid) => [pid, { startTime: `start-${pid}`, exe: "/engine" }])),
+    members: async () => new Map(),
+    look: async () => new Map(),
     signal: () => {},
   };
   const processes = createProcessStore(spine.hdb, Date.now, control);

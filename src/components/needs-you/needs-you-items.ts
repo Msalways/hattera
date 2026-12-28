@@ -156,6 +156,7 @@ const NOT_REVIEWED: Record<NeedsYouReviewWait, LocaleKey> = {
 const HEALTH_LINE: Record<NeedsYouHealthItem["health"]["status"], LocaleKey> = {
   not_started: "needsYou.health.notStarted",
   failing: "needsYou.health.failing",
+  not_opened: "needsYou.health.notOpened",
   restarted: "needsYou.health.restarted",
 };
 
@@ -171,7 +172,10 @@ const NO_TEST_COMMAND: Record<NeedsYouCheckItem["checks"]["why"], LocaleKey> = {
 export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isSetupItem(item)) return setupNoticeText(item);
   if (isMemoryItem(item)) return t("needsYou.memory.review", { count: item.memory.count });
-  if (isHealthItem(item)) return t(HEALTH_LINE[item.health.status]);
+  if (isHealthItem(item)) {
+    const { component, status } = item.health;
+    return t(component === "store" && status === "failing" ? "needsYou.health.storeFailing" : HEALTH_LINE[status]);
+  }
   // Written by the server in English, like a setup item's engine names.
   if (isWorkspaceItem(item)) return item.workspace.message;
   if (isCheckItem(item)) return t(NO_TEST_COMMAND[item.checks.why], { project: item.checks.project });

@@ -1,5 +1,5 @@
 // P2-17: the owner's projects, on the Model routing page while the spine
-// runs (projects live in hattera.db). A plain list and a register form: each
+// runs (projects belong to it). A plain list and a register form: each
 // component is a git repository on this machine, named by its git dir
 // (`.git`, or `.pgit`); the folder path is this machine's registry entry,
 // never part of the project record. Check commands are added, edited and

@@ -66,7 +66,7 @@ export function WorkspaceBackupSettings() {
   const [uploadedId, setUploadedId] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; summary: WorkspaceBackupSummary } | null>(null);
   const [confirmation, setConfirmation] = useState("");
-  const [download, setDownload] = useState<{ url: string; filename: string } | null>(null);
+  const [download, setDownload] = useState<{ url: string; filename: string; missing?: string } | null>(null);
 
   const refresh = async () => {
     try {
@@ -94,7 +94,7 @@ export function WorkspaceBackupSettings() {
 
   const exportBackup = () => perform("export", async () => {
     if (!validPassword(exportPassword) || exportPassword !== confirmPassword) return;
-    const result: { id: string; filename: string } = await api("/api/workspace-backup/export", {
+    const result: { id: string; filename: string; missing?: string } = await api("/api/workspace-backup/export", {
       method: "POST", body: JSON.stringify({ password: exportPassword, clientState: collectWorkspaceClientState() }),
     });
     if (alive.current) { setExportPassword(""); setConfirmPassword(""); }
@@ -102,7 +102,7 @@ export function WorkspaceBackupSettings() {
     // renderer. Same-origin cookies/desktop headers preserve owner access.
     if (!alive.current) return;
     const url = `/api/workspace-backup/download/${encodeURIComponent(result.id)}`;
-    setDownload({ url, filename: result.filename });
+    setDownload({ url, filename: result.filename, ...(result.missing ? { missing: result.missing } : {}) });
     const link = document.createElement("a");
     link.href = url;
     link.download = result.filename;
@@ -167,6 +167,7 @@ export function WorkspaceBackupSettings() {
                 <label className="text-[13px] text-ink">{t("backup.confirmPassword")}<input type="password" autoComplete="new-password" minLength={12} maxLength={1024} required disabled={disabled} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className={`${inputClass} mt-1`} /></label>
                 <button type="submit" disabled={disabled || !validPassword(exportPassword) || exportPassword !== confirmPassword} className={buttonClass}>{busy === "export" ? <Loader2 aria-hidden="true" size={15} className="animate-spin" /> : <Download aria-hidden="true" size={15} />}{busy === "export" ? t("backup.exporting") : t("backup.export")}</button>
                 {download && <a href={download.url} download={download.filename} className="break-all text-[13px] text-accent-text underline">{t("backup.downloadAgain", { filename: download.filename })}</a>}
+                {download?.missing && <p role="status" className="break-words text-[13px] text-warning">{download.missing}</p>}
                 </form>
             </Card>
             {/* On a server open in the desktop app: the same copy as its Copy this computer here offer. */}

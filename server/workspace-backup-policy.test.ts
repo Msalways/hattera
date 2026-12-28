@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ephemeralWorkspaceTokenPath, excludedWorkspaceAuthPath, liveDataEnginePath, portableWorkspaceConfig, redownloadedOrgLibraryPath, restoredWorkspaceConfig } from "./workspace-backup-policy.ts";
+import { ephemeralWorkspaceTokenPath, excludedWorkspaceAuthPath, liveDataEnginePath, portableWorkspaceConfig, redownloadedOrgLibraryPath, restoredWorkspaceConfig, storeCompanionPath } from "./workspace-backup-policy.ts";
 
 describe("workspace backup data boundary", () => {
   it("does not restore a runtime discovery record from another machine", () => {
@@ -84,6 +84,11 @@ describe("workspace backup data boundary", () => {
       "workspaces/bot/data.duckdb", "bots/b1/exports/data.duckdb", "attachments/data-tmp/x"]) {
       expect(liveDataEnginePath(path)).toBe(false);
     }
+  });
+
+  it("leaves out what SQLite keeps beside the open store, never the store", () => {
+    for (const path of ["hattera.db-wal", "hattera.db-shm", "hattera.db-journal"]) expect(storeCompanionPath(path)).toBe(true);
+    for (const path of ["hattera.db", "messages.db-wal", "workspaces/bot/hattera.db-wal", "hattera.db-wal.txt"]) expect(storeCompanionPath(path)).toBe(false);
   });
 
   it.each(["attachments/key.txt", "workspaces/bot/notes.md", "workspaces/bot/external-runtimes.json", "vm-home/project/config.json", "config.json", "webhooks.json"])("does not redact arbitrary user file %s", (path) => {

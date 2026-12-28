@@ -14,9 +14,8 @@ import { interruptedReport, type DelegatedResult } from "./delegate.ts";
 import type { OutboxRow } from "./outbox.ts";
 import { CONCISE_PAGE, getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools.ts";
 import type { Run } from "./runs.ts";
-import {
-  endQueuedWithoutHandoff, noteDelegatedRunStarting, noteRunToolCall, settleDelegatedRun, startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine,
-} from "./spine.ts";
+import { endQueuedWithoutHandoff, noteDelegatedRunStarting, noteRunToolCall, settleDelegatedRun, startSpineTimers, type RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 

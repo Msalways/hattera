@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
 import { planLeadTurn } from "./lead.ts";
-import { planRoomTurn, startRoutingSpine, stopRoutingSpine, type RoutingSpine, type SessionRoute } from "./spine.ts";
+import { planRoomTurn, type RoutingSpine, type SessionRoute } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { LeadWaitError } from "./lead.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
 import { sayYesToAll } from "../testing/pool-admission.ts";

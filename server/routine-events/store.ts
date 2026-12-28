@@ -8,6 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { EventFields, EventValue } from "../../shared/routine-conditions.ts";
 import { EVENT_MAX_AGE_MS, type AppStart, type RoutineEventOutcome, type RoutineEventRow, type WatchTrouble } from "../../shared/routine-starts.ts";
+import { currentStore } from "../hdb/store.ts";
 import type { FoundEvent, Look, Watch } from "./source.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -271,15 +272,18 @@ export class RoutineEventStore {
   forget(routineId: string): void {
     this.db.prepare("DELETE FROM routine_events WHERE routine_id = ?").run(routineId);
   }
+  /** Events of a routine that is not there any more, which could not be
+   * deleted when it was. */
+  forgetOthers(routineIds: readonly string[]): void {
+    this.db.prepare("DELETE FROM routine_events WHERE routine_id NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(routineIds));
+  }
 }
 
-let current: RoutineEventStore | null = null;
 /** The one entrance to it. Null while hattera.db is not open: then no routine
  * can wait for an app, the ones that do say so, and all else goes on. */
-export const routineEventStore = (): RoutineEventStore | null => current;
-/** Hands in the open database, or null when it closes. */
-export function openRoutineEventStore(db: DatabaseSync | null): void {
-  current = db && new RoutineEventStore(db);
+export function routineEventStore(): RoutineEventStore | null {
+  const db = currentStore()?.hdb.db;
+  return db ? new RoutineEventStore(db) : null;
 }
 
 /** Too old to start something: the day has moved on. For what is ahead, once
