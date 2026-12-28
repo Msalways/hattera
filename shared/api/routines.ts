@@ -22,8 +22,8 @@ export type RoutinePatch = Partial<RoutineInput> & {
   goBackTo?: number;
   /** The change that waits beside a routine that is on. */
   proposed?: "use" | "drop";
-  /** With `enabled`: on again as it was before its bot was archived
-   * (offByArchive), which approves nothing new. */
+  /** With `enabled`: on again after its bot was archived (offByArchive). It
+   * is not a yes to a change that waits for one. */
   again?: true;
 };
 export interface RoutineTimesPreview {

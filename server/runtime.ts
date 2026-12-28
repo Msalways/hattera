@@ -6240,7 +6240,8 @@ const groupQueues = new Map<string, Promise<void>>();
 function roomHandoffProblem(node: Pick<RoomHandoff, "groupId" | "threadId" | "botId"> & Partial<Pick<RoomHandoff, "kind" | "startedAt">>, parent?: Pick<RoomHandoff, "groupId" | "threadId" | "botId">): string | undefined {
   const group = node.groupId ? store.group(node.groupId) : undefined;
   const bot = store.bot(node.botId);
-  if (!bot || bot.hidden) return "The addressed agent no longer exists";
+  if (!bot) return "The addressed agent no longer exists";
+  if (bot.hidden) return "The addressed bot is archived";
   if (node.groupId && (!group || group.dm || !store.groupTaskByThread(group.id, node.threadId))) return "Destination room task no longer exists";
   if (!node.groupId && !store.taskByThread(bot.id, node.threadId)) return "Destination bot task no longer exists";
   if (group && !group.memberIds.includes(bot.id)) return "The addressed agent is no longer a member of this room";
@@ -27687,7 +27688,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const selectedTask = existingBot ? requestedTaskBot(existingBot.id, undefined) : null;
       const beforeProfile = existingBot ? profileSnapshot(existingBot) : undefined;
       const beforeVisibility = existingBot?.visibility;
-      const wasArchived = Boolean(existingBot?.hidden);
       if (body.requireAvailableModel !== undefined && typeof body.requireAvailableModel !== "boolean") {
         return json(res, 400, { error: "requireAvailableModel must be true or false" });
       }
@@ -28245,7 +28245,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         bot = modelChanges.patchBot({ source: "person", actor: "person" }, m[1], patch);
       }
       if (!bot) return json(res, 404, { error: "no such bot" });
-      const switchedOff = bot.hidden && !wasArchived ? botArchiving.switchOff(bot.id) : [];
+      const switchedOff = body.hidden === true ? botArchiving.switchOff(bot.id) : [];
       if (body.memoryUpkeep === false || body.memoryEnabled === false) memoryUpkeep.dropBot(bot.id);
       // A defined Works on is the newest explicit choice: this bot's
       // auto-recorded pins that now point elsewhere give way immediately, so

@@ -36,8 +36,8 @@ export function createBotArchiving(deps: {
     switchOff,
     stillOn,
     /** The person's one button for those. */
-    switchOffAll(may: (botId: string) => boolean = () => true): void {
-      for (const { botId } of stillOn() ?? []) if (may(botId)) switchOff(botId);
+    switchOffAll(): void {
+      for (const { botId } of stillOn() ?? []) switchOff(botId);
     },
   };
 }

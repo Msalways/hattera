@@ -127,7 +127,7 @@ const triggerInputSchema = z.object({
   /** `null` goes back to the default. */
   maxPendingRuns: maxPendingRunsSchema.nullable().optional(),
 });
-const triggerPatchSchema = triggerInputSchema.partial();
+const triggerPatchSchema = triggerInputSchema.partial().extend({ again: z.literal(true).optional() });
 const verificationSampleSchema = z.object({
   receivedAt: z.number().finite().nonnegative(),
   eventName: z.string().optional(),
@@ -253,7 +253,7 @@ function parseTriggerInput(value: JsonValue): WebhookTriggerInput {
   return parsed.data;
 }
 
-function parseTriggerPatch(value: JsonValue): Partial<WebhookTriggerInput> {
+function parseTriggerPatch(value: JsonValue): z.output<typeof triggerPatchSchema> {
   const parsed = triggerPatchSchema.safeParse(value);
   if (!parsed.success) invalidInput(parsed.error);
   return parsed.data;
@@ -386,6 +386,7 @@ export class WebhookManager {
     const trigger = this.webhooks.find((candidate) => candidate.id === id);
     if (!trigger) return null;
     const patch = parseTriggerPatch(value);
+    if (patch.again && !trigger.offByArchive) fail(409, "This webhook changed meanwhile. Look at it before you turn it on.");
     const clean = cleanInput({
       name: patch.name ?? trigger.name,
       prompt: patch.prompt ?? trigger.prompt,

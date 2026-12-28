@@ -464,6 +464,8 @@ function loadRoutine(raw: unknown, now: number): { routine: StoredRoutine; old: 
   return { routine, old, unreadProposed: proposed === null };
 }
 
+const BOT_ARCHIVED = "This bot is archived. Restore it first.";
+
 export class RoutineManager {
   private readonly file: string;
   private readonly now: () => number;
@@ -664,7 +666,7 @@ export class RoutineManager {
     const { resultsThreadId: _chosen, attachments, ...flat } = flatRoutine(version);
     const resultsThreadId = resultsThreadOf(routine);
     const target = { target: flat.target, botId: flat.botId, groupId: flat.groupId };
-    const missing: RoutineField[] = this.targetState(target) === "missing" ? [flat.groupId ? "who.groupId" : "who.botId"] : [];
+    const missing: RoutineField[] = this.targetState(target) === "missing" && !this.options.botArchived?.(flat.botId) ? [flat.groupId ? "who.groupId" : "who.botId"] : [];
     return {
       id: routine.id,
       ...flat,
@@ -691,9 +693,9 @@ export class RoutineManager {
   }
 
   /** Routines added from the organization's library, with their stamps. */
-  packageStamps(): Array<{ routineId: string; botId: string; enabled: boolean; stamp: RoutinePackageStamp }> {
+  packageStamps(): Array<{ routineId: string; botId: string; enabled: boolean; offByArchive?: true; stamp: RoutinePackageStamp }> {
     return this.routines.flatMap((routine) => routine.installedPackage
-      ? [{ routineId: routine.id, botId: shownVersion(routine).who.botId, enabled: routine.enabled, stamp: structuredClone(routine.installedPackage) }]
+      ? [{ routineId: routine.id, botId: shownVersion(routine).who.botId, enabled: routine.enabled, ...(routine.offByArchive ? { offByArchive: true as const } : {}), stamp: structuredClone(routine.installedPackage) }]
       : []);
   }
 
@@ -923,16 +925,13 @@ export class RoutineManager {
   }
 
   private assertNotArchived(botId: string): void {
-    if (this.options.botArchived?.(botId)) throw Object.assign(new Error("This bot is archived. Restore it first."), { status: 409 });
+    if (this.options.botArchived?.(botId)) throw Object.assign(new Error(BOT_ARCHIVED), { status: 409 });
   }
 
   private assertTarget(version: RoutineVersion): void {
     const { botId, groupId } = version.who;
     const target = groupId ? "room-goal" : "bot";
-    if (this.targetState({ target, botId, groupId }) !== "missing") return;
-    // A room whose coordinator is archived counts as missing too.
-    this.assertNotArchived(botId);
-    throw new Error(this.missingTargetMessage(target));
+    if (this.targetState({ target, botId, groupId }) === "missing") throw new Error(this.missingTargetMessage(target, botId));
   }
 
   /** Changes a routine. A change by the person or their bot is in use at once
@@ -1621,7 +1620,7 @@ export class RoutineManager {
           continue;
         }
         if (state === "missing") {
-          this.failRun(run, this.missingTargetMessage(run.target));
+          this.failRun(run, this.missingTargetMessage(run.target, run.botId));
           continue;
         }
         // It waited, perhaps through a restart: looked at once more before it
@@ -1844,7 +1843,9 @@ export class RoutineManager {
     return this.options.botState(target.botId);
   }
 
-  private missingTargetMessage(target: RoutineTarget): string {
+  private missingTargetMessage(target: RoutineTarget, botId: string): string {
+    // A room whose lead is archived counts as missing too.
+    if (this.options.botArchived?.(botId)) return BOT_ARCHIVED;
     return target === "room-goal"
       ? "The assigned room or coordinator no longer exists"
       : "The assigned bot no longer exists";
@@ -2105,7 +2106,7 @@ export function changeRoutineFromScreen(routines: RoutineManager, id: string, bo
   if (again && !routines.listRoutines().find((routine) => routine.id === id)?.offByArchive) {
     throw Object.assign(new Error("This routine changed meanwhile. Look at it before you turn it on."), { status: 409 });
   }
-  // On again as it was: nothing is approved with it that was not before.
+  // Not the yes of somebody who looked at it: what waits for one still does.
   return routines.update(id, change, { by: "person", ...(again ? { undo: true } : {}) });
 }
 

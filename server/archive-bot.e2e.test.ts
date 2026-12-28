@@ -68,7 +68,7 @@ describe.skipIf(process.platform === "win32")("archiving a bot", () => {
     expect(await api("PATCH", `/api/bots/${mira}`, { hidden: false })).not.toHaveProperty("switchedOff");
     for (const id of [review, pushed]) expect(await one(id)).toMatchObject({ enabled: false, offByArchive: true });
     await api("PATCH", `/api/routines/${review}`, { enabled: true, again: true });
-    await api("PATCH", `/api/webhooks/${pushed}`, { enabled: true });
+    await api("PATCH", `/api/webhooks/${pushed}`, { enabled: true, again: true });
     for (const id of [review, pushed]) { expect(await one(id)).toMatchObject({ enabled: true }); expect(await one(id)).not.toHaveProperty("offByArchive"); }
     expect(await one(old)).toMatchObject({ enabled: false });
     expect(await shown()).toEqual([]);

@@ -13,9 +13,9 @@ import { PASS, type RouteHandler } from "./table.ts";
 export interface RoutineRouteDeps {
   routines(): Pick<RoutineManager, "markLooked" | "pastVersions">;
   visibleFor(auth: RequestAuth): VisibleSet;
-  /** Switches off the routines and webhooks of archived bots, for the bots
-   * the asker may see. */
-  switchOffArchived(may: (botId: string) => boolean): void;
+  /** Switches off the routines and webhooks of archived bots. Only for who
+   * sees every bot (server/request-auth.ts). */
+  switchOffArchived(): void;
 }
 
 const VERSIONS = /^\/api\/routines\/([\w-]+)\/versions$/;
@@ -34,8 +34,7 @@ export function createRoutineRoutes(deps: RoutineRouteDeps): RouteHandler {
       return json(res, 200, { ok: true });
     }
     if (path === "/api/routines/switch-off-archived" && method === "POST") {
-      const visible = deps.visibleFor(auth);
-      deps.switchOffArchived((botId) => visible.bot(botId));
+      deps.switchOffArchived();
       return json(res, 200, { ok: true });
     }
     const id = method === "GET" ? VERSIONS.exec(path)?.[1] : undefined;

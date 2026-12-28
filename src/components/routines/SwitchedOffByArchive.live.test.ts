@@ -38,7 +38,7 @@ it("names it per bot that is back, and switches on just that", async () => {
   expect(host.textContent).toContain("Switched off when Rosa was archived: Birthday reminder.");
   expect(host.textContent).not.toMatch(/Family reminder|Old report/);
   await press("Switch on again");
-  expect(sent).toEqual([{ path: "/api/routines/review", body: { enabled: true, again: true } }, { path: "/api/webhooks/pull", body: { enabled: true } }]);
+  expect(sent).toEqual([{ path: "/api/routines/review", body: { enabled: true, again: true } }, { path: "/api/webhooks/pull", body: { enabled: true, again: true } }]);
 });
 
 it("goes on with the others when one cannot be, and says which", async () => {

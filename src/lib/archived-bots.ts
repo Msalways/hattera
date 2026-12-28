@@ -6,7 +6,7 @@ import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import type { Routine } from "@/lib/routines";
 import type { WebhookTrigger } from "@/lib/webhooks";
-import { routineRoutes, type RoutinePatch } from "../../shared/api/routines";
+import { routineRoutes } from "../../shared/api/routines";
 import { webhookRoutes } from "../../shared/api/webhooks";
 
 export interface BotAutomations {
@@ -38,22 +38,22 @@ export function withStillOff(text: string, state: BotAutomations, botIds: readon
 }
 
 /** Each by itself. What could not be is said by name. */
-async function forEach({ routines, webhooks }: BotAutomations, dispatch: (action: Action) => void, routine: RoutinePatch, enabled: boolean): Promise<void> {
+async function forEach({ routines, webhooks }: BotAutomations, dispatch: (action: Action) => void, body: { enabled: boolean; again?: true }): Promise<void> {
   const failed: string[] = [];
   const attempt = async (name: string, work: () => Promise<Action>) => {
     try { dispatch(await work()); }
     catch (cause) { failed.push(`${name}: ${cause instanceof Error ? cause.message : String(cause)}`); }
   };
   for (const { id, name } of routines) {
-    await attempt(name, async () => ({ type: "routinePatched", routine: (await request(routineRoutes.patch, { params: { id }, body: routine })).routine }));
+    await attempt(name, async () => ({ type: "routinePatched", routine: (await request(routineRoutes.patch, { params: { id }, body })).routine }));
   }
   for (const { id, name } of webhooks) {
-    await attempt(name, async () => ({ type: "webhookPatched", webhook: (await request(webhookRoutes.patch, { params: { id }, body: { enabled } })).webhook }));
+    await attempt(name, async () => ({ type: "webhookPatched", webhook: (await request(webhookRoutes.patch, { params: { id }, body })).webhook }));
   }
   if (failed.length) throw new Error(failed.join("\n"));
 }
 
-export const switchOnAgain = (off: BotAutomations, dispatch: (action: Action) => void) => forEach(off, dispatch, { enabled: true, again: true }, true);
+export const switchOnAgain = (off: BotAutomations, dispatch: (action: Action) => void) => forEach(off, dispatch, { enabled: true, again: true });
 
 /** The person leaves them off: they are not offered again. */
-export const keepOff = (off: BotAutomations, dispatch: (action: Action) => void) => forEach(off, dispatch, { enabled: false }, false);
+export const keepOff = (off: BotAutomations, dispatch: (action: Action) => void) => forEach(off, dispatch, { enabled: false });

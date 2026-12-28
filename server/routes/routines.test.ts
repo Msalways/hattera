@@ -14,7 +14,7 @@ const seeing = (sees: (botId: string) => boolean) => ({ everything: false, bot: 
 const onlySees = (botId: string) => seeing((id) => id === botId);
 const schedule = { type: "daily" as const, time: "08:00", weekdays: [1, 2, 3, 4, 5] };
 let dir: string;
-let offFor: string[] = [];
+let switchedOff = 0;
 let manager: RoutineManager;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "routine-routes-"));
@@ -27,7 +27,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 async function ask(method: string, path: string, body?: unknown, visible = seeing(() => true)) {
   let answer: { status: number; body: any } | undefined;
-  const handled = await dispatchRoutes([createRoutineRoutes({ routines: () => manager, visibleFor: () => visible, switchOffArchived: (may) => { offFor = ["atlas", "hidden"].filter(may); } })], {
+  const handled = await dispatchRoutes([createRoutineRoutes({ routines: () => manager, visibleFor: () => visible, switchOffArchived: () => { switchedOff += 1; } })], {
     path, method, auth: { kind: "loopback", scopes: ["client"] }, res: {}, req: {},
     json: (_res: unknown, status: number, value: unknown) => { answer = { status, body: value }; }, readBody: async () => body,
   } as unknown as RouteContext);
@@ -65,7 +65,7 @@ it("leaves every other path to the next handler, and is open to a person's own s
   for (const [method, path] of [["POST", "/api/routines/preview"], ["POST", "/api/routines/looked"], ["GET", "/api/routines/r1/versions"]]) expect(requiredScope(method!, path!)).toBe("client");
 });
 
-it("switches off what archived bots still have on, for the bots the person may see", async () => {
-  expect(await ask("POST", "/api/routines/switch-off-archived", {}, onlySees("atlas"))).toMatchObject({ status: 200, body: { ok: true } });
-  expect(offFor).toEqual(["atlas"]);
+it("switches off what archived bots still have on", async () => {
+  expect(await ask("POST", "/api/routines/switch-off-archived", {})).toMatchObject({ status: 200, body: { ok: true } });
+  expect(switchedOff).toBe(1);
 });

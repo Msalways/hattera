@@ -68,8 +68,11 @@ it("keeps them off after restoring and a restart, and switches on again just the
   expect(routines.listRuns()).toEqual([]);
   expect(seen(review.id)).not.toHaveProperty("offByArchive");
   expect(() => changeRoutineFromScreen(routines, old.id, { enabled: true, again: true })).toThrow("changed meanwhile");
-  expect(webhooks.update(pushed.id, { enabled: true })).toMatchObject({ enabled: true });
+  expect(webhooks.update(pushed.id, { enabled: true, again: true })).toMatchObject({ enabled: true });
   expect(seen(pushed.id)).not.toHaveProperty("offByArchive");
+  // Decided on another device meanwhile.
+  webhooks.update(pushed.id, { enabled: false });
+  expect(() => webhooks.update(pushed.id, { enabled: true, again: true })).toThrow("changed meanwhile");
 });
 
 it("drops the mark once somebody decides, and does not offer what has no time left", () => {
@@ -161,10 +164,8 @@ it("shows once which bots archived earlier still have something on, and switches
   needsYou.archivedChanged();
   expect(needsYou.list()).toEqual([]);
 
-  archiving.switchOffAll((botId) => botId === "mira");
-  expect(seen(review.id)).toMatchObject({ enabled: false, offByArchive: true });
-  expect(seen(mail.id).enabled).toBe(true);
   archiving.switchOffAll();
+  expect(seen(review.id)).toMatchObject({ enabled: false, offByArchive: true });
   expect(seen(mail.id)).toMatchObject({ enabled: false, offByArchive: true });
   expect(seen(off.id)).not.toHaveProperty("offByArchive");
   needsYou.archivedChanged();
@@ -173,13 +174,17 @@ it("shows once which bots archived earlier still have something on, and switches
 });
 
 it("leaves that button to the owner's own app", () => {
-  expect(requiredScope("POST", "/api/routines/switch-off-archived")).toBe(requiredScope("PATCH", "/api/webhooks/w1"));
+  expect(requiredScope("POST", "/api/routines/switch-off-archived")).toBe("admin");
 });
 
-it("lets a room's routine be switched off while its coordinator is archived, and says why it cannot go on", () => {
+it("says of a room's routine that its lead is archived, not gone, and lets it be switched off", async () => {
   const room = routines.create({ name: "Weekly plan", prompt: "Plan the week", target: "room-goal", groupId: "home", botId: "juno", schedule: weekly, enabled: true }, { by: "person" });
   // As an earlier Hattera left it: archived, and still on.
   hide("juno");
+  expect(seen(room.id)).not.toHaveProperty("missing");
+  now = (seen(room.id) as { nextRunAt: number }).nextRunAt;
+  await routines.tick();
+  expect(routines.listRuns()[0]).toMatchObject({ status: "failed", error: "This bot is archived. Restore it first." });
   expect(routines.update(room.id, { enabled: false }, { by: "person" })).toMatchObject({ enabled: false });
   expect(() => routines.update(room.id, { enabled: true }, { by: "person" })).toThrow("This bot is archived. Restore it first.");
 });
