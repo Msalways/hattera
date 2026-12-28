@@ -918,7 +918,7 @@ describe("without anything that can be watched", () => {
     const locked = [vi.spyOn(h.store, "forget"), vi.spyOn(h.store, "tryWriting")].map((one) => one.mockImplementation(() => { throw full; }));
     h.manager.remove(routineId);
     watcher.removed(routineId);
-    expect(used).toEqual([full]);
+    expect([used, vi.getTimerCount()]).toEqual([[full], 1]);
     watcher.stop();
     expect(vi.getTimerCount()).toBe(0);
     watcher.start();
