@@ -38,6 +38,7 @@ import { childEnv, DIRECT } from "../child-env.ts";
 import { ulid } from "../hdb/ulid.ts";
 import { ProcessTree, type ProcessTreeSystem, type SeenTree, windowsProcesses } from "../process-tree.ts";
 import type { CliProcessRecorder } from "../procs.ts";
+import { type WindowsProcess, windowsProcessList } from "../windows-processes.ts";
 import { folderHolds } from "../workspaces/real-path.ts";
 
 export type ProcessState = "live" | "exited" | "reaped" | "gone";
@@ -413,13 +414,15 @@ export function osProcessControl(platform: NodeJS.Platform = process.platform): 
 /** How long the system may take to say what runs. */
 const LOOK_TIMEOUT_MS = 10_000;
 
-/** What ps or PowerShell says of these pids, given up after LOOK_TIMEOUT_MS. */
-function ask(pids: readonly number[], platform: NodeJS.Platform, parent = false): Promise<string> {
-  const command = factsCommand(pids, platform, parent);
+/** What ps says of these pids, given up after LOOK_TIMEOUT_MS. */
+function ask(pids: readonly number[], parent = false): Promise<string> {
+  // The start time to the second, in a fixed locale and zone so two reads
+  // compare equal, and the executable path.
+  const args = ["-o", `pid=,${parent ? "ppid=," : ""}lstart=,comm=`, "-p", pids.join(",")];
   return new Promise((resolve, reject) => {
-    execFile(command.file, command.args, { windowsHide: true, env: command.env, encoding: "utf8", timeout: LOOK_TIMEOUT_MS, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
+    execFile("ps", args, { env: psEnv(), encoding: "utf8", timeout: LOOK_TIMEOUT_MS, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
       // ps exits 1, without a word, when some pid is gone.
-      if (error && (platform === "win32" || error.code !== 1 || stderr.trim())) reject(error);
+      if (error && (error.code !== 1 || stderr.trim())) reject(error);
       else resolve(stdout);
     });
   });
@@ -427,7 +430,8 @@ function ask(pids: readonly number[], platform: NodeJS.Platform, parent = false)
 
 /** The facts of each pid that exists, read without blocking. */
 export async function readProcessFacts(pids: readonly number[], platform: NodeJS.Platform = process.platform): Promise<Map<number, ProcessFacts>> {
-  if (platform !== "linux") return parseFacts(await ask(pids, platform), platform);
+  if (platform === "win32") return new Map((await windowsNow()).flatMap((one) => pids.includes(one.pid) ? windowsFacts(one) : []));
+  if (platform !== "linux") return parseFacts(await ask(pids));
   return new Map(pids.flatMap((pid) => {
     const facts = linuxFacts(pid);
     return facts ? [[pid, facts] as const] : [];
@@ -436,19 +440,19 @@ export async function readProcessFacts(pids: readonly number[], platform: NodeJS
 
 /** Every pid that exists, with its facts and whether what started it is gone,
  * read without blocking: for the sweep. */
-export function readProcessesNow(pids: readonly number[], platform: NodeJS.Platform = process.platform): Promise<Map<number, SeenProcess>> {
+export async function readProcessesNow(pids: readonly number[], platform: NodeJS.Platform = process.platform): Promise<Map<number, SeenProcess>> {
   // ps on a Mac refuses the whole list over one number no process has there,
   // as in a data folder that came from another computer.
   const highest = platform === "darwin" ? 99_999 : Infinity;
   const wanted = [...new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0 && pid <= highest))];
-  if (!wanted.length) return Promise.resolve(new Map());
+  if (!wanted.length) return new Map();
   if (platform === "linux") {
-    return Promise.resolve(new Map(wanted.flatMap((pid) => {
+    return new Map(wanted.flatMap((pid) => {
       const facts = linuxFacts(pid);
       return facts ? [[pid, { ...facts, orphan: linuxOrphan(pid) }] as const] : [];
-    })));
+    }));
   }
-  return ask(wanted, platform, true).then((stdout) => parseLook(stdout, platform));
+  return platform === "win32" ? seenOnWindows(await windowsNow(), wanted) : parseLook(await ask(wanted, true));
 }
 
 /** Who is in the group of each leader (ProcessControl.members). */
@@ -472,47 +476,47 @@ export async function readGroups(leaders: readonly number[], platform: NodeJS.Pl
   return groups;
 }
 
-/** Parses factsCommand's output with the parent in it. A parent that is gone
- * shows as 0 on Windows, and as process 1 elsewhere. */
-export function parseLook(stdout: string, platform: NodeJS.Platform): Map<number, SeenProcess> {
+/** Every process on Windows. Rejects when the system does not answer. */
+async function windowsNow(): Promise<WindowsProcess[]> {
+  const all = await windowsProcessList(LOOK_TIMEOUT_MS);
+  if (!all) throw new Error("Windows did not say what runs");
+  return all;
+}
+
+const windowsFacts = ({ pid, started, exe }: WindowsProcess): (readonly [number, ProcessFacts])[] =>
+  started && exe ? [[pid, { startTime: `win32:${started}`, exe }]] : [];
+
+const isOrphan = (parent: number) => parent <= 1 || parent === process.pid;
+
+/** Of these pids. Windows keeps the number of a parent that is gone, and may
+ * give it to a later process: a parent is one that is there and not younger. */
+export function seenOnWindows(all: readonly WindowsProcess[], pids: readonly number[]): Map<number, SeenProcess> {
+  const listed = new Map(all.map((one) => [one.pid, one]));
+  return new Map(pids.flatMap((pid) => {
+    const one = listed.get(pid);
+    const parent = one && listed.get(one.parent);
+    return one ? windowsFacts(one).map(([, facts]) => [pid, { ...facts, orphan: !parent || parent.started > one.started || isOrphan(parent.pid) }] as const) : [];
+  }));
+}
+
+/** Parses what ps says with the parent in it. One whose parent is gone has
+ * process 1. */
+export function parseLook(stdout: string): Map<number, SeenProcess> {
   const out = new Map<number, SeenProcess>();
-  for (const line of stdout.split(/\r?\n/)) {
-    const match = platform === "win32" ? /^(\d+)\|(\d+)(\|.*)$/.exec(line.trim()) : /^\s*(\d+)\s+(\d+)(\s.*)$/.exec(line);
-    if (!match) continue;
-    const [parent, pid] = platform === "win32" ? [match[1]!, match[2]!] : [match[2]!, match[1]!];
-    const facts = parseFacts(`${pid}${match[3]}`, platform).get(Number(pid));
-    if (facts) out.set(Number(pid), { ...facts, orphan: Number(parent) <= 1 || Number(parent) === process.pid });
+  for (const line of stdout.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)(\s.*)$/.exec(line);
+    const facts = match && parseFacts(`${match[1]}${match[3]}`).get(Number(match[1]));
+    if (facts) out.set(Number(match[1]), { ...facts, orphan: isOrphan(Number(match[2])) });
   }
   return out;
 }
 
-/** With `parent`, each line says the parent as well (parseLook). */
-function factsCommand(pids: readonly number[], platform: NodeJS.Platform, parent = false): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
-  if (platform === "win32") {
-    const filter = pids.map((pid) => `ProcessId=${pid}`).join(" OR ");
-    // Windows keeps the number of a parent that is gone, and may give it to a
-    // later process: a parent is one that is there and not younger.
-    const parentOf = parent ? `$p = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.ParentProcessId)"; $o = if ($p -and -not ($p.CreationDate -gt $_.CreationDate)) { $_.ParentProcessId } else { 0 }; ` : "";
-    const script = `Get-CimInstance Win32_Process -Filter '${filter}' | ForEach-Object { ${parentOf}"${parent ? "$o|" : ""}$($_.ProcessId)|$($_.CreationDate.ToUniversalTime().ToString('o'))|$($_.ExecutablePath)" }`;
-    return { file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", script], env: childEnv({ pass: DIRECT }) };
-  }
-  // macOS and other BSDs: the start time to the second, in a fixed locale and
-  // zone so two reads compare equal, and the executable path.
-  return { file: "ps", args: ["-o", `pid=,${parent ? "ppid=," : ""}lstart=,comm=`, "-p", pids.join(",")], env: psEnv() };
-}
-
 const psEnv = () => childEnv({ pass: DIRECT, set: { LC_ALL: "C", TZ: "UTC" } });
 
-/** Parses the output of factsCommand. */
-export function parseFacts(stdout: string, platform: NodeJS.Platform): Map<number, ProcessFacts> {
+/** Parses what ps says. */
+export function parseFacts(stdout: string): Map<number, ProcessFacts> {
   const out = new Map<number, ProcessFacts>();
-  for (const line of stdout.split(/\r?\n/)) {
-    if (platform === "win32") {
-      const [pid, startTime, ...exe] = line.trim().split("|");
-      const path = exe.join("|");
-      if (/^\d+$/.test(pid ?? "") && startTime && path) out.set(Number(pid), { startTime: `win32:${startTime}`, exe: path });
-      continue;
-    }
+  for (const line of stdout.split("\n")) {
     const match = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+?)\s*$/.exec(line);
     if (match) out.set(Number(match[1]), { startTime: `ps:${match[2].replace(/\s+/g, " ")}`, exe: match[3] });
   }

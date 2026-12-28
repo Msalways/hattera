@@ -14,7 +14,7 @@ import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { closeStore, currentStore, openStore, type Store } from "../hdb/store.ts";
 import type { ListedProcess, ProcessTreeSystem } from "../process-tree.ts";
 import { recordStartedElsewhere, spawnCli } from "../procs.ts";
-import { createProcessRecorder, createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, type FactsReader, type ProcessControl, type ProcessFacts, type ProcessRow, type ProcessStore, type SeenProcess } from "./processes.ts";
+import { createProcessRecorder, createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, seenOnWindows, type FactsReader, type ProcessControl, type ProcessFacts, type ProcessRow, type ProcessStore, type SeenProcess } from "./processes.ts";
 import { endProgramsAnd, stopRoutingSpine as stopSpine } from "./spine.ts";
 import { spineHealth } from "./spine-health.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
@@ -501,18 +501,21 @@ describe("process table and orphan sweep (P2-09)", () => {
     await vi.waitFor(async () => expect((await readProcessesNow([pid, 2 ** 22 + 12_345])).size).toBe(0), 10_000);
   }, 30_000);
 
-  it("reads the parent beside the facts of ps and PowerShell", () => {
+  it("reads the parent beside the facts, of ps and on Windows", () => {
     const mac = "  123     1 Wed Dec 16 21:43:01 2026 /usr/local/bin/node\n";
-    expect(parseLook(`${mac} 124 77 Wed Dec 16 21:43:02 2026 /My App/engine\n 125 ${process.pid} Wed Dec 16 21:43:03 2026 /bin/x\n`, "darwin")).toEqual(new Map([
+    expect(parseLook(`${mac} 124 77 Wed Dec 16 21:43:02 2026 /My App/engine\n 125 ${process.pid} Wed Dec 16 21:43:03 2026 /bin/x\n`)).toEqual(new Map([
       [123, { startTime: "ps:Wed Dec 16 21:43:01 2026", exe: "/usr/local/bin/node", orphan: true }],
       [124, { startTime: "ps:Wed Dec 16 21:43:02 2026", exe: "/My App/engine", orphan: false }],
       // Its parent is this very process, so no other Hattera has it.
       [125, { startTime: "ps:Wed Dec 16 21:43:03 2026", exe: "/bin/x", orphan: true }],
     ]));
-    expect(parseLook("0|8124|2026-12-16T20:43:01Z|C:\\node.exe\r\n44|8125|2026-12-16T20:43:02Z|C:\\node.exe\r\n", "win32")).toEqual(new Map([
-      [8124, { startTime: "win32:2026-12-16T20:43:01Z", exe: "C:\\node.exe", orphan: true }],
-      [8125, { startTime: "win32:2026-12-16T20:43:02Z", exe: "C:\\node.exe", orphan: false }],
-    ]));
+    const one = (pid: number, parent: number, second: number, exe = "C:\\node.exe") => ({ pid, parent, started: `2026-12-16T20:43:0${second}.0000000Z`, exe, cpuMs: 0 });
+    const all = [one(44, 4, 1), one(8124, 8000, 1), one(8125, 44, 2), one(8126, 8125, 1), one(8127, process.pid, 3), one(process.pid, 44, 2), one(9, 4, 1, "")];
+    const seen = seenOnWindows(all, [8124, 8125, 8126, 8127, 9, 77]);
+    expect(seen.get(8125)).toEqual({ startTime: "win32:2026-12-16T20:43:02.0000000Z", exe: "C:\\node.exe", orphan: false });
+    // Of 8124 the parent is gone, 8126 names one that is younger than itself,
+    // and this very process started 8127. Of 9 the system says too little.
+    expect([...seen].map(([pid, { orphan }]) => [pid, orphan])).toEqual([[8124, true], [8125, false], [8126, true], [8127, true]]);
   });
 
   it("sweeps before it looks at cut turns and before unfinished runs are marked, so nothing resumes beside an orphan", () => {
@@ -547,14 +550,11 @@ describe("process table and orphan sweep (P2-09)", () => {
   }, 30_000);
 
   it("parses ps and PowerShell output", () => {
-    expect(parseFacts("  123 Wed Dec 16 21:43:01 2026 /usr/local/bin/node\n 45 Thu Jan  1 00:00:05 2026 /Applications/My App/engine\n", "darwin")).toEqual(new Map([
+    expect(parseFacts("  123 Wed Dec 16 21:43:01 2026 /usr/local/bin/node\n 45 Thu Jan  1 00:00:05 2026 /Applications/My App/engine\n")).toEqual(new Map([
       [123, { startTime: "ps:Wed Dec 16 21:43:01 2026", exe: "/usr/local/bin/node" }],
       [45, { startTime: "ps:Thu Jan 1 00:00:05 2026", exe: "/Applications/My App/engine" }],
     ]));
-    expect(parseFacts("8124|2026-12-16T20:43:01.1234560Z|C:\\Program Files\\nodejs\\node.exe\r\n", "win32")).toEqual(new Map([
-      [8124, { startTime: "win32:2026-12-16T20:43:01.1234560Z", exe: "C:\\Program Files\\nodejs\\node.exe" }],
-    ]));
-    expect(parseFacts("garbage\n", "darwin").size).toBe(0);
+    expect(parseFacts("garbage\n").size).toBe(0);
   });
 });
 
