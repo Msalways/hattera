@@ -28,6 +28,8 @@ it.skipIf(!process.env.CI)("keeps a routine that starts from an app off without 
     const home = (await wire()).threadId as string;
     await api("PATCH", "/api/config", { features: { routinesInConversation: true } });
 
+    // No app here can start a routine yet, so none is offered.
+    expect(await api("GET", "/api/routines/starts")).toEqual({ starts: [] });
     const starts = [{ kind: "app", app: "postbox", start: "mail-arrived", connection: "invented:mine" }];
     const onlyIf = [{ field: "subject", kind: "text", compare: "contains", values: ["invoice"], start: "start-1" }];
     const wanted = { name: "Bills", prompt: "Sort the bills.", botId: bot.id, starts, onlyIf, schedule: { type: "daily", time: "09:00", weekdays: [1] } };
