@@ -11213,6 +11213,8 @@ function routineDelegationCanResume(threadId: string, routineRunId?: string): bo
 function dispatchDelegationWake(botId: string, threadId: string, targetName: string, failureReason?: string, routineRunId?: string, budgetAcquired = false): void {
   if (!store.taskByThread(botId, threadId)) return;
   if (!routineDelegationCanResume(threadId, routineRunId)) return;
+  // The next start settles a run that a stop of Hattera cut off.
+  if (routineRunId && companyShutdown) return;
   // An archived bot does not go on by itself: the result stands in its
   // conversation. A routine that waits for the result still ends.
   if (store.bot(botId)?.hidden && !routineRunId) return;
