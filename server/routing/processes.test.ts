@@ -508,7 +508,7 @@ describe("programs of an install without model routing", () => {
     const dataDir = tempDir();
     const crashed = openHdb({ dataDir, appVersion: "9.9.9" });
     for (const [id, pid] of [["p-1", 9001], ["p-2", 9002], ["p-3", 9003]] as const) {
-      crashed.db.prepare("INSERT INTO run_processes (id, pid, pgid, os_start_time, exe, boot_id, state, started_at) VALUES (?, ?, ?, ?, '/bin/engine', ?, 'live', 1)").run(id, pid, pid, `t${pid}`, crashed.bootId);
+      crashed.db.prepare("INSERT INTO run_processes (id, pid, pgid, os_start_time, exe, boot_id, state, started_at) VALUES (?, ?, ?, ?, '/bin/engine', ?, 'live', 1)").run(id, pid, process.platform === "win32" ? null : pid, `t${pid}`, crashed.bootId);
     }
     crashed.close();
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
