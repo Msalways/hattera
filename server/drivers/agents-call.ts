@@ -354,6 +354,13 @@ function completedProposalResult(r: Json, subject: string): { text: string; isEr
   const attention = error ?? (r.settlementPending && typeof r.message === "string" ? r.message : undefined);
   if ((!state || state === "pending") && !error) return undefined;
   const summary = typeof r.summary === "string" && r.summary.trim() ? `\n\n${r.summary.trim()}` : "";
+  // Saved, not used, and nobody waited for: neither a success nor a blocker
+  // to work round.
+  if (state === "aside") {
+    const why = typeof r.why === "string" ? ` ${r.why}` : "";
+    if (r.gone) return { text: `Not in use: ${subject}.${why}${summary}\n\nWhat is there now stays. Look at it before you go on, tell the person in one sentence, and ask for a change again only if it is still wanted.` };
+    return { text: `Not in use: ${subject}.${why}${summary}\n\nEverything stays as it was. The change lies in this conversation, where the person can take it up whenever they like. Tell them so in one sentence and go on with the rest of the work as things are now. Do not wait for it, do not ask for it again, and do not try another way.` };
+  }
   const details = result ? `\n\nResult: ${JSON.stringify(result)}` : "";
   if (state !== "applied" || (result?.state !== undefined && result.state !== "applied")) {
     return { text: `The request for ${subject} did not complete successfully.${error ? ` ${error}` : ""}${summary}${details}\n\nDo not claim it was applied. Address the reported blocker rather than repeating the request or asking for a duplicate confirmation.`, isError: true };
@@ -1055,7 +1062,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (r.state === "pending") {
       return { text: `One review card is visible: ${String(r.title)}. @${botName} has not been created yet. End this turn; the decision and structured result resume you automatically once. Do not ask again, poll, or repeat this request.` };
     }
-    if (!r.id) return completedProposalResult(r, `creating @${botName}`) ?? { text: `@${botName} was not created.`, isError: true };
+    if (!r.id || r.state === "aside") return completedProposalResult(r, `creating @${botName}`) ?? { text: `@${botName} was not created.`, isError: true };
     return {
       text: `Created @${r.name ?? botName} in ${r.section ?? "General"} [id: ${r.id}].${r.modelSelection ? ` Model: ${JSON.stringify(r.modelSelection)}.` : ""} Assign work with ${COORDINATING ? "coordinate_bots" : "delegate_bot"}.`,
     };
@@ -1084,6 +1091,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       }),
     });
     if (r.error) return { text: `Couldn't create room: ${r.error}`, isError: true };
+    if (r.state === "aside") return completedProposalResult(r, `the new room “${roomName}”`)!;
     return {
       text: `Created room “${r.name ?? roomName}” in section “${r.section ?? "General"}” [id: ${r.id}] with ${r.memberCount ?? memberIds.length} members.`,
     };
@@ -1113,6 +1121,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       }),
     });
     if (r.error) return { text: `Couldn't manage room: ${r.error}`, isError: true };
+    if (r.state === "aside") return completedProposalResult(r, "the room change")!;
     const message = typeof r.message === "string" ? r.message : `Updated room ${roomId}.`;
     return { text: message };
   }

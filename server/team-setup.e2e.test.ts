@@ -56,11 +56,10 @@ it("Clive reviews multi-provider teams once, continues after each decision, and 
     let guardedMessageId: string | undefined;
     const start = async (text: string, sendId?: string) => {
       if (existsSync(gate)) unlinkSync(gate);
-      if (sendId) {
-        // Typed in the app: a line an external interface relays cannot set up a team.
-        const accepted = await api("POST", `/api/bots/${chief.id}/messages`, { threadId: chief.threadId, sendId, text }, 202);
-        guardedMessageId = accepted.message.id;
-      } else await control("send", "--bot", chief.id, "--task", chief.threadId, "--text", text);
+      // Typed in the app: what a script sends or an interface relays sets up
+      // no team without the check, or none at all (lasting-changes.ts).
+      const accepted = await api("POST", `/api/bots/${chief.id}/messages`, { threadId: chief.threadId, text, ...(sendId ? { sendId } : {}) }, 202);
+      if (sendId) guardedMessageId = accepted.message.id;
       return (await turnAsking(text)).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN as string;
     };
     const finish = async () => {
@@ -195,6 +194,10 @@ it("Clive reviews multi-provider teams once, continues after each decision, and 
     const groupStopped = await api("POST", "/api/internal/team-setup-requests", { plan: { reason: "Check room Stop", operations: [
       build("NoRestart", "Operations", selection(claude)),
     ] } }, 201, groupDump.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN);
+    // In a room it is checked first. This engine's answer is no clear yes, so
+    // the setup lies aside: no card is open and nobody is waited for.
+    expect(groupStopped).toMatchObject({ state: "aside" });
+    lastTurn = turnDump(); // the check's own one-shot call
     await api("POST", `/api/threads/${room.activeTaskId}/respond`, { requestId: groupStopped.requestId, behavior: "deny" });
     await stopWithoutResume(groupStopped.requestId, room.activeTaskId, "--channel", room.id);
     expect((await state()).some((bot: any) => bot.name === "NoRestart")).toBe(false);

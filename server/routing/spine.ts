@@ -27,7 +27,7 @@ import { createRunQueue, type RunQueue } from "./queue.ts";
 import { createReviewChains, type ReviewChains } from "./review-chain.ts";
 import { requesterProjectLine } from "./run-project.ts";
 import { endOrphanQueued, reconcile, reconcileAfterWake, wakeKey, type ReconcileReport } from "./reconcile.ts";
-import { cancelRequestedFrom, cancelRun, type CancelReport } from "./cancel.ts";
+import { cancelRequestedFrom, cancelRun, cancelUnstartedOf, type CancelReport } from "./cancel.ts";
 import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
@@ -562,6 +562,13 @@ export function cancelSpineRun(runId: string, by: string, reason: string, stopLi
 export function cancelSpineRequest(requester: { botId?: string; threadId: string }, by: string, reason: string, stopLive: (run: Run) => void): CancelReport | null {
   return guarded("may", "cancel-request", `could not stop the runs asked for from thread ${requester.threadId}`, null,
     (spine) => cancelRequestedFrom(cancelDeps(spine, stopLive), requester, by, reason));
+}
+
+/** A new bot was archived by Undo: what it asked for and never ran is
+ * dropped, the rest goes on. May: the Undo has happened. */
+export function cancelSpineUnstartedOf(botId: string, by: string, reason: string, stopLive: (run: Run) => void): CancelReport[] {
+  return guarded("may", "cancel-unstarted", `could not drop the waiting runs bot ${botId} asked for`, [],
+    (spine) => cancelUnstartedOf(cancelDeps(spine, stopLive), botId, by, reason));
 }
 
 /** The machine woke from a sleep (P2-14): runs whose engine processes all

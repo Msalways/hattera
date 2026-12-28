@@ -778,7 +778,7 @@ export type SpineOperation =
   | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
   | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "level-model" | "level-problem" | "room-override" | "model-change"
-  | "run-tool-call" | "process-register" | "process-facts" | "process-exit" | "reconcile-queued" | "cancel-run" | "cancel-request" | "after-wake"
+  | "run-tool-call" | "process-register" | "process-facts" | "process-exit" | "reconcile-queued" | "cancel-run" | "cancel-request" | "cancel-unstarted" | "after-wake"
   | "run-lease" | "run-handover" | "run-turn-read" | "run-turn-check" | "folder-workspace" | "chain-step" | "knowledge-intake" | "workspace-places";
 
 /** Why hattera.db could not be opened (server/hdb/migrate.ts HdbOpenError),

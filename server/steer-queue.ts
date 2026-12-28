@@ -336,6 +336,12 @@ export function cancelSteeredMessage(botId: string, messageId: string, expectedT
   return false;
 }
 
+/** Drop everything waiting for this bot, in all of its conversations. */
+export function cancelSteeredMessagesOf(botId: string): void {
+  const waiting = [...queues.values()].flatMap((entry) => entry.botId === botId ? entry.items : []);
+  for (const item of waiting) cancelSteeredMessage(botId, item.messageId);
+}
+
 /** Atomically lift a thread's whole queue out of the map for a live steer.
  * The entry leaves first so a settle that starts draining while the adapter
  * is still thinking can never also dispatch the same words as a follow-up

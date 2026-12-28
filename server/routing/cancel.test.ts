@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { cancelRequestedFrom, cancelRun, PARENT_CANCELLED, type CancelDeps } from "./cancel.ts";
+import { cancelRequestedFrom, cancelRun, cancelUnstartedOf, PARENT_CANCELLED, type CancelDeps } from "./cancel.ts";
 import type { OutboxRow } from "./outbox.ts";
 import { createProcessStore, type ProcessControl } from "./processes.ts";
 import type { NewRun, Run } from "./runs.ts";
@@ -105,6 +105,35 @@ describe("the cancel cascade (P2-13)", () => {
     expect(report.detached.map((run) => run.id)).toEqual([kept.id]);
     expect(spine.runs.get(kept.id)).toMatchObject({ status: "running", cancelRequestedAt: null, rootRunId: kept.id });
     expect(spine.runs.get(under.id)).toMatchObject({ status: "queued", rootRunId: kept.id });
+  });
+
+  it("an archived bot's work that never ran is dropped, detached or not; what started goes on with its reviews", async () => {
+    const { spine, deps, stoppedLive, wakes } = await world();
+    const running = delegated(spine, "t-run");
+    spine.runs.transition(running.id, "running");
+    const resting = delegated(spine, "t-rest");
+    spine.runs.transition(resting.id, "running");
+    spine.runs.transition(resting.id, "waiting", { waitKind: "quota" });
+    const review = delegated(spine, "t-review", { parentRunId: running.id });
+    const queued = delegated(spine, "t-queued");
+    const detached = delegated(spine, "t-detached", { onParentCancel: "detach", requester: { botId: "lead", threadId: "second-thread" } });
+    // Asked for while it worked on somebody else's request.
+    const others = delegated(spine, "t-lead", { botId: "lead", requester: { botId: "boss", threadId: "boss-thread" } });
+    spine.runs.transition(others.id, "running");
+    const under = delegated(spine, "t-under", { parentRunId: others.id });
+    const foreign = delegated(spine, "t-foreign", { requester: { botId: "boss", threadId: "lead-thread" } });
+
+    const reports = cancelUnstartedOf(deps, "lead", "owner", "archived");
+    const ids = (runs: Run[]) => runs.map((run) => run.id).sort();
+    expect(ids(reports.flatMap((report) => report.cancelled))).toEqual(ids([queued, detached, under]));
+    expect(ids(reports.flatMap((report) => report.finishing))).toEqual(ids([running, resting, review]));
+    expect(stoppedLive.sort()).toEqual(ids([queued, detached, under]));
+    expect([running, resting, review, others, foreign].map((run) => spine.runs.get(run.id)?.status)).toEqual(["running", "waiting", "queued", "running", "queued"]);
+    // Each conversation hears what was dropped there, and wakes nobody.
+    spine.outbox.deliverAll();
+    expect(wakes.map((row) => row.payload)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ threadId: "lead-thread", wake: false }), expect.objectContaining({ threadId: "second-thread", wake: false, stopped: [detached.id] })]));
+    expect(wakes).toHaveLength(2);
   });
 
   it("cancelling a cancelled run is a no-op", async () => {

@@ -11,6 +11,7 @@ import {
   asideEnvelope,
   attemptAsideInjection,
   cancelAsides,
+  cancelAsidesOf,
   drainAsideMessages,
   pendingAsides,
   queueAsideMessage,
@@ -225,6 +226,15 @@ describe("aside-queue module", () => {
     expect(_asideCount(bot.threadId)).toBe(0);
     // a tombstone remains so a retried send cannot resurrect the words
     expect(chatFollowups("aside").some((row) => row.threadId === bot.threadId && row.status === "cancelled")).toBe(true);
+  });
+
+  it("drops all that waits for one bot, and nothing of another", () => {
+    const gone = fakeBot("bot-gone", "thread-gone", false), stays = fakeBot("bot-stays", "thread-stays", false);
+    queue(gone, "one");
+    queue(stays, "two");
+    cancelAsidesOf(gone.id);
+    expect([_asideCount(gone.threadId), _asideCount(stays.threadId)]).toEqual([0, 1]);
+    cancelAsides(stays.threadId);
   });
 
   it("records injected asides with one transcript line per item", () => {

@@ -78,7 +78,7 @@ import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
 import { ONCE, reachOfYes } from "../shared/lasting-allow.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
-import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
+import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict, mayDoMore } from "./auto-approve.ts";
 import { engineMemoryOff } from "./engine-memory.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate, commandMayBeSaved } from "./command-allowlist.ts";
 import { createTurnApprovalRoutes } from "./routes/turn-approvals.ts";
@@ -327,6 +327,7 @@ import { chiefForBot, INCIDENTS_THREAD_TITLE, IncidentLedger, incidentChip, inci
 const SESSION_READ_MAX_CHARS = 8_000;
 import {
   attemptAsideInjection,
+  cancelAsidesOf,
   drainAsideMessages,
   queueAsideMessage,
   restoreAsideMessages,
@@ -338,6 +339,7 @@ import { admit, DRAIN_COALESCE_MAX_ITEMS } from "./admission.ts";
 import { _loadPending, buildDelegationFailurePrompt, cancelQueuedHandoffsInto, buildDelegationRevivalPrompt, DELEGATION_TTL_MS, DelegationWakeBudget, discardDelegations, drainDelegations, expireStaleDelegations, findDelegationReceipt, pendingDelegationInfo, pendingDelegationSnapshot, pendingThreads, queueDelegation, recordDelegationReceipt, releaseDelegationsWaitingOn, summarizeDelegatedActivity, type DelegationReceipt, type DelegationRunner, type QueueResult } from "./delegations.ts";
 import {
   cancelSteeredMessage,
+  cancelSteeredMessagesOf,
   drainSteeredMessages,
   hasQueuedSteeredMessages,
   holdSteeredQueue,
@@ -389,7 +391,7 @@ import { holdIncludedServices, trialCreditCredential } from "./included-services
 import { CloudCreditProvider } from "./cloud-credit-provider.ts";
 import { TRIAL_CREDIT_OWN_AI } from "./trial-credit.ts";
 import type { ProviderInstance } from "./contracts.ts";
-import { CheckedEngine, EngineNotReadyError } from "./turn-engine-check.ts";
+import { CheckedEngine, EngineNotReadyError, MoneyYesMissingError } from "./turn-engine-check.ts";
 import { goalStepBlocked, goalStepMayPass, roomSetupFailure } from "./room-setup-failure.ts";
 import { readyToRun, selectDefaultModelSelection, signedOut, withNewBotEffort, type SelectableInstance } from "./default-model-selection.ts";
 import { threadModelFallback, type ThreadEngine } from "./thread-model.ts";
@@ -490,6 +492,7 @@ import {
   expandSkillCommandTurnText,
   stageSkillWrite,
   undoSkillWrite,
+  type StagedSkillWrite,
 } from "./skills.ts";
 import { fetchSkillFromSource } from "./skill-fetch.ts";
 import { pickBotName } from "./names.ts";
@@ -558,9 +561,16 @@ import { directApply, UNDO_STALE, type DirectApply } from "./direct-apply.ts";
 import { createOptionsCard } from "./options-card.ts";
 import { buildBotOverview, type BotOverview, connectedAppsFacts } from "./bot-overview.ts";
 import { ProfileRequestService } from "./profile-requests.ts";
+import { RoomRequestService } from "./room-requests.ts";
+import { createChangeChecks, leadingWords, type AsideProposal } from "./checked-changes.ts";
+import type { CheckEngine } from "./change-check.ts";
+import { createModelWatch } from "./model-watch.ts";
+import { ASIDE_REASONS, quotedWords, takenUp, type AsideReason } from "../shared/change-aside.ts";
+import type { RoomFields, RoomRequestCardData } from "../shared/room-request.ts";
+import { estimateTokens } from "./knowledge/pack.ts";
 import { ModelRequestService } from "./model-requests.ts";
 import { TeamSetupError, TeamSetupRequestService } from "./team-setup-requests.ts";
-import type { TeamSetupRequest } from "../shared/team-setup.ts";
+import type { TeamSetupRequest, TeamSetupResult } from "../shared/team-setup.ts";
 import { profileRevision, profileSnapshot } from "./profile-revision.ts";
 import { flushAllProfileHistory, flushProfileHistory, readHistory, recordProfileChange } from "./profile-versions.ts";
 import { fetchBotDirectory, matchDirectoryBots, type MatchedDirectoryBot } from "./bot-directory.ts";
@@ -601,7 +611,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun, missingMoneyYes, spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine, routingSpineIdle,
+  currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedTurnRead, startAfterWait, needMoneyYesForRun, needOwnerLevelForRun, workspacePlaces, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun, missingMoneyYes, spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, cancelSpineUnstartedOf, spineAfterWake, type RoutingSpine, routingSpineIdle,
   endRoomRun, noteRoutingFactsChanged, onCommandsTried, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, onReviewChainsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
   chooseLevelModel, chooseSessionModel, fittingRoute, hasRoomOverride, levelProblem, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
@@ -1904,7 +1914,7 @@ function cloudCardAnswerer(card: { requestId?: string; answeredBy?: { kind: stri
 async function answeringCardAs(auth: RequestAuth, threadId: string, requestId: string, work: () => Promise<unknown>, via?: "call"): Promise<void> {
   const open = (() => {
     const card = store.messagesFor(threadId).find((message) => message.card?.requestId === requestId)?.card;
-    return Boolean(card && !card.answered && !card.dismissed && !card.expired);
+    return Boolean(card && !card.answered && (!card.dismissed || card.aside) && !card.expired);
   })();
   if (CLOUD_HOME && open) cloudCardAnswersInFlight.set(requestId, auth.kind === "session" ? actorKey(auth) : undefined);
   try {
@@ -1912,7 +1922,7 @@ async function answeringCardAs(auth: RequestAuth, threadId: string, requestId: s
   } finally {
     const message = open ? store.messagesFor(threadId).find((candidate) => candidate.card?.requestId === requestId) : undefined;
     const card = message?.card;
-    if (message && card && !card.answeredBy && card.answered !== "unavailable" && (card.answered || card.dismissed)) {
+    if (message && card && !card.answeredBy && card.answered !== "unavailable" && (card.answered || (card.dismissed && !card.aside))) {
       store.patchMessage(threadId, message.id, { card: { ...card, answeredBy: { ...cardAnswererFor(auth), ...(via ? { via } : {}) } } });
     }
     if (CLOUD_HOME && open) cloudCardAnswersInFlight.delete(requestId);
@@ -4060,7 +4070,7 @@ type AskBotOutcome = {
 
 /** The ask_bot calls waiting on a turn, each by the thread it runs in: that
  * turn's result is its asker's (reportsToRequester). */
-const awaitedAsks = new Set<{ threadId: string }>();
+const awaitedAsks = new Set<{ threadId: string; fromBotId?: string; toBotId: string }>();
 
 function askBotAndWait(targetBotId: string, message: string, depth: number, fromBotId?: string, fromThreadId?: string, targetThreadId?: string, origin?: WorkOrigin): Promise<AskBotOutcome> {
   const target = store.bot(targetBotId);
@@ -4069,7 +4079,7 @@ function askBotAndWait(targetBotId: string, message: string, depth: number, from
   return new Promise((resolve) => {
     let text = "";
     let done = false;
-    const awaited = { threadId };
+    const awaited = { threadId, fromBotId, toBotId: targetBotId };
     awaitedAsks.add(awaited);
     const finish = (out: AskBotOutcome) => {
       if (done) return;
@@ -5027,7 +5037,7 @@ const wireTasks = (bot: Pick<BotRecord, "id" | "modelSelection">, tasks: readonl
 };
 
 const wireBot = (bot: BotRecord): WireBot => {
-  const { resumeCursors: _resumeCursors, tasks, approvalGrant, lastProfileRequestId: _lastProfileRequestId, lastTeamSetupReceipt: _lastTeamSetupReceipt, packageBase: _packageBase, assignedSkills: _assignedSkills, ...rest } = bot;
+  const { resumeCursors: _resumeCursors, tasks, approvalGrant, lastProfileRequestId: _lastProfileRequestId, lastTeamSetupReceipt: _lastTeamSetupReceipt, modelOnTrial: _modelOnTrial, packageBase: _packageBase, assignedSkills: _assignedSkills, ...rest } = bot;
   // An elevated selection is inert until the desktop confirms its exact
   // private reply. Every ordinary client sees the effective Ask state during
   // that two-phase window, never a grant that may still roll back.
@@ -5050,7 +5060,7 @@ function toolScopeForTurn(botId: string) {
 /** The correlated private response carries the requested value so Electron
  * can validate it before sending the confirmation that makes it effective. */
 const wireTrustedApprovalBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
-  const { resumeCursors: _resumeCursors, tasks, approvalGrant: _approvalGrant, lastProfileRequestId: _lastProfileRequestId, lastTeamSetupReceipt: _lastTeamSetupReceipt, packageBase: _packageBase, assignedSkills: _assignedSkills, ...rest } = bot;
+  const { resumeCursors: _resumeCursors, tasks, approvalGrant: _approvalGrant, lastProfileRequestId: _lastProfileRequestId, lastTeamSetupReceipt: _lastTeamSetupReceipt, modelOnTrial: _modelOnTrial, packageBase: _packageBase, assignedSkills: _assignedSkills, ...rest } = bot;
   return { ...rest, approvalMode: approvalModeFor(rest), mainThreadId: botMainThread(bot.id), avatarUrl: rest.avatarUrl ?? null, ...(tasks ? { tasks: wireTasks(bot, tasks) } : {}) };
 };
 
@@ -6104,6 +6114,36 @@ function createChannel(value: unknown): GroupRecord {
   return store.createGroup(name, memberIds, false, section, setup ?? (deciderReady(cfg, "roomRouting") ? { defaultResponder: { kind: "auto" } } : undefined));
 }
 
+/** Deletes a room with its threads and what hangs on them. */
+function deleteRoom(group: GroupRecord): { status: number; body: { ok: true; error?: undefined } | { error: string } } {
+  if (phoneSecretSubmissions.hasGroup(group.id)) {
+    return { status: 409, body: { error: "this channel is securely saving a credential — try again when it finishes" } };
+  }
+  if (groupIsWorking(group)) return { status: 409, body: { error: "this channel is working — stop that turn first" } };
+  const threadIds = new Set(roomThreadIds(group));
+  // A4: the room's thread records and discussions go with it, before
+  // anything else changes, so a hattera.db that cannot be written leaves
+  // the room and its records as they were (the owner can try again).
+  // Its asks stay: they are append-only history (RoutingSpine.forgetRoom).
+  try {
+    currentRoutingSpine()?.forgetRoom(group.id, [...threadIds]);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.error(`[routing-spine] could not remove the thread records of room ${group.id}: ${reason}`);
+    return { status: 503, body: { error: `Hattera could not remove this room's thread records from hattera.db (${reason}), so the room was not deleted. Try again.` } };
+  }
+  const stagedSkillCleanups = [...threadIds].flatMap(stagedSkillCleanupsForThread);
+  for (const threadId of threadIds) {
+    cancelTeamSetupResumesForThread(threadId);
+    lastReply.delete(threadId);
+    clearTurnDigestState(threadId);
+  }
+  routines!.disableForGroup(group.id);
+  store.deleteGroup(group.id);
+  rejectDeletedThreadSkillStages(stagedSkillCleanups);
+  return { status: 200, body: { ok: true } };
+}
+
 function updateChannel(groupId: string, value: unknown): GroupRecord {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw Object.assign(new Error("body must be a JSON object"), { status: 400 });
@@ -6244,7 +6284,7 @@ const channelTaskBlocked = (group: GroupRecord) =>
 // Recovery can synchronously emit room changes. Load coordination state
 // before registering store listeners or recovering interrupted routines.
 const groupQueues = new Map<string, Promise<void>>();
-function roomHandoffProblem(node: Pick<RoomHandoff, "groupId" | "threadId" | "botId"> & Partial<Pick<RoomHandoff, "kind">>, parent?: Pick<RoomHandoff, "groupId" | "threadId" | "botId">): string | undefined {
+function roomHandoffProblem(node: Pick<RoomHandoff, "groupId" | "threadId" | "botId"> & Partial<Pick<RoomHandoff, "kind" | "startedAt">>, parent?: Pick<RoomHandoff, "groupId" | "threadId" | "botId">): string | undefined {
   const group = node.groupId ? store.group(node.groupId) : undefined;
   const bot = store.bot(node.botId);
   if (!bot || bot.hidden) return "The addressed agent no longer exists";
@@ -6263,7 +6303,9 @@ function roomHandoffProblem(node: Pick<RoomHandoff, "groupId" | "threadId" | "bo
   if (parent) {
     const from = store.bot(parent.botId);
     const source = parent.groupId ? store.group(parent.groupId) : undefined;
-    if (!from || from.hidden || (parent.groupId ? !source || !source.memberIds.includes(from.id) || !store.groupTaskByThread(source.id, parent.threadId) : !store.taskByThread(from.id, parent.threadId))) return "Source membership or task was removed";
+    // An archived sender starts nothing new. Who has started on something for
+    // it goes on, as after Stop, over a restart and until the result is in.
+    if (!from || (from.hidden && node.startedAt === undefined) || (parent.groupId ? !source || !source.memberIds.includes(from.id) || !store.groupTaskByThread(source.id, parent.threadId) : !store.taskByThread(from.id, parent.threadId))) return "Source membership or task was removed";
     // A specialist may address its supervisor in their shared conversation;
     // supervision alone never grants a direct chat or another room's access.
     const sharedSupervisor = source && group && source.id === group.id && parent.threadId === node.threadId && coordinatorSupervises(bot, from);
@@ -10252,6 +10294,8 @@ bus.subscribe((received: RuntimeEvent) => {
 
   if (coordinatorVisibleText) pushAssistantText(coordinatorVisibleText, completedTurnId);
   if (bot) handoffs.onEvent(event);
+  // An engine's own report of a failure is not the model at work.
+  if (!event.synthetic && (event.type === "content.delta" || event.type === "item.started" || event.type === "item.completed")) modelWatch.worked(event.threadId);
 
   if (event.turnId) liveTurnByThread.set(event.threadId, event.turnId);
   const requestOwner = bot ? directRequestOwners.get(event.threadId) : undefined;
@@ -10763,6 +10807,7 @@ bus.subscribe((received: RuntimeEvent) => {
         turnResourceOwners.get(event.threadId)?.failureReported === true);
       const computerParked = event.stopReason === "exit_before_result" &&
         turnResourceOwners.get(event.threadId)?.computerParkedOn !== undefined;
+      modelWatch.ended(event.threadId, event.ok ? "well" : stopped || alreadyReported || computerParked ? "for another reason" : "failed");
       if (!event.ok && !stopped && !alreadyReported && !computerParked && !routines?.runForThread(event.threadId)) {
         const broken = bot ?? (speaker ? store.bot(speaker.botId) : undefined);
         if (broken) reportIncident({ kind: "failed", bot: broken, threadId: event.threadId, detail: turnFailureCause(event) ?? "the run ended without a result" });
@@ -11093,6 +11138,9 @@ function routineDelegationCanResume(threadId: string, routineRunId?: string): bo
 function dispatchDelegationWake(botId: string, threadId: string, targetName: string, failureReason?: string, routineRunId?: string, budgetAcquired = false): void {
   if (!store.taskByThread(botId, threadId)) return;
   if (!routineDelegationCanResume(threadId, routineRunId)) return;
+  // An archived bot does not go on by itself: the result stands in its
+  // conversation. A routine that waits for the result still ends.
+  if (store.bot(botId)?.hidden && !routineRunId) return;
   if (!budgetAcquired && !delegationWakeBudget.tryAcquire(threadId)) {
     routines?.failThread(threadId, "Delegation follow-up limit reached; review the run before retrying");
     return;
@@ -13683,13 +13731,17 @@ async function startTurn(
     // Still on the removed Computer engine: its move failed or found no
     // engine. Try it again now, so the next message runs on the new engine.
     if (removedComputerInstanceIds(cfg.instances).has(bot.modelSelection.instanceId)) void retryComputerEngineMove();
+    modelWatch.neverStarted(threadId, bot.id, bot.modelSelection);
     throw Object.assign(
       new Error(`provider instance "${bot.modelSelection.instanceId}" is unavailable — pick another model in settings`),
       { status: 409 },
     );
   }
   const policyRefusal = policyModelRefusal(instance);
-  if (policyRefusal) throw Object.assign(new Error(policyRefusal), { status: 409, code: "managed_policy" });
+  if (policyRefusal) {
+    modelWatch.neverStarted(threadId, bot.id, bot.modelSelection);
+    throw Object.assign(new Error(policyRefusal), { status: 409, code: "managed_policy" });
+  }
   const toolScope = outsideText ? outsideToolScope(toolScopeForTurn(bot.id)) : toolScopeForTurn(bot.id);
   // On a Cloud home a guest's turn never gets a shell or reads outside its
   // own folder (docs/cloud-pro.md), and nor does one on text from outside,
@@ -14908,6 +14960,7 @@ async function startTurn(
         userName: cfg.profile?.name?.trim() || "User",
       });
       runningTurnEngines.set(threadId, instance);
+      modelWatch.sent(threadId, bot.id, bot.modelSelection);
       // The prompt carries the soul as saved now. If it changed during setup,
       // decide again from what is actually sent — except on a continuation
       // wake inside an automation run, where a delegated result is reviving
@@ -15137,6 +15190,9 @@ async function startTurn(
             store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
               name: `recovery: Automatic recovery: ${instance.displayName || instance.driverKind} could not start. Trying ${target.displayName || target.driverKind} · ${checked.selection.model} once in this thread.`, ok: true,
             } });
+            // Only this conversation moves to the backup; the bot goes back to
+            // the model it had.
+            modelWatch.neverStarted(threadId, bot.id, bot.modelSelection);
             await startTurn(bot.id, text, { ...opts, threadId, userMessage, editedMessageId: undefined,
               automaticRecoveryAttempted: true, automaticRecoveryIndex: nextIndex + 1 });
             // The backup now owns these callbacks; don't publish a failed
@@ -15150,6 +15206,8 @@ async function startTurn(
         } else if (refusal) message = `Automatic recovery unavailable: ${refusal} Original error: ${message}`;
       }
       settleDirectFollowup(dispatchClaimId, { ok: false, text: message });
+      if (modelRefused(e)) modelWatch.neverStarted(threadId, bot.id, bot.modelSelection);
+      else modelWatch.ended(threadId, e instanceof PlaceUnavailableError ? "for another reason" : "failed");
       // The wait already wrote its failure resolution; keep all dispatch
       // failure bookkeeping below without adding the same error twice.
       store.appendMessage(threadId, {
@@ -16120,7 +16178,98 @@ function resolveAndSendTrust(res: ServerResponse, threadId: string, requestId: s
   return false;
 }
 
+/** Whether a model charges for each use where the one before did not, or on
+ * another account. With the routing spine on, the owner's yes to an account
+ * is asked for before a model on it can be chosen at all
+ * (validateModelProposal); without it there is no such yes on record. */
+function startsCharging(selection: ModelSelection, before: ModelSelection): boolean {
+  if (currentRoutingSpine()) return false;
+  const charges = ({ instanceId, model }: ModelSelection) =>
+    registry.lastSnapshot(instanceId)?.billing === "metered" ||
+    registry.get(instanceId)?.models.options.find((option) => option.id === model)?.price?.basis === "metered";
+  return charges(selection) && !(selection.instanceId === before.instanceId && charges(before));
+}
+
+/** Whether a bot runs more without asking than the one that wants to change
+ * it: by its own level or in any of its conversations, since they all use its
+ * instructions. Custom is a set of rules of its own and counts as wider. */
+function widerLevel(botId: string, targetBotId: string, threadId: string): boolean {
+  const target = store.bot(targetBotId);
+  if (!target || botId === targetBotId) return false;
+  const level = sourceApprovalMode(botId, threadId);
+  const rooms = store.groups.filter((group) => group.memberIds.includes(targetBotId)).flatMap((group) => {
+    const mode = roomApprovalMode(group);
+    return mode === undefined ? [] : [roomMemberLevel(mode, (wanted) => supportsApprovalMode(target.modelSelection, wanted)).mode];
+  });
+  return [...[target, ...(target.tasks ?? [])].map(approvalModeFor), ...rooms].some((theirs) => mayDoMore(theirs, level));
+}
+
+/** Why only the person makes this change to a room, or null. The brief and
+ * the name reach every member, and joining gives a bot what is said there:
+ * so nothing goes to a member that may do more without asking there than the
+ * bot that asks. And a room's own level holds for whoever joins it, so
+ * joining does not raise a bot above the level it has. */
+function roomChangeForPerson({ botId, threadId, roomId, changes }: RoomRequestCardData): AsideReason | null {
+  const room = roomId === undefined ? undefined : store.group(roomId);
+  const level = room && roomApprovalMode(room);
+  const asking = sourceApprovalMode(botId, threadId);
+  const toAll = changes.name !== undefined || changes.bulletin !== undefined;
+  for (const id of changes.memberIds ?? room?.memberIds ?? []) {
+    const member = store.bot(id), joins = !room?.memberIds.includes(id);
+    if (!member || id === botId || !(toAll || joins)) continue;
+    const own = approvalModeFor(member);
+    const there = level === undefined ? own : roomMemberLevel(level, (mode) => supportsApprovalMode(member.modelSelection, mode)).mode;
+    if (mayDoMore(there, asking)) return "wider-member";
+    if (joins && there !== own && mayDoMore(there, own)) return "room-level";
+  }
+  return null;
+}
+
+/** Undo of a new bot: it is archived, what it is doing stops, what waits
+ * for it is dropped, and its routines and webhooks are switched off. They
+ * stay off when the bot is restored. A teammate that already works on
+ * something for it goes on with that: those come back, for the notice. */
+function archiveUndoneBot(botId: string): string[] {
+  const bot = store.patchBot(botId, { hidden: true });
+  if (!bot) return [];
+  const stops = (routines?.listRuns() ?? []).filter((run) => run.botId === botId && ["queued", "running", "waiting"].includes(run.status))
+    .map((run) => routines!.cancelRun(run.id) as Promise<unknown>);
+  routines?.disableForBot(botId);
+  webhooks.disableForBot(botId);
+  // Before the stop: a turn that ends starts on what waits.
+  cancelSteeredMessagesOf(botId);
+  cancelAsidesOf(botId);
+  const rooms = store.groups.filter((group) => group.memberIds.includes(botId)).flatMap(roomThreadIds);
+  for (const { threadId } of store.tasks(botId)) cancelTeamSetupResumesForThread(threadId);
+  for (const [key, entry] of pendingTeamSetupResumes) if (entry.request.botId === botId) pendingTeamSetupResumes.delete(key);
+  for (const waiting of [pendingConnectorResumes, pendingSecretResumes]) {
+    for (const [key, entry] of waiting) if (entry.botId === botId) waiting.delete(key);
+  }
+  for (const threadId of [...store.tasks(botId).map((task) => task.threadId), ...rooms]) {
+    discardDelegations(commsBus, threadId, botId);
+  }
+  const asked = cancelSpineUnstartedOf(botId, "owner", "the bot that asked for it was archived", stopCancelledRun);
+  for (const { noticeId } of asked) if (noticeId) currentRoutingSpine()?.outbox.deliver(noticeId);
+  stops.push(interruptAllDirectThreads(botId), stopGroupTurnsForBot(bot));
+  void Promise.allSettled(stops).then((results) => {
+    for (const result of results) if (result.status === "rejected") console.error(`undo of a new bot: could not stop all of its work: ${redactSecretsInText(result.reason instanceof Error ? result.reason.message : String(result.reason))}`);
+  });
+  const helping = [
+    ...[...delegationWatch.values()].filter((watch) => watch.sourceBotId === botId),
+    ...[...awaitedAsks].filter((ask) => ask.fromBotId === botId),
+    ...pendingDelegationSnapshot().filter((item) => item.sourceBotId === botId),
+  ].map(({ toBotId }) => toBotId);
+  for (const run of asked.flatMap((report) => report.finishing)) if (run.botId && run.botId !== botId) helping.push(run.botId);
+  // Work it gave out in a room is part of that room's turn and ends with it.
+  for (const node of roomHandoffs.nodes.values()) {
+    const from = node.parentId ? roomHandoffs.nodes.get(node.parentId) : undefined;
+    if (from?.botId === botId && !from.groupId && ["running", "waiting", "resume"].includes(node.status)) helping.push(node.botId);
+  }
+  return helping;
+}
+
 const profileRequests = new ProfileRequestService({
+  widerLevel,
   store,
   autoApply: appliesDirectly,
   canPersist: proposalPersistence,
@@ -16134,12 +16283,15 @@ const modelRequests = new ModelRequestService({
   // Same authority rule as profile proposals: a Chief may name one section peer.
   validateTarget: chiefPeerTargetRule("default model"),
   validateModel: validateModelProposal,
+  startsCharging,
+  widerLevel,
   driverCapabilities: driverCapabilitiesFor,
 });
 const teamSetupTeams = () => [...new Set(["", ...readSections(), ...store.bots.map((bot) => sectionKey(bot.section)), ...store.groups.map((group) => sectionKey(group.section))])];
 const teamSetupRequests = new TeamSetupRequestService({
   store, teams: teamSetupTeams, canAccessTeam, canPersist: proposalPersistence, maxBots: MAX_WORKSPACE_BOTS,
   autoApply: fullAccessForSource,
+  archiveBot: archiveUndoneBot,
   validateChange: (before, fields) => assertTeamComputerChangeIdle(before, { ...before, ...fields }),
   ownsThread: (botId, threadId) => Boolean(connectorThread(botId, threadId)),
   targetBusy: (botId, sourceThreadId) => {
@@ -16151,6 +16303,8 @@ const teamSetupRequests = new TeamSetupRequestService({
       Boolean(group && group.threadId !== sourceThreadId) || Boolean(run && run.threadId !== sourceThreadId);
   },
   validateModel: validateModelProposal,
+  startsCharging,
+  widerLevel,
   // Engine-switch capability warnings come from the live registry, so a
   // card built while an instance was down never guesses.
   driverCapabilities: driverCapabilitiesFor,
@@ -16159,6 +16313,173 @@ const teamSetupRequests = new TeamSetupRequestService({
     if (result.status >= 400) throw new TeamSetupError(result.body.error ?? "The bot could not be deleted", result.status);
   },
 });
+
+/** Rooms a Chief makes or changes where the change is checked first. */
+const roomRequests = new RoomRequestService({
+  store,
+  canPersist: proposalPersistence,
+  personOnly: roomChangeForPerson,
+  refusal: (request) => {
+    const chief = store.bot(request.botId);
+    if (!chief || chief.hidden || !chief.chiefOfStaff || !connectorThread(chief.id, request.threadId)) return "Only an active section Chief of Staff can manage rooms";
+    const allowed = new Set([chief.id, ...reachablePeers(store.bots, chief).map((bot) => bot.id)]);
+    const roster = (ids: readonly string[]) => ids.includes(chief.id) && ids.every((id) => allowed.has(id));
+    if (request.changes.memberIds && !roster(request.changes.memberIds)) return "A room may only have the Chief and active, allowed peers from its section";
+    if (request.action === "create") return null;
+    const room = store.group(request.roomId!);
+    if (!room || room.dm || sectionKey(room.section) !== sectionKey(chief.section) || !roster(room.memberIds)) return "This room is no longer one the Chief may manage";
+    return (request.changes.memberIds || request.changes.bulletin !== undefined) && channelTaskBlocked(room)
+      ? "this channel is working or waiting on you — finish that turn first" : null;
+  },
+  create: (chiefId, fields) => createChiefRoom(store.bot(chiefId)!, fields),
+  update: (roomId, fields) => updateChannel(roomId, fields),
+  used: (roomId) => {
+    const room = store.group(roomId);
+    return Boolean(room && roomThreadIds(room).some((threadId) => groupThreadIsWorking(room.id, threadId) || store.messagesFor(threadId).some((message) => message.kind === "text")));
+  },
+  remove: (roomId) => {
+    const room = store.group(roomId);
+    const removed = room && deleteRoom(room);
+    if (removed && removed.status >= 400) throw Object.assign(new Error(removed.body.error), { status: removed.status });
+  },
+});
+
+function createChiefRoom(chief: BotRecord, fields: { name: string; bulletin: string; memberIds: string[] }): GroupRecord {
+  return createChannel({
+    name: fields.name, memberIds: fields.memberIds, section: chief.section,
+    setup: {
+      bulletin: fields.bulletin,
+      // The Chief leads; on Auto it is the fallback when the decision model is unsure.
+      defaultResponder: deciderReady(cfg, "roomRouting") ? { kind: "auto", fallbackBotId: chief.id } : { kind: "member", botId: chief.id },
+    },
+  });
+}
+
+/** The person's answer to a room change that lies aside. */
+function resolveAndSendRoom(res: ServerResponse, threadId: string, requestId: string, behavior: string, ownerReview: boolean): boolean {
+  const message = store.messagesFor(threadId).find((candidate) => candidate.card?.requestId === requestId && candidate.card.roomChange);
+  const botId = message?.from?.botId ?? store.botByThread(threadId)?.id;
+  if (!message?.card || !botId) return false;
+  // Who is in a room is changed from the same places as a team's setup.
+  if (behavior === "allow" && message.card.roomChange?.changes.memberIds && !message.card.answered && !ownerReview) {
+    json(res, 403, { error: "Use this change from the desktop app or a paired Full-access device. In a local browser, wait until every bot is idle." });
+    return true;
+  }
+  const result = roomRequests.resolve({ botId, threadId, requestId, behavior });
+  if (!result) return false;
+  const allowed = result.behavior === "allow";
+  if (result.state !== "already_settled") {
+    appendDecision(DATA_DIR, { threadId, requestId, botId, botName: store.bot(botId)?.name, tool: message.card.tool, summary: message.card.subtitle,
+      decision: allowed ? "user-approved" : "user-denied", source: "user", reach: proposalReach(allowed) });
+  }
+  json(res, 200, { ok: true, outcome: allowed ? "allowed-once" : "rejected", ...(result.state === "already_settled" ? { alreadySettled: true } : {}) });
+  return true;
+}
+
+// ── changes that are checked before they are used (checked-changes.ts) ──
+/** The first run on a checked new model: the old one comes back by itself
+ * when it cannot start (model-watch.ts). */
+const modelWatch = createModelWatch({
+  trial: (botId) => store.bot(botId)?.modelOnTrial,
+  setTrial: (botId, trial) => { store.patchBot(botId, { modelOnTrial: trial }); },
+  putBack: (botId, { from, to, byBotId, threadId, requestId }) => {
+    const bot = store.bot(botId);
+    // Chosen again since, by the person or a bot: that choice stands.
+    if (!bot || JSON.stringify(bot.modelSelection) !== JSON.stringify(to)) return;
+    store.applyModelDefault(botId, from);
+    const message = store.messagesFor(threadId).find((candidate) => candidate.card?.requestId === requestId);
+    if (message?.card?.modelRequest) store.patchMessage(threadId, message.id, { card: { ...message.card, undone: true, modelCameBack: true } });
+    else teamSetupRequests.modelCameBack({ threadId, requestId, targetBotId: botId });
+    appendDecision(DATA_DIR, { threadId, requestId, botId: byBotId, botName: store.bot(byBotId)?.name, tool: message?.card?.tool,
+      summary: `@${bot.name} could not start with ${to.instanceId}/${to.model}. ${from.instanceId}/${from.model} is back.`, decision: "auto-denied", source: "change-check" });
+  },
+});
+/** A turn that ended before its engine was asked. Only the engine or its
+ * account not being ready says something about the model. */
+const modelRefused = (error: unknown): boolean => error instanceof EngineNotReadyError || error instanceof MoneyYesMissingError;
+const runChangeCheck = createChangeChecks({ store });
+
+/** What the table says about this tool in this turn right now. Throws when
+ * the turn may not use it, or is over. */
+function changeStanding(tool: string, capability: InternalCapability): { checked: boolean } {
+  if (!internalCapabilityIsActive(capability)) throw Object.assign(new Error("the internal turn capability has expired"), { status: 401 });
+  const verdict = mayChange(tool, turnStanding(capability));
+  if (!verdict.ok) throw Object.assign(new Error(verdict.error), { status: 403 });
+  return { checked: verdict.checked === true };
+}
+
+/** The engine that checks a change: the one this turn runs on, which has
+ * read the same words already, with its own cheapest model. No other engine
+ * takes its place. Or why it cannot. */
+function checkingEngine(bot: BotRecord, threadId: string): { instanceId: string; review: CheckEngine["review"] } | AsideReason {
+  const instance = runningTurnInstance(bot, threadId);
+  const engine = instance ? threadEngine(instance.instanceId) : undefined;
+  if (!instance?.reviewPermission || !engine?.enabled || policyModelRefusal(instance)) return "no-model";
+  const model = reviewModel(instance.models);
+  if (waitsForMoneyYes(selectableInstances([engine])[0]!, model)) return "no-model";
+  try {
+    assertWithinBudget(cfg, DATA_DIR);
+  } catch {
+    return "spend-limit";
+  }
+  return { instanceId: instance.instanceId, review: async (prompt, signal) => {
+    let answer = "";
+    try {
+      answer = await instance.reviewPermission!(prompt, signal);
+      return answer;
+    } finally {
+      // The call reports no usage, so its size is an estimate.
+      bookTurnUsage({ botId: bot.id, botName: bot.name, threadId, instanceId: instance.instanceId, driverKind: instance.driverKind, model,
+        input: estimateTokens(prompt), output: estimateTokens(answer), costUsd: null, trigger: { kind: "bot", botId: bot.id } }, false);
+    }
+  } };
+}
+
+/** One turn asks for at most this many checked changes, so that it can
+ * neither fill the conversation with them nor spend on checks without end. */
+const MAX_CHECKED_CHANGES_PER_TURN = 8;
+const checkedChangesOfTurn = new WeakMap<InternalCapability, number>();
+
+/** Saves a change without using it, checks it, and uses it if it passed.
+ * What the bot is told: `state` and, for one that is not in use, why. */
+async function checkedChange(tool: string, capability: InternalCapability, layAside: () => AsideProposal) {
+  const asked = checkedChangesOfTurn.get(capability) ?? 0;
+  if (asked >= MAX_CHECKED_CHANGES_PER_TURN) {
+    throw Object.assign(new Error(`You asked for ${MAX_CHECKED_CHANGES_PER_TURN} lasting changes in this turn already. Go on without this one and tell the person what is left.`), { status: 429 });
+  }
+  const { botId, threadId } = capability;
+  const bot = store.bot(botId)!;
+  const proposal = layAside();
+  checkedChangesOfTurn.set(capability, asked + 1);
+  const engine = checkingEngine(bot, threadId);
+  const use = async () => {
+    // Using a change ends the watch on the model before it, so what was
+    // watched is read first.
+    const watched = new Map(store.bots.flatMap(({ id, modelOnTrial }) => modelOnTrial ? [[id, modelOnTrial] as const] : []));
+    const used = await proposal.use();
+    for (const { botId: target, from, to } of used.models ?? []) {
+      modelWatch.changed(target, { from, to, byBotId: botId, threadId, requestId: proposal.requestId }, watched.get(target));
+    }
+    return used;
+  };
+  const outcome = await runChangeCheck({ ...proposal, use }, {
+    threadId,
+    words: () => leadingWords(store.activePath(threadId), { botId, room: Boolean(store.groupByThread(threadId)), mix: requestRecord(capability)?.mix,
+      notThePerson: (line) => Boolean(CLOUD_HOME && line.sender?.id && !cloudOwnerPerson(line.sender.id)) || duringRoutineRun(threadId, line.at) }),
+    engine: () => engine,
+    sameAccount: (other) => typeof engine === "string" || store.bot(other)?.modelSelection.instanceId === engine.instanceId,
+    stillMay: () => { changeStanding(tool, capability); },
+  });
+  const { requestId, messageId, title } = proposal;
+  appendDecision(DATA_DIR, { threadId, requestId, botId, botName: bot.name, tool: store.messagesFor(threadId).find((message) => message.id === messageId)?.card?.tool,
+    summary: outcome.state === "aside" ? `${ASIDE_REASONS[outcome.reason]}${outcome.note ? ` “${outcome.note}”` : ""}\n${proposal.detail}` : proposal.detail,
+    decision: outcome.state === "applied" ? "auto-approved" : "auto-denied", source: "change-check" });
+  // The checking model's own words stay on the card: they are for the
+  // person, and would only teach a bot how to word its next try.
+  return outcome.state === "applied"
+    ? { state: outcome.state, requestId, messageId, title, summary: title, ...(outcome.result === undefined ? {} : { result: outcome.result }) }
+    : { state: outcome.state, requestId, messageId, title, summary: title, why: ASIDE_REASONS[outcome.reason], ...(outcome.reason === "changed-since" ? { gone: true } : {}) };
+}
 
 type TeamSetupResumeEntry = { request: TeamSetupRequest; messageId: string; generation: number };
 const pendingTeamSetupResumes = new Map<string, TeamSetupResumeEntry>();
@@ -16225,7 +16546,7 @@ async function resolveAndSendTeamSetup(res: ServerResponse, args: { botId: strin
   if (!card) return false;
   if (args.behavior === "allow" && !ownerReview) { json(res, 403, { error: "Approve team setup or deletion from the desktop app or a paired Full-access device. In a local browser, wait until every bot is idle." }); return true; }
   if (args.behavior === "allow") await registry.describe();
-  if (args.behavior === "allow" && !card.answered && !card.dismissed && !card.expired) {
+  if (args.behavior === "allow" && !card.answered && (!card.dismissed || card.aside) && !card.expired) {
     // Confirmed Chief setup can move bots without the ordinary PATCH route.
     // Keep that atomic Store operation behind the same shared-machine fence.
     for (const operation of card.teamSetupRequest!.operations) {
@@ -16373,6 +16694,10 @@ function resolveAndSendRoutine(
   }
   return sendRoutineResolution(res, result);
 }
+/** How a card says who asked, where several bots may speak. */
+function roomSender(bot: BotRecord, threadId: string): { from?: { botId: string; name: string; color: string } } {
+  return store.groupByThread(threadId) ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {};
+}
 function resolveAndSendProfile(
   res: ServerResponse,
   args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string },
@@ -16446,7 +16771,7 @@ async function resolveAndSendModel(
 
 type UndoResult =
   | { claimed: false }
-  | { claimed: true; state: "already_undone" | "undone" }
+  | { claimed: true; state: "already_undone" | "undone"; partly?: true }
   | { claimed: true; state: "invalid"; error: string; status: number; stale?: true };
 
 /** Undo for a learned skill a bot wrote without a person (undoSkillWrite). */
@@ -16517,6 +16842,10 @@ function undoAppliedChange(res: ServerResponse, threadId: string, requestId: str
     result = undone;
   } else if (card.skillRequest) {
     result = undoSkillCard(botId, threadId, message.id);
+  } else if (card.teamSetupRequest) {
+    result = teamSetupRequests.undo({ botId, threadId, requestId });
+  } else if (card.roomChange) {
+    result = roomRequests.undo({ botId, threadId, requestId });
   }
   if (!result.claimed) return json(res, 409, { error: "Only a change that applied on its own can be undone here." });
   if (result.state === "invalid") {
@@ -16528,7 +16857,7 @@ function undoAppliedChange(res: ServerResponse, threadId: string, requestId: str
       tool: card.tool, summary: card.subtitle, decision: "user-undone", source: "user",
     });
   }
-  json(res, 200, { ok: true, undone: true, ...(result.state === "already_undone" ? { alreadyUndone: true } : {}) });
+  json(res, 200, { ok: true, undone: true, ...(result.state === "already_undone" ? { alreadyUndone: true } : {}), ...(result.partly ? { partly: true } : {}) });
 }
 
 // Webhook definitions are independent from calendar schedules, but every
@@ -16950,6 +17279,7 @@ async function runGroupMemberTurn(
   if (!instance || roomPolicyRefusal || roomGuestRefusal) {
     const message = roomPolicyRefusal ?? roomGuestRefusal ??
       (modelChoiceNeeded(preparedSelection) ? modelChoiceError(bot.name).message : `${bot.name}'s model is unavailable`);
+    if (!roomGuestRefusal) modelWatch.neverStarted(threadId, bot.id, preparedSelection);
     store.appendMessage(threadId, {
       role: "bot",
       kind: "activity",
@@ -17749,6 +18079,7 @@ async function runGroupMemberTurn(
       stableHash: createHash("sha256").update(roomSystem.stable).digest("hex").slice(0, 16),
     });
     runningTurnEngines.set(threadId, instance);
+    modelWatch.sent(threadId, bot.id, preparedSelection);
     // notes only in a room: a private chat reaches a room through the
     // explicit, disclosed session_search, never automatically
     const roomRecalled = cardContinuation ? "" : autoRecallPrompt(bot, threadId, resolvedLatestImages.text, { conversations: false, userName });
@@ -17808,6 +18139,7 @@ async function runGroupMemberTurn(
         clearCancelledProviderHandshake(threadId, retirementOwner);
         if (abandoned) return;
         const message = err instanceof Error ? err.message : "turn failed";
+        modelWatch.neverStarted(threadId, bot.id, preparedSelection);
         store.appendMessage(threadId, {
           role: "bot",
           kind: "activity",
@@ -18036,6 +18368,7 @@ async function runGroupMemberTurn(
       return false;
     }
     if (!roomSpeaker && !isSpendCap && !isVariantError && !isToolScopeError) throw error;
+    if (modelRefused(error)) modelWatch.neverStarted(threadId, bot.id, preparedSelection);
     const failure = roomSetupFailure(error);
     store.appendMessage(threadId, {
       role: "bot", kind: "activity",
@@ -19087,8 +19420,9 @@ function skillCardCopy(staged: { action: "create" | "update"; name: string; gist
 function appendSkillRequestCard(args: {
   botId: string;
   threadId: string;
-  /** Applied without a person: a one-line receipt with Undo. */
-  applied?: boolean;
+  /** applied: without a person, a one-line receipt with Undo. aside: saved,
+   * not in use, and nobody is waited for. */
+  how?: "applied" | "aside";
   previous?: SkillRequestCardData["previous"];
   staged: {
     id: string;
@@ -19100,9 +19434,10 @@ function appendSkillRequestCard(args: {
     sha256: string;
     warnings: string[];
   };
-}): { requestId: string; summary: string } {
+}): { requestId: string; messageId: string; summary: string } {
   const requestId = randomUUID();
-  const copy = skillCardCopy(args.staged);
+  const aside = args.how === "aside";
+  const copy = skillCardCopy(aside ? { ...args.staged, gist: quotedWords(args.staged.gist || args.staged.name) } : args.staged);
   const payload: SkillRequestCardData = {
     version: 1,
     requestId,
@@ -19117,18 +19452,19 @@ function appendSkillRequestCard(args: {
     sha256: args.staged.sha256,
     warnings: args.staged.warnings,
     createdAt: Date.now(),
-    ...(args.applied && args.previous ? { previous: args.previous } : {}),
+    ...(args.how && args.previous ? { previous: args.previous } : {}),
   };
   const from = store.bot(args.botId);
-  store.appendMessage(args.threadId, {
+  const message = store.appendMessage(args.threadId, {
     role: "bot",
     kind: "options",
     from: from ? { botId: from.id, name: from.name, color: from.color } : undefined,
     card: {
       title: copy.title,
       subtitle: copy.subtitle,
-      options: args.applied ? [] : [args.staged.action === "create" ? "Enable" : "Update", "Deny"],
-      ...(args.applied ? { answered: "allow", autoApplied: true, title: `Skill "${args.staged.name}" ${args.staged.action === "create" ? "enabled" : "updated"}` } : {}),
+      ...(aside ? { dismissed: true, aside: { reason: "unfinished" as const } } : {}),
+      options: args.how === "applied" ? [] : [args.staged.action === "create" ? "Enable" : "Update", "Deny"],
+      ...(args.how === "applied" ? { answered: "allow", autoApplied: true, title: `Skill "${args.staged.name}" ${args.staged.action === "create" ? "enabled" : "updated"}` } : {}),
       requestId,
       tool: copy.tool,
       skillRequest: payload,
@@ -19136,8 +19472,43 @@ function appendSkillRequestCard(args: {
   });
   return {
     requestId,
+    messageId: message.id,
     summary: `${copy.title} ${args.staged.gist}`.trim(),
   };
+}
+
+/** A skill saved without being used, for the check (checked-changes.ts). */
+function layAsideSkill(botId: string, threadId: string, staged: StagedSkillWrite): AsideProposal {
+  const { previous, before } = replacedSkill(botId, staged);
+  let messageId: string, requestId: string;
+  try {
+    ({ messageId, requestId } = appendSkillRequestCard({ botId, threadId, staged, how: "aside", previous }));
+  } catch (error) {
+    rejectStagedSkillWrite(botId, staged.id);
+    throw error;
+  }
+  const card = () => store.messagesFor(threadId).find((message) => message.id === messageId)!.card!;
+  const { title, subtitle: detail } = card();
+  return {
+    requestId, messageId, title, summary: title, detail, personOnly: () => null,
+    change: { what: `the skill "${staged.name}" of the bot @${store.bot(botId)?.name}`, before, after: staged.files[0]!.content },
+    use: () => {
+      // The stage pins the exact text that was checked and the version it
+      // replaces; either one changed means it is not applied.
+      const applied = applySkillWriteWithReceipt(botId, staged, () => {
+        store.patchMessage(threadId, messageId, { card: { ...card(), aside: undefined, answered: "allow", autoApplied: true, dismissed: true } });
+      });
+      if ("error" in applied) throw new Error(applied.error);
+      return { result: { name: staged.name, action: staged.action } };
+    },
+  };
+}
+
+/** What a staged update replaces, so that Undo can put it back. */
+function replacedSkill(botId: string, staged: Pick<StagedSkillWrite, "action" | "name">): { before: string | null; previous?: SkillRequestCardData["previous"] } {
+  const before = staged.action === "update" ? readSkillFile(botId, staged.name) : null;
+  const source = listSkills(botId).find((skill) => skill.name === staged.name)?.source;
+  return { before, ...(before !== null && source ? { previous: { preview: before, source } } : {}) };
 }
 
 function resolveSkillRequest(args: {
@@ -19160,13 +19531,13 @@ function resolveSkillRequest(args: {
   if (request.botId !== args.botId) {
     return { claimed: true, status: 403, error: "this skill request belongs to a different bot" };
   }
-  if (card.answered || card.dismissed) {
+  if (card.answered || (card.dismissed && !card.aside)) {
     // Settlement is durable before cleanup. Retry cleanup for either outcome
     // so a disk failure cannot leave a denied name permanently reserved.
     const cleanup = rejectStagedSkillWrite(args.botId, request.stagedId);
     if ("applied" in cleanup && cleanup.applied && card.answered !== "allow") {
       store.patchMessage(args.threadId, message.id, {
-        card: { ...card, answered: "allow", dismissed: false, held: undefined },
+        card: { ...card, ...takenUp(card), answered: "allow", dismissed: false, held: undefined },
       });
       return { claimed: true, outcome: "allowed-once", alreadySettled: true };
     }
@@ -19179,7 +19550,7 @@ function resolveSkillRequest(args: {
     }
     if ("applied" in rejected) {
       store.patchMessage(args.threadId, message.id, {
-        card: { ...card, answered: "allow", dismissed: false, held: undefined },
+        card: { ...card, ...takenUp(card), answered: "allow", dismissed: false, held: undefined },
       });
       appendDecision(DATA_DIR, {
         threadId: args.threadId,
@@ -19195,7 +19566,7 @@ function resolveSkillRequest(args: {
       return { claimed: true, outcome: "allowed-once" };
     }
     store.patchMessage(args.threadId, message.id, {
-      card: { ...card, answered: "deny", dismissed: true, held: undefined },
+      card: { ...card, ...takenUp(card), answered: "deny", dismissed: true, held: undefined },
     });
     appendDecision(DATA_DIR, {
       threadId: args.threadId,
@@ -19241,6 +19612,12 @@ function resolveSkillRequest(args: {
       replayed.name !== request.name ||
       replayed.source !== request.source
     ) {
+      // A newer write of this skill took the place of one that lay aside.
+      if (card.aside) {
+        const error = "This change is no longer kept: a newer one took its place. Ask for it again.";
+        store.patchMessage(args.threadId, message.id, { card: { ...card, expired: true, options: [], held: error } });
+        return { claimed: true, status: 409, error };
+      }
       return {
         claimed: true,
         status: 422,
@@ -19248,7 +19625,7 @@ function resolveSkillRequest(args: {
       };
     }
     const patched = store.patchMessage(args.threadId, message.id, {
-      card: { ...card, answered: "allow", held: undefined },
+      card: { ...card, ...takenUp(card), answered: "allow", held: undefined },
     });
     if (!patched) {
       return { claimed: true, status: 409, error: "the learned-skill approval card is no longer available" };
@@ -19280,7 +19657,7 @@ function resolveSkillRequest(args: {
     expectedSha256: request.sha256,
     onApplied: () => {
       const patched = store.patchMessage(args.threadId, message.id, {
-        card: { ...card, answered: "allow", held: undefined },
+        card: { ...card, ...takenUp(card), answered: "allow", held: undefined },
       });
       if (!patched) throw new Error("the learned-skill approval card is no longer available");
     },
@@ -23088,14 +23465,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const owner = connectorThread(from.id, body.fromThreadId);
         if (!owner) return json(res, 403, { error: "source conversation does not belong to sender" });
         const targetBotId = body.forBotId?.trim() || from.id;
-        const proposed = profileRequests.submit({
+        const change = {
           botId: from.id,
           threadId: body.fromThreadId,
           targetBotId,
           changes: body.changes,
           reason: body.reason,
           from: owner.group ? { botId: from.id, name: from.name, color: from.color } : undefined,
-        });
+        };
+        if (changeStanding("propose_profile", internalCapability).checked) {
+          return json(res, 201, await checkedChange("propose_profile", internalCapability, () => profileRequests.layAside(change)));
+        }
+        const proposed = profileRequests.submit(change);
         appendDecision(DATA_DIR, {
           threadId: body.fromThreadId, requestId: proposed.requestId, botId: from.id, botName: from.name,
           tool: "update_profile", summary: proposed.detail, decision: proposed.state === "applied" ? "auto-approved" : "card-shown",
@@ -23118,14 +23499,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const owner = connectorThread(from.id, body.fromThreadId);
         if (!owner) return json(res, 403, { error: "source conversation does not belong to sender" });
         await registry.describe();
-        const proposed = modelRequests.submit({
+        const change = {
           botId: from.id,
           threadId: body.fromThreadId,
           targetBotId: body.forBotId?.trim() || from.id,
           selection: body.modelSelection,
           reason: body.reason,
           from: owner.group ? { botId: from.id, name: from.name, color: from.color } : undefined,
-        });
+        };
+        if (changeStanding("propose_model", internalCapability).checked) {
+          return json(res, 201, await checkedChange("propose_model", internalCapability, () => modelRequests.layAside(change)));
+        }
+        const proposed = modelRequests.submit(change);
         appendDecision(DATA_DIR, {
           threadId: body.fromThreadId, requestId: proposed.requestId, botId: from.id, botName: from.name,
           tool: "update_model", summary: proposed.detail, decision: proposed.state === "applied" ? "auto-approved" : "card-shown",
@@ -23172,9 +23557,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const owner = connectorThread(chief.id, internalCapability.threadId);
         if (!owner) return json(res, 403, { error: "Source conversation no longer belongs to the Chief" });
         await registry.describe();
-        const proposed = await teamSetupRequests.submit({ botId: chief.id, threadId: internalCapability.threadId, plan: parsed.data.plan,
+        const setup = { botId: chief.id, threadId: internalCapability.threadId, plan: parsed.data.plan,
           canCommit: () => internalCapabilityIsActive(internalCapability),
-          ...(owner.group ? { from: { botId: chief.id, name: chief.name, color: chief.color } } : {}) });
+          ...(owner.group ? { from: { botId: chief.id, name: chief.name, color: chief.color } } : {}) };
+        if (changeStanding("propose_team_setup", internalCapability).checked) {
+          return json(res, 201, await checkedChange("propose_team_setup", internalCapability, () => teamSetupRequests.layAside(setup)));
+        }
+        const proposed = await teamSetupRequests.submit(setup);
         if (proposed.state === "applied" || proposed.state === "pending") appendDecision(DATA_DIR, { threadId: internalCapability.threadId, requestId: proposed.requestId, botId: chief.id,
           tool: "set_up_team", summary: proposed.detail, decision: proposed.state === "applied" ? "auto-approved" : "card-shown",
           source: proposed.state === "pending" ? "profile" : "full-access" });
@@ -23186,9 +23575,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const chief = store.bot(internalCapability.botId)!;
         const owner = connectorThread(chief.id, internalCapability.threadId);
         if (!owner) return json(res, 403, { error: "Source conversation no longer belongs to the Chief" });
-        const proposed = await teamSetupRequests.submitDeletion({ botId: chief.id, threadId: internalCapability.threadId, targetBotId: parsed.data.targetBotId, reason: parsed.data.reason,
+        const deletion = { botId: chief.id, threadId: internalCapability.threadId, targetBotId: parsed.data.targetBotId, reason: parsed.data.reason,
           canCommit: () => internalCapabilityIsActive(internalCapability),
-          ...(owner.group ? { from: { botId: chief.id, name: chief.name, color: chief.color } } : {}) });
+          ...(owner.group ? { from: { botId: chief.id, name: chief.name, color: chief.color } } : {}) };
+        if (changeStanding("propose_bot_deletion", internalCapability).checked) {
+          return json(res, 201, await checkedChange("propose_bot_deletion", internalCapability, () => teamSetupRequests.layAside(deletion)));
+        }
+        const proposed = await teamSetupRequests.submitDeletion(deletion);
         if (proposed.state === "applied" || proposed.state === "pending") appendDecision(DATA_DIR, { threadId: internalCapability.threadId, requestId: proposed.requestId, botId: chief.id,
           tool: "delete_bot", summary: proposed.detail, decision: proposed.state === "applied" ? "auto-approved" : "card-shown",
           source: proposed.state === "pending" ? "profile" : "full-access" });
@@ -23323,7 +23716,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         return json(res, 200, {
           skills: listBotSkills(from),
-          staged: internalCapability.outsideText ? [] : listStagedSkillWrites(from.id).map(stagedSkillListing),
+          staged: internalCapability.outsideText ? [] : listStagedSkillWrites(from.id).filter((staged) => !staged.aside).map(stagedSkillListing),
         });
       }
       if (method === "POST" && path === "/api/internal/skills/stage") {
@@ -23339,8 +23732,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         // Skills written here are always the sender's own, so they apply at
         // any level, with a one-line receipt and Undo (appliesDirectly).
+        const { checked } = changeStanding("skill_manage", internalCapability);
         const direct = appliesDirectly(from.id, fromThreadId, from.id);
-        const persistence = skillProposalPersistence(from.id, fromThreadId, !direct);
+        const persistence = skillProposalPersistence(from.id, fromThreadId, !direct && !checked);
         if (!persistence.ok) return json(res, persistence.status, { error: persistence.error });
         const action = body.action === "create" || body.action === "update" ? body.action : "";
         if (!action) return json(res, 400, { error: 'action must be "create" or "update"' });
@@ -23360,15 +23754,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           files: [{ path: "SKILL.md", content: skillMd }],
           gist: typeof body.gist === "string" ? body.gist : undefined,
           source: learnSource(source),
+          ...(checked ? { aside: true as const } : {}),
         });
         if ("error" in staged) return json(res, 422, { error: staged.error });
+        if (checked) {
+          const done = await checkedChange("skill_manage", internalCapability, () => layAsideSkill(from.id, fromThreadId, staged));
+          return json(res, 201, { ...done, stagedId: staged.id, name: staged.name, action: staged.action, gist: staged.gist, warnings: staged.warnings });
+        }
         if (direct) {
-          // What an update replaces, so Undo can put it back.
-          const previousSkillMd = staged.action === "update" ? readSkillFile(from.id, staged.name) : null;
-          const previousSource = listSkills(from.id).find((skill) => skill.name === staged.name)?.source;
-          const previous = previousSkillMd !== null && previousSource ? { preview: previousSkillMd, source: previousSource } : undefined;
+          const { previous } = replacedSkill(from.id, staged);
           const applied = applySkillWriteWithReceipt(from.id, staged, () => {
-            const receipt = appendSkillRequestCard({ botId: from.id, threadId: fromThreadId, staged, applied: true, previous });
+            const receipt = appendSkillRequestCard({ botId: from.id, threadId: fromThreadId, staged, how: "applied", previous });
             appendDecision(DATA_DIR, { threadId: fromThreadId, requestId: receipt.requestId, botId: from.id, botName: from.name,
               tool: "stage_skill", summary: receipt.summary, decision: "auto-approved", source: direct });
           });
@@ -24641,6 +25037,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             }],
           },
         };
+        if (changeStanding("create_bot", internalCapability).checked) {
+          const done = await checkedChange("create_bot", internalCapability, () => {
+            const proposal = teamSetupRequests.layAside({ ...setup, suggestion });
+            internalCapability.createdBots += 1;
+            return proposal;
+          });
+          const made = "result" in done ? store.bot((done.result as TeamSetupResult).bots[0]?.id ?? "") : undefined;
+          return json(res, 201, { ...done, ...(made ? { id: made.id, name: made.name, title: made.title, section: made.section || "General",
+            model: made.modelSelection.model, modelSelection: made.modelSelection } : {}) });
+        }
         const proposed = suggestion ? teamSetupRequests.suggest(setup) : await teamSetupRequests.submit(setup);
         if (proposed.state === "applied" || proposed.state === "pending") {
           internalCapability.createdBots += 1;
@@ -24697,15 +25103,21 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (!allowedRoster(memberIds)) {
             return json(res, 403, { error: "include yourself and only active, allowed peers from your section" });
           }
-          const group = createChannel({
-            name: redactSecretsInText(parsed.data.name), memberIds, section: chief.section,
-            setup: {
-              bulletin: redactSecretsInText(parsed.data.bulletin ?? ""),
-              // The Chief leads; on Auto it is the fallback when the decision model is unsure.
-              defaultResponder: deciderReady(cfg, "roomRouting") ? { kind: "auto", fallbackBotId: chief.id } : { kind: "member", botId: chief.id },
-            },
-          });
-          internalCapability.createdRooms = (internalCapability.createdRooms ?? 0) + 1;
+          const fields = { name: redactSecretsInText(parsed.data.name), memberIds, bulletin: redactSecretsInText(parsed.data.bulletin ?? "") };
+          let group: GroupRecord;
+          if (changeStanding("create_room", internalCapability).checked) {
+            const done = await checkedChange("create_room", internalCapability, () => {
+              const proposal = roomRequests.layAside({ botId: chief.id, threadId: internalCapability.threadId, changes: fields, ...roomSender(chief, internalCapability.threadId) });
+              internalCapability.createdRooms = (internalCapability.createdRooms ?? 0) + 1;
+              return proposal;
+            });
+            const made = "result" in done ? store.group((done.result as { roomId: string }).roomId) : undefined;
+            if (!made) return json(res, 201, done);
+            group = made;
+          } else {
+            group = createChiefRoom(chief, fields);
+            internalCapability.createdRooms = (internalCapability.createdRooms ?? 0) + 1;
+          }
           return json(res, 201, { id: group.id, name: group.name, section: group.section || "General", memberIds: group.memberIds, memberCount: group.memberIds.length });
         }
         const parsed = z.object({
@@ -24720,7 +25132,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 403, { error: "you can only manage rooms you belong to with allowed peers in your own section" });
         }
         const { action, memberIds, name, bulletin } = parsed.data;
-        const patch: Record<string, unknown> = {};
+        const patch: RoomFields = {};
         if (action === "rename") {
           if (name === undefined) return json(res, 400, { error: "rename requires a name" });
           patch.name = redactSecretsInText(name);
@@ -24732,11 +25144,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             return json(res, 403, { error: "memberIds must name only yourself or active, allowed peers in your section" });
           }
           const next = action === "add_members" ? [...new Set([...room.memberIds, ...memberIds])]
-            : action === "remove_members" ? room.memberIds.filter((id) => !memberIds.includes(id)) : memberIds;
+            : action === "remove_members" ? room.memberIds.filter((id) => !memberIds.includes(id)) : [...new Set(memberIds)];
           if (!allowedRoster(next)) return json(res, 403, { error: "keep yourself in the room; only the user can remove its managing Chief" });
           patch.memberIds = next;
         }
-        const updated = updateChannel(room.id, patch);
+        if (changeStanding("manage_room", internalCapability).checked) {
+          const done = await checkedChange("manage_room", internalCapability, () =>
+            roomRequests.layAside({ botId: chief.id, threadId: internalCapability.threadId, roomId: room.id, changes: patch, ...roomSender(chief, internalCapability.threadId) }));
+          if (done.state === "aside") return json(res, 201, done);
+        } else updateChannel(room.id, patch);
+        const updated = store.group(room.id)!;
         return json(res, 200, { ok: true, memberIds: updated.memberIds, memberCount: updated.memberIds.length, message: `Updated room “${updated.name}”.` });
       }
       if (method === "POST" && path === "/api/internal/mcp-servers") {
@@ -26546,34 +26963,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "DELETE") {
       const group = store.group(m[1]);
       if (!group) return json(res, 404, { error: "no such room" });
-      if (phoneSecretSubmissions.hasGroup(group.id)) {
-        return json(res, 409, { error: "this channel is securely saving a credential — try again when it finishes" });
-      }
-      if (groupIsWorking(group)) {
-        return json(res, 409, { error: "this channel is working — stop that turn first" });
-      }
-      const threadIds = new Set(roomThreadIds(group));
-      // A4: the room's thread records and discussions go with it, before
-      // anything else changes, so a hattera.db that cannot be written leaves
-      // the room and its records as they were (the owner can try again).
-      // Its asks stay: they are append-only history (RoutingSpine.forgetRoom).
-      try {
-        currentRoutingSpine()?.forgetRoom(group.id, [...threadIds]);
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        console.error(`[routing-spine] could not remove the thread records of room ${group.id}: ${reason}`);
-        return json(res, 503, { error: `Hattera could not remove this room's thread records from hattera.db (${reason}), so the room was not deleted. Try again.` });
-      }
-      const stagedSkillCleanups = [...threadIds].flatMap(stagedSkillCleanupsForThread);
-      for (const threadId of threadIds) {
-        cancelTeamSetupResumesForThread(threadId);
-        lastReply.delete(threadId);
-        clearTurnDigestState(threadId);
-      }
-      routines!.disableForGroup(group.id);
-      store.deleteGroup(group.id);
-      rejectDeletedThreadSkillStages(stagedSkillCleanups);
-      return json(res, 200, { ok: true });
+      const deleted = deleteRoom(group);
+      return json(res, deleted.status, deleted.body);
     }
     m = path.match(/^\/api\/groups\/([\w-]+)\/messages$/);
     if (m && method === "POST") {
@@ -28749,11 +29140,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const refusal = commandRememberRefusal(auth, bot.threadId, String(body.requestId), behavior);
         if (refusal) return json(res, 403, { error: refusal });
       }
+      const ownerReview = auth.kind === "loopback" ? DESKTOP_MANAGED || Boolean(req.headers.origin) && !store.bots.some((bot) => bot.busy || activeGroupTurnForBot(bot.id)) : auth.scopes.includes("admin");
       return await answeringCardAs(auth, bot.threadId, String(body.requestId), async () => {
-        if (resolveAndSendTrust(res, bot.threadId, String(body.requestId), behavior)) return;
+        if (resolveAndSendTrust(res, bot.threadId, String(body.requestId), behavior) || resolveAndSendRoom(res, bot.threadId, String(body.requestId), behavior, ownerReview)) return;
         if (await resolveAndSendTeamSetup(res, {
           botId: bot.id, threadId: bot.threadId, requestId: String(body.requestId), behavior,
-        }, auth.kind === "loopback" ? DESKTOP_MANAGED || Boolean(req.headers.origin) && !store.bots.some((bot) => bot.busy || activeGroupTurnForBot(bot.id)) : auth.scopes.includes("admin"))) return;
+        }, ownerReview)) return;
         if (resolveAndSendRoutine(res, {
           botId: bot.id,
           botName: bot.name,
@@ -28836,8 +29228,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const refusal = commandRememberRefusal(auth, threadId, requestId, behavior);
         if (refusal) return json(res, 403, { error: refusal });
       }
+      const ownerReview = auth.kind === "loopback" ? DESKTOP_MANAGED || Boolean(req.headers.origin) && !store.bots.some((bot) => bot.busy || activeGroupTurnForBot(bot.id)) : auth.scopes.includes("admin");
       return await answeringCardAs(auth, threadId, requestId, async () => {
-        if (resolveAndSendTrust(res, threadId, requestId, behavior)) return;
+        if (resolveAndSendTrust(res, threadId, requestId, behavior) || resolveAndSendRoom(res, threadId, requestId, behavior, ownerReview)) return;
         const skillCard = store.messagesFor(threadId).find(
           (message) => message.card?.requestId === requestId && message.card.skillRequest,
         );
@@ -28876,8 +29269,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (setupCard) {
           const setupBotId = setupCard.from?.botId ?? store.botByThread(threadId)?.id;
           if (!setupBotId) return json(res, 400, { error: "This team setup has no valid owner" });
-          if (await resolveAndSendTeamSetup(res, { botId: setupBotId, threadId, requestId, behavior },
-            auth.kind === "loopback" ? DESKTOP_MANAGED || Boolean(req.headers.origin) && !store.bots.some((bot) => bot.busy || activeGroupTurnForBot(bot.id)) : auth.scopes.includes("admin"))) return;
+          if (await resolveAndSendTeamSetup(res, { botId: setupBotId, threadId, requestId, behavior }, ownerReview)) return;
         }
         const profileCard = store.messagesFor(threadId).find(
           (message) => message.card?.requestId === requestId && message.card.profileRequest,

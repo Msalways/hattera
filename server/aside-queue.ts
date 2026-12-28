@@ -214,6 +214,11 @@ export function cancelAsides(threadId: string): void {
   asides.delete(threadId);
 }
 
+/** Drop everything waiting for this bot, in all of its conversations. */
+export function cancelAsidesOf(botId: string): void {
+  for (const [threadId, entry] of asides) if (entry.botId === botId) cancelAsides(threadId);
+}
+
 /** Fold everything waiting on this thread into its running turn.
  *
  * The rows are marked "dispatching" BEFORE the seam call: a crash at any
