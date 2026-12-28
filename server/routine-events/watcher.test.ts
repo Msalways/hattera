@@ -906,7 +906,9 @@ describe("without anything that can be watched", () => {
     undo.push(() => vi.useRealTimers());
     const h = await ready(), used: unknown[] = [];
     await h.on();
-    const { routineId } = h.store.watches()[0]!;
+    const [row] = h.store.watches(), { routineId } = row!;
+    h.store.save(row!, row!.since, { events: [{ key: "m9", at: h.now, fields: { subject: "Invoice" } }] }, h.now);
+    const events = () => (h.db.prepare("SELECT COUNT(*) AS n FROM routine_events WHERE routine_id = ?").get(routineId) as { n: number }).n;
     const watcher = new RoutineWatcher({ store: () => h.store, sources: [], manager: () => h.manager, now: () => h.now, onTrouble: () => {}, onStoreUse: (error) => used.push(error) });
     watcher.start();
     watcher.stop();
@@ -921,10 +923,10 @@ describe("without anything that can be watched", () => {
     expect(vi.getTimerCount()).toBe(0);
     watcher.start();
     vi.advanceTimersByTime(5 * MINUTE);
-    expect([used, h.store.watches().length]).toEqual([[full, full], 1]);
+    expect([used, events() > 0]).toEqual([[full, full], true]);
     for (const one of locked) one.mockRestore();
     vi.advanceTimersByTime(5 * MINUTE);
-    expect([used.at(-1), h.store.watches().length, vi.getTimerCount()]).toEqual([null, 0, 0]);
+    expect([used.at(-1), events(), vi.getTimerCount()]).toEqual([null, 0, 0]);
   });
 
   it("does not let a routine that waits for an app look as if it were watched", async () => {
