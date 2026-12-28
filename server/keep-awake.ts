@@ -52,9 +52,12 @@ function processHelper(name: string, command: string, args: readonly string[], e
     hold() {
       const child = spawn(command, args, { stdio: "ignore", windowsHide: true, env: childEnv({ pass: [...DIRECT, ...DESKTOP_SESSION] }) });
       child.on("error", (error) => report(`${name} could not hold this machine awake: ${error.message}`));
+      let released = false;
+      child.on("exit", (code) => { if (code && !released) report(`${name} stopped holding this machine awake (code ${code})`); });
       child.unref?.();
       return {
         release() {
+          released = true;
           if (child.exitCode === null && child.signalCode === null) child.kill();
         },
       };
@@ -97,16 +100,24 @@ export function keepAwakeHelperFor(env: HelperEnvironment): KeepAwakeHelper | nu
       "/bin/sh", "-c", `while kill -0 ${env.pid} 2>/dev/null; do sleep 30; done`], env) : null;
   }
   if (env.platform === "win32") {
-    const script = [
-      "$signature = '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);'",
-      "$power = Add-Type -MemberDefinition $signature -Name Power -Namespace Hattera -PassThru",
-      // ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by this thread until it ends.
-      "[void]$power::SetThreadExecutionState(0x80000001)",
-      `Wait-Process -Id ${env.pid}`,
-    ].join("; ");
+    const script = keepWindowsAwake(env.pid);
     return processHelper("PowerShell", "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], env);
   }
   return null;
+}
+
+/** Keeps Windows awake until this process has ended. */
+export function keepWindowsAwake(pid: number): string {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$signature = '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);'",
+    "$power = Add-Type -MemberDefinition $signature -Name Power -Namespace Hattera -PassThru",
+    // ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by this thread until it ends.
+    // Not as 0x80000001: PowerShell reads that as a negative number and
+    // refuses it here. The answer is the state before, and 0 for a failure.
+    "if (-not $power::SetThreadExecutionState(2147483649)) { throw 'Windows refused' }",
+    `Wait-Process -Id ${pid}`,
+  ].join("; ");
 }
 
 export interface KeepAwake {

@@ -349,7 +349,7 @@ describe("discarding a review checkout (A4)", () => {
     await discard();
     expect(ended).toEqual(paths);
     expect(paths.map((path) => existsSync(path))).toEqual([true, true, true]);
-    for (const { id } of [review, tried, slice]) expect(workspaces.get(id)).toMatchObject({ state: "kept", stateReason: expect.stringContaining("a program of an app, or something it started, may still run there") });
+    for (const { id } of [review, tried, slice]) expect(workspaces.get(id)).toMatchObject({ state: "kept", stateReason: expect.stringContaining("may still run there") });
     left = 0;
     await discard();
     expect(paths.map((path) => existsSync(path))).toEqual([false, false, false]);

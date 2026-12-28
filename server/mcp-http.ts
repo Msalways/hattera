@@ -24,8 +24,8 @@ export class McpHttpError extends Error {
   readonly wwwAuthenticate: string | undefined;
   /** No connection was made, so the server never saw the request. */
   readonly neverSent: boolean;
-  /** What stood in NOT_PERFORMED_HEADER. Only from Hattera's gateway does it
-   * mean anything. */
+  /** What stood in NOT_PERFORMED_HEADER. Only from Hattera itself does it mean
+   * anything. */
   notPerformed: string | undefined;
 
   constructor(kind: McpHttpFailure, message: string, status?: number, wwwAuthenticate?: string, neverSent = false) {
@@ -155,7 +155,7 @@ export function unwrap(message: JsonRpcMessage): unknown {
  * name did not resolve, or nobody answered at the address. Any other failure
  * may have come after the request was on its way. */
 const NOT_CONNECTED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]);
-function notConnected(error: unknown): boolean {
+export function notConnected(error: unknown): boolean {
   const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } };
   return NOT_CONNECTED.has(String(cause?.code ?? code));
 }
@@ -392,6 +392,7 @@ function sentOnTo(response: Response, from: URL): URL | undefined {
 
 /** Said to a bot about a call that went out and has no answer. */
 export const OUTCOME_UNKNOWN = "The call may or may not have been carried out: check before making it again.";
+export const NO_USABLE_ANSWER = `The app gave no usable answer. ${OUTCOME_UNKNOWN}`;
 
 /** Whether this failure is an HTTP status that refuses the request, so that
  * nothing came of it. Not every 4xx does: 408 says only that the app gave up,

@@ -19,8 +19,10 @@ import {
   parseConnectorServiceSlugsEnv,
 } from "./connector-advertisement.ts";
 import { NOT_ONE_REQUEST } from "./connector-verdict.ts";
+import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
 import { keyedFetch } from "./keyed-fetch.ts";
 import { TOOL_CALL_FIELDS, mcpLine, readAnswer, readMcpMessage } from "./mcp-frame.ts";
+import { McpHttpError, NO_USABLE_ANSWER, notConnected, refusesRequest } from "./mcp-http.ts";
 
 type Json = Record<string, unknown>;
 
@@ -95,6 +97,13 @@ async function readBounded(response: Response): Promise<string> {
   return text + decoder.decode();
 }
 
+/** Whether this failure of `relay` says that the app was never asked, or that
+ * it refused. After any other, nobody knows what came of the call. */
+function nothingCame(failure: unknown): boolean {
+  if (!UPSTREAM || notConnected(failure)) return true;
+  return failure instanceof McpHttpError && (failure.notPerformed !== undefined || refusesRequest(failure));
+}
+
 async function relay(message: Json, timeoutMs = RELAY_TIMEOUT_MS): Promise<Json | null> {
   if (!UPSTREAM) throw new Error("connected apps are unavailable");
   const response = await keyedFetch(UPSTREAM, {
@@ -110,7 +119,11 @@ async function relay(message: Json, timeoutMs = RELAY_TIMEOUT_MS): Promise<Json 
   });
   const nextSession = response.headers.get("mcp-session-id");
   if (nextSession) upstreamSessionId = nextSession;
-  if (!response.ok) throw new Error(`connector service returned HTTP ${response.status}`);
+  if (!response.ok) {
+    const refusal = new McpHttpError("status", `connector service returned HTTP ${response.status}`, response.status);
+    refusal.notPerformed = response.headers.get(NOT_PERFORMED_HEADER) ?? undefined;
+    throw refusal;
+  }
   return readAnswer(await readBounded(response), message.id);
 }
 
@@ -217,14 +230,14 @@ async function handle(message: Json, exact: Json): Promise<void> {
     const answer = await relay(exact);
     if (id === undefined) return;
     // Said, not left out: the engine would wait for an answer until its limit.
-    if (!answer) throw new Error("The connector service did not answer this request, so its outcome is unknown.");
+    if (!answer) throw new Error("The connector service did not answer this request.");
     send(method === "tools/list" && ALLOWED_TOOLS
       ? filterToolsListFrame(answer, ALLOWED_TOOLS, SERVICE_SLUGS)
       : answer);
   } catch (error) {
     if (id === undefined) return;
     const messageText = error instanceof Error ? error.message : String(error);
-    if (method === "tools/call") send(textResult(id, messageText, true));
+    if (method === "tools/call") send(textResult(id, nothingCame(error) ? messageText : NO_USABLE_ANSWER, true));
     else send(jsonRpcError(id, messageText));
   }
 }

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { STATIC_CLAUDE_MODELS } from "../drivers/claude.ts";
-import { readProcessFactsSync } from "../routing/processes.ts";
+import { readProcessFacts } from "../routing/processes.ts";
 import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
 import { scheduledBackups } from "./backup.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
@@ -99,7 +99,7 @@ posixOnly("a server with routing off", () => {
   it("ends the engine a crash left running, with its helper", async () => {
     const left = await leftEngine();
     try {
-      const facts = readProcessFactsSync([left.engine]).get(left.engine)!;
+      const facts = (await readProcessFacts([left.engine])).get(left.engine)!;
       h = await start((data) => {
         const crashed = openHdb({ dataDir: data, appVersion: "0.0.1" });
         crashed.db.prepare("INSERT INTO run_processes (id, pid, pgid, os_start_time, exe, boot_id, state, started_at) VALUES ('left', ?, ?, ?, ?, ?, 'live', 1)").run(left.engine, left.engine, facts.startTime, facts.exe, crashed.bootId);

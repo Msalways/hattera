@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, verificationServerEnvironment, type VerificationServer } from "../scripts/control-hattera.ts";
+import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
 import { SessionRegistry } from "./sessions.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 
@@ -25,6 +26,9 @@ let blockRelay: (() => void) | undefined;
 let relayEntered = false;
 let blockSession: (() => void) | undefined;
 let sessionEntered = false;
+/** How the apps' service fails a call: before it is asked, when it is, or by
+ * not being there. */
+let failing: "session" | "answer" | "connection" | "unreachable" | undefined;
 const api = async (method: string, path: string, body?: unknown, token = admin) => {
   const response = await fetch(fixture.info.url + path, {
     method, headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
@@ -71,12 +75,17 @@ beforeAll(async () => {
         sessionEntered = true;
         await new Promise<void>(resolve => { blockSession = resolve; });
       }
-      return res.end(JSON.stringify({ session_id: "fixture-session", mcp: { type: "http", url: brokerOrigin + "/mcp" },
+      if (failing === "session") return res.writeHead(503).end("{}");
+      // Port 1 of this machine: nobody listens there.
+      const url = failing === "unreachable" ? "http://127.0.0.1:1/mcp" : brokerOrigin + "/mcp";
+      return res.end(JSON.stringify({ session_id: "fixture-session", mcp: { type: "http", url },
         config: { user_id: "fixture-user", multi_account: { enable: true, max_accounts_per_toolkit: 5, require_explicit_selection: true } } }));
     }
     if (req.url === "/mcp") {
       relayed.push(body);
       relayedText.push(raw);
+      if (failing === "answer") return res.writeHead(500).end("{}");
+      if (failing === "connection") return void req.socket.destroy();
       if (blockRelay) {
         relayEntered = true;
         await new Promise<void>(resolve => { blockRelay = resolve; });
@@ -353,6 +362,31 @@ it("does not relay if the allowance cannot be durably written", async () => {
   expect((await relay(token, "GMAIL_SEND_EMAIL")).body.result.isError).toBe(true);
   expect(relayed).toHaveLength(before);
   expect((await api("GET", `/api/bots/${b.id}/outbound`)).body.today).toBe(0);
+});
+
+it("says of a failed call whether the app was asked", async () => {
+  const b = await bot("Failed calls");
+  const token = await mint(b.id, b.threadId);
+  const call = async () => {
+    const before = relayed.length;
+    const response = await fetch(fixture.info.url + "/api/internal/connectors/mcp", {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "GMAIL_FETCH_EMAILS", arguments: {} } }),
+    });
+    await response.arrayBuffer();
+    return { ok: response.ok, asked: relayed.length > before, saysNotAsked: response.headers.has(NOT_PERFORMED_HEADER) };
+  };
+  try {
+    expect(await call()).toEqual({ ok: true, asked: true, saysNotAsked: false });
+    for (const way of ["session", "unreachable"] as const) {
+      failing = way;
+      expect(await call(), way).toEqual({ ok: false, asked: false, saysNotAsked: true });
+    }
+    for (const way of ["answer", "connection"] as const) {
+      failing = way;
+      expect(await call(), way).toEqual({ ok: false, asked: true, saysNotAsked: false });
+    }
+  } finally { failing = undefined; }
 });
 
 it("relays one request object only, refusing and recording every other body", async () => {

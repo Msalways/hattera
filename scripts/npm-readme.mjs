@@ -18,6 +18,15 @@ New installations use \`~/.hattera\`. An existing \`~/.openmausbot\` workspace i
 
 `;
 
+/** The package's one line on npm: what the README says first.
+ * @param {string} text README.md of the repository
+ * @returns {string} */
+export function npmDescription(text) {
+  const first = /^\*\*(.+)\*\*\r?$/m.exec(text)?.[1];
+  if (!first) throw new Error("README.md needs a first line in bold that says what Hattera is: npm shows it as the description");
+  return first;
+}
+
 /** @param {string} text README.md of the repository; a checkout on Windows
  * may end its lines in CRLF
  * @returns {string} */
