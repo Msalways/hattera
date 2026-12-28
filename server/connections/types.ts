@@ -30,8 +30,8 @@ export const NOT_PERFORMED_CODE = -32052;
 
 /** Goes with each HTTP status by which Hattera itself refuses a request to that
  * address, and holds the words for the bot (encodeURIComponent). The status
- * alone does not say that nothing was performed. The gateway's alone as well: it
- * passes no header of an app's on. */
+ * alone does not say that nothing was performed. The gateway's and the
+ * connected-apps relay's alone: neither passes such a header of an app's on. */
 export const NOT_PERFORMED_HEADER = "Hattera-Not-Performed";
 
 /** Said when an app was taken from the bot during its turn, switched off or

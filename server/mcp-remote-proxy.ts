@@ -32,6 +32,7 @@ import {
   MAX_REMOTE_MCP_BYTES,
   McpHttpError,
   McpRpcError,
+  NO_USABLE_ANSWER,
   OUTCOME_UNKNOWN,
   REMOTE_MCP_CONFIG_ENV,
   REMOTE_MCP_STARTUP_MS,
@@ -370,7 +371,7 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
     else if (elsewhere) error(exact.id, unsure ? OUTCOME_UNKNOWN_CODE : -32603, unsure ? `${elsewhere} ${OUTCOME_UNKNOWN}` : elsewhere);
     else if (failure instanceof McpHttpError && failure.status === 401) error(exact.id, -32603, CREDENTIALS_REFUSED);
     else if (signal.aborted) error(exact.id, -32800, unsure ? `MCP request cancelled after it had been sent. ${OUTCOME_UNKNOWN}` : "MCP request cancelled");
-    else if (unsure) error(exact.id, OUTCOME_UNKNOWN_CODE, `The app gave no usable answer. ${OUTCOME_UNKNOWN}`);
+    else if (unsure) error(exact.id, OUTCOME_UNKNOWN_CODE, NO_USABLE_ANSWER);
     else error(exact.id, -32603, "Remote MCP request failed");
   } finally { pending.delete(id); }
 }

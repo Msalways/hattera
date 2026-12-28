@@ -297,6 +297,8 @@ import {
   parseStoredMcpServer,
 } from "./mcp-registry.ts";
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
+import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
+import { notConnected } from "./mcp-http.ts";
 import { notPerformed } from "./routes/connections.ts";
 import { type MissingApp, missingAppsNotice, missingAppsPrompt, openingApps } from "./connections/missing.ts";
 import { CutTurns, NotedSpeakers } from "./cut-turns.ts";
@@ -25320,6 +25322,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
       }
       if (method === "POST" && path === "/api/internal/connectors/mcp") {
+        // Whatever ends this request before the app was asked says so, for the
+        // bridge to tell it from a call that went out and got no answer.
+        const notAsked = () => notPerformed(res, "The app was not asked.");
+        notAsked();
         let bodyText = "";
         await readInternalBody((text) => { bodyText = text; });
         // Reading a streamed MCP body yields to ordinary settings requests.
@@ -25593,9 +25599,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 refuseDispatch("The outbound policy changed. Ask for approval again before sending.");
               }
             }
+            res.removeHeader(NOT_PERFORMED_HEADER);
           },
         ); } catch (error) {
           if (dispatchRefusal) return refuseOutbound(dispatchRefusal);
+          // The app was not reached: what fetch said is the cause of the words.
+          if (error instanceof Error && notConnected(error.cause)) notAsked();
           throw error;
         }
         const headers: Record<string, string> = {
