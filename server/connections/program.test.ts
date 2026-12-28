@@ -556,7 +556,7 @@ process.on("message", ({ type, id, pid, folder }) => {
   if (type === "ping") process.send({ type: "pong" });
   if (type === "end") {
     process.send({ type: "ending", pid });
-    if (${JSON.stringify(says)}) process.send({ type: "program", pid, folder, now: ${JSON.stringify(says)} });
+    if (${JSON.stringify(says)}) process.send({ type: "program", pid, folder, now: ${JSON.stringify(says)}, tree: "what is known" });
     if (${lateMs}) setTimeout(() => programs.find((one) => one.pid === pid).kill("SIGTERM"), ${lateMs});
   }
   if (type === "shutdown" && ${lateMs}) setTimeout(() => { for (const program of programs) program.kill("SIGKILL"); process.exit(0); }, ${lateMs});
@@ -628,6 +628,28 @@ process.send({ type: "ready" });
     expect(noted().at(-1)).toMatchObject({ ended: true });
     expect(said).toEqual(["running", "over", "gone"]);
     expect(lists).toBe(2);
+  });
+
+  it("and when that is not known, the record gets what is, to ask again", async () => {
+    const seen: unknown[] = [];
+    setCliProcessRecorder({ spawned(child) { child.once("exit", (_code, _signal, treeKnown, tree) => { seen.push(treeKnown, tree); }); } });
+    cleanups.push(async () => setCliProcessRecorder(null));
+    const { helpers } = slowHelpers({ stopMs: 300, lookFirstMs: 0 }, { says: "not known" });
+    await call(await helpers.session("notes", ATLAS), "count");
+    expect(await helpers.endProgramsIn(join(dir, "work"))).toEqual({ ended: 1, left: 0 });
+    expect(seen).toEqual([false, "what is known"]);
+  });
+
+  it("and when that is not known, its helper gets what is, to ask again", async () => {
+    const said: unknown[] = [];
+    let answers = 1;
+    const started = "2020-01-01T00:00:00.0000000Z";
+    const list = async () => (answers-- > 0 ? [{ pid: pids()[0]!, parent: 1, started }] : undefined);
+    const client = new ProgramClient(program(), { cwd: dir, onProcess: (_pid, now, tree) => { said.push(now, tree); }, processes: { list, kill: () => {} } });
+    cleanups.push(() => client.close());
+    await client.initialize("test", live());
+    await client.close();
+    expect(said.slice(-2)).toEqual(["not known", { own: [[client.pid, started]], maybe: [], seen: true, ended: expect.any(String) }]);
   });
 
   // Windows has no way to hold a process.

@@ -34,6 +34,9 @@ export interface Store {
   readonly processes: ProcessStore;
   /** The clean-up of what an earlier start left running. */
   readonly sweep: SweepReport;
+  /** Settles when it is done, and what ended programs had started was asked
+   * about again. */
+  readonly swept: Promise<void>;
   /** Tells `watch` how the record of processes goes; null: nobody listens. */
   watchProcesses(watch: ProcessWatch | null): void;
   /** Hourly copies are taken only while `working` answers true; until this is
@@ -93,6 +96,7 @@ export function openStore(options: {
     const { db } = hdb;
     const sweep = processes.sweep(options.orphanGraceMs === undefined ? {} : { graceMs: options.orphanGraceMs });
     void sweep.looked?.then(() => saySwept(sweep));
+    const swept = sweep.done.then(() => processes.settleTrees());
     setCliProcessRecorder(createProcessRecorder(processes, () => db.isOpen, {
       settled(operation, why) {
         recordStoreUse(operation, why, now());
@@ -118,6 +122,7 @@ export function openStore(options: {
       outbox,
       processes,
       sweep,
+      swept,
       watchProcesses(next) {
         watch = next;
       },
