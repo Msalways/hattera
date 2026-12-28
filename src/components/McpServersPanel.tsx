@@ -435,8 +435,8 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
           if (!mounted.current) return;
           setServers(enabled.servers ?? []);
           updateMcpServers(enabled.servers ?? []);
-          setNotice({ key: "whop.connected" });
-        } else setNotice({ key: "mcp.auth.done", params: { name: server.name } });
+          setNotice({ key: result.startedOver ? "mcp.auth.startedOver" : "whop.connected", params: { name: server.name } });
+        } else setNotice({ key: result.startedOver ? "mcp.auth.startedOver" : "mcp.auth.done", params: { name: server.name } });
       } else if (result.phase !== "cancelled") {
         setProbe((current) => ({ ...current, [server.name]: { ok: false, error: result.message || t("mcp.auth.failed") } }));
       }

@@ -7,7 +7,7 @@
 // a card can sit open for days.
 import { soulDiffLines } from "../shared/line-diff.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
-import { PROFILE_REQUEST_FIELDS, type ProfileRequestCardData, type ProfileRequestChanges } from "../shared/profile-request.ts";
+import { PROFILE_REQUEST_FIELDS, type ProfileRequestCardData, type ProfileRequestChanges, type ProfileRequestField } from "../shared/profile-request.ts";
 import { parseBotProfilePatch, type BotProfilePatchInput } from "./bot-profile.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import { newId } from "./contracts.ts";
@@ -15,6 +15,8 @@ import { UNDO_STALE, type DirectApply, type DirectApplyCheck } from "./direct-ap
 import { profileRevision, profileSnapshot } from "./profile-revision.ts";
 import { recordProfileChange } from "./profile-versions.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { quotedWords, takenUp, visibleText, type ChangeAside } from "../shared/change-aside.ts";
+import type { AsideProposal } from "./checked-changes.ts";
 import type { BotRecord } from "./store.ts";
 
 const MAX_REASON = 500;
@@ -46,6 +48,8 @@ export interface OptionCardLike {
   held?: string;
   autoApplied?: boolean;
   undone?: boolean;
+  undonePartly?: boolean;
+  aside?: ChangeAside;
   profileRequest?: ProfileRequestCardData;
 }
 
@@ -73,6 +77,8 @@ export interface ProfileRequestServiceOptions {
    * (server/direct-apply.ts). Server-owned, never request input. */
   autoApply?: DirectApplyCheck;
   /** `opensCard` is false for a change that applies directly (no open card). */
+  /** Whether the target runs more without asking than the asking bot. */
+  widerLevel?: (botId: string, targetBotId: string, threadId: string) => boolean;
   canPersist?: (botId: string, threadId: string, opensCard: boolean) => { ok: true } | { ok: false; status: number; error: string };
   /** Chief targeting another bot: returns a refusal sentence or null. Checked at propose AND confirm. */
   validateTarget?: (proposerBotId: string, targetBotId: string) => string | null;
@@ -104,7 +110,8 @@ export type UndoProfileRequestResult =
   | { claimed: false }
   | { claimed: true; state: "already_undone" }
   | { claimed: true; state: "invalid"; error: string; status: number; stale?: true }
-  | { claimed: true; state: "undone"; targetBotId: string };
+  /** `partly`: what was changed since stays as it is. */
+  | { claimed: true; state: "undone"; targetBotId: string; partly?: true };
 
 interface ProfileCardCopy {
   title: string;
@@ -235,10 +242,27 @@ export function profileCardCopy(
   return { title, summary, detail };
 }
 
+const only = (values: ProfileRequestChanges, fields: readonly ProfileRequestField[]): ProfileRequestChanges =>
+  Object.fromEntries(Object.entries(values).filter(([field]) => fields.includes(field as ProfileRequestField)));
+
+/** Whether the fields a change that lay aside replaces still read as they
+ * did when it was made. Other fields may have changed: it does not touch
+ * them. A text that could not be kept word for word is not compared. */
+function stillReads(target: BotRecord, { before, changes, expectedRevision }: ProfileRequestCardData): boolean {
+  if (profileRevision(target) === expectedRevision) return true;
+  const now = profileSnapshot(target);
+  return PROFILE_REQUEST_FIELDS.every((field) => {
+    if (changes[field] === undefined) return true;
+    const value = now[field];
+    return value === before[field] && (typeof value !== "string" || redactSecretsInText(value) === value);
+  });
+}
+
 export class ProfileRequestService {
   private readonly store: ProfileRequestStore;
   private readonly now: () => number;
   private readonly canPersist?: ProfileRequestServiceOptions["canPersist"];
+  private readonly widerLevel?: ProfileRequestServiceOptions["widerLevel"];
   private readonly autoApply?: ProfileRequestServiceOptions["autoApply"];
   /** Public: a caller's section membership can change between propose and
    * confirm, and tests flip this mid-scenario to model that. */
@@ -248,6 +272,7 @@ export class ProfileRequestService {
     this.store = options.store;
     this.now = options.now ?? Date.now;
     this.canPersist = options.canPersist;
+    this.widerLevel = options.widerLevel;
     this.autoApply = options.autoApply;
     this.validateTarget = options.validateTarget;
   }
@@ -260,19 +285,46 @@ export class ProfileRequestService {
     reason: unknown;
     from?: { botId: string; name: string; color: string };
   }): { requestId: string; messageId: string; title: string; summary: string; detail: string } {
-    return this.prepare(args);
+    const { changes: _changes, before: _before, exactBefore: _exactBefore, ...proposal } = this.prepare(args);
+    return proposal;
   }
 
   submit(args: Parameters<ProfileRequestService["propose"]>[0]) {
-    const proposal = this.prepare(args, true);
+    const { changes: _changes, before: _before, exactBefore: _exactBefore, ...proposal } = this.prepare(args, "submit");
     return { ...proposal, state: proposal.result ? "applied" as const : "pending" as const };
   }
 
-  private prepare(args: Parameters<ProfileRequestService["propose"]>[0], submitted = false): {
+  /** Saves the change without using it, for the check (checked-changes.ts).
+   * What is checked is what `use` puts in place: it refuses once the profile
+   * is no longer the one the change was made from. */
+  layAside(args: Parameters<ProfileRequestService["propose"]>[0]): AsideProposal {
+    const { requestId, messageId, title, summary, detail, changes, before, exactBefore } = this.prepare(args, "aside");
+    const targetBotId = args.targetBotId ?? args.botId;
+    const targetName = redactSecretsInText(this.store.bot(targetBotId)?.name ?? "");
+    return {
+      requestId, messageId, title, summary, detail,
+      personOnly: () => changes.cwd !== undefined ? "folder" : this.widerLevel?.(args.botId, targetBotId, args.threadId) ? "wider-level" : null,
+      change: { what: `the profile of the bot @${targetName}`, before: JSON.stringify(before, null, 1), after: JSON.stringify(changes, null, 1) },
+      // Another bot's standing instructions are shown to nobody else.
+      ...(targetBotId !== args.botId && before.soul ? { showsInstructionsOf: [targetBotId] } : {}),
+      use: () => {
+        const result = this.resolve({ botId: args.botId, threadId: args.threadId, requestId, behavior: "allow" });
+        if (result.state !== "applied") {
+          throw new ProfileRequestError(result.state === "invalid" ? result.error : "The profile change could not be applied", result.state === "invalid" ? result.status : 409);
+        }
+        if (!result.settlementPending) this.recordAutoApplied(args.threadId, messageId, targetBotId, exactBefore);
+        return { result };
+      },
+    };
+  }
+
+  private prepare(args: Parameters<ProfileRequestService["propose"]>[0], how: "card" | "submit" | "aside" = "card"): {
     requestId: string; messageId: string; title: string; summary: string; detail: string;
     result?: Extract<ResolveProfileRequestResult, { state: "applied" }>;
     appliedBy?: DirectApply;
+    changes: ProfileRequestChanges; before: ProfileRequestChanges; exactBefore: boolean;
   } {
+    const aside = how === "aside";
     const reason = reasonText(args.reason);
     const changes = parseChanges(args.changes);
 
@@ -325,12 +377,13 @@ export class ProfileRequestService {
       expectedRevision: profileRevision(target),
     };
 
-    const copy = profileCardCopy({ name: targetName, crossBot }, snapshot, before, finalChanges, reason);
-    const grant = submitted ? this.autoApply?.(args.botId, args.threadId, targetBotId) ?? null : null;
+    const copy = profileCardCopy({ name: targetName, crossBot }, snapshot, before, finalChanges, aside ? quotedWords(reason) : reason);
+    if (aside) copy.detail = visibleText(copy.detail);
+    const grant = how === "submit" ? this.autoApply?.(args.botId, args.threadId, targetBotId) ?? null : null;
     // A new working folder widens what the bot's tools read and write
     // without asking, so below Full access it keeps today's card.
     const automatic = grant === "full-access" || (grant === "self" && finalChanges.cwd === undefined);
-    const persistence = this.canPersist?.(args.botId, args.threadId, !automatic);
+    const persistence = this.canPersist?.(args.botId, args.threadId, !automatic && !aside);
     if (persistence && !persistence.ok) {
       throw new ProfileRequestError(persistence.error, persistence.status);
     }
@@ -341,7 +394,10 @@ export class ProfileRequestService {
         title: copy.title,
         subtitle: copy.detail,
         options: automatic ? [] : ["Confirm", "Cancel"],
-        ...(automatic ? { dismissed: true } : {}),
+        ...(automatic || aside ? { dismissed: true } : {}),
+        // Until the check has passed it, it is not in use: also after a
+        // restart in the middle of the check.
+        ...(aside ? { aside: { reason: "unfinished" as const } } : {}),
         requestId,
         tool: "update_profile",
         profileRequest: payload,
@@ -349,7 +405,8 @@ export class ProfileRequestService {
     };
     if (args.from) messageInput.from = args.from;
     const message = this.store.appendMessage(args.threadId, messageInput);
-    const proposal = { requestId, messageId: message.id, title: copy.title, summary: copy.summary, detail: copy.detail };
+    const proposal = { requestId, messageId: message.id, title: copy.title, summary: copy.summary, detail: copy.detail,
+      changes: finalChanges, before, exactBefore };
     if (!automatic) return proposal;
     // The hidden receipt is persisted before the profile changes. The same
     // validation and durable commit marker serve both automatic and human decisions.
@@ -372,6 +429,8 @@ export class ProfileRequestService {
         card: {
           ...card,
           autoApplied: true,
+          // No person answered it.
+          dismissed: true,
           profileRequest: { ...card.profileRequest, ...(exactBefore ? { undo: { appliedRevision: profileRevision(target) } } : {}) },
         },
       });
@@ -398,24 +457,30 @@ export class ProfileRequestService {
     }
     if (!payload.undo) return cannot("This change can't be undone here.");
     const target = this.store.bot(payload.targetBotId);
-    if (!target || profileRevision(target) !== payload.undo.appliedRevision) {
+    const changed = PROFILE_REQUEST_FIELDS.filter((field) => payload.changes[field] !== undefined);
+    // Only a value that is still the one this change made goes back.
+    const now = target && profileSnapshot(target);
+    const mine = !target || !now ? [] : profileRevision(target) === payload.undo.appliedRevision ? changed
+      : changed.filter((field) => now[field] === payload.changes[field]);
+    if (!target || !mine.length) {
       return { claimed: true, state: "invalid", error: UNDO_STALE, status: 409, stale: true };
     }
+    const partly = mine.length < changed.length;
     const { cwd, ...rest } = payload.before;
     const patch: Parameters<ProfileRequestStore["patchBotProfile"]>[1] = {};
-    for (const field of PROFILE_REQUEST_FIELDS) {
-      if (field === "cwd" || payload.changes[field] === undefined) continue;
+    for (const field of mine) {
+      if (field === "cwd") continue;
       (patch as Record<string, unknown>)[field] = rest[field];
     }
-    if (payload.changes.cwd !== undefined) {
+    if (mine.includes("cwd")) {
       const checked = validateBotCwd(cwd || null);
       if (!checked.ok) return cannot(checked.error);
       patch.cwd = checked.cwd ?? undefined;
     }
     if (!this.store.patchBotProfile(target.id, patch)) return cannot(NO_SUCH_BOT, 404);
-    recordProfileChange(target.id, "user", `undo:${message.id}`, payload.changes, payload.before);
-    this.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true } });
-    return { claimed: true, state: "undone", targetBotId: target.id };
+    recordProfileChange(target.id, "user", `undo:${message.id}`, only(payload.changes, mine), only(payload.before, mine));
+    this.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true, ...(partly ? { undonePartly: true } : {}) } });
+    return { claimed: true, state: "undone", targetBotId: target.id, ...(partly ? { partly } : {}) };
   }
 
   /** Claims a profile card even after it was settled, so a duplicate click
@@ -450,7 +515,7 @@ export class ProfileRequestService {
       // failed afterward, a retry only settles it; it never reapplies fields.
       if (target?.lastProfileRequestId === payload.requestId) {
         const settled = this.store.patchMessage(args.threadId, message.id, {
-          card: { ...card, answered: "allow", held: undefined, profileRequest: { ...payload, appliedAt: payload.appliedAt ?? this.now() } },
+          card: { ...card, ...takenUp(card), answered: "allow", held: undefined, profileRequest: { ...payload, appliedAt: payload.appliedAt ?? this.now() } },
         });
         if (!settled) throw new ProfileRequestError("This profile confirmation card is no longer available", 409);
         return { claimed: true, state: "already_settled", behavior: "allow" };
@@ -465,7 +530,7 @@ export class ProfileRequestService {
         return { claimed: true, state: "invalid", error: "This profile request expired before it was confirmed. Ask for a fresh proposal.", status: 409 };
       }
       if (args.behavior === "deny") {
-        this.store.patchMessage(args.threadId, message.id, { card: { ...card, answered: "deny", held: undefined } });
+        this.store.patchMessage(args.threadId, message.id, { card: { ...card, ...takenUp(card), answered: "deny", held: undefined } });
         return { claimed: true, state: "denied" };
       }
       if (!target) throw new ProfileRequestError(NO_SUCH_BOT, 404, { terminal: true });
@@ -474,7 +539,7 @@ export class ProfileRequestService {
         const refusal = this.validateTarget(payload.botId, payload.targetBotId);
         if (refusal) throw new ProfileRequestError(refusal, 404, { terminal: true });
       }
-      if (profileRevision(target) !== payload.expectedRevision) {
+      if (card.aside ? !stillReads(target, payload) : profileRevision(target) !== payload.expectedRevision) {
         throw new ProfileRequestError(STALE, 409, { terminal: true });
       }
 
@@ -494,7 +559,7 @@ export class ProfileRequestService {
 
       const appliedAt = this.now();
       const settled = this.store.patchMessage(args.threadId, message.id, {
-        card: { ...card, answered: "allow", held: undefined, profileRequest: { ...payload, appliedAt } },
+        card: { ...card, ...takenUp(card), answered: "allow", held: undefined, profileRequest: { ...payload, appliedAt } },
       });
       if (!settled) throw new ProfileRequestError("This profile confirmation card is no longer available", 409);
       const fields = PROFILE_REQUEST_FIELDS.filter((field) => payload.changes[field] !== undefined);
@@ -507,7 +572,7 @@ export class ProfileRequestService {
       // confirmed as prepared: settle the card as expired with its options
       // removed so it stops looking actionable, and say so in one line.
       const expired = !saved && error instanceof ProfileRequestError && error.terminal;
-      const notice = card.dismissed && card.options.length === 0
+      const notice = card.dismissed
         ? "Profile saved. Recording the operation receipt could not finish; the changes will not be applied again."
         : "Profile saved. Confirm again to finish recording this decision; the changes will not be applied again.";
       try {

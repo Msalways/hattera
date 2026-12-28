@@ -21,9 +21,11 @@ import type { WorkOrigin } from "./peer-provenance.ts";
 export type TurnKind = "person" | "mixed" | "unproven" | "outside";
 
 /** yes: as the tool always worked (applied, or shown on its card).
+ * checked: saved, checked, and only then used, with a notice and Undo; the
+ * person is not waited for (checked-changes.ts).
  * kept-off: saved, but only so that it stays off until the person says so.
  * no: refused, with a sentence the bot can pass on. */
-export type LastingAnswer = "yes" | "kept-off" | "no";
+export type LastingAnswer = "yes" | "checked" | "kept-off" | "no";
 
 export interface LastingChange {
   answers: Record<TurnKind, LastingAnswer>;
@@ -33,9 +35,11 @@ export interface LastingChange {
   boundedBy?: string;
 }
 
-/** The person's, and for now a room's and a mixed turn's; never one that
- * started outside. */
-const UNLESS_OUTSIDE: LastingChange["answers"] = { person: "yes", mixed: "yes", unproven: "yes", outside: "no" };
+/** The person's own turn as ever; a room's and a mixed turn's only once it
+ * passed a check; never one that started outside. */
+const CHECKED: LastingChange["answers"] = { person: "yes", mixed: "checked", unproven: "checked", outside: "no" };
+/** A new tool server is saved switched off, whoever asks for it. */
+const SAVED_OFF: LastingChange["answers"] = { person: "yes", mixed: "yes", unproven: "yes", outside: "no" };
 const ALWAYS: LastingChange["answers"] = { person: "yes", mixed: "yes", unproven: "yes", outside: "yes" };
 
 export const LASTING_CHANGES: Readonly<Record<string, LastingChange>> = {
@@ -47,15 +51,15 @@ export const LASTING_CHANGES: Readonly<Record<string, LastingChange>> = {
     answers: { person: "yes", mixed: "no", unproven: "no", outside: "no" },
     routes: ["/api/internal/routine-requests"],
   },
-  skill_manage: { answers: UNLESS_OUTSIDE, routes: ["/api/internal/skills/stage"] },
-  propose_profile: { answers: UNLESS_OUTSIDE, routes: ["/api/internal/profile-requests"] },
-  propose_model: { answers: UNLESS_OUTSIDE, routes: ["/api/internal/model-requests"] },
-  add_mcp_server: { answers: UNLESS_OUTSIDE, routes: ["/api/internal/mcp-servers"] },
-  create_bot: { answers: UNLESS_OUTSIDE, routes: ["/api/internal/create-bot"] },
-  propose_team_setup: { answers: UNLESS_OUTSIDE, routes: ["/api/internal/team-setup-requests"] },
-  propose_bot_deletion: { answers: UNLESS_OUTSIDE, routes: ["/api/internal/bot-deletion-requests"] },
-  create_room: { answers: UNLESS_OUTSIDE, routes: ["/api/internal/create-room"] },
-  manage_room: { answers: UNLESS_OUTSIDE, routes: ["/api/internal/manage-room"] },
+  skill_manage: { answers: CHECKED, routes: ["/api/internal/skills/stage"] },
+  propose_profile: { answers: CHECKED, routes: ["/api/internal/profile-requests"] },
+  propose_model: { answers: CHECKED, routes: ["/api/internal/model-requests"] },
+  add_mcp_server: { answers: SAVED_OFF, routes: ["/api/internal/mcp-servers"] },
+  create_bot: { answers: CHECKED, routes: ["/api/internal/create-bot"] },
+  propose_team_setup: { answers: CHECKED, routes: ["/api/internal/team-setup-requests"] },
+  propose_bot_deletion: { answers: CHECKED, routes: ["/api/internal/bot-deletion-requests"] },
+  create_room: { answers: CHECKED, routes: ["/api/internal/create-room"] },
+  manage_room: { answers: CHECKED, routes: ["/api/internal/manage-room"] },
 
   memory_update: { answers: ALWAYS, routes: ["/api/internal/memory"], boundedBy: "memory's own rules and its journal, with Undo" },
   memory_log: { answers: ALWAYS, routes: ["/api/internal/memory/log"], boundedBy: "memory's own rules and its journal, with Undo" },
@@ -91,7 +95,7 @@ export function kindOfTurn({ origin, room, mixed }: { origin: WorkOrigin; room: 
 }
 
 /** Whether a change is made, and how; or why not. */
-export type LastingVerdict = { ok: true; off: boolean } | { ok: false; error: string };
+export type LastingVerdict = { ok: true; off: boolean; checked?: true } | { ok: false; error: string };
 
 export interface TurnStanding {
   kind: TurnKind;
@@ -115,7 +119,7 @@ function refusal({ kind, by }: TurnStanding): string {
 export function mayChange(tool: string, standing: TurnStanding): LastingVerdict {
   // a tool without a row changes nothing for good until it has one
   const answer = LASTING_CHANGES[tool]?.answers[standing.kind] ?? "no";
-  return answer === "no" ? { ok: false, error: refusal(standing) } : { ok: true, off: answer === "kept-off" };
+  return answer === "no" ? { ok: false, error: refusal(standing) } : { ok: true, off: answer === "kept-off", ...(answer === "checked" ? { checked: true as const } : {}) };
 }
 
 export type RoutineChangeAction = "create" | "update" | "pause" | "resume" | "run_now" | "delete";
