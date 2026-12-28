@@ -2394,6 +2394,10 @@ export class Store {
     return bot;
   }
 
+  /** Told when a direct conversation's turn starts and ends, however it ends
+   * (cut-turns.ts). */
+  onTurn?: (what: "begin" | "end", threadId: string, botId: string) => void;
+
   setTaskActivity(botId: string, threadId: string, activity: BotActivity): BotRecord | null {
     const bot = this.bot(botId);
     const task = this.taskByThread(botId, threadId);
@@ -2401,10 +2405,14 @@ export class Store {
     const busy = ACTIVITY_BUSY.has(activity);
     if ((task.activity ?? "idle") === activity && Boolean(task.busy) === busy) return bot;
     const wasBusy = Boolean(task.busy);
+    const wasHeld = wasBusy || task.activity === "parked.computer";
     task.activity = activity;
     task.busy = busy;
     if (busy && !wasBusy) task.turnStartedAt = Date.now();
     else if (!busy) delete task.turnStartedAt;
+    // A turn parked until a computer is free has not ended either.
+    const held = busy || activity === "parked.computer";
+    if (held !== wasHeld) this.onTurn?.(held ? "begin" : "end", threadId, botId);
     // Reaching here means the thread just did something — exactly the
     // "activity" an until-activity snooze waits for, including settling
     // back to idle after a turn. Persist the wake like any task change.

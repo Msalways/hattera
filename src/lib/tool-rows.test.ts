@@ -17,6 +17,8 @@ describe("tool rows", () => {
     expect(toolStatus({ name: "x", ok: true }, true)).toBe("done");
     expect(toolStatus({ name: "x", ok: false }, false)).toBe("failed");
     expect(toolStatus({ name: "x" }, true)).toBe("running");
+    // a restart came before the answer: neither done nor failed
+    expect(toolStatus({ name: "x", ok: false, outcomeUnknown: true }, false)).toBe("unknown");
     // a missing result never proves a cancellation
     expect(toolStatus({ name: "x" }, false)).toBe("incomplete");
     expect(toolStatus({ name: "x" }, "unknown")).toBe("incomplete");

@@ -9,7 +9,7 @@ import { planItems } from "@/lib/todo-plan";
 
 type Tool = NonNullable<Message["tool"]>;
 
-export type ToolRowStatus = "running" | "done" | "failed" | "cancelled" | "incomplete";
+export type ToolRowStatus = "running" | "done" | "failed" | "cancelled" | "incomplete" | "unknown";
 export type ToolKind = "read" | "edit" | "other";
 
 /** The tool's own name without an MCP server prefix (`mcp__fs__read_file`). */
@@ -43,10 +43,12 @@ export type ToolTurnState = "active" | "cancelled" | "unknown";
  * otherwise `incomplete`: a missing result does not prove a cancellation (a
  * disconnect, a failed turn or partial history leave it the same way), so it
  * is never left looking live, never called done, and never claimed cancelled.
+ * A call a restart cut off is `unknown`: it may have been carried out or not.
  * A bare boolean is `active` (true) or `unknown` (false).
  */
 export function toolStatus(tool: Tool, turn: ToolTurnState | boolean): ToolRowStatus {
   if (tool.ok === true) return "done";
+  if (tool.outcomeUnknown) return "unknown";
   if (tool.ok === false) return "failed";
   const state: ToolTurnState = turn === true ? "active" : turn === false ? "unknown" : turn;
   return state === "active" ? "running" : state === "cancelled" ? "cancelled" : "incomplete";
@@ -241,7 +243,7 @@ export function toolTurns(messages: readonly Message[]): { steps: Map<string, Tu
     if (!countedTool(message)) return;
     const steps = tools.get(turn) ?? { count: 0, failed: 0 };
     steps.count += 1;
-    if (message.tool!.ok === false) steps.failed += 1;
+    if (message.tool!.ok === false && !message.tool!.outcomeUnknown) steps.failed += 1;
     tools.set(turn, steps);
   });
   const steps = new Map<string, TurnSteps>();
