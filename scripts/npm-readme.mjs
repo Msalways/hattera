@@ -18,9 +18,11 @@ New installations use \`~/.hattera\`. An existing \`~/.openmausbot\` workspace i
 
 `;
 
-/** @param {string} readme README.md of the repository
+/** @param {string} text README.md of the repository; a checkout on Windows
+ * may end its lines in CRLF
  * @returns {string} */
-export function npmReadme(readme) {
+export function npmReadme(text) {
+  const readme = text.replace(/\r\n/g, "\n");
   const license = "\n## License\n";
   if (readme.split(license).length !== 2) throw new Error("README.md needs exactly one License heading: the commands go before it on npm");
   return readme
