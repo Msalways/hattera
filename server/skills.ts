@@ -782,6 +782,9 @@ export interface StagedSkillWrite {
   /** UUID of the exact previously approved revision. Unlike timestamps, this
    * cannot collide if a skill is removed and recreated with identical bytes. */
   baseAppliedStageId?: string;
+  /** Not in use and waiting for nobody (checked-changes.ts): a newer write
+   * of the same skill takes its place. */
+  aside?: true;
 }
 
 interface StagedStore {
@@ -801,6 +804,7 @@ const stagedSkillWriteSchema = z.object({
   createdAt: z.string(),
   baseSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   baseAppliedStageId: z.string().optional(),
+  aside: z.literal(true).optional(),
 }).superRefine((entry, ctx) => {
   if (entry.action === "update" && (!entry.baseSha256 || !entry.baseAppliedStageId)) {
     ctx.addIssue({ code: "custom", message: "updated skills require their reviewed base revision" });
@@ -1186,6 +1190,7 @@ export function stageSkillWrite(
     files: Array<{ path: string; content: string }>;
     gist?: string;
     source?: string;
+    aside?: true;
   },
 ): StagedSkillWrite | { error: string } {
   if (input.action !== "create" && input.action !== "update") {
@@ -1226,6 +1231,12 @@ export function stageSkillWrite(
   if (input.action === "update" && existing && !skillContentMatches(botId, parsed.name, existing)) {
     return { error: "stored SKILL.md changed after review — restore or remove it before proposing an update" };
   }
+  // A write that lies aside holds neither its name nor, when the places are
+  // full, the oldest one's place: nobody is asked to clear it away.
+  const lyingAside = Object.values(readStaged(botId).writes).filter((staged) => staged.aside).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  for (const staged of lyingAside) if (staged.name === parsed.name) rejectStagedSkillWrite(botId, staged.id);
+  const oldest = lyingAside.find((staged) => staged.name !== parsed.name);
+  if (oldest && Object.keys(readStaged(botId).writes).length >= MAX_STAGED_SKILLS) rejectStagedSkillWrite(botId, oldest.id);
   const store = readStaged(botId);
   // A crash after manifest commit but before card/stage settlement leaves a
   // replay record. It is already durable and must not reserve a name or one of
@@ -1260,6 +1271,7 @@ export function stageSkillWrite(
     warnings: prepared.warnings,
     skippedFiles: prepared.skippedFiles,
     createdAt: new Date().toISOString(),
+    ...(input.aside ? { aside: true as const } : {}),
     ...(input.action === "update"
       ? { baseSha256: existing!.sha256, baseAppliedStageId: existing!.appliedStageId! }
       : {}),

@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
 
@@ -38,6 +39,12 @@ type response struct {
 	ID     int    `json:"id"`
 	Result any    `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
+}
+
+// selfOnline reports whether this computer itself reaches Tailscale. Other
+// computers cannot reach it otherwise, whatever the state of its login.
+func selfOnline(status *ipnstate.Status) bool {
+	return status.Self != nil && status.Self.Online
 }
 
 func main() {
@@ -125,7 +132,7 @@ func run(input io.Reader, output io.Writer) error {
 					origin = "http://[" + ip.String() + "]"
 				}
 			}
-			emit(response{ID: req.ID, Result: map[string]any{"state": status.BackendState, "serving": serving.Load(), "authorizationUrl": status.AuthURL, "origin": origin, "peers": peers, "peerTransport": true}})
+			emit(response{ID: req.ID, Result: map[string]any{"state": status.BackendState, "serving": serving.Load(), "authorizationUrl": status.AuthURL, "origin": origin, "online": selfOnline(status), "peers": peers, "peerTransport": true}})
 		case "login":
 			if err := local.StartLoginInteractive(ctx); err != nil {
 				emit(response{ID: req.ID, Error: "Could not start Tailscale sign-in."})

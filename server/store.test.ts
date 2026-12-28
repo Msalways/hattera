@@ -1388,6 +1388,27 @@ describe("Store", () => {
     expect(reloaded.bot(bot.id)!.modelSelection).toEqual(selection());
   });
 
+  it("ends the watch on a new model when anyone chooses another", () => {
+    const store = new Store(selection);
+    const bot = store.createBot({ name: "Watched" });
+    const chosen = { instanceId: "codex", model: "gpt-fixture" };
+    const modelOnTrial = { from: bot.modelSelection, to: chosen, byBotId: bot.id, threadId: bot.threadId, requestId: "r" };
+    for (const choose of [() => store.patchBot(bot.id, { modelSelection: chosen }), () => store.applyModelDefault(bot.id, chosen),
+      () => store.switchTaskModel(bot.id, bot.threadId, chosen, true, false)]) {
+      store.patchBot(bot.id, { modelOnTrial });
+      expect(store.patchBot(bot.id, { title: "Still watched" })?.modelOnTrial).toEqual(modelOnTrial);
+      choose();
+      expect(store.bot(bot.id)?.modelOnTrial).toBeUndefined();
+    }
+    // One conversation's own model says nothing about the bot's.
+    store.patchBot(bot.id, { modelOnTrial });
+    store.switchTaskModel(bot.id, bot.threadId, bot.modelSelection, false, false);
+    expect(store.bot(bot.id)?.modelOnTrial).toEqual(modelOnTrial);
+    // The same model under a new name is still the one on trial.
+    store.replaceModel(chosen.instanceId, chosen.model, () => "gpt-renamed");
+    expect(store.bot(bot.id)?.modelOnTrial?.to.model).toBe("gpt-renamed");
+  });
+
   it("applies one reviewed default-model change with applyTeamSetup's task stamping", () => {
     const store = new Store(selection);
     const bot = store.createBot();

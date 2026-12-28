@@ -604,6 +604,13 @@ describe("a bot's own profile changes", () => {
     expect(service.undo({ botId: bot.id, threadId: bot.threadId, requestId: stale.requestId }))
       .toMatchObject({ state: "invalid", stale: true, error: "Changed since, so it can't be undone here." });
     expect(bot.title).toBe("Person's title");
+
+    // Value by value: what a person changed since stays, the rest goes back.
+    const both = service.submit({ botId: bot.id, threadId: bot.threadId, changes: { title: "Bot's title", soul: "Be loud." }, reason: "asked" });
+    store.patchBot(bot.id, { title: "Mine again", description: "Newer" });
+    expect(service.undo({ botId: bot.id, threadId: bot.threadId, requestId: both.requestId })).toMatchObject({ state: "undone", partly: true });
+    expect(bot).toMatchObject({ title: "Mine again", soul: "", description: "Newer" });
+    expect(store.messagesFor(bot.threadId).at(-1)?.card).toMatchObject({ undone: true, undonePartly: true });
   });
 
   it("offers no Undo when the old value could not be kept exactly", () => {

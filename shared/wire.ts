@@ -8,6 +8,7 @@
  * server/store.ts; the wire projection is typed so a new server field
  * fails compilation until it is either declared here or explicitly listed
  * as server-private. */
+import type { BotApps } from "./app-rights.ts";
 import type { DataBroadcast } from "./data-surface.ts";
 import type { ApprovalMode, RoomApprovalStepDown } from "./approval-mode.ts";
 import type { LastingAllow } from "./lasting-allow.ts";
@@ -23,7 +24,9 @@ import type { TeamSetupRequest } from "./team-setup.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts";
 import type { DiscussionMark, ModelMention, RoomRunCard, RoomThreadWireFields } from "./routing.ts";
 import type { ProfileRequestCardData } from "./profile-request.ts";
+import type { RoomRequestCardData } from "./room-request.ts";
 import type { PlaceRow } from "./place-view.ts";
+import type { ChangeAside } from "./change-aside.ts";
 import type { ModelRequestCardData } from "./model-request.ts";
 import type { SkillRequestCardData } from "./skill-request.ts";
 import type { QuestionRequestCardData } from "./ask-question.ts";
@@ -404,6 +407,9 @@ export interface WireBot {
   /** Which of the app-wide MCP servers this bot mounts, by name. Absent
    * means none, never all. */
   mcpServers?: string[];
+  /** What a person allowed this bot in each of those apps, by name. Written
+   * together with the list above, which is still the one that counts. */
+  apps?: BotApps;
   /** Owner-selected original tool identities. An empty allowlist permits none. */
   toolScope?: ToolScope;
   /** Id of a named browser profile; absent = the bot's own private session. */
@@ -692,6 +698,17 @@ export interface OptionCardData {
   autoApplied?: boolean;
   /** A person undid that change. */
   undone?: boolean;
+  /** What was changed since stayed as it is. */
+  undonePartly?: boolean;
+  /** Names of the bots that go on with work an undone new bot gave them. */
+  undoneGoOn?: string[];
+  /** Saved, but not in use: the check before it did not pass it, or it is
+   * one the person makes. Nobody is waited for (`dismissed` is set too), and
+   * the person can still take it up, by answering the card. */
+  aside?: ChangeAside;
+  /** The bot could not start its next run with the new model, so the model
+   * it had before came back by itself. */
+  modelCameBack?: boolean;
   /** A durable chat-created routine proposal. */
   routineRequest?: RoutineRequestCardData;
   /** A durable profile-change proposal (propose_profile). */
@@ -699,6 +716,9 @@ export interface OptionCardData {
   /** A durable default-model proposal (propose_model). */
   modelRequest?: ModelRequestCardData;
   teamSetupRequest?: TeamSetupRequest;
+  /** A room a Chief makes or changes (create_room, manage_room), when the
+   * change is checked first. */
+  roomChange?: RoomRequestCardData;
   /** A durable learned-skill proposal. */
   skillRequest?: SkillRequestCardData;
   /** A provider's structured question set. */

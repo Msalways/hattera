@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   addDisabledMcpServer,
+  appKey,
   listMcpServers,
   MAX_MCP_SERVERS,
   mcpServerNameError,
@@ -293,5 +294,17 @@ describe("a url server's sign-in app", () => {
       ok: false, error: "Scopes are single words, like offline_access or api://my-app/mcp.read.",
     });
     expect(parseStoredMcpServer("docs", { url, oauth: { clientId: "a", callbackPort: 8080 } })).toMatchObject({ ok: false });
+  });
+});
+
+describe("which app an entry is", () => {
+  it("goes by the kind and the address or command, not by keys or by being switched on", () => {
+    const desk = { type: "http" as const, url: "https://desk.example.com/mcp", headers: {} };
+    const local = { command: "desk-mcp", args: ["a"], env: {} };
+    expect(appKey({ ...desk, headers: { Authorization: "Bearer a" } })).toBe(appKey(desk));
+    expect(appKey({ ...local, env: { TOKEN: "a" } })).toBe(appKey(local));
+    const others = [desk, { ...desk, url: "https://desk.example.com/other" }, local, { ...local, args: ["b"] }, { ...local, command: "other" },
+      { ...local, command: desk.url, args: [] }];
+    expect(new Set(others.map(appKey)).size).toBe(others.length);
   });
 });

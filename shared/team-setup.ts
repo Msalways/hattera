@@ -44,4 +44,9 @@ export interface TeamSetupRequest {
   suggestion?: true;
   result?: TeamSetupResult;
   resumed?: boolean;
+  /** Written when the check let it through: what Undo puts back in each bot
+   * (null: the setup made it, so Undo archives it), and how the bot stood
+   * right after, so that Undo refuses once it changed. Absent when the old
+   * values could not be kept word for word. */
+  undo?: { bots: Array<{ botId: string; before: TeamSetupFields | null; appliedRevision: string }> };
 }

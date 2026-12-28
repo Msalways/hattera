@@ -705,12 +705,15 @@ export function cancelQueuedHandoffsInto(bus: CommsBus, targetThreadId: string, 
 }
 
 /** Drop a thread's queued handoffs without running them, telling the user
- * they were dropped. Used when the queueing turn failed or was interrupted. */
-export function discardDelegations(bus: CommsBus, threadId: string): void {
+ * they were dropped. Used when the queueing turn failed or was interrupted.
+ * `sourceBotId`: only what that bot queued there. */
+export function discardDelegations(bus: CommsBus, threadId: string, sourceBotId?: string): void {
   const list = pendingDelegations.get(threadId);
   if (!list?.length) return;
-  const kept = list.filter(item => item.oneWay);
-  const dropped = list.filter(item => !item.oneWay);
+  const goes = (item: PendingDelegationItem) => !item.oneWay && (sourceBotId === undefined || item.sourceBotId === sourceBotId);
+  const kept = list.filter(item => !goes(item));
+  const dropped = list.filter(goes);
+  if (!dropped.length) return;
   if (kept.length) pendingDelegations.set(threadId, kept);
   else pendingDelegations.delete(threadId);
   savePending();
@@ -724,7 +727,6 @@ export function discardDelegations(bus: CommsBus, threadId: string): void {
       result: "the delegating turn did not finish",
     }, true);
   }
-  if (!dropped.length) return;
   const from =
     bus.store.botByThread(threadId) ??
     bus.store.bot(dropped.find((item) => bus.store.bot(item.sourceBotId))?.sourceBotId ?? dropped[0]!.sourceBotId);
