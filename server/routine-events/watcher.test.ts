@@ -293,6 +293,45 @@ describe("a stop in between", () => {
     expect(h.one(id).enabled).toBe(true);
   });
 
+  it("starts nothing more once Hattera stops, and what waited behind a run that was cut off starts afterwards, once", async () => {
+    const h = await ready(), id = await h.on();
+    h.post.items.push(...["one", "two", "three"].map((key) => mail(key, start + MINUTE)));
+    await h.at(start + 5 * MINUTE);
+    const states = () => h.runs().map(({ status }) => status).sort();
+    await vi.waitFor(() => expect(states()).toEqual(["queued", "queued", "running"]));
+    const first = h.runs().find(({ status }) => status === "running")!;
+    h.manager.close();
+    h.manager.handleRuntimeEvent({ type: "turn.completed", threadId: first.threadId!, ok: false, stopReason: "interrupted" } as never);
+    h.manager.failThread(first.threadId!, "This provider was removed");
+    for (let i = 0; i < 5; i++) await h.manager.tick();
+    expect([states(), h.failed, h.prompts.length]).toEqual([["queued", "queued", "running"], [], 1]);
+
+    h.close();
+    undo.push(h.open());
+    await h.watcher.readOffers();
+    expect(h.failed).toEqual([`${first.id}: ${ROUTINE_RESTARTED}`]);
+    for (const left of [2, 3]) {
+      await h.manager.tick();
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(left));
+      const { threadId } = h.runs().find(({ status }) => status === "running")!;
+      h.manager.handleRuntimeEvent({ type: "turn.completed", threadId: threadId!, ok: true } as never);
+    }
+    await h.at(start + 10 * MINUTE);
+    expect(states()).toEqual(["completed", "completed", "failed"]);
+    expect([h.failed.length, h.prompts.length, h.outcomes(id)]).toEqual([1, 3, ["started", "started", "started"]]);
+  });
+
+  it("keeps the result of a run that still finishes while Hattera stops", async () => {
+    const h = await ready();
+    await h.on();
+    h.post.items.push(mail("one", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "running" }]));
+    h.manager.close();
+    h.manager.handleRuntimeEvent({ type: "turn.completed", threadId: h.runs()[0]!.threadId!, ok: true } as never);
+    expect(h.runs()).toMatchObject([{ status: "completed" }]);
+  });
+
   it("notes the run before an old run can leave the file", async () => {
     const h = await ready();
     const id = await h.on();
@@ -547,6 +586,16 @@ describe("something ahead", () => {
     h.post.items = [meeting("m", start + 2 * HOUR, "Customer")];
     await h.at(start + 2 * HOUR - 14 * MINUTE);
     expect(h.outcomes(id)).toEqual(["started"]);
+    await vi.waitFor(() => expect(h.prompts[0]).toContain("Customer"));
+  });
+
+  it("is asked for once more when what was saved of it cannot be read, and starts with that", async () => {
+    const h = await ready();
+    h.post.items = [meeting("m", start + 2 * HOUR, "Customer")];
+    const id = await h.on();
+    h.db.exec("UPDATE routine_events SET fields = '{\"subject'");
+    await h.at(start + 2 * HOUR - 14 * MINUTE);
+    expect([h.outcomes(id), h.lost]).toEqual([["started"], []]);
     await vi.waitFor(() => expect(h.prompts[0]).toContain("Customer"));
   });
 
@@ -1143,6 +1192,45 @@ describe("on a full disk", () => {
     h.code.listener!.arrived(watch!, [event]);
     await h.at(start + MINUTE);
     expect(h.outcomes(id)).toEqual(["started"]);
+    // It is kept with the name of its app, which the row did not have.
+    expect(h.store.event(h.runs()[0]!.events![0]!)!.what).toBe("codehost: request-opened");
+  });
+
+  it("looks again after a broken line also where the row of what is watched cannot be read", async () => {
+    const h = await ready(), id = await h.on({ starts: [requestStart] });
+    h.db.exec("UPDATE routine_watches SET start = '{\"kind'");
+    h.code.items.push({ key: "r1", at: start, fields: { title: "Plan", draft: false } });
+    h.code.listener!.interrupted();
+    await vi.waitFor(() => expect(h.outcomes(id)).toEqual(["started"]));
+  });
+
+  it("lets a run wait whose event cannot be read just now, and starts it afterwards", async () => {
+    const h = await ready();
+    h.busy = true;
+    const id = await h.on();
+    h.post.items.push(mail("m1", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "queued" }]));
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = vi.spyOn(h.store, "event").mockImplementation(() => { throw full(); });
+    undo.push(() => { failing.mockRestore(); said.mockRestore(); });
+    h.busy = false;
+    await h.manager.tick();
+    expect([h.runs()[0]!.status, h.failed]).toEqual(["queued", []]);
+    failing.mockRestore();
+    await h.manager.tick();
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("tells the app of a routine that was deleted, also while another cannot be read", async () => {
+    const h = await ready(), id = await h.on(), stays = await h.on();
+    const saved = vi.spyOn(h.manager, "savedRoutineIds").mockReturnValue(null);
+    undo.push(() => saved.mockRestore());
+    h.manager.remove(id);
+    await h.at(start + MINUTE);
+    expect(h.post.stopped).toEqual([id]);
+    expect(h.store.watches().map(({ routineId }) => routineId)).toEqual([stays]);
   });
 
   it("sets aside one event that cannot be read any more, says so once, and starts the others", async () => {
@@ -1323,7 +1411,7 @@ it("does not run without the event it is about", async () => {
   h.post.items.push(mail("next", start + MINUTE));
   vi.spyOn(h.store, "event").mockReturnValue(null);
   await h.at(start + 5 * MINUTE);
-  await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "failed", error: expect.stringContaining("not kept any more") }]));
+  await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "failed", error: "What started this run is not kept, or can no longer be read" }]));
   expect(h.prompts).toEqual([]);
   expect(h.outcomes(id)).toEqual(["started"]);
 });

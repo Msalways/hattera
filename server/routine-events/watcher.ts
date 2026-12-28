@@ -145,9 +145,14 @@ export class RoutineWatcher {
     this.inOrder = true;
   }
   /** A routine is deleted, and its events with it. That it is gone holds also
-   * when they cannot be deleted now. */
+   * when they cannot be deleted now. Its apps are told also while others may
+   * be unread: this one is known to be gone. */
   removed(routineId: string): void {
-    try { this.options.store()?.forget(routineId); }
+    try {
+      const store = this.options.store();
+      for (const row of store?.watches() ?? []) if (row.routineId === routineId) store!.ending(row, this.now());
+      store?.forget(routineId);
+    }
     catch (error) {
       this.inOrder = false;
       if (!this.couldNotKeep(error)) console.error("routine: the events of a deleted routine could not be deleted", error);
@@ -157,7 +162,12 @@ export class RoutineWatcher {
   stillStarts({ events = [], createdAt }: Pick<RoutineRun, "events" | "createdAt">, now: number): string | null {
     try {
       const store = this.options.store();
-      if (store) return store.tooLate(events, now);
+      if (store) {
+        const late = store.tooLate(events, now);
+        // What it said is read here too: a run that has begun cannot wait.
+        if (!late) for (const id of events) store.event(id);
+        return late;
+      }
     } catch (error) {
       // About this run alone: a round sees it when it is the whole file.
       if (isDamage(error)) return UNREADABLE;
@@ -335,7 +345,7 @@ export class RoutineWatcher {
         row.start = watch.start;
       }
       // Of a routine this version cannot read nobody knows what it wants.
-      if (watch || manager.mayBeUnread(row.routineId)) continue;
+      if (watch || (row.state !== "ending" && manager.mayBeUnread(row.routineId))) continue;
       if (row.broken) {
         console.error("routine: something that is watched no more could not be read, so its app was not told");
         store.end(row, now);
