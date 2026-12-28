@@ -880,6 +880,37 @@ describe("an app that cannot be watched", () => {
   });
 });
 
+describe("without anything that can be watched", () => {
+  it("starts no timer, asks nothing and writes no row, also after a restart and beside a routine that runs by time", async () => {
+    const h = harness(), id = "by-time", timers = vi.spyOn(globalThis, "setInterval"), asked = vi.spyOn(globalThis, "fetch");
+    undo.push(() => { timers.mockRestore(); asked.mockRestore(); });
+    const rows = () => (h.db.prepare("SELECT (SELECT COUNT(*) FROM routine_watches) + (SELECT COUNT(*) FROM routine_events) AS n").get() as { n: number }).n;
+    const changes = () => (h.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    for (let boot = 0; boot < 2; boot++) {
+      if (boot) { h.close(); undo.push(h.open()); }
+      const watcher = new RoutineWatcher({ store: () => h.store, sources: [], manager: () => h.manager, now: () => h.now, onTrouble: () => { throw new Error("nothing to tell"); } });
+      const before = changes(), set = timers.mock.calls.length;
+      if (!boot) h.manager.create({ name: id, prompt: "Say hello.", botId: "bot-a", enabled: true, trigger: "schedule", schedule: { type: "interval", everyMinutes: 5, anchorAt: h.now } } as unknown as RoutineInput, person);
+      watcher.start();
+      expect(await watcher.readOffers()).toEqual([]);
+      h.now += 5 * MINUTE + 1;
+      await h.manager.tick();
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(boot + 1));
+      watcher.stop();
+      expect([timers.mock.calls.length - set, asked.mock.calls.length, rows(), changes() - before]).toEqual([0, 0, 0, 0]);
+    }
+  });
+
+  it("does not let a routine that waits for an app look as if it were watched", async () => {
+    const h = await ready(), id = await h.on();
+    const without = new RoutineWatcher({ store: () => h.store, sources: [], manager: () => h.manager, now: () => h.now, onTrouble: () => {} });
+    without.start();
+    expect(without.notWatching(id)).toMatchObject({ why: "unavailable", app: "postbox" });
+    expect(() => new RoutineManager({ file: h.file, now: () => h.now, emit: () => {}, botState: () => "ready", createTask: () => ({ threadId: "t" }), startTurn: async () => {}, appProblem: (version) => without.problem(version) })
+      .update(id, { enabled: true, starts: [{ ...mailStart, connection: "post:other" }] }, person)).toThrow(/Nothing here can watch postbox/);
+  });
+});
+
 describe("without the file events are kept in", () => {
   it("says so on the routine and once to the person, starts nothing, and goes on when it is there again", async () => {
     const h = await ready();

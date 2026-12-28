@@ -35,8 +35,8 @@ export interface WatchRow extends Watch {
   failingSince?: number;
   failures: number;
   failure?: WatchTrouble;
-  /** The person has been told about this failure. */
-  told: boolean;
+  /** What the person has been told since it last went well. */
+  told: readonly WatchTrouble[];
   /** Its last look could not read everything. */
   missedAt?: number;
   /** What `start` said cannot be read any more. */
@@ -100,7 +100,7 @@ const watchOf = (row: Row): WatchRow => defined({
   countsFrom: row.counts_from as number, state: row.state as WatchRow["state"],
   bookmark: row.bookmark as string, lookedAt: row.looked_at as number, nextLookAt: row.next_look_at as number,
   failingSince: row.failing_since as number, failures: row.failures as number, failure: row.failure as WatchTrouble,
-  told: row.told === 1, missedAt: row.missed_at as number,
+  told: readKept<WatchTrouble[]>(row.told as string) ?? [], missedAt: row.missed_at as number,
 });
 
 export class RoutineEventStore {
@@ -166,7 +166,7 @@ export class RoutineEventStore {
   ending(watch: Pick<Watch, "routineId" | "key">, now: number): void {
     this.together(() => {
       this.settleWaiting(watch, "stopped", now);
-      this.db.prepare(`UPDATE routine_watches SET state = 'ending', failing_since = NULL, failures = 0, failure = NULL, told = 0, next_look_at = NULL
+      this.db.prepare(`UPDATE routine_watches SET state = 'ending', failing_since = NULL, failures = 0, failure = NULL, told = '[]', next_look_at = NULL
         WHERE routine_id = ? AND start_key = ?`).run(watch.routineId, watch.key);
     });
   }
@@ -182,7 +182,7 @@ export class RoutineEventStore {
       }
       if (looked) {
         this.db.prepare(`UPDATE routine_watches SET bookmark = COALESCE(?, bookmark), looked_at = ?, next_look_at = ?, missed_at = COALESCE(?, missed_at),
-          failing_since = NULL, failures = 0, failure = NULL, told = 0 WHERE routine_id = ? AND start_key = ?`)
+          failing_since = NULL, failures = 0, failure = NULL, told = '[]' WHERE routine_id = ? AND start_key = ?`)
           .run(look.bookmark ?? null, now, looked.nextLookAt ?? null, look.more ? now : null, watch.routineId, watch.key);
       }
       return true;
@@ -209,8 +209,8 @@ export class RoutineEventStore {
       WHERE routine_id = ? AND start_key = ?`).run(now, failure, nextLookAt, watch.routineId, watch.key);
     return this.watch(watch);
   }
-  markTold(watch: Pick<Watch, "routineId" | "key">): void {
-    this.db.prepare("UPDATE routine_watches SET told = 1 WHERE routine_id = ? AND start_key = ?").run(watch.routineId, watch.key);
+  markTold(watch: Pick<Watch, "routineId" | "key">, why: WatchTrouble): void {
+    this.db.prepare("UPDATE routine_watches SET told = ? WHERE routine_id = ? AND start_key = ?").run(JSON.stringify([why]), watch.routineId, watch.key);
   }
   lookSoon(watch: Pick<Watch, "routineId" | "key">, at: number): void {
     this.db.prepare("UPDATE routine_watches SET next_look_at = ? WHERE routine_id = ? AND start_key = ?").run(at, watch.routineId, watch.key);
