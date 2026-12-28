@@ -30,7 +30,7 @@ const UNREADABLE = "What started this run can no longer be read, so it did not s
 const PASSES: ReadonlySet<WatchTrouble> = new Set(["busy", "unreachable"]);
 /** What is wrong with a whole connection, not with one thing in the app. */
 const OF_CONNECTION: ReadonlySet<WatchTrouble> = new Set(["signed-out", "busy", "unreachable", "unavailable"]);
-const isTold = (row: WatchRow | undefined, why: WatchTrouble) => row?.told === true && row.failure === why;
+const isTold = (row: WatchRow | undefined, why: WatchTrouble) => row !== undefined && row.told.length > 0 && row.failure === why;
 /** When a file that could not be read or written is tried again. */
 const KEEP_AGAIN_MS = 5 * MINUTE;
 /** An end that the app does not confirm is not asked for longer than this. */
@@ -101,7 +101,8 @@ export class RoutineWatcher {
   }
 
   start(): void {
-    if (this.timer) return;
+    // With nothing to watch there is nothing to do, now or later.
+    if (this.timer || !this.options.sources.length) return;
     this.halted = false;
     // Whatever came while it stood still is caught up on.
     this.slept = true;
@@ -273,6 +274,10 @@ export class RoutineWatcher {
 
   /** Since when an app of this routine cannot be watched, once that is certain. */
   notWatching(routineId: string): NonNullable<Routine["notWatching"]> | null {
+    if (!this.options.sources.length) {
+      const waits = this.options.manager()?.wantedWatches()?.find((watch) => watch.routineId === routineId);
+      return waits ? { since: waits.since, why: "unavailable", app: this.appName(waits.start) } : null;
+    }
     const store = this.options.store();
     let rows: WatchRow[] | undefined;
     // Unreadable now: the round that finds it out says so and tries again.
@@ -284,7 +289,7 @@ export class RoutineWatcher {
       const file = this.fileTrouble();
       return { since: this.cannotKeep?.since ?? this.startedAt, why: "no-store", app: this.appName(start), ...(file ? { file } : {}) };
     }
-    const failing = rows.filter((row) => row.routineId === routineId && row.told && row.failure && row.failingSince !== undefined)
+    const failing = rows.filter((row) => row.routineId === routineId && row.told.length && row.failure && row.failingSince !== undefined)
       .sort((a, b) => a.failingSince! - b.failingSince!)[0];
     return failing ? { since: failing.failingSince!, why: failing.failure!, app: this.appName(failing.start) } : null;
   }
@@ -436,7 +441,7 @@ export class RoutineWatcher {
         return;
       }
       const now = this.now();
-      const told = store.watch(watch)?.told;
+      const told = store.watch(watch)?.told.length;
       store.begin(watch, watch.since, present, now, this.nextLook(source, watch, now));
       const early = this.early.get(nameOf(watch))!;
       if (early.length) store.save(watch, watch.since, checked({ events: early }), now);
@@ -487,7 +492,7 @@ export class RoutineWatcher {
     // What it read is kept, even when the line is still down.
     if (look) store.save(watch, watch.since, look, now, trouble ? undefined : { nextLookAt: this.nextLook(source!, watch, now) });
     if (trouble) this.lookFailed(store, watch, row, trouble);
-    else if (row.told) this.options.manager().watchingChanged(watch.routineId);
+    else if (row.told.length) this.options.manager().watchingChanged(watch.routineId);
     await this.startWaiting(store, watch.routineId);
   }
 
@@ -497,11 +502,11 @@ export class RoutineWatcher {
     if (!failed) return;
     const certain = !PASSES.has(why) || failed.failures >= TOLD_AFTER_LOOKS || now - failed.failingSince! >= TOLD_AFTER_MS;
     if (!certain) return;
-    if (failed.told) {
+    if (failed.told.length) {
       if (row.failure !== why) this.options.manager().watchingChanged(watch.routineId);
       return;
     }
-    store.markTold(watch);
+    store.markTold(watch, why);
     this.options.manager().watchingChanged(watch.routineId);
     // One notice for a connection, however many routines start from it.
     const wanted = this.options.manager().wantedWatches() ?? [];
