@@ -22,7 +22,8 @@ import { readMatchFacts } from "./match-record.ts";
 import { requestReview } from "./review-groups.ts";
 import { ensureReview, type ReviewStartContext } from "./review-start.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
-import { delegatedTurnRead, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { delegatedTurnRead, settleDelegatedRun, type RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 

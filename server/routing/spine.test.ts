@@ -9,7 +9,8 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import type { PlanProviderRow, PlanWindow } from "../plan-usage.ts";
 import { engineCapability } from "./capabilities.ts";
 import { candidates } from "./router.ts";
-import { currentRoutingSpine, noteTurnError, onRoutingFactsChanged, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
+import { currentRoutingSpine, noteTurnError, onRoutingFactsChanged } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 

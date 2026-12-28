@@ -11,7 +11,8 @@ import { createDelegateInternal, DELEGATED_RESULT_PATH, RUN_CHECKS_PATH } from "
 import { interruptedReport, type DelegatedResult } from "../routing/delegate.ts";
 import { interruptRun } from "../routing/reconcile.ts";
 import { runCardOf } from "../routing/room-thread-runs.ts";
-import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "../routing/spine.ts";
+import { settleDelegatedRun, type RoutingSpine } from "../routing/spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { createCommandTries } from "./try-commands.ts";
 import { checkUnstructured } from "../routing/unstructured.ts";
 import type { BotRecord } from "../store.ts";

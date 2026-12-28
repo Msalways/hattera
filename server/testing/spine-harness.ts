@@ -29,6 +29,8 @@ export const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 export const FAKE_ACP = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
 
 export interface SpineHarness {
+  /** The server's process id. */
+  pid: number;
   home: string;
   gates: string;
   api(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: any }>;
@@ -53,8 +55,9 @@ export interface SpineHarness {
   /** Calls the server made to the fake macOS `security` first on its PATH
    * (always empty off macOS). A test copy never reads the keychain. */
   securityCalls(): string[];
-  /** Stops the server; throws if it ever ran `security`. */
-  stop(): Promise<void>;
+  /** Stops the server; throws if it ever ran `security`. `left` looks at the
+   * data folder the stopped server leaves, before it is removed. */
+  stop(left?: (data: string) => void): Promise<void>;
 }
 
 /** Start the server with `instances` beside the gated fake Claude (id
@@ -240,6 +243,7 @@ export async function startSpineHarness(options: {
   const bots = async () => (await api("GET", "/api/bots?messages=0")).body.bots as any[];
   const botState = async (botId: string) => (await bots()).find((bot) => bot.id === botId);
   const harness: SpineHarness = {
+    pid: child.pid!,
     home,
     gates,
     api,
@@ -279,9 +283,10 @@ export async function startSpineHarness(options: {
       }
     },
     securityCalls: () => fakeSecurity?.calls() ?? [],
-    async stop() {
+    async stop(left) {
       await waitForExit(child, { signal: "SIGTERM" });
       try {
+        left?.(data);
         fakeSecurity?.assertNeverCalled("The spine-harness server");
       } finally {
         await removeTempDir(home);

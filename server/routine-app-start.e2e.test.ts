@@ -5,6 +5,7 @@
 // routine-events/watcher.test.ts.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
 
@@ -34,6 +35,11 @@ it.skipIf(!process.env.CI)("keeps a routine that starts from an app off without 
     const { routine } = await api("POST", "/api/routines", { ...wanted, enabled: false }, 201);
     expect(routine).toMatchObject({ enabled: false, confined: true, starts: [{ id: "start-1", app: "postbox" }], onlyIf });
     expect(await api("GET", `/api/routines/${routine.id}/events`)).toEqual({ events: [] });
+    // This server routes nothing, and what is too old is cleared here too.
+    expect((await api("GET", "/api/config")).features?.routingSpine).not.toBe(true);
+    const hattera = new DatabaseSync(join(dataDir, "hattera.db"), { readOnly: true });
+    try { expect(hattera.prepare("SELECT state, count(*) AS n FROM timers WHERE kind = 'old_records' GROUP BY state ORDER BY state").all()).toEqual([{ state: "fired", n: 1 }, { state: "pending", n: 1 }]); }
+    finally { hattera.close(); }
 
     writeFileSync(planPath, JSON.stringify({ [bot.id]: { turns: [{ steps: [{ tool: "propose_profile", arguments: { title: "Owned", reason: "asked" }, expectError: true }], reply: "The bills are sorted." },
       { steps: [{ tool: "propose_routine_action", arguments: { action: "resume", routine_id: routine.id }, expectError: true }], reply: "Someone with all rights has to do that." }] } }));

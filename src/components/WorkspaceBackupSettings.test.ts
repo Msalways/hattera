@@ -78,6 +78,16 @@ describe("Settings full backups", () => {
     expect(render().html).not.toContain('value="correct horse battery"');
   });
 
+  it("says beside the download what a backup was made without", async () => {
+    await ready();
+    const passwords = render().nodes.filter((node) => node.type === "input" && node.props.type === "password");
+    change(passwords[0], "correct horse battery"); change(passwords[1], "correct horse battery");
+    vi.stubGlobal("document", { createElement: () => ({ click: vi.fn(), remove: vi.fn() }), body: { append: vi.fn() } });
+    fixture.api.mockResolvedValueOnce({ id: "download-id", filename: "fixture.ombbackup", missing: "Made without one part." });
+    submit(render().nodes.find((node) => node.type === "form")!); await flush();
+    expect(render().html).toMatch(/fixture\.ombbackup.*role="status"[^>]*>Made without one part\./);
+  });
+
   it("uploads a raw file, validates it, and requires exact REPLACE with the staged ID", async () => {
     await ready();
     const file = new File(["encrypted fixture"], "fixture.ombbackup");

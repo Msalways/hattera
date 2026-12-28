@@ -6,7 +6,7 @@ import type { Bot, Group } from "@/state/store";
 import type { ExtraRead, OfferedRead, ReadCut } from "../../shared/routine-reads";
 import { appStarts, changedFields, isConfined, readsOf, ROUTINE_FIELDS, timeOf, type RoutineLine, type RoutineVersion } from "../../shared/routine-version";
 import type { Comparison, ConditionValue, EventFieldKind, RoutineCondition } from "../../shared/routine-conditions";
-import { START_LIMITS, type AppStart, type OfferedStart, type WatchTrouble } from "../../shared/routine-starts";
+import { START_LIMITS, type AppStart, type OfferedStart, type StoreTrouble, type WatchTrouble } from "../../shared/routine-starts";
 import type { Level } from "../../shared/routing";
 import { activeLocale, t } from "./i18n";
 import { routineDateTime } from "./routine-display";
@@ -40,15 +40,17 @@ const WATCH_WORDS: Record<WatchTrouble, LocaleKey> = {
   changed: "routines.watch.changed", gone: "routines.watch.gone", unavailable: "routines.watch.unavailable", "no-store": "routines.watch.noStore",
 };
 
-export const watchTrouble = ({ why, app }: { why: WatchTrouble; app: string }): string => t(WATCH_WORDS[why], { app });
+const STORE_WORDS: Record<StoreTrouble, LocaleKey> = { full: "routines.watch.storeFull", damaged: "routines.watch.storeDamaged", newer: "routines.watch.storeNewer" };
+
+export const watchTrouble = ({ why, app, file }: { why: WatchTrouble; app: string; file?: StoreTrouble }): string =>
+  t(why === "no-store" && file ? STORE_WORDS[file] : WATCH_WORDS[why], { app });
 
 /** Why it does not run, and what ends that. Empty when nothing is wrong. */
 export function routineTrouble(routine: Routine): string {
   const state = routineState(routine);
   if (state === "missing") return t(routine.missing?.includes("who.groupId") ? "routines.missing.room" : "routines.missing.bot");
   if (state === "blind") {
-    const { since, why, app } = routine.notWatching!;
-    return t("routines.notWatching", { time: routineDateTime(since), why: watchTrouble({ why, app }) });
+    return t("routines.notWatching", { time: routineDateTime(routine.notWatching!.since), why: watchTrouble(routine.notWatching!) });
   }
   if (state === "off" && routine.wentOff) return t("routines.wentOff", { why: watchTrouble(routine.wentOff) });
   if (state !== "hold" || !routine.hold) return "";

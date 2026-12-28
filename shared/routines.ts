@@ -5,7 +5,7 @@
  * re-exports these under the same names. */
 import type { RoutineCondition } from "./routine-conditions.ts";
 import type { ExtraRead, ReadCut } from "./routine-reads.ts";
-import type { AppStart, WatchTrouble } from "./routine-starts.ts";
+import type { AppStart, StoreTrouble, WatchTrouble } from "./routine-starts.ts";
 import type { Level } from "./routing.ts";
 import type { RoutineCronSchedule } from "./routine-schedule.ts";
 import type { RoutineField, RoutineMadeFrom, RoutineVersion } from "./routine-version.ts";
@@ -143,7 +143,7 @@ export interface Routine {
   /** Text from outside reaches its runs, so they are confined. */
   confined?: true;
   /** Its app cannot be watched now, since when and why. */
-  notWatching?: { since: number; why: WatchTrouble; app: string };
+  notWatching?: { since: number; why: WatchTrouble; app: string; file?: StoreTrouble };
   /** It went off by itself, since watching its app could not begin. */
   wentOff?: { at: number; why: WatchTrouble; app: string };
   durationMinutes: number;

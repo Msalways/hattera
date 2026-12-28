@@ -1,8 +1,9 @@
 // What went wrong while Hattera asked an app something, in the few forms the
 // screen has words for, and never in the app's own words.
-import type { WatchTrouble } from "../../shared/routine-starts.ts";
+import type { StoreTrouble, WatchTrouble } from "../../shared/routine-starts.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { WatchProblem } from "./source.ts";
+import { storeTroubleWords } from "./store-trouble.ts";
 
 const LOOK_TIME_MS = 60_000;
 
@@ -27,7 +28,7 @@ export async function inTime<T>(work: (signal: AbortSignal) => Promise<T>): Prom
 
 /** Why an app did not answer, in a sentence for a person. `doing`: what was
  * tried. A read for one run is not tried again later. */
-export function watchTroubleWords({ why, app }: { why: WatchTrouble; app: string }, doing: "watch" | "read" = "watch"): string {
+export function watchTroubleWords({ why, app, file }: { why: WatchTrouble; app: string; file?: StoreTrouble }, doing: "watch" | "read" = "watch"): string {
   switch (why) {
     case "signed-out": return `the sign-in to ${app} has ended. Sign in to it again.`;
     case "refused": return `${app} does not let Hattera read this.`;
@@ -36,6 +37,6 @@ export function watchTroubleWords({ why, app }: { why: WatchTrouble; app: string
     case "changed": return `${app} answers in another way than before, so Hattera cannot read it.`;
     case "gone": return `the connection to ${app}, or what was ${doing === "watch" ? "watched" : "asked for"} there, is gone.`;
     case "unavailable": return `nothing here can ${doing} ${app}.`;
-    case "no-store": return `Hattera cannot use the file in which it keeps what it sees in ${app}. Check that the disk has room. If it goes on, restart Hattera.`;
+    case "no-store": return storeTroubleWords(app, file);
   }
 }

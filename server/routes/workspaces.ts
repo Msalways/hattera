@@ -5,8 +5,8 @@
 //   POST /api/workspaces/janitor/apply        { stale?: [workspaceId] } removes the
 //        remove class, and the stale workspaces the owner names; nothing else
 //   POST /api/workspaces/janitor/adopt        { path } adopts a listed worktree
-// Owner only (admin scope; a bot's capability is refused). Live in
-// hattera.db, so they answer only while the routing spine runs.
+// Owner only (admin scope; a bot's capability is refused). They
+// belong to the routing spine, so they answer only while it runs.
 //
 // Taking the lease from a run pauses that run: at once when it is between
 // turns, else after its current turn (`paused_by_human`); the answer says
@@ -26,7 +26,7 @@ export interface WorkspaceRoutesDeps {
   fromBot(req: IncomingMessage): boolean;
 }
 
-const SPINE_OFF = "Workspaces live in hattera.db, which opens with the routing spine. Turn on features.routingSpine in config.json and restart Hattera to use them.";
+const SPINE_OFF = "Workspaces belong to the routing spine, which is off. Turn on features.routingSpine in config.json and restart Hattera to use them.";
 const OWNER_ONLY = "Only the owner can see builders' and chats' own folders and take over or hand back one, from Settings or with an administrator session.";
 const LIST = "/api/workspaces";
 const LEASE = /^\/api\/workspaces\/([0-9A-Z]{26})\/lease$/;

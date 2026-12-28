@@ -10,10 +10,11 @@ import { LOOK_MINUTES, START_LIMITS, type AppStart, type OfferedStart, type Watc
 import { appStarts, type RoutineVersion } from "../../shared/routine-version.ts";
 import type { Routine } from "../../shared/routines.ts";
 import { MOST_PAST, type StartPast } from "../../shared/routine-tryout.ts";
-import type { RoutineManager, WantedWatch } from "../routines.ts";
+import type { RoutineManager, RoutineRun, WantedWatch } from "../routines.ts";
 import { WatchProblem, sourceOf, type EventSource, type FoundEvent, type Look, type Watch } from "./source.ts";
 import { appWords, inTime, troubleOf } from "./trouble.ts";
 import { clipped, isLate, type RoutineEventStore, type WaitingEvent, type WatchRow } from "./store.ts";
+import { storeTrouble, storeTroubleWords } from "./store-trouble.ts";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 const TICK_MS = 10_000;
@@ -33,7 +34,7 @@ const KEEP_AGAIN_MS = 5 * MINUTE;
 /** An end that the app does not confirm is not asked for longer than this. */
 const STOP_TRIES = 20;
 
-type Manager = Pick<RoutineManager, "wantedWatches" | "eventRules" | "startFromEvent" | "runForEvent" | "refuseWatch" | "watchingChanged">;
+type Manager = Pick<RoutineManager, "wantedWatches" | "eventRules" | "startFromEvent" | "runForEvent" | "refuseWatch" | "watchingChanged" | "listRoutines">;
 
 export interface RoutineWatcherOptions {
   /** Null while hattera.db is not open. */
@@ -44,6 +45,11 @@ export interface RoutineWatcherOptions {
   /** Told once for each time an app could not be watched, with every routine
    * that starts from it. */
   onTrouble: (routineIds: string[], trouble: NonNullable<Routine["notWatching"]>) => void;
+  /** Why there is no store. */
+  storeFailure?: () => unknown;
+  /** Told the error when what it sees cannot be read or written, and null
+   * when that works again. */
+  onStoreUse?: (error: unknown) => void;
 }
 
 const everyOf = ({ start }: Pick<Watch, "start">) => (start.everyMinutes ?? LOOK_MINUTES.usual) * MINUTE;
@@ -69,7 +75,10 @@ export class RoutineWatcher {
   private readonly toldNoStore = new Set<string>();
   /** What it sees cannot be kept, as on a full disk. Nothing is looked at
    * until then: an event that is not saved starts nothing. */
-  private cannotKeep: { since: number; retryAt: number } | null = null;
+  private cannotKeep: { since: number; retryAt: number; error: unknown } | null = null;
+  /** What was left undone at the last stop, or could not be deleted, is put
+   * in order. */
+  private inOrder = false;
   /** One at a time for each routine, so that its limits hold. */
   private readonly starting = new Map<string, Promise<void>>();
 
@@ -90,7 +99,10 @@ export class RoutineWatcher {
     // Whatever came while it stood still is caught up on.
     this.slept = true;
     this.startedAt = this.now();
-    this.noteStarted();
+    this.inOrder = false;
+    // A full disk must not stop the start; a later round does it then.
+    try { this.putInOrder(); }
+    catch (error) { if (!this.couldNotKeep(error)) throw error; }
     void this.readOffers();
     this.timer = setInterval(() => this.wake(), TICK_MS);
     this.timer.unref?.();
@@ -103,11 +115,35 @@ export class RoutineWatcher {
   }
   /** Runs that were saved just before a stop are noted before anything else,
    * and so before an old run can leave the routines' file. */
-  private noteStarted(): void {
-    const store = this.options.store();
-    for (const id of store?.unsettled() ?? []) {
-      const runId = this.options.manager().runForEvent(id);
-      if (runId) store!.settle(id, "started", this.now(), { runId });
+  private putInOrder(): void {
+    const store = this.options.store(), manager = this.options.manager();
+    if (!store || this.inOrder) return;
+    for (const id of store.unsettled()) {
+      const runId = manager.runForEvent(id);
+      if (runId) store.settle(id, "started", this.now(), { runId });
+    }
+    // Null while the routines cannot be read: none of them is gone then.
+    if (manager.wantedWatches()) store.forgetOthers(manager.listRoutines().map(({ id }) => id));
+    this.inOrder = true;
+  }
+  /** A routine is deleted, and its events with it. That it is gone holds also
+   * when they cannot be deleted now. */
+  removed(routineId: string): void {
+    try { this.options.store()?.forget(routineId); }
+    catch (error) {
+      this.inOrder = false;
+      if (!this.couldNotKeep(error)) console.error("routine: the events of a deleted routine could not be deleted", error);
+    }
+  }
+  /** Whether a run that an event started, and that waited, may still start. */
+  stillStarts({ events = [] }: Pick<RoutineRun, "events">, now: number): string | null {
+    try {
+      const store = this.options.store();
+      return store ? store.tooLate(events, now) : "wait";
+    } catch (error) {
+      // One run that waits must not hold up the others.
+      if (!this.couldNotKeep(error)) throw error;
+      return "wait";
     }
   }
   /** Something changed that it should look at now. */
@@ -145,9 +181,11 @@ export class RoutineWatcher {
         if (!offer.fields.some((one) => one.key === field && one.kind === kind)) return `${offer.appName} does not give "${field}" for this start, so a condition cannot use it`;
       }
     }
-    if (appStarts(version).length && (!this.options.store() || this.cannotKeep)) return "Hattera cannot keep what it sees in an app now, so this routine cannot be turned on";
+    const [first] = appStarts(version);
+    if (first && (!this.options.store() || this.cannotKeep)) return `This routine cannot be turned on now. ${storeTroubleWords(this.appName(first), this.fileTrouble())}`;
     return null;
   }
+  private fileTrouble = () => storeTrouble(this.options.store() ? this.cannotKeep?.error : this.options.storeFailure?.());
   private startProblem(start: AppStart): string | null {
     if (!start.connection) return `Choose the connection to ${this.appName(start)} this routine starts from`;
     const offer = this.offerOf(start);
@@ -198,7 +236,9 @@ export class RoutineWatcher {
     if (!rows) {
       // The manager asks this while it is still being made.
       const start = this.options.manager()?.wantedWatches()?.find((watch) => watch.routineId === routineId)?.start;
-      return start ? { since: this.cannotKeep?.since ?? this.startedAt, why: "no-store", app: this.appName(start) } : null;
+      if (!start) return null;
+      const file = this.fileTrouble();
+      return { since: this.cannotKeep?.since ?? this.startedAt, why: "no-store", app: this.appName(start), ...(file ? { file } : {}) };
     }
     const failing = rows.filter((row) => row.routineId === routineId && row.told && row.failure && row.failingSince !== undefined)
       .sort((a, b) => a.failingSince! - b.failingSince!)[0];
@@ -240,11 +280,13 @@ export class RoutineWatcher {
         store.tryWriting();
         this.slept = true;
       }
+      this.putInOrder();
       await this.lookAtAll(store, wanted, now);
     }
     catch (error) { if (!this.couldNotKeep(error)) throw error; }
     if (this.cannotKeep !== before) return;
     this.cannotKeep = null;
+    if (before) this.options.onStoreUse?.(null);
     for (const routineId of this.toldNoStore) this.options.manager().watchingChanged(routineId);
     this.toldNoStore.clear();
   }
@@ -280,7 +322,8 @@ export class RoutineWatcher {
     if (this.halted) return true;
     const now = this.now();
     if (!this.cannotKeep) console.error("routine: what an app told could not be kept, and is tried again every few minutes", error);
-    this.cannotKeep = { since: this.cannotKeep?.since ?? now, retryAt: now + KEEP_AGAIN_MS };
+    this.cannotKeep = { since: this.cannotKeep?.since ?? now, retryAt: now + KEEP_AGAIN_MS, error };
+    this.options.onStoreUse?.(error);
     this.sayNoStore(this.options.manager().wantedWatches() ?? []);
     return true;
   }

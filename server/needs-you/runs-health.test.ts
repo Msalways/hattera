@@ -15,7 +15,7 @@ import type { CaughtError } from "../../shared/last-resort.mjs";
 import type { SpineHealthResponse } from "../../shared/routing.ts";
 import type { V2Frame } from "../../shared/wire.ts";
 import { frameForMember, VisibleSet, type FrameContext, type Viewer } from "../bot-visibility.ts";
-import { openHdb, type Hdb } from "../hdb/open.ts";
+import { HdbOpenError, openHdb, type Hdb } from "../hdb/open.ts";
 import { clientPayload } from "../live/audience.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { needsYouFor } from "../routes/needs-you.ts";
@@ -24,6 +24,7 @@ import { createRunStore, type NewRun, type RunStore } from "../routing/runs.ts";
 import { NEEDS_YOU_INTERVAL_MS } from "./index.ts";
 import { RUNS_WINDOW_MS } from "./runs.ts";
 import { createServerNeedsYou } from "./server.ts";
+import type { StoreFailure } from "../hdb/store.ts";
 import type { SpineHealthFacts } from "./health.ts";
 
 // Pepper everyone sees; Scout only Ada. The cart room holds Scout.
@@ -62,6 +63,7 @@ function fixture() {
   let runsOn = true;
   const hidden = new Set<string>();
   let restarted: CaughtError | null = null;
+  let storeFailed: StoreFailure | null = null;
   const frames: V2Frame[] = [];
   const needsYou = createServerNeedsYou({
     store: {
@@ -82,6 +84,7 @@ function fixture() {
     runMentions: (text, run) => modelMentions(text, [run], () => []),
     runEndReason: (run) => runs.transitions(run.id).at(-1)?.reason ?? null,
     spineHealth: () => spine,
+    storeFailure: () => storeFailed,
     errorRestart: { last: () => restarted, seen: () => { restarted = null; } },
     broadcast: (frame) => frames.push(frame),
   });
@@ -92,6 +95,7 @@ function fixture() {
     setClock: (at: number) => { clock = at; },
     setRunsOn: (on: boolean) => { runsOn = on; },
     setSpine: (next: SpineHealthFacts | null) => { spine = next; needsYou.healthChanged(); },
+    setStoreFailure: (next: StoreFailure | null) => { storeFailed = next; needsYou.healthChanged(); },
     restarted: () => restarted,
     setRestarted: (next: CaughtError) => { restarted = next; needsYou.healthChanged(); },
   };
@@ -290,6 +294,47 @@ describe("spine health", () => {
     expect(f.needsYou.list().map((item) => item.id)).toEqual([`health:spine:failing:${NOW + 500}`]);
     // off in config: nothing to tell
     f.setSpine(null);
+    expect(f.needsYou.list()).toEqual([]);
+  });
+
+  it("a store that did not open is one item: the store's own with routing off, routing's with it on", () => {
+    const f = fixture();
+    const failed = (at: number) => ({ status: "not_opened" as const, error: new HdbOpenError("schema_too_new", "hattera.db has a newer schema version"), at });
+    f.setStoreFailure(failed(NOW - 9_000));
+    f.setSpine({ health: failedStart, failingSince: null });
+    expect(f.needsYou.list()).toMatchObject([{ health: { component: "spine", status: "not_started" } }]);
+
+    f.setSpine(null);
+    const [item] = f.needsYou.list();
+    expect(needsYouItemSchema.parse(item)).toEqual(item);
+    expect(item).toMatchObject({ kind: "health", health: { component: "store", status: "not_opened" }, blocking: false,
+      createdAt: NOW - 9_000, text: "hattera.db has a newer schema version" });
+    // The next start fails the same way: nothing new to the owner.
+    f.needsYou.setRead([item!.id], "seen");
+    f.setStoreFailure(failed(NOW));
+    expect(f.needsYou.list()).toMatchObject([{ id: item!.id, read: "seen" }]);
+    f.setStoreFailure({ status: "not_opened", error: new Error("disk full"), at: NOW });
+    expect(f.needsYou.list()).toMatchObject([{ read: "new", text: "disk full" }]);
+    f.setStoreFailure(null);
+    expect(f.needsYou.list()).toEqual([]);
+  });
+
+  it("a store that fails while it runs is one item, with routing off or on, gone once it works again", () => {
+    const f = fixture();
+    f.setStoreFailure({ status: "failing", error: new Error("database or disk is full"), at: NOW - 100 });
+    const ids = [null, { health: { ...healthy, start: { state: "started" as const, at: NOW } }, failingSince: null }].map((spine) => {
+      f.setSpine(spine);
+      const items = f.needsYou.list();
+      expect(items).toMatchObject([{ health: { component: "store", status: "failing" }, blocking: false, createdAt: NOW - 100, text: "database or disk is full" }]);
+      expect(needsYouItemSchema.parse(items[0])).toEqual(items[0]);
+      return items[0]!.id;
+    });
+    expect(new Set(ids)).toEqual(new Set([`health:store:failing:${NOW - 100}`]));
+    // Routing says the same of itself: that one is enough.
+    f.setSpine({ health: { ...healthy, status: "failing", failures: 1, lastMessage: "database or disk is full", failingOperations: ["run-settle"] }, failingSince: NOW - 50 });
+    expect(f.needsYou.list()).toMatchObject([{ health: { component: "spine", status: "failing" } }]);
+    f.setSpine(null);
+    f.setStoreFailure(null);
     expect(f.needsYou.list()).toEqual([]);
   });
 

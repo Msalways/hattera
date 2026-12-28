@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AppStart, OfferedStart, WatchTrouble } from "../../shared/routine-starts.ts";
 import type { RoutineInput } from "../../shared/routines.ts";
-import { openHdb } from "../hdb/open.ts";
+import { HdbOpenError, openHdb } from "../hdb/open.ts";
 import { RoutineManager } from "../routines.ts";
 import { WatchProblem, type EventSource, type FoundEvent, type Look, type SourceListener, type Watch } from "./source.ts";
 import { RoutineEventStore } from "./store.ts";
@@ -90,7 +90,7 @@ function harness() {
   const post = postbox(), code = codehost();
   const h = {
     now: start, post, code, told: [] as string[], toldOf: [] as string[][], refused: [] as string[], prompts: [] as string[], confined: [] as (boolean | undefined)[],
-    db: undefined as unknown as DatabaseSync, file: join(dir, "routines.json"), noStore: false, busy: false,
+    db: undefined as unknown as DatabaseSync, file: join(dir, "routines.json"), noStore: false, whyNoStore: undefined as unknown, used: [] as string[], busy: false,
     manager: undefined as unknown as RoutineManager, store: undefined as unknown as RoutineEventStore, watcher: undefined as unknown as RoutineWatcher,
     /** Another process on the same files. */
     open() {
@@ -100,6 +100,7 @@ function harness() {
       h.store = new RoutineEventStore(db);
       const watcher: RoutineWatcher = new RoutineWatcher({
         store: () => h.noStore ? null : h.store, sources: [post, code], manager: () => h.manager, now: () => h.now,
+        storeFailure: () => h.whyNoStore, onStoreUse: (error) => { h.used.push(error === null ? "works" : "fails"); },
         onTrouble: (ids, trouble) => { h.told.push(`${trouble.app}: ${trouble.why}`); h.toldOf.push(ids); },
       });
       h.watcher = watcher;
@@ -109,8 +110,7 @@ function harness() {
         startTurn: async (_bot, _thread, prompt, _on, _source, _error, confined) => { h.prompts.push(prompt); h.confined.push(confined); },
         appProblem: (version) => watcher.problem(version), notWatching: (id) => watcher.notWatching(id),
         onWatchRefused: (routine) => h.refused.push(`${routine.wentOff!.app}: ${routine.wentOff!.why}`),
-        onRemoved: (id) => h.store.forget(id),
-        stillStarts: (run, now) => h.noStore ? "wait" : h.store.tooLate(run.events ?? [], now),
+        onRemoved: (id) => watcher.removed(id), stillStarts: (run, now) => watcher.stillStarts(run, now),
         confinedPrompt: (run, prompt) => {
           const events = (run.events ?? []).map((id) => h.store.event(id));
           return events.some((event) => !event) ? null : `${prompt} ${JSON.stringify(events.map((event) => event!.fields))}`;
@@ -768,6 +768,14 @@ describe("without the file events are kept in", () => {
     expect(h.told).toEqual(["Postbox: no-store"]);
     expect(h.one(clock).notWatching).toBeUndefined();
     expect(() => h.manager.create({ name: "New", prompt: "x", botId: "bot-a", starts: [mailStart], enabled: true }, person)).toThrow(/cannot keep what it sees/);
+    // With the reason, and never in the words of the error: they can name a folder.
+    const why = (error: unknown) => { h.whyNoStore = error; return h.one(id).notWatching?.file; };
+    expect(why(new HdbOpenError("schema_too_new", "/home/ada/data is newer"))).toBe("newer");
+    expect(why(new Error("damaged", { cause: Object.assign(new Error("malformed"), { errcode: 11 }) }))).toBe("damaged");
+    expect(why(Object.assign(new Error("3 MB are free"), { code: "ENOSPC" }))).toBe("full");
+    expect(() => h.manager.create({ name: "New", prompt: "x", botId: "bot-a", starts: [mailStart], enabled: true }, person)).toThrow(/turned on now.*the disk is full/);
+    expect(why(new Error("/home/ada/data cannot be read"))).toBeUndefined();
+    expect(JSON.stringify(h.one(id).notWatching)).not.toContain("ada");
     h.noStore = false;
     await h.at(start + 15 * MINUTE);
     expect(h.one(id).notWatching).toBeUndefined();
@@ -776,7 +784,7 @@ describe("without the file events are kept in", () => {
 });
 
 describe("on a full disk", () => {
-  const full = () => Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR" });
+  const full = () => Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 });
 
   it("looks again every five minutes, says it once, and starts nothing that it could not save", async () => {
     const h = await ready();
@@ -790,12 +798,14 @@ describe("on a full disk", () => {
     expect(h.post.looks - looks).toBe(2);
     expect(said).toHaveBeenCalledTimes(1);
     expect(h.told).toEqual(["Postbox: no-store"]);
-    expect(h.one(id).notWatching).toMatchObject({ why: "no-store", since: start + 5 * MINUTE });
+    expect(h.one(id).notWatching).toMatchObject({ why: "no-store", since: start + 5 * MINUTE, file: "full" });
+    expect(h.used).toEqual(["fails", "fails"]);
     expect(h.runs()).toEqual([]);
     expect(() => h.manager.create({ name: "New", prompt: "x", botId: "bot-a", starts: [mailStart], enabled: true }, person)).toThrow(/cannot keep what it sees/);
 
     failing.mockRestore();
     await h.at(start + 15 * MINUTE);
+    expect(h.used).toEqual(["fails", "fails", "works"]);
     expect(h.one(id).notWatching).toBeUndefined();
     expect(h.outcomes(id)).toEqual(["started"]);
     // The next time it is news again.
@@ -889,6 +899,76 @@ describe("on a full disk", () => {
     for (let at = MINUTE; at < 7 * MINUTE; at += MINUTE) await h.at(start + 2 * HOUR + at);
     expect(h.one(id).notWatching).toBeUndefined();
     expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("starts Hattera all the same, and does afterwards what a start puts in order", async () => {
+    const h = await ready(), id = await h.on();
+    h.post.items.push(mail("m1", start + MINUTE));
+    const settle = vi.spyOn(h.store, "settle").mockImplementation(() => { throw full(); });
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    undo.push(() => { settle.mockRestore(); said.mockRestore(); });
+    await h.at(start + 5 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["waiting"]);
+    settle.mockRestore();
+    // Another start, with the run saved and not yet noted, and nothing can be written.
+    h.close();
+    undo.push(h.open());
+    h.db.exec("PRAGMA query_only = ON");
+    expect(() => h.watcher.start()).not.toThrow();
+    h.watcher.stop();
+    h.watcher.start();
+    undo.push(() => h.watcher.stop());
+    await h.at(start + 6 * MINUTE);
+    expect(h.one(id).notWatching).toMatchObject({ why: "no-store" });
+    h.db.exec("PRAGMA query_only = OFF");
+    await h.at(start + 20 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started"]);
+    expect(h.runs()).toHaveLength(1);
+  });
+
+  it("deletes a routine all the same, and its events once it can", async () => {
+    const h = await ready(), id = await h.on(), stays = await h.on();
+    h.post.items.push(mail("m1", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    undo.push(() => said.mockRestore());
+    h.db.exec("PRAGMA query_only = ON");
+    expect(h.manager.remove(id)).toBe(true);
+    expect(h.outcomes(id)).toHaveLength(1);
+    h.db.exec("PRAGMA query_only = OFF");
+    await h.at(start + 11 * MINUTE);
+    expect([h.outcomes(id), h.outcomes(stays)]).toEqual([[], ["started"]]);
+  });
+
+  it("deletes at the next start the events of a routine that went while there was no store", async () => {
+    const h = await ready(), id = await h.on(), stays = await h.on();
+    h.post.items.push(mail("m1", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    h.noStore = true;
+    h.manager.remove(id);
+    h.noStore = false;
+    h.watcher.start();
+    undo.push(() => h.watcher.stop());
+    expect([h.outcomes(id), h.outcomes(stays)]).toEqual([[], ["started"]]);
+  });
+
+  it("lets a run wait whose event cannot be read, and holds up no other", async () => {
+    const h = await ready();
+    h.busy = true;
+    await h.on();
+    h.post.items.push(mail("m1", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "queued" }]));
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = vi.spyOn(h.store, "tooLate").mockImplementation(() => { throw full(); });
+    undo.push(() => { failing.mockRestore(); said.mockRestore(); });
+    h.busy = false;
+    await h.manager.tick();
+    expect(h.runs()).toMatchObject([{ status: "queued" }]);
+    failing.mockRestore();
+    await h.at(start + 11 * MINUTE);
+    await h.manager.tick();
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
   });
 
   it("does not rest every app for what is wrong with one", async () => {
