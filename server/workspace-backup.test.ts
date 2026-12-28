@@ -5,10 +5,15 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gzipSync } from "node:zlib";
 import { Header } from "tar";
+import { takeScheduledBackup } from "./hdb/backup.ts";
+import { openHdb } from "./hdb/open.ts";
+import { restoreHdb } from "./hdb/restore.ts";
+import { DAMAGED } from "./hdb/damage.ts";
+import { closeStore, openStore, storeFailure } from "./hdb/store.ts";
 import { SessionRegistry } from "./sessions.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  applyPendingWorkspaceRestore, commitPendingWorkspaceRestore, createWorkspaceBackup,
+  applyPendingWorkspaceRestore, commitPendingWorkspaceRestore, createWorkspaceBackup, omittedFromWorkspaceBackup,
   readLastWorkspaceRestore, readPendingWorkspaceRestoreMetadata, readStagedWorkspaceBackup,
   removeWorkspaceBackupJob, stageWorkspaceBackup,
 } from "./workspace-backup.ts";
@@ -30,7 +35,7 @@ function fixture(root: string): DatabaseSync {
   mkdirSync(join(root, "task-workspaces", "bot", "thread"), { recursive: true });
   writeFileSync(join(root, "task-workspaces", "bot", "thread", "binary.bin"), Buffer.alloc(2 * 1024 * 1024, 0xa5));
   json(join(root, "config.json"), { language: "ja", instances: { custom: { driver: "claudeAgent", config: { configDir: join(root, "providers", "account") } } }, apiKey: "private-key-in-config" });
-  json(join(root, "bots.json"), [{ id: "bot", threadId: "thread", cwd: join(root, "task-workspaces", "bot", "thread"), soul: `Do not rewrite this prose mentioning ${root}.`, avatarUrl: "/api/attachments/avatar.png", avatarCrop: "circle", voice: "source-provider-voice", tasks: [{ threadId: "thread", cwd: join(root, "task-workspaces", "bot", "thread") }] }]);
+  json(join(root, "bots.json"), [{ id: "bot", threadId: "thread", cwd: join(root, "task-workspaces", "bot", "thread"), soul: `Do not rewrite this prose mentioning ${root}.`, avatarUrl: "/api/attachments/avatar.png", avatarCrop: "circle", voice: "source-provider-voice", mcpServers: ["notes"], apps: { notes: { tools: { send_note: { for: "source", can: ["send"], input: "shape" } } } }, tasks: [{ threadId: "thread", cwd: join(root, "task-workspaces", "bot", "thread") }] }]);
   json(join(root, "groups.json"), [{ id: "room", memberIds: ["bot"], cwd: "/external/project" }]);
   json(join(root, "routines.json"), { version: 1, routines: [{ id: "routine", enabled: true }], runs: [{ id: "waiting", status: "queued" }, { id: "historical", status: "completed" }] });
   json(join(root, "webhooks.json"), { version: 1, webhooks: [{ id: "hook", endpointId: "endpoint", enabled: true, secretHash: "a".repeat(64) }], deliveries: [{ id: "delivery" }] });
@@ -132,6 +137,7 @@ describe("encrypted full workspace backups", () => {
       expect(restoredBot).not.toHaveProperty("voice");
       // The servers here are this machine's own; the restored bot has none of them.
       expect(restoredBot.mcpServers).toEqual([]);
+      expect(restoredBot.apps).toEqual({});
       expect(readFileSync(join(target, restoredBot.avatarUrl.slice("/api/".length)))).toEqual(AVATAR_BYTES);
       expect(readJson(join(target, "groups.json"))[0].cwd).toBe("/external/project");
       expect(readJson(join(target, "config.json"))).toEqual({ ...connections, language: "ja" });
@@ -187,6 +193,128 @@ describe("encrypted full workspace backups", () => {
       }
     } finally { if (db.isOpen) db.close(); }
   });
+
+  it("exports the open store as one sound file, and a restore never leaves another store's log beside it", async () => {
+    const source = directory();
+    fixture(source).close();
+    const store = openHdb({ dataDir: source, appVersion: "test" });
+    try {
+      expect(existsSync(join(source, "hattera.db-wal"))).toBe(true);
+      const exported = await createWorkspaceBackup(source, { password: PASSWORD, appVersion: "test" });
+      const target = directory();
+      openHdb({ dataDir: target, appVersion: "test" }).close();
+      writeFileSync(join(target, "hattera.db-wal"), "another store's log");
+      const staged = await stageWorkspaceBackup(target, exported.path, { password: PASSWORD });
+      const data = join(target, ".backups", staged.id, "staged", "data");
+      expect(readdirSync(data).filter((name) => name.startsWith("hattera"))).toEqual(["hattera.db"]);
+      commitPendingWorkspaceRestore(target, staged.id);
+      expect(applyPendingWorkspaceRestore(target)).toMatchObject({ restored: true });
+      expect(readdirSync(target).filter((name) => name.startsWith("hattera"))).toEqual(["hattera.db"]);
+      const restored = openHdb({ dataDir: target, appVersion: "test" });
+      // The source's start was still only in its log.
+      expect(restored.db.prepare("SELECT 1 AS n FROM boots WHERE id = ?").get(store.bootId)).toEqual({ n: 1 });
+      restored.close();
+    } finally { store.close(); }
+  }, 30_000);
+
+  it.each([
+    ["its first page", 0, 200],
+    ["a page inside it", 4096 * 60, 4096],
+  ])("is made without a damaged store, with %s gone, says what is missing, and the way out it says works", async (_where, at, length) => {
+    const source = directory();
+    fixture(source).close();
+    const before = openHdb({ dataDir: source, appVersion: "test" });
+    const copy = takeScheduledBackup(before.db, source, "daily", Date.now());
+    before.close();
+    const file = join(source, "hattera.db");
+    const bytes = readFileSync(file);
+    bytes.fill(7, at, at + length);
+    writeFileSync(file, bytes);
+    const make = () => createWorkspaceBackup(source, { password: PASSWORD, appVersion: "test" });
+    const made = await make();
+    expect(made.summary).toMatchObject({ bots: 1, messages: 1 });
+    expect(made.missing).toMatch(/^hattera\.db is damaged, so this backup was made without it\. Missing in it: model routing's choices, .* Bots and chats are in it\. A restore of it starts with a new hattera\.db\.$/);
+    expect(made.summary.warnings).toContain(made.missing);
+    // The person hears the way out as well.
+    expect(storeFailure()).toMatchObject({ status: "failing", error: { message: DAMAGED } });
+    expect(readFileSync(file).equals(bytes)).toBe(true);
+
+    // Who restores it is told, and starts with a new store beside the chats;
+    // what was there is kept with the rest.
+    const target = directory();
+    const old = openHdb({ dataDir: target, appVersion: "test" });
+    old.close();
+    const staged = await stageWorkspaceBackup(target, made.path, { password: PASSWORD });
+    expect(staged.summary.warnings).toContain(made.missing);
+    expect(readdirSync(join(target, ".backups", staged.id, "staged", "data")).filter((name) => name.startsWith("hattera"))).toEqual([]);
+    commitPendingWorkspaceRestore(target, staged.id);
+    const restored = applyPendingWorkspaceRestore(target);
+    expect(existsSync(join(target, "messages.db"))).toBe(true);
+    expect(existsSync(join(restored.safetyCopyPath!, "data", "hattera.db"))).toBe(true);
+    const fresh = openStore({ dataDir: target, appVersion: "test" });
+    expect(fresh.hdb.db.prepare("SELECT count(*) AS n FROM boots").get()).toEqual({ n: 1 });
+    closeStore();
+
+    // As the way out says: the three files go elsewhere, and a start makes a
+    // new one.
+    const elsewhere = directory();
+    for (const name of ["hattera.db", "hattera.db-wal", "hattera.db-shm"]) {
+      if (existsSync(join(source, name))) renameSync(join(source, name), join(elsewhere, name));
+    }
+    openStore({ dataDir: source, appVersion: "test" });
+    try {
+      const whole = await make();
+      expect(whole).not.toHaveProperty("missing");
+      expect(whole.summary.warnings.join()).not.toContain("damaged");
+      expect(storeFailure()).toBeNull();
+    } finally { closeStore(); }
+    // And the copy goes back in.
+    await restoreHdb({ dataDir: source, backupFile: copy, appVersion: "test" });
+    const back = openHdb({ dataDir: source, appVersion: "test" });
+    expect(back.db.prepare("SELECT 1 AS n FROM boots WHERE id = ?").get(before.bootId)).toEqual({ n: 1 });
+    back.close();
+  }, 60_000);
+
+  it("leaves out Hattera's own copies of the store, and an older backup that has them still restores", async () => {
+    const source = directory();
+    fixture(source).close();
+    const store = openHdb({ dataDir: source, appVersion: "test" });
+    takeScheduledBackup(store.db, source, "daily", Date.now());
+    store.close();
+    mkdirSync(join(source, "attachments", "backups"), { recursive: true });
+    writeFileSync(join(source, "attachments", "backups", "mine.txt"), "mine");
+    const exported = await createWorkspaceBackup(source, { password: PASSWORD, appVersion: "test" });
+    const target = directory();
+    const staged = await stageWorkspaceBackup(target, exported.path, { password: PASSWORD });
+    const paths = readJson(join(target, ".backups", staged.id, "staged", "manifest.json")).entries.map((entry: { path: string }) => entry.path);
+    expect(paths.filter((path: string) => path.startsWith("backups"))).toEqual([]);
+    expect(paths).toContain("attachments/backups/mine.txt");
+    expect(exported.summary.exclusions.join()).toContain("backups folder");
+    expect([omittedFromWorkspaceBackup("backups"), omittedFromWorkspaceBackup("backups/a.db"), omittedFromWorkspaceBackup("attachments/backups/mine.txt")]).toEqual([true, true, false]);
+
+    // As a release before this one made it.
+    const staging = join(target, ".backups", staged.id, "staged");
+    mkdirSync(join(staging, "data", "backups"));
+    writeFileSync(join(staging, "data", "backups", "old.db"), "old");
+    const manifest = readJson(join(staging, "manifest.json"));
+    manifest.entries.push({ path: "backups", type: "directory", size: 0, mode: 0o700 }, { path: "backups/old.db", type: "file", size: 3, mode: 0o600, sha256: createHash("sha256").update("old").digest("hex") });
+    manifest.summary.files += 1; manifest.summary.directories += 1; manifest.summary.bytes += 3;
+    json(join(staging, "manifest.json"), manifest);
+    commitPendingWorkspaceRestore(target, staged.id);
+    expect(applyPendingWorkspaceRestore(target)).toMatchObject({ restored: true });
+    expect(readFileSync(join(target, "backups", "old.db"), "utf8")).toBe("old");
+  }, 60_000);
+
+  it("does not call a store damaged that is only locked", async () => {
+    const source = directory();
+    fixture(source).close();
+    openHdb({ dataDir: source, appVersion: "test" }).close();
+    const holder = new DatabaseSync(join(source, "hattera.db"));
+    try {
+      holder.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE");
+      await expect(createWorkspaceBackup(source, { password: PASSWORD, appVersion: "test" })).rejects.toThrow(/^hattera\.db could not be read, so no backup was made: (?!.*damaged)/);
+    } finally { holder.close(); }
+  }, 60_000);
 
   it("also pauses pending chat follow-ups when restoring into the original home", async () => {
     const source = directory();

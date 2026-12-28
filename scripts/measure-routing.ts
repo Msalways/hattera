@@ -45,7 +45,7 @@ export interface MeasureOptions {
   leadBots?: string[];
   /** Window bounds, ms since the epoch, inclusive. Without them the
    * baseline metrics read every record, and the routing report starts at
-   * hattera.db's first boot. */
+   * the first boot with the routing spine. */
   since?: number;
   until?: number;
 }
@@ -539,7 +539,7 @@ const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/\s+/g, " ");
 
 function windowText(window: ReportWindow): string {
   const start = window.since === null ? "the first record" : moment(window.since)!;
-  const why = window.sinceSource === "given" ? "from --since" : window.sinceSource === "first_boot" ? "hattera.db's first boot, when the routing spine first ran" : "hattera.db records no boot";
+  const why = window.sinceSource === "given" ? "from --since" : window.sinceSource === "first_boot" ? "the first boot with the routing spine" : "the routing spine never ran here";
   return `${start} (${why}) to ${moment(window.until)}`;
 }
 

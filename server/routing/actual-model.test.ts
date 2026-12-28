@@ -15,7 +15,8 @@ import { CodexDriver } from "../drivers/codex.ts";
 import { recordEvents } from "../testing/events.ts";
 import { appendUsage, flushUsageLedger, readUsage, usageFileFor } from "../usage-ledger.ts";
 import { actualModelOf } from "./actual-model.ts";
-import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import type { RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { notKnown } from "./model-identity.ts";
 
 const testing = join(dirname(fileURLToPath(import.meta.url)), "..", "testing");

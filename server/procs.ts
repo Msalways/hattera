@@ -103,8 +103,9 @@ export interface CliProcessOwner {
 }
 
 /** Told of every child spawnCli starts, before spawnCli returns, so a crash
- * cannot leave one unrecorded (P2-09: the routing spine's process table and
- * its orphan sweep at the next boot). Installed while the spine runs. */
+ * cannot leave one unrecorded (P2-09: the process table and its orphan sweep at
+ * the next start). Installed when the store opens, and notes nothing once it
+ * is closed (hdb/store.ts). */
 export interface CliProcessRecorder {
   /** `cwd`: the folder it was started in, when the spawn named one.
    * `treeKnown` false: nobody knows whether what it started has ended too. */

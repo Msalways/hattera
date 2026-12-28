@@ -28,7 +28,8 @@ import { leadLabel } from "./lead-routing.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 import { RouteRefusedError } from "./session-models.ts";
-import { chooseSessionModel, missingMoneyYes, needMoneyYesForRun, planRoomTurn, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, turnRouteRefusedTool, type RoutingSpine, type SessionRoute } from "./spine.ts";
+import { chooseSessionModel, missingMoneyYes, needMoneyYesForRun, planRoomTurn, settleDelegatedRun, turnRouteRefusedTool, type RoutingSpine, type SessionRoute } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {

@@ -17,7 +17,8 @@ import { DOING_ASSURANCE } from "./assurance.ts";
 import { createDelegateInternal, HANDOFF_NOT_ROUTABLE } from "./delegate-internal.ts";
 import { externalRoutedRefusal, HANDOFF_DONE_CHECK, handoffRequest, handoffRoleFor, liveDuplicateText, mentionNotFollowedText, splitMentionHandoffs, reworkNothingText, reworkTarget, routingRolesOf } from "./handoffs.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
-import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import type { RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 

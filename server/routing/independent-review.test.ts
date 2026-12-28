@@ -24,7 +24,8 @@ import type { RunRisk } from "./risk.ts";
 import { leadLabel } from "./lead-routing.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
-import { noteTurnError, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { noteTurnError, settleDelegatedRun, type RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 

@@ -13,7 +13,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { failQueuedRun } from "./delegate-internal.ts";
 import type { OutboxRow } from "./outbox.ts";
 import type { PlanInput, QueueEntry } from "./queue.ts";
-import { endQueuedWithoutHandoff, startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { endQueuedWithoutHandoff, startSpineTimers, type RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 

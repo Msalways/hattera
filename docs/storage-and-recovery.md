@@ -7,6 +7,40 @@ a durable filesystem for uploads, agent workspaces, browser profiles, and CLI
 sign-ins. In PostgreSQL mode Compose uses `OMB_POSTGRES_FILES_DIR` under `/data`.
 The server rejects a file directory marked for a different database.
 
+Hattera's own records are kept in `hattera.db` in the data folder, in both
+modes and on every install. It starts at about 1.3 MB. Sound copies of it go to
+`backups/` beside it: the last 7 daily and 4 weekly ones, and hourly ones only
+while model routing has runs at work (the last 24). An update that changes the
+database's layout first keeps a copy there too; the last three of those stay.
+If the file cannot be opened, Hattera starts without it and says so in Needs
+you. It says the same while the file cannot be read or written, for example
+because the disk is full. A full backup leaves `backups/` out, and is made
+without a damaged `hattera.db`: it says what is missing, and a restore of it
+starts with a new file.
+
+Hattera never gives the last room of the disk to this file. It makes a new one
+only with 11 MB free, and updates one only with 11 MB and twice the file's size
+free (once, if an earlier try already took the copy). With less it starts
+without the file and says so in Needs you; make room and start Hattera again.
+A scheduled copy needs its own size and 8 MB, and is tried again every hour.
+
+To put a copy back, stop Hattera and run `hattera db restore FILE`. It is
+refused while a Hattera still has the data folder, also one that hangs. It needs
+a sound `hattera.db` to restore into. If the file is damaged, first move
+`hattera.db`, `hattera.db-wal` and `hattera.db-shm` out of the data folder,
+start Hattera once so that it makes a new one, and stop it. Do the same when
+the file was made by a newer version of Hattera. Without a copy,
+what only the damaged file held is lost: model routing's choices, runs,
+projects and knowledge memory. Bots and chats are not in it.
+
+It also records the engines Hattera starts. If Hattera crashes and one goes on
+without it, the next start ends that one with the helpers it started, and only
+those: its number, start time and program must be the recorded ones, and what
+started it must be gone.
+
+To delete these records, stop Hattera and delete `hattera.db`,
+`hattera.db-wal`, `hattera.db-shm` and `backups/`.
+
 ## Choose a filesystem provider
 
 Compose creates a named volume unless configured otherwise. To use a volume

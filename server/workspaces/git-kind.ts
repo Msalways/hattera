@@ -166,6 +166,9 @@ export interface GitKindDeps {
    * folder (server/lead-review/data-folder.ts). */
   hooksFolder: string;
   platform?: NodeJS.Platform;
+  /** What every work copy waits for first: the engines of an earlier start,
+   * which may still write there, are stopped. */
+  after?: Promise<unknown> | null;
   /** Why a review checkout may not be discarded yet (a run works there,
    * or its engine process has not exited), or null. `remove` asks it for
    * every caller (review-checkouts.ts reviewCheckoutUse). Without it, a
@@ -927,9 +930,10 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     return component.commitIdentity;
   }
 
-  /** One ref write at a time per workspace, in order. */
+  /** One ref write at a time per workspace, in order, the first after
+   * `after`. */
   function queue<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
-    const previous = pending.get(workspaceId) ?? Promise.resolve();
+    const previous = pending.get(workspaceId) ?? deps.after ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(work);
     pending.set(workspaceId, next);
     return next;

@@ -11,10 +11,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { spineHealth } from "./spine-health.ts";
-import {
-  chooseLeadTurn, chooseLevelModel, chooseSessionModel, endRoomRun, hasRoomOverride, levelProblem, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf,
-  fittingRoute, releaseSessionModel, setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine, turnRouteRefusedTool, type SessionRoute,
-} from "./spine.ts";
+import { chooseLeadTurn, chooseLevelModel, chooseSessionModel, endRoomRun, hasRoomOverride, levelProblem, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf, fittingRoute, releaseSessionModel, setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, turnRouteRefusedTool, type SessionRoute } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { RouteRefusedError } from "./session-models.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
@@ -53,9 +51,6 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "level-problem": "may",
   "room-override": "must",
   "run-tool-call": "may",
-  "process-register": "may",
-  "process-facts": "may",
-  "process-exit": "may",
   "reconcile-queued": "may",
   "cancel-run": "must",
   "cancel-request": "may",

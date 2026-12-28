@@ -345,7 +345,7 @@ const featureConfigSchema = z.object({
    * read by assignment instead of per-workspace copies. Off until
    * explicitly enabled — see skillsLibraryEnabled. */
   skillsLibrary: z.boolean().optional(),
-  /** Hattera v2 routing spine (hattera.db, runs, pool, router). Off until
+  /** Hattera v2 routing spine (runs, pool, router). Off until
    * explicitly enabled, so a live upgrade can be turned back; see
    * routingSpineEnabled. */
   routingSpine: z.boolean().optional(),
@@ -647,8 +647,13 @@ const appConfigSchema = z.object({
    * file on a schema error, and one bad server entry must degrade to a
    * skipped entry (customMcpServers), never to a vanished config. */
   mcpServers: z.record(z.string(), z.unknown()).optional(),
+  /** What a person said only changes things, for every bot: by the app (appKey
+   * in mcp-registry.ts) and by the tool, with the input it was said for. Not in
+   * the app's own entry, whose shape an older version checks strictly. */
+  onlyChanges: z.record(z.string(), z.unknown()).optional(),
 });
 const storedAppConfigSchema = appConfigSchema.extend({
+  onlyChanges: appConfigSchema.shape.onlyChanges.catch(undefined),
   browserProfiles: storedBrowserProfilesSchema.optional(),
   /** Read loosely, like mcpServers: a hand-edited provider key that isn't
    * text is dropped here, and a bad name or key later
@@ -660,7 +665,7 @@ const storedAppConfigSchema = appConfigSchema.extend({
       .optional(),
   }).optional(),
 });
-const appConfigPatchSchema = appConfigSchema.omit({ instances: true, mcpServers: true, cliStartup: true, customDomain: true, approvals: true })
+const appConfigPatchSchema = appConfigSchema.omit({ instances: true, mcpServers: true, onlyChanges: true, cliStartup: true, customDomain: true, approvals: true })
   .extend({ threads: threadsPatchSchema.optional(), newBots: newBotsPatchSchema.optional() });
 const jsonObjectSchema = z.record(z.string(), z.json());
 
@@ -681,6 +686,7 @@ export interface AppConfig {
     phone?: "ios" | "android";
   };
   mcpServers?: Record<string, unknown>;
+  onlyChanges?: Record<string, unknown>;
   language?: string;
   xai?: { key?: string; url?: string };
   mistral?: { key?: string };
@@ -1006,10 +1012,11 @@ export function skillsLibraryEnabled(cfg: AppConfig): boolean {
   return cfg.features?.skillsLibrary === true;
  }
 
-/** Opt-in Hattera v2 routing spine: hattera.db in the data folder and the
- * routing records kept there. Off unless enabled by hand in config.json
+/** Opt-in Hattera v2 routing spine: the routing records in hattera.db and
+ * what routes by them. Off unless enabled by hand in config.json
  * (`{"features": {"routingSpine": true}}`) and the server restarted; while
- * off, nothing opens or creates hattera.db and every turn routes as before. */
+ * off, every turn routes as before. hattera.db itself opens at every start
+ * (hdb/store.ts); records an earlier start left there wait untouched. */
 export function routingSpineEnabled(cfg: AppConfig): boolean {
   return cfg.features?.routingSpine === true;
 }
@@ -1052,8 +1059,8 @@ export function taskThreadsEnabled(cfg: AppConfig): boolean {
 }
 
 /** Knowledge and memory (`{"features": {"routingSpine": true, "knowledge":
- * true}}`): episodes, facts and their ledger in hattera.db. The store opens
- * with the routing spine, so the flag takes effect only while the spine is
+ * true}}`): episodes, facts and their ledger in hattera.db. The knowledge
+ * store starts with the routing spine, so the flag takes effect only while the spine is
  * on, and is read when the spine starts (a restart applies a change); off,
  * nothing reads the knowledge tables and v1 memory works as before. */
 export function knowledgeEnabled(cfg: AppConfig): boolean {
@@ -1590,6 +1597,7 @@ export function saveConfig(
   if (checkedPatch.mcpServers !== undefined) {
     disk.mcpServers = jsonObjectSchema.parse(checkedPatch.mcpServers);
   }
+  if (checkedPatch.onlyChanges !== undefined) disk.onlyChanges = jsonObjectSchema.parse(checkedPatch.onlyChanges);
   // the whole list is the unit of change: an add or a delete arrives as the
   // new list, never as a per-item merge
   if (checkedPatch.browserProfiles !== undefined) {

@@ -18,7 +18,7 @@ export const OUTBOUND_DEFAULT_CAP = 25;
 const OUTBOUND_MAX_CAP = 1_000;
 
 /** Tools whose action is one of these words send something somewhere. */
-const SEND_VERBS = new Set([
+export const SEND_VERBS: ReadonlySet<string> = new Set([
   "SEND",
   "SENDS",
   "REPLY",
@@ -45,7 +45,7 @@ const SENT_NOUNS = new Set(["MESSAGE", "COMMENT", "POST", "EMAIL", "MAIL", "INVO
 
 /** A read verb first means the rest of the name is what is being read:
  * REDDIT_GET_POST fetches a post, it does not post. */
-const READ_VERBS = new Set(["GET", "LIST", "FETCH", "SEARCH", "READ", "FIND", "RETRIEVE", "LOOKUP", "DOWNLOAD", "VIEW", "CHECK", "COUNT"]);
+export const READ_VERBS: ReadonlySet<string> = new Set(["GET", "LIST", "FETCH", "SEARCH", "READ", "FIND", "RETRIEVE", "LOOKUP", "DOWNLOAD", "VIEW", "CHECK", "COUNT"]);
 
 /** The action part of a tool name, as upper-case word tokens. Composio's
  * TOOLKIT_ACTION drops its toolkit; an MCP server's mcp__server__action
@@ -59,7 +59,12 @@ function actionTokens(name: string): string[] {
   } else if (/^[A-Z][A-Z0-9]*_[A-Z0-9_]+$/.test(name)) {
     action = name.slice(name.indexOf("_") + 1);
   }
-  return action
+  return nameWords(action);
+}
+
+/** The words of a name, in upper case, however it joins them. */
+export function nameWords(name: string): string[] {
+  return name
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .toUpperCase()
     .split(/[^A-Z0-9]+/)
@@ -71,7 +76,11 @@ export function isOutboundTool(name: string): boolean {
   // A raw API call from the workbench can do anything an app tool can, and
   // nothing here can read which; it is treated as a send.
   if (name === "COMPOSIO_PROXY_EXECUTE") return true;
-  const tokens = actionTokens(name);
+  return wordsSend(actionTokens(name));
+}
+
+/** The same for the words of an action, without the app's own name. */
+export function wordsSend(tokens: readonly string[]): boolean {
   if (tokens.length === 0) return false;
   if (READ_VERBS.has(tokens[0])) return false;
   if (tokens.some((token) => SEND_VERBS.has(token))) return true;

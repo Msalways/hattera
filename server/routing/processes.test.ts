@@ -2,17 +2,20 @@
 // process signalled here is one this test started; every database is a
 // fixture in its own temporary folder.
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { childEnv, DIRECT } from "../child-env.ts";
-import { openHdb, type Hdb } from "../hdb/open.ts";
+import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
+import { closeStore, currentStore, openStore, type Store } from "../hdb/store.ts";
 import { recordStartedElsewhere, spawnCli } from "../procs.ts";
-import { createProcessStore, parseFacts, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts, type ProcessRow } from "./processes.ts";
-import { endProgramsAnd, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
+import { createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts, type ProcessRow, type SeenProcess } from "./processes.ts";
+import { endProgramsAnd, stopRoutingSpine as stopSpine } from "./spine.ts";
+import { spineHealth } from "./spine-health.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 const opened: Hdb[] = [];
 const started: ChildProcess[] = [];
@@ -22,6 +25,7 @@ afterEach(() => {
   for (const hdb of opened.splice(0)) hdb.close();
   for (const child of started.splice(0)) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   for (const pid of pidsToEnd.splice(0)) if (alive(pid)) process.kill(pid, "SIGKILL");
+  vi.restoreAllMocks();
 });
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "omb-processes-"));
@@ -76,6 +80,18 @@ async function sleeper(): Promise<{ child: ChildProcess; facts: ProcessFacts }> 
   return { child, facts };
 }
 
+/** What the system would say of each process, and the signals sent. A group
+ * is its leader alone, unless `members` says who is in it. */
+function watched(look: (pid: number) => SeenProcess | undefined, members = (pid: number) => { const seen = look(pid); return seen ? [`${pid} ${seen.startTime}`] : []; }): { control: ProcessControl; signals: string[] } {
+  const signals: string[] = [];
+  return { signals, control: {
+    facts: () => new Map(),
+    members: async (pids) => new Map(pids.map((pid) => [pid, members(pid)])),
+    look: async (pids) => new Map(pids.flatMap((pid) => { const seen = look(pid); return seen ? [[pid, seen] as const] : []; })),
+    signal: (row, signal) => signals.push(`${signal} ${row.pid}`),
+  } };
+}
+
 describe("process table and orphan sweep (P2-09)", () => {
   it("leaves nothing of a fake engine's process group after a server was killed hard, and ends its row", async () => {
     const dataDir = tempDir();
@@ -101,6 +117,7 @@ describe("process table and orphan sweep (P2-09)", () => {
 
     const spine = startRoutingSpine({ dataDir, appVersion: "9.9.9", orphanGraceMs: 500 });
     const ended = (rows: readonly ProcessRow[]) => rows.map((row) => [row.pid, row.state, row.sessionKey]);
+    await spine.boot.sweep.looked;
     expect(ended(spine.boot.sweep.reaped)).toEqual(outlives ? [[engine, "reaped", "thread-orphan"]] : []);
     expect(ended(spine.boot.sweep.gone)).toEqual(outlives ? [] : [[engine, "gone", "thread-orphan"]]);
     await spine.boot.sweep.done;
@@ -122,14 +139,15 @@ describe("process table and orphan sweep (P2-09)", () => {
     expect(spine.processes.liveUnder("/somewhere")).toMatchObject([{ pid: left!.pid, pgid: process.platform === "win32" ? null : left!.pid, runId: null, sessionKey: null }]);
     stopRoutingSpine();
     const next = startRoutingSpine({ dataDir, appVersion: "9.9.9", orphanGraceMs: 500 });
+    await next.boot.sweep.looked;
     expect(next.boot.sweep.reaped.map((row) => row.pid)).toEqual([left!.pid]);
     await next.boot.sweep.done;
     await until(() => left!.exitCode !== null || left!.signalCode !== null);
     expect(alive(ended!.pid!)).toBe(true);
   }, 60_000);
 
-  it("stops an engine that did outlive its server, with the helper it started, on every system", async () => {
-    const orphan = spawn(process.execPath, [ENGINE], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  it.each(["", "stubborn"])("stops an engine that did outlive its server, with the %s helper it started, on every system", async (helperKind) => {
+    const orphan = spawn(process.execPath, [ENGINE, helperKind], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
     started.push(orphan);
     let out = "";
     orphan.stdout!.on("data", (chunk: Buffer) => (out += chunk.toString()));
@@ -141,6 +159,7 @@ describe("process table and orphan sweep (P2-09)", () => {
     const { hdb, leftLive } = twoBoots();
     const id = leftLive(engine, facts);
     const report = createProcessStore(hdb).sweep({ graceMs: 500 });
+    await report.looked;
     expect(report.reaped.map((row) => [row.id, row.state])).toEqual([[id, "reaped"]]);
     await report.done;
     await until(() => !alive(engine) && !alive(helper));
@@ -159,6 +178,8 @@ describe("process table and orphan sweep (P2-09)", () => {
     expect(report.reaped).toEqual([]);
     expect(report.gone.map((row) => row.id).sort()).toEqual([otherStart, otherExe, neverRead].sort());
     expect(report.gone.every((row) => row.state === "gone" && row.endedAt !== null)).toBe(true);
+    // A number used again is somebody else's; the other two cannot be told.
+    expect(report.left.map((entry) => entry.row.id).sort()).toEqual([otherExe, neverRead].sort());
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(alive(pid)).toBe(true);
     expect(child.exitCode).toBeNull();
@@ -172,7 +193,9 @@ describe("process table and orphan sweep (P2-09)", () => {
     const { hdb, leftLive } = twoBoots();
     const id = leftLive(pid, facts);
     const report = createProcessStore(hdb).sweep({ graceMs: 10 });
+    await report.done;
     expect(report.gone.map((row) => row.id)).toEqual([id]);
+    expect(report.left).toEqual([]);
   });
 
   it("does not say that what a process started is gone where nobody can see it, and a folder it ran in counts as in use until the next start", async () => {
@@ -188,6 +211,7 @@ describe("process table and orphan sweep (P2-09)", () => {
     const [grouped, alone] = [spine.processes.register({ pid: 990_003, pgid: 990_003, cwd: "/somewhere" }), spine.processes.register({ pid: 990_004, pgid: null, cwd: "/somewhere" })];
     stopRoutingSpine();
     const next = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
+    await next.boot.sweep.looked;
     expect([grouped, alone].map(({ id }) => next.processes.get(id))).toMatchObject([{ state: "gone", treeUnknown: false }, { state: "gone", treeUnknown: true }]);
     expect(next.processes.treeUnknownUnder("/somewhere")).toEqual([]);
   });
@@ -217,15 +241,12 @@ describe("process table and orphan sweep (P2-09)", () => {
 
   it("sends SIGTERM to a matching orphan's group at once and SIGKILL after the grace only while it still matches", async () => {
     const { hdb, leftLive } = twoBoots();
-    const facts = new Map<number, ProcessFacts>([[9001, { startTime: "t1", exe: "/bin/engine" }], [9002, { startTime: "t2", exe: "/bin/engine" }]]);
-    const signals: string[] = [];
-    const control: ProcessControl = {
-      facts: (pids) => new Map(pids.flatMap((pid) => (facts.has(pid) ? [[pid, facts.get(pid)!] as const] : []))),
-      signal: (row, signal) => signals.push(`${signal} ${row.pid}`),
-    };
+    const facts = new Map<number, SeenProcess>([[9001, { startTime: "t1", exe: "/bin/engine", orphan: true }], [9002, { startTime: "t2", exe: "/bin/engine", orphan: true }]]);
+    const { control, signals } = watched((pid) => facts.get(pid));
     const stubborn = leftLive(9001, { startTime: "t1", exe: "/bin/engine" });
     const polite = leftLive(9002, { startTime: "t2", exe: "/bin/engine" });
     const report = createProcessStore(hdb, Date.now, control).sweep({ graceMs: 30 });
+    await report.looked;
     expect(report.reaped.map((row) => row.id).sort()).toEqual([stubborn, polite].sort());
     expect(signals.sort()).toEqual(["SIGTERM 9001", "SIGTERM 9002"]);
     // 9002 went away during the grace; its pid may be someone else's by now.
@@ -234,18 +255,130 @@ describe("process table and orphan sweep (P2-09)", () => {
     expect(signals.filter((line) => line.startsWith("SIGKILL"))).toEqual(["SIGKILL 9001"]);
   });
 
-  it("never signals a row that is not its own group's leader (or, on Windows, has a group at all), pid 1, or this process", () => {
+  it("ends a helper that stays after its engine ended, and leaves a group that cannot be told from another alone", async () => {
+    const said = vi.spyOn(console, "log").mockImplementation(() => {});
     const { hdb, leftLive } = twoBoots();
-    const signals: string[] = [];
-    const facts = (pid: number): ProcessFacts => ({ startTime: `t${pid}`, exe: "/bin/x" });
-    const control: ProcessControl = { facts: (pids) => new Map(pids.map((pid) => [pid, facts(pid)])), signal: (row, signal) => signals.push(`${signal} ${row.pid}`) };
+    const groups = new Map([[9001, ["9001 t1", "9011 t1"]], [9002, ["9002 t1", "9012 t1"]], [9003, ["9003 t1"]]]);
+    const { control, signals } = watched(() => ({ startTime: "t1", exe: "/bin/engine", orphan: true }), (pid) => groups.get(pid)!);
+    for (const pid of groups.keys()) leftLive(pid, { startTime: "t1", exe: "/bin/engine" });
+    const report = createProcessStore(hdb, Date.now, control).sweep({ graceMs: 30 });
+    await report.looked;
+    expect(report.reaped).toHaveLength(3);
+    groups.set(9001, ["9011 t1", "9021 t2"]);
+    // Nobody of the group that was ours: its number may have been given anew,
+    // even to a helper with a number seen before.
+    groups.set(9002, ["9012 t2", "9022 t2"]);
+    groups.set(9003, []);
+    await report.done;
+    expect(signals.filter((line) => line.startsWith("SIGKILL"))).toEqual(["SIGKILL 9001"]);
+    expect(said.mock.calls.flat().filter((line) => /left alone/.test(String(line)))).toEqual([expect.stringContaining("process 9002")]);
+  });
+
+  it("sends no SIGKILL when the system does not say who is left", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { hdb, leftLive } = twoBoots();
+    leftLive(9001, { startTime: "t1", exe: "/bin/engine" });
+    const { control, signals } = watched(() => ({ startTime: "t1", exe: "/bin/engine", orphan: true }));
+    const report = createProcessStore(hdb, Date.now, control).sweep({ graceMs: 30 });
+    await report.looked;
+    control.members = () => Promise.reject(new Error("no answer in time"));
+    await report.done;
+    expect(signals).toEqual(["SIGTERM 9001"]);
+    expect(said.mock.calls.flat().join()).toContain("no answer in time");
+  });
+
+  it("never signals a row that is not its own group's leader (or, on Windows, has a group at all), pid 1, or this process", async () => {
+    const { hdb, leftLive } = twoBoots();
+    const facts = (pid: number): SeenProcess => ({ startTime: `t${pid}`, exe: "/bin/x", orphan: true });
+    const { control, signals } = watched(facts);
     leftLive(7001, facts(7001), 7000);
     leftLive(1, facts(1));
     leftLive(process.pid, facts(process.pid));
     const report = createProcessStore(hdb, Date.now, control).sweep({ graceMs: 10 });
+    await report.done;
     expect(report.reaped).toEqual([]);
     expect(report.gone).toHaveLength(3);
     expect(signals).toEqual([]);
+  });
+
+  it("leaves a process whose own Hattera still runs, and looks at it again at the next start", async () => {
+    // As in a copy of a data folder: every mark matches, and the first
+    // Hattera is at work with it.
+    const { hdb, leftLive } = twoBoots();
+    let orphan = false;
+    const { control, signals } = watched(() => ({ startTime: "t1", exe: "/bin/engine", orphan }));
+    const id = leftLive(9001, { startTime: "t1", exe: "/bin/engine" });
+    const store = createProcessStore(hdb, Date.now, control);
+    const report = store.sweep({ graceMs: 10 });
+    await report.done;
+    expect([report.reaped, report.gone, signals]).toEqual([[], [], []]);
+    expect(report.left).toMatchObject([{ row: { id, state: "live" }, why: expect.stringContaining("still runs") }]);
+    orphan = true;
+    const next = store.sweep({ graceMs: 10 });
+    await next.done;
+    expect(next.reaped.map((row) => row.id)).toEqual([id]);
+    expect(signals).toEqual(["SIGTERM 9001", "SIGKILL 9001"]);
+  });
+
+  it("ends nothing and forgets nothing when the system does not answer", async () => {
+    const { hdb, leftLive } = twoBoots();
+    const id = leftLive(9001, { startTime: "t1", exe: "/bin/engine" });
+    const signals: string[] = [];
+    const store = createProcessStore(hdb, Date.now, { facts: () => new Map(), members: async () => new Map(), look: () => Promise.reject(new Error("no answer in time")), signal: (row) => signals.push(String(row.pid)) });
+    const report = store.sweep({ graceMs: 10 });
+    await report.done;
+    expect(report.left).toMatchObject([{ row: { id }, why: expect.stringContaining("no answer in time") }]);
+    expect(store.get(id)?.state).toBe("live");
+    expect(signals).toEqual([]);
+  });
+
+  it("ends nothing once the store was closed while it looked", async () => {
+    const { hdb, leftLive } = twoBoots();
+    leftLive(9001, { startTime: "t1", exe: "/bin/engine" });
+    const { control, signals } = watched(() => ({ startTime: "t1", exe: "/bin/engine", orphan: true }));
+    const report = createProcessStore(hdb, Date.now, control).sweep({ graceMs: 10 });
+    hdb.close();
+    await report.done;
+    expect(signals).toEqual([]);
+  });
+
+  it("does not look at all when no earlier start left a process", () => {
+    const { hdb } = twoBoots();
+    const report = createProcessStore(hdb, Date.now, { facts: () => new Map(), members: async () => new Map(), look: () => { throw new Error("looked"); }, signal: () => undefined }).sweep();
+    expect(report.looked).toBeNull();
+  });
+
+  it.skipIf(process.platform === "win32")("sees that a process of another running program is no orphan, and one whose parent died is", async () => {
+    // A parent that is not this process, with a child that outlives it.
+    const parent = spawn(process.execPath, ["-e", `const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }); console.log(c.pid); setInterval(() => {}, 1000);`], { stdio: ["ignore", "pipe", "ignore"] });
+    started.push(parent);
+    let out = "";
+    parent.stdout!.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    await until(() => out.includes("\n"));
+    const pid = Number(out.trim());
+    pidsToEnd.push(pid);
+    const facts = await readProcessFacts(pid);
+    expect((await readProcessesNow([pid])).get(pid)).toEqual({ ...facts, orphan: false });
+    parent.kill("SIGKILL");
+    await until(() => parent.signalCode !== null);
+    await vi.waitFor(async () => expect((await readProcessesNow([pid])).get(pid)).toEqual({ ...facts, orphan: true }), 10_000);
+    // One that is gone, beside a number no process here can have.
+    process.kill(pid, "SIGKILL");
+    await vi.waitFor(async () => expect((await readProcessesNow([pid, 2 ** 22 + 12_345])).size).toBe(0), 10_000);
+  }, 30_000);
+
+  it("reads the parent beside the facts of ps and PowerShell", () => {
+    const mac = "  123     1 Wed Dec 16 21:43:01 2026 /usr/local/bin/node\n";
+    expect(parseLook(`${mac} 124 77 Wed Dec 16 21:43:02 2026 /My App/engine\n 125 ${process.pid} Wed Dec 16 21:43:03 2026 /bin/x\n`, "darwin")).toEqual(new Map([
+      [123, { startTime: "ps:Wed Dec 16 21:43:01 2026", exe: "/usr/local/bin/node", orphan: true }],
+      [124, { startTime: "ps:Wed Dec 16 21:43:02 2026", exe: "/My App/engine", orphan: false }],
+      // Its parent is this very process, so no other Hattera has it.
+      [125, { startTime: "ps:Wed Dec 16 21:43:03 2026", exe: "/bin/x", orphan: true }],
+    ]));
+    expect(parseLook("0|8124|2026-12-16T20:43:01Z|C:\\node.exe\r\n44|8125|2026-12-16T20:43:02Z|C:\\node.exe\r\n", "win32")).toEqual(new Map([
+      [8124, { startTime: "win32:2026-12-16T20:43:01Z", exe: "C:\\node.exe", orphan: true }],
+      [8125, { startTime: "win32:2026-12-16T20:43:02Z", exe: "C:\\node.exe", orphan: false }],
+    ]));
   });
 
   it("sweeps before it looks at cut turns and before unfinished runs are marked, so nothing resumes beside an orphan", () => {
@@ -271,5 +404,120 @@ describe("process table and orphan sweep (P2-09)", () => {
       [8124, { startTime: "win32:2026-12-16T20:43:01.1234560Z", exe: "C:\\Program Files\\nodejs\\node.exe" }],
     ]));
     expect(parseFacts("garbage\n", "darwin").size).toBe(0);
+  });
+});
+
+describe("programs of an install without model routing", () => {
+  const engine = (args: string[] = [], cwd?: string) => {
+    const child = spawnCli(process.execPath, args.length ? args : ["-e", "setInterval(() => {}, 1000)"], { env: childEnv({ pass: DIRECT }), stdio: ["pipe", "pipe", "pipe"], ...(cwd ? { cwd } : {}) }, { threadId: "thread-1" });
+    started.push(child);
+    return child;
+  };
+  const rowsOf = (store: Store) => store.hdb.db.prepare("SELECT pid, session_key, os_start_time, cwd, state, exit_code FROM run_processes ORDER BY started_at, id").all() as { pid: number; session_key: string; os_start_time: string | null; cwd: string | null; state: string; exit_code: number | null }[];
+
+  it("are recorded with their start time and folder, and end with their exit", async () => {
+    const store = openStore({ dataDir: tempDir(), appVersion: "9.9.9" });
+    const cwd = tempDir();
+    const child = engine([], cwd);
+    expect(rowsOf(store)).toMatchObject([{ pid: child.pid, session_key: "thread-1", cwd, state: "live" }]);
+    await until(() => rowsOf(store)[0]!.os_start_time !== null);
+    child.kill("SIGKILL");
+    await until(() => rowsOf(store)[0]!.state === "exited");
+    // The one that ends once the store closed writes to nothing.
+    const late = engine();
+    closeStore();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    late.kill("SIGKILL");
+    await until(() => late.signalCode !== null);
+    // And one started then is not recorded, and runs.
+    const after = engine(["-e", "process.exit(7)"]);
+    await until(() => after.exitCode !== null);
+    expect(after.exitCode).toBe(7);
+    expect(error).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it("are stopped at the next start when they outlived a crash, and only what was left alone is said beside it", async () => {
+    const dataDir = tempDir();
+    const crashed = openHdb({ dataDir, appVersion: "9.9.9" });
+    for (const [id, pid] of [["p-1", 9001], ["p-2", 9002], ["p-3", 9003]] as const) {
+      crashed.db.prepare("INSERT INTO run_processes (id, pid, pgid, os_start_time, exe, boot_id, state, started_at) VALUES (?, ?, ?, ?, '/bin/engine', ?, 'live', 1)").run(id, pid, pid, `t${pid}`, crashed.bootId);
+    }
+    crashed.close();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { control, signals } = watched((pid) => (pid === 9002 ? undefined : { startTime: `t${pid}`, exe: "/bin/engine", orphan: pid === 9001 }));
+    const store = openStore({ dataDir, appVersion: "9.9.9", processControl: control, orphanGraceMs: 10 });
+    await store.sweep.done;
+    expect(signals).toEqual(["SIGTERM 9001", "SIGKILL 9001"]);
+    expect(rowsOf(store).map((row) => [row.pid, row.state])).toEqual([[9001, "reaped"], [9002, "gone"], [9003, "live"]]);
+    const said = log.mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith("[processes]"));
+    expect(said).toEqual(["[processes] 1 engine process(es) left running by an earlier start stopped; 1 already gone", expect.stringMatching(/process 9003 of an earlier start left alone: .*second Hattera/)]);
+  });
+
+  it("do not hold up a start that the system does not answer", async () => {
+    const dataDir = tempDir();
+    const crashed = openHdb({ dataDir, appVersion: "9.9.9" });
+    crashed.db.prepare("INSERT INTO run_processes (id, pid, pgid, os_start_time, exe, boot_id, state, started_at) VALUES ('p-1', 9001, 9001, 't', '/bin/engine', ?, 'live', 1)").run(crashed.bootId);
+    crashed.close();
+    const store = openStore({ dataDir, appVersion: "9.9.9", processControl: { facts: () => new Map(), members: async () => new Map(), look: () => new Promise(() => {}), signal: () => undefined } });
+    await store.start();
+    expect(currentStore()).toBe(store);
+  });
+
+  it("start as before when the store did not open: nothing is recorded, nothing is ended", async () => {
+    const dataDir = tempDir();
+    writeFileSync(join(dataDir, HDB_FILE_NAME), "no database");
+    const signal = vi.fn();
+    expect(() => openStore({ dataDir, appVersion: "9.9.9", processControl: { facts: () => new Map(), members: async () => new Map(), look: async () => new Map(), signal } })).toThrow(/damaged/);
+    const child = engine(["-e", "process.exit(7)"]);
+    await until(() => child.exitCode !== null);
+    expect(child.exitCode).toBe(7);
+    expect(signal).not.toHaveBeenCalled();
+  });
+
+  it("run on when they cannot be recorded, which is said once until it works again", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const store = openStore({ dataDir: tempDir(), appVersion: "9.9.9" });
+    const said = () => error.mock.calls.filter(([line]) => /could not record process/.test(String(line))).length;
+    const hide = () => store.hdb.db.exec("ALTER TABLE run_processes RENAME TO hidden");
+    const show = () => store.hdb.db.exec("ALTER TABLE hidden RENAME TO run_processes");
+    hide();
+    const children = [engine(), engine()];
+    expect(children.every((child) => alive(child.pid!))).toBe(true);
+    expect(said()).toBe(1);
+    show();
+    engine();
+    hide();
+    engine();
+    show();
+    expect(said()).toBe(2);
+    expect(rowsOf(store)).toHaveLength(1);
+  });
+
+  it("leave no row of an ended one for longer than 90 days, unless a run owns it", () => {
+    const { hdb } = twoBoots();
+    const processes = createProcessStore(hdb);
+    hdb.db.exec("PRAGMA foreign_keys = OFF");
+    const add = hdb.db.prepare("INSERT INTO run_processes (id, pid, boot_id, state, started_at, ended_at, run_id) VALUES (?, 1, ?, ?, 1, ?, ?)");
+    add.run("old", hdb.bootId, "exited", 99, null);
+    add.run("young", hdb.bootId, "exited", 100, null);
+    add.run("live", hdb.bootId, "live", null, null);
+    add.run("of-a-run", hdb.bootId, "exited", 99, "run-1");
+    processes.prune(100);
+    expect((hdb.db.prepare("SELECT id FROM run_processes ORDER BY id").all() as { id: string }[]).map((row) => row.id)).toEqual(["live", "of-a-run", "young"]);
+  });
+
+  it("show in the health of routing while it runs, and no longer", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spine = startRoutingSpine({ dataDir: tempDir(), appVersion: "9.9.9" });
+    spine.hdb.db.exec("ALTER TABLE run_processes RENAME TO hidden");
+    engine();
+    expect(spineHealth()).toMatchObject({ status: "failing", lastOperation: "process-register", lastKind: "may" });
+    spine.hdb.db.exec("ALTER TABLE hidden RENAME TO run_processes");
+    engine();
+    expect(spineHealth()).toMatchObject({ status: "recovered", failingOperations: [] });
+    stopSpine();
+    spine.hdb.db.exec("ALTER TABLE run_processes RENAME TO hidden");
+    engine();
+    expect(spineHealth()).toMatchObject({ status: "recovered", failures: 1 });
   });
 });

@@ -12,7 +12,8 @@ import { cancelRequestedFrom, cancelRun, PARENT_CANCELLED, type CancelDeps } fro
 import type { OutboxRow } from "./outbox.ts";
 import { createProcessStore, type ProcessControl } from "./processes.ts";
 import type { NewRun, Run } from "./runs.ts";
-import { startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { startSpineTimers, type RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 
@@ -34,7 +35,7 @@ async function world(): Promise<World> {
   spine.timers.handle("run_resume", () => {});
   await startSpineTimers();
   const signals: { pid: number; signal: string }[] = [];
-  const control: ProcessControl = { facts: () => new Map(), signal: (row, signal) => void signals.push({ pid: row.pid, signal }) };
+  const control: ProcessControl = { facts: () => new Map(), members: async () => new Map(), look: async () => new Map(), signal: (row, signal) => void signals.push({ pid: row.pid, signal }) };
   const processes = createProcessStore(spine.hdb, Date.now, control);
   const stoppedLive: string[] = [];
   const deps: CancelDeps = { runs: spine.runs, outbox: spine.outbox, timers: spine.timers, processes, stopLive: (run) => void stoppedLive.push(run.id), graceMs: 0 };

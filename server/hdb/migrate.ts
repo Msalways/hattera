@@ -19,6 +19,8 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
+import { MOVE_ASIDE } from "./damage.ts";
+
 export interface HdbMigration {
   /** A positive integer, reserved per slice. The list is in increasing order
    * and may have gaps for reserved numbers that have not landed yet. */
@@ -77,7 +79,7 @@ export function verifyApplied(db: DatabaseSync, migrations: readonly HdbMigratio
   const version = schemaVersion(db);
   const latest = migrations.at(-1)?.number ?? 0;
   if (version > latest) {
-    throw new HdbOpenError("schema_too_new", `hattera.db has schema version ${version}, but this version of Hattera knows up to ${latest}. Update Hattera, or restore a backup from the backups folder.`);
+    throw new HdbOpenError("schema_too_new", `hattera.db has schema version ${version}, but this version of Hattera knows up to ${latest}. Update Hattera, or stop it, ${MOVE_ASIDE} To put back a copy from backups, stop it and run "hattera db restore FILE".`);
   }
   if (version === 0) return new Set();
   const byNumber = new Map(migrations.map((migration) => [migration.number, migration]));

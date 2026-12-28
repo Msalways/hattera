@@ -314,7 +314,7 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     expect(report.leadPrefix).toMatchObject({ leadTurns: 5, turnsWithPromptBytes: 4, meanStableBytes: 8_000 });
   });
 
-  it("without --since, the routing report starts at hattera.db's first boot", () => {
+  it("without --since, the routing report starts at the first boot with the routing spine", () => {
     const report = measureRouting({ dataDir: folder });
     expect(report.window).toBeNull();
     expect(report.routing?.window.sinceSource).toBe("first_boot");

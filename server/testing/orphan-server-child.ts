@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { childEnv, DIRECT } from "../child-env.ts";
 import { spawnCli } from "../procs.ts";
-import { startRoutingSpine } from "../routing/spine.ts";
+import { startRoutingSpine } from "./spine-with-store.ts";
 
 const [dataDir] = process.argv.slice(2);
 if (!dataDir) throw new Error("usage: orphan-server-child.ts <dataDir>");
