@@ -8,7 +8,8 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "../routing/spine.ts";
+import type { RoutingSpine } from "../routing/spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { plantSecrets } from "../testing/planted-env.ts";
 import { fixtureRepo, OWNER, setGates } from "../testing/workspace-fixture.ts";
 

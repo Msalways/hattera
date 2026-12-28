@@ -23,7 +23,8 @@ import type { RunsResponse } from "../../shared/routing.ts";
 import { runCardOf } from "./room-thread-runs.ts";
 import { createChatReports, type Report } from "./chat-reports.ts";
 import { outsideChoices, type ModelSettings } from "./own-choice.ts";
-import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import type { RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { entryOf, whyNotUsable } from "./usable.ts";
 
 afterEach(() => stopRoutingSpine());

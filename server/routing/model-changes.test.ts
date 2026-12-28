@@ -11,7 +11,8 @@ import { DATA_DIR } from "../config.ts";
 import type { ModelSelection } from "../contracts.ts";
 import { Store } from "../store.ts";
 import { createModelChanges, type ModelChanges, type V1ModelState } from "./model-changes.ts";
-import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import type { RoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 // Neutral placeholders: routing code and its tests name no real engine.
 const sel = (instanceId: string, model: string): ModelSelection => ({ instanceId, model });

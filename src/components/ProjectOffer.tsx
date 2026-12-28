@@ -2,8 +2,8 @@
 // folder is in a git repository Hattera does not know as a project, offer to
 // register it, so what the bots learn about it is kept with the project
 // instead of the owner's personal memory. The owner confirms; nothing is
-// registered on its own. Projects live in hattera.db, so with the routing
-// spine off (409) or for a session that may not read projects (403) the
+// registered on its own. Projects belong to the routing spine, so with it
+// off (409) or for a session that may not read projects (403) the
 // offer stays hidden.
 import { useEffect, useState } from "react";
 import { GitBranch } from "lucide-react";

@@ -12,7 +12,7 @@ import { knownBy, option, testAccount } from "../testing/named-accounts.ts";
 import { publicList } from "../testing/public-list.ts";
 import { LEVELS, perLevel, type Level, type PoolGroups, type PoolKey, type PoolPatch, type PoolResponse } from "../../shared/routing.ts";
 import { deliveredNotices } from "../workspaces/notices.ts";
-import { startRoutingSpine, stopRoutingSpine } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => stopRoutingSpine());
 

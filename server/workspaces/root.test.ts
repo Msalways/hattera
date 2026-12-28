@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { hardStop } from "../lead-review/hard-stops.ts";
 import { dataFolderGuard } from "../lead-review/data-folder.ts";
-import { startRoutingSpine, stopRoutingSpine, workspacePlaces } from "../routing/spine.ts";
+import { workspacePlaces } from "../routing/spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { fixtureRepo, OWNER, temp } from "../testing/workspace-fixture.ts";
 import { workspaceProcessEnv } from "./git-kind.ts";
 import { defaultWorkspaceRoot, legacyWorkspaceRoot, workspaceFolder, workspaceRoot } from "./root.ts";

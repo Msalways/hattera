@@ -10,6 +10,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
@@ -170,6 +171,13 @@ it.each(ENGINES)("$id is given Hattera's address, and the app's address and key 
   const [before, call] = [mail.calls.length, await open(spec)];
   expect(await call()).toContain("recorded");
   expect(mail.calls).toHaveLength(before + 1);
+  // Noted on every install: this server has model routing off.
+  const store = new DatabaseSync(join(fixture.info.dataDir, "hattera.db"), { readOnly: true });
+  try {
+    expect(store.prepare("SELECT connection, name, outcome FROM connection_calls WHERE bot_id = ?").all(bot)).toEqual([{ connection: "mail", name: TOOL, outcome: "ok" }]);
+  } finally {
+    store.close();
+  }
   expect(JSON.stringify(mail.seenHeaders)).not.toContain(spec.headers.Authorization);
   const starts = readFileSync(leaksOf(id), "utf8").trim().split("\n");
   expect(starts.filter((names) => names !== "[]")).toEqual([]);

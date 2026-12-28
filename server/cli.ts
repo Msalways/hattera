@@ -1508,7 +1508,6 @@ async function runDbRestore(options: CliOptions): Promise<number> {
       dataDir: options.dataDir,
       backupFile: options.backupFile!,
       appVersion: serverVersion(),
-      serverRunning: async () => (await findLocalRuntime(options.dataDir)) !== null,
     });
     if (options.json) {
       console.log(JSON.stringify(report));

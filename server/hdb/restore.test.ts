@@ -1,20 +1,24 @@
 // P2-15 acceptance tests: scheduled backups and the offline restore with
 // ledgers carried forward. Every database is a fixture in its own temporary
 // folder; nothing here reads or writes a live data folder, and no server is
-// started (the "server holds the database" check is the CLI's, injected).
+// started: a test holds the lock of the data folder in its place.
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { childEnv, DIRECT } from "../child-env.ts";
+import { acquireDataDirLease } from "../data-dir-lease.ts";
 import { createModelChangeLedger } from "../routing/model-changes.ts";
 import { createQuotaLedger } from "../routing/quota.ts";
 import { createOutbox } from "../routing/outbox.ts";
 import { createRunQueue } from "../routing/queue.ts";
 import { createRunStore } from "../routing/runs.ts";
-import { startRoutingSpine, startSpineTimers, stopRoutingSpine } from "../routing/spine.ts";
+import { startSpineTimers } from "../routing/spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { createTimerService } from "../routing/timers.ts";
 import { testClock } from "../testing/test-clock.ts";
 import { migrationsUpTo } from "../testing/runs-fixture.ts";
@@ -40,7 +44,6 @@ function close(hdb: Hdb): void {
   opened.splice(opened.indexOf(hdb), 1);
 }
 const count = (db: DatabaseSync, table: string) => Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
-const notRunning = () => false;
 
 const selection = { instanceId: "engine-a", model: "model-1" };
 let decisionSeq = 0;
@@ -93,7 +96,7 @@ function historyAndBackup() {
 describe("restore with ledgers carried forward (P2-15)", () => {
   it("puts the mutable tables back to T0, keeps every ledger row, and writes one restores row with the counts", async () => {
     const { dataDir, backupFile, before, later, counts } = historyAndBackup();
-    const report = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9", serverRunning: notRunning });
+    const report = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9" });
     expect(report.carried).toEqual({ run_transitions: 30, model_changes: 30, route_decisions: 30 });
     expect(report.interruptedRuns).toEqual([before.id]);
     // Transitions of runs created after T0 refer to runs the backup lacks.
@@ -126,7 +129,7 @@ describe("restore with ledgers carried forward (P2-15)", () => {
     createRunQueue(hdb).enqueue({ kind: "run", ref: waiting.id, target: { kind: "role", id: "builder" }, payload: {} });
     const backupFile = takeScheduledBackup(hdb.db, dataDir, "daily", Date.now());
     close(hdb);
-    const report = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9", serverRunning: notRunning });
+    const report = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9" });
     expect(report.interruptedRuns).toEqual([waiting.id]);
     const restored = open(dataDir);
     expect(createRunStore(restored).get(waiting.id)).toMatchObject({ status: "interrupted", interruptReason: "restored" });
@@ -139,23 +142,59 @@ describe("restore with ledgers carried forward (P2-15)", () => {
     const backupFile = takeScheduledBackup(older.db, dataDir, "weekly", Date.now());
     close(older);
     close(open(dataDir));
-    const report = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9", serverRunning: notRunning });
+    const report = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9" });
     expect(report.backupSchema).toBe(60);
     const hdb = open(dataDir);
     expect(hdb.db.prepare("SELECT count(*) AS n FROM restores").get()).toEqual({ n: 1 });
     close(hdb);
 
-    await expect(restoreHdb({ dataDir, backupFile: join(dataDir, HDB_FILE_NAME), appVersion: "9.9.9", serverRunning: notRunning, migrations: migrationsUpTo(62) }))
+    await expect(restoreHdb({ dataDir, backupFile: join(dataDir, HDB_FILE_NAME), appVersion: "9.9.9", migrations: migrationsUpTo(62) }))
       .rejects.toThrow(/newer than this version of Hattera knows \(62\)/);
   });
 
   it("refuses while the server holds the database, and changes nothing", async () => {
     const { dataDir, backupFile, counts } = historyAndBackup();
-    await expect(restoreHdb({ dataDir, backupFile, appVersion: "9.9.9", serverRunning: () => true })).rejects.toBeInstanceOf(RestoreRefused);
+    // The lock a server holds from its start to its end, also while it is silent.
+    const server = acquireDataDirLease(dataDir);
+    const refused = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9" }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(RestoreRefused);
+    expect((refused as Error).message).toMatch(/^Hattera has to be stopped first \(hattera stop\)\. Hattera is already using this data directory \(process \d+\)/);
+    server.release();
     const hdb = open(dataDir);
     expect(count(hdb.db, "run_transitions")).toBe(counts.run_transitions);
     expect(count(hdb.db, "restores")).toBe(0);
     expect(readdirSync(dataDir).filter((name) => name.startsWith("restore-"))).toEqual([]);
+  });
+
+  it("lets no server start while it works, and any start again when it is done or was refused", async () => {
+    const { dataDir, backupFile } = historyAndBackup();
+    const startIsRefused = () => {
+      try {
+        acquireDataDirLease(dataDir).release();
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    const during: boolean[] = [];
+    const now = () => {
+      during.push(startIsRefused());
+      return Date.now();
+    };
+    await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9", now });
+    expect(startIsRefused()).toBe(false);
+    await expect(restoreHdb({ dataDir, backupFile, appVersion: "9.9.9", now: () => { now(); throw new Error("no clock"); } })).rejects.toThrow("no clock");
+    expect(during).toEqual([true, true]);
+    expect(startIsRefused()).toBe(false);
+  });
+
+  it("is not kept out by the lock of a server that crashed", async () => {
+    const { dataDir, backupFile } = historyAndBackup();
+    const lease = pathToFileURL(fileURLToPath(new URL("../../electron/data-dir-lease.mjs", import.meta.url))).href;
+    const crashed = spawnSync(process.execPath, ["--input-type=module", "-e", `import { acquireDataDirLease } from ${JSON.stringify(lease)}; acquireDataDirLease(process.argv[1]); process.exit(1);`, dataDir], { env: childEnv({ pass: DIRECT }) });
+    expect(crashed.status).toBe(1);
+    expect(existsSync(join(dataDir, "openmausbot-server.lease"))).toBe(true);
+    await expect(restoreHdb({ dataDir, backupFile, appVersion: "9.9.9" })).resolves.toMatchObject({ backupFile });
   });
 
   it("records the rewound quota thresholds as the next version, so the next change does not reuse a carried one", async () => {
@@ -167,7 +206,7 @@ describe("restore with ledgers carried forward (P2-15)", () => {
     quota.setPolicy({ avoidAbovePercent: 60 }, { actor: "owner" });
     quota.setPolicy({ avoidAbovePercent: 50 }, { actor: "owner" });
     close(hdb);
-    const report = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9", serverRunning: notRunning });
+    const report = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9" });
     expect(report.carried).toMatchObject({ quota_policy_versions: 2 });
     const restored = open(dataDir);
     const after = createQuotaLedger(restored);

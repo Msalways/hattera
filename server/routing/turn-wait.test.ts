@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { spineProject } from "../testing/spine-project.ts";
 import { cancelRun } from "./cancel.ts";
-import { delegatedRunHandover, delegatedTurnRead, startAfterWait, startRoutingSpine, stopRoutingSpine, WORK_COPY_READ_MS } from "./spine.ts";
+import { delegatedRunHandover, delegatedTurnRead, startAfterWait, WORK_COPY_READ_MS } from "./spine.ts";
+import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
 afterEach(() => {
   vi.useRealTimers();

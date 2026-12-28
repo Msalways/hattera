@@ -23,6 +23,7 @@ import { createSetupSource, SETUP_SOURCE, type SetupFacts } from "./setup-notice
 import { createMemorySource, MEMORY_SOURCE } from "./memory-notice.ts";
 import type { ReviewCounts } from "../knowledge/review.ts";
 import { createRunSource, RUN_SOURCE, type RunAcceptState, type RunReader } from "./runs.ts";
+import type { StoreFailure } from "../hdb/store.ts";
 import { createHealthSource, errorRestartItems, HEALTH_SOURCE, type SpineHealthFacts } from "./health.ts";
 import type { Run } from "../routing/runs.ts";
 import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
@@ -67,6 +68,8 @@ export interface ServerNeedsYouDeps {
   /** The routing spine's health, or null while features.routingSpine is
    * off (health.ts). */
   spineHealth?(): SpineHealthFacts | null;
+  /** Why the store did not open, or null (hdb/store.ts). */
+  storeFailure?(): StoreFailure | null;
   /** This server's last restart after an internal error (error-restart.ts). */
   errorRestart?: { last(): CaughtError | null; seen(): void };
   /** Workspace notices the outbox delivered since `since`, or null while the
@@ -102,7 +105,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
       createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}),
         ...(deps.runAcceptState ? { acceptState: deps.runAcceptState } : {}), ...(deps.runMentions ? { mentions: deps.runMentions } : {}) }),
-      createHealthSource({ facts: deps.spineHealth ?? (() => null), ...(deps.errorRestart ? { errorRestart: deps.errorRestart.last } : {}) }),
+      createHealthSource({ facts: deps.spineHealth ?? (() => null), ...(deps.storeFailure ? { storeFailure: deps.storeFailure } : {}), ...(deps.errorRestart ? { errorRestart: deps.errorRestart.last } : {}) }),
       createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
       createCheckSetupSource({ facts: deps.checkSetup ?? (() => null) }),
       createReviewWaitingSource({ facts: deps.reviewWaiting ?? (() => null) }),
