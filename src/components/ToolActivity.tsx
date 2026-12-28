@@ -17,6 +17,7 @@ const STATUS_KEY = {
   failed: "toolRow.failed",
   cancelled: "toolRow.cancelled",
   incomplete: "toolRow.incomplete",
+  unknown: "toolRow.unknown",
 } as const satisfies Record<ToolRowStatus, string>;
 
 /** The status as a glyph. Always paired with the status word, so neither
@@ -25,7 +26,7 @@ function StatusGlyph({ status }: { status: ToolRowStatus }) {
   if (status === "running") return <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />;
   if (status === "failed") return <X size={13} aria-hidden="true" />;
   if (status === "cancelled") return <Ban size={13} aria-hidden="true" />;
-  if (status === "incomplete") return <CircleHelp size={13} aria-hidden="true" />;
+  if (status === "incomplete" || status === "unknown") return <CircleHelp size={13} aria-hidden="true" />;
   return <Check size={13} className="text-success" aria-hidden="true" />;
 }
 
@@ -117,7 +118,7 @@ function ToolCallRow({
         )}
         <div>
           <div className="mb-1 text-[11px] font-medium">{t("toolDetail.output")}</div>
-          {outputIsDiff && diff ? <DiffPreview lines={diff} /> : tool.output ? <pre dir="ltr" className="max-h-64 overflow-auto rounded-lg bg-inset p-2.5 font-mono text-xs whitespace-pre-wrap break-words text-ink">{tool.output}</pre> : <p className="text-xs">{status === "running" ? t("toolDetail.waiting") : status === "cancelled" ? t("toolRow.noResultCancelled") : status === "incomplete" ? t("toolRow.noResultIncomplete") : status === "failed" ? t("toolDetail.failedNoOutput") : t("toolDetail.noOutput")}</p>}
+          {outputIsDiff && diff ? <DiffPreview lines={diff} /> : status === "unknown" ? <p className="text-xs">{t("toolRow.outcomeUnknown")}</p> : tool.output ? <pre dir="ltr" className="max-h-64 overflow-auto rounded-lg bg-inset p-2.5 font-mono text-xs whitespace-pre-wrap break-words text-ink">{tool.output}</pre> : <p className="text-xs">{status === "running" ? t("toolDetail.waiting") : status === "cancelled" ? t("toolRow.noResultCancelled") : status === "incomplete" ? t("toolRow.noResultIncomplete") : status === "failed" ? t("toolDetail.failedNoOutput") : t("toolDetail.noOutput")}</p>}
         </div>
         {kind === "edit" && !outputIsDiff && !inputIsDiff && (
           <div>

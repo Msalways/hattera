@@ -1802,5 +1802,10 @@
   "team.retryHint": "Vérifiez votre connexion, puis réessayez.",
   "chat.usage.details.titleSimple": "Utilisation",
   "chat.usage.details.subtitleSimple": "Quota et heures de réinitialisation communiqués par le fournisseur pour le compte actuel.",
-  "chat.usage.details.openAriaSimple": "Ouvrir les détails d’utilisation"
+  "chat.usage.details.openAriaSimple": "Ouvrir les détails d’utilisation",
+  "toolRow.unknown": "Résultat inconnu",
+  "toolRow.outcomeUnknown": "Hattera s'est arrêté avant que la réponse n'arrive. Cela a peut-être été fait, ou non.",
+  "needsYou.kind.cutOff": "Interrompu",
+  "needsYou.line.cutOff": "Un redémarrage a interrompu {bot} avant la fin.",
+  "needsYou.line.cutOffUnknown": "Un redémarrage a interrompu {bot}. Cela a peut-être été fait, ou non :"
 }

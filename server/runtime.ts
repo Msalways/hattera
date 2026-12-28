@@ -33,7 +33,7 @@ import { provenRequestPerson, SharedComputers, sharedComputerOperation, sharedCo
 import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversation, pastVersionIsOwners, routineFingerprint as cloudRoutineFingerprint, type CloudLendingTurn } from "./cloud-lending.ts";
 import { botMemoryFiles, createLendingMemory } from "./lending-memory.ts";
 import { SharedComputerControl } from "./shared-computer-control.ts";
-import { handoffRowLine, RoomHandoffs, type RoomHandoff } from "./room-handoffs.ts";
+import { handoffRowLine, ROOM_HANDOFF_CUT_TWICE, RoomHandoffs, type RoomHandoff } from "./room-handoffs.ts";
 import { queuedBehindPersonText, settledWaitingChip, UnansweredApprovals } from "./waiting-on-person.ts";
 import { assertRequestTarget, guardedRequestPath, requestConflict, requestNeedsInput, requestSourceForCard } from "./guarded-requests.ts";
 import { botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
@@ -299,6 +299,7 @@ import {
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
 import { notPerformed } from "./routes/connections.ts";
 import { type MissingApp, missingAppsNotice, missingAppsPrompt, openingApps } from "./connections/missing.ts";
+import { CutTurns, NotedSpeakers } from "./cut-turns.ts";
 import { MCP_OAUTH_CALLBACK_PATH, McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
 import {
@@ -5942,7 +5943,45 @@ type GroupTurnOperation = {
 // queued behind that speaker. Keep that operation visible for its whole
 // lifetime so polling clients cannot mistake a handoff for completion.
 const groupTurnOperations = new Map<string, Set<GroupTurnOperation>>();
-const groupSpeakers = new Map<string, { botId: string; name: string; color: string }>();
+
+/** The turns that are running, on disk, and what becomes of the ones a
+ * restart cuts off, whatever the conversation or the engine. */
+const cutTurns = new CutTurns(join(DATA_DIR, "running-turns.json"), {
+  exists: ({ threadId, botId }) => Boolean(store.taskByThread(botId, threadId) || (store.groupByThread(threadId) && store.bot(botId))),
+  messages: (threadId) => store.messagesFor(threadId),
+  patch: (threadId, messageId, tool) => void store.patchMessage(threadId, messageId, { tool }),
+  append: ({ threadId, botId }, tool) => {
+    const speaker = store.groupByThread(threadId) ? store.bot(botId) : undefined;
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool,
+      ...(speaker ? { from: { botId: speaker.id, name: speaker.name, color: speaker.color } } : {}) });
+  },
+  about: (threadId, botId) => {
+    const watch = delegationWatch.get(threadId);
+    const asked = Boolean(watch && !watch.oneWay) || roomHandoffs.worksForAnother(threadId, botId) ||
+      [...awaitedAsks].some((ask) => ask.threadId === threadId);
+    // A routed run keeps its own record and tells its requester (reconcile.ts).
+    return { ...(asked ? { asked: true } : {}), ...(watch && !delegationRunOf(threadId) ? { watch: { ...watch } } : {}) };
+  },
+  fate: ({ threadId, botId, startedAt }, stopping) => {
+    const run = delegationRunOf(threadId);
+    if (stopping && (roomHandoffs.continuesAfterRestart(threadId, botId) || run?.status === "running")) return null;
+    const routine = routines?.runForThread(threadId);
+    return {
+      goesOn: roomHandoffs.goesOnAfterRestart(threadId, botId) ||
+        Boolean(run && currentRoutingSpine()?.boot.reconciled.rerun.some((again) => again.id === run.id)),
+      said: roomHandoffs.endedByRestart(threadId, botId) || failedTurnCause(store.messagesFor(threadId).at(-1)?.tool?.name ?? "") === ROOM_HANDOFF_CUT_TWICE,
+      told: Boolean(routine && routine.status !== "completed" && (routine.finishedAt ?? Infinity) >= startedAt),
+    };
+  },
+  openCard: (threadId) => openPersonCard(threadId) !== undefined,
+  changed: () => needsYou.cutTurnsChanged(),
+});
+store.onTurn = (what, threadId, botId) => what === "begin" ? cutTurns.begin(threadId, botId) : cutTurns.end(threadId);
+// The person's next line in a conversation answers what a restart cut there.
+store.onChange((change) => {
+  if (change.type === "message" && change.message.role === "user" && !change.message.peerAsk) cutTurns.answered(change.threadId);
+});
+const groupSpeakers = new NotedSpeakers<{ botId: string; name: string; color: string }>(cutTurns);
 
 function groupThreadIsWorking(groupId: string, threadId: string): boolean {
   if (groupSpeakers.has(threadId)) return true;
@@ -10099,7 +10138,8 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   reviewWaiting: () => {
     const spine = currentRoutingSpine();
     return spine ? spineReviewWaitingFacts(spine, { roles: spineRoles(spine), bots: store.bots.map((bot) => bot.id), refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)) }) : null;
-  } });
+  },
+  cutTurns: { open: () => cutTurns.open(), seen: (turn) => cutTurns.seen(turn) } });
 onRunChanged(() => {
   needsYou.runChanged();
   // A run started or ended may be one whose review would wait (ahead of need).
@@ -10354,10 +10394,13 @@ bus.subscribe((received: RuntimeEvent) => {
           const stored = store.messagesFor(event.threadId).find((m) => m.id === messageId);
           const existing = stored?.tool;
           toolName = existing?.name ?? "tool";
+          // The stop said that its outcome is not known: the end the
+          // teardown gives it says no more. A real answer still counts.
+          if (existing?.outcomeUnknown && !event.ok) break;
           // measured: the row was stored at its start event, this is its end
           const durationMs = stored ? Math.max(0, Date.now() - stored.at) : undefined;
           store.patchMessage(event.threadId, messageId, {
-            tool: { ...existing, name: toolName, ok: event.ok, output: event.output, ...(durationMs !== undefined ? { durationMs } : {}) },
+            tool: { ...existing, name: toolName, ok: event.ok, output: event.output, ...(existing?.outcomeUnknown ? { outcomeUnknown: undefined } : {}), ...(durationMs !== undefined ? { durationMs } : {}) },
           });
           toolMessageByItem.delete(itemKey);
         }
@@ -10708,6 +10751,7 @@ bus.subscribe((received: RuntimeEvent) => {
       }
       break;
     case "turn.completed": {
+      if (event.ok) cutTurns.read(event.threadId);
       settleWaitingOnPersonChips(event.threadId);
       // A peer-started turn settles as coordination, not as news. What keeps
       // that classification from outliving its turn is the rewrite at
@@ -14983,13 +15027,16 @@ async function startTurn(
       // carries the time it was sent (server/turn-clock.ts). An image-only
       // turn or a slash command skips it even when replayed context leads.
       const clock = takesTurnClock(userTurnText) ? turnClockLine(Date.now(), hostTimeZone()) : "";
+      // What a restart cut here, said until a turn that read it ends well. A
+      // slash command stays one.
+      const cutNote = takesTurnClock(userTurnText) ? cutTurns.note(threadId, bot.id) : "";
       sharedExecution?.assertThread(threadId);
       const dispatch = await guardTurnDispatch(engine.sendTurn({
         threadId,
         botId: bot.id,
         startupRecovery: cfg.automaticRecovery?.enabled === true && !spineSelectsTurn(bot.id, threadId) &&
           (opts?.automaticRecoveryIndex ?? 0) < ((liveBot ?? bot).fallback?.length || (cfg.automaticRecovery.backup ? 1 : 0)),
-        text: withTurnClock(clock, withRecalled(memoryChange?.line ?? "", withRecalled(recalled, dispatchContext.turnText))),
+        text: withTurnClock(clock, withRecalled(cutNote, withRecalled(memoryChange?.line ?? "", withRecalled(recalled, dispatchContext.turnText)))),
         ...(recalled ? { recalled } : {}),
         images: turnImages,
         approvalMode: approvalModeForTurn(bot, commsDepth > 0, threadId),
@@ -15005,7 +15052,7 @@ async function startTurn(
         // resume the wrong conversation and defeat the context bubble
         resumeCursor: dispatchContext.resumeCursor,
         sessionReset: dispatchContext.sessionReset,
-        ...(dispatchContext.recoveryText !== undefined ? { recoveryText: withTurnClock(clock, dispatchContext.recoveryText) } : {}),
+        ...(dispatchContext.recoveryText !== undefined ? { recoveryText: withTurnClock(clock, withRecalled(cutNote, dispatchContext.recoveryText)) } : {}),
         transcript,
         system: prompt.text,
         systemStable: prompt.stable,
@@ -18093,7 +18140,7 @@ async function runGroupMemberTurn(
         threadId,
         ...(roomSessionKey ? { sessionKey: roomSessionKey } : {}),
         botId: readyBot.id,
-        text: withTurnClock(turnClockLine(Date.now(), hostTimeZone()), withRecalled(roomMemoryChange?.line ?? "", withRecalled(roomRecalled, turnText))),
+        text: withTurnClock(turnClockLine(Date.now(), hostTimeZone()), withRecalled(cutTurns.note(threadId, readyBot.id), withRecalled(roomMemoryChange?.line ?? "", withRecalled(roomRecalled, turnText)))),
         ...(roomRecalled ? { recalled: roomRecalled } : {}),
         images: turnImages,
         approvalMode: turnApprovalMode,
@@ -24054,6 +24101,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             routineRunId: activeRoutineRunForThread(fromThreadId)?.id,
             ...externalCompletion(internalCapability),
           });
+          cutTurns.asked(targetThreadId);
           store.appendMessage(fromThreadId, {
             role: "bot",
             kind: "activity",
@@ -32217,6 +32265,9 @@ for (const row of chatFollowups()) {
   // this sendId now finds the canonical message, without a permanent journal scan.
   settleChatFollowups([row.id], null);
 }
+// Every turn the last stop or crash cut: the room handoffs, the routines and
+// the routing spine have decided by now what goes on, and nothing runs yet.
+cutTurns.settle();
 restoreSteeredMessages();
 restoreAsideMessages(store);
 restoreChannelMessages();
@@ -32303,6 +32354,13 @@ server.listen(PORT, "127.0.0.1", async () => {
       store.activePath(threadId).some((message) => message.role === "user" && message.at > run.finishedAt!);
     if (run && !["running", "waiting"].includes(run.status) && !reused) discardDelegations(commsBus, threadId);
     else drainThreadDelegations(threadId);
+  }
+  // A bot that waits for delegated work a restart cut hears how it ended. A
+  // routed run tells it from the outbox instead.
+  for (const { threadId, watch, calls } of cutTurns.takeWaits()) {
+    const open = store.messagesFor(threadId).filter((message) => calls.includes(message.id) && message.tool?.ok !== true).map((message) => message.tool!.name);
+    announceDelegatedTurn(threadId, watch as DelegationWatched, false, "",
+      `Delegated turn did not finish: Hattera restarted while it was running${open.length ? `\nThese calls may or may not have been carried out: ${[...new Set(open)].join(", ")}. Check before anyone does them again.` : ""}`);
   }
   // After the boot drain, not before it: that drain already expires stale
   // leftovers, and a sweep ahead of it would wake delegators of stopped
@@ -32425,22 +32483,6 @@ if (TUNNEL_SOCKET) {
   });
 }
 
-/** A quit, update or restart cuts every turn still running, and no
- * turn.completed reaches those threads. Each says so now, as a provider
- * reload's does, instead of leaving a message unanswered with no reason; the
- * line is all it adds (no unread, no push). A hand-off turn the next start
- * goes on with (room-handoffs.ts reconcileRestart) is left to say so then:
- * a failed line with Retry there would start the job a second time. */
-function noteTurnsCutByShutdown(): void {
-  for (const bot of store.bots) {
-    for (const task of store.tasks(bot.id)) {
-      if (threadBusy(bot.id, task.threadId) && !roomHandoffs.continuesAfterRestart(task.threadId)) {
-        store.appendMessage(task.threadId, { role: "bot", kind: "activity", tool: failedTurnTool("turn interrupted — Hattera restarted") });
-      }
-    }
-  }
-}
-
 const gracefulShutdown = createGracefulShutdown({
   cleanup: [
     () => {
@@ -32449,7 +32491,7 @@ const gracefulShutdown = createGracefulShutdown({
       // Before any provider is torn down: what the teardown fails stays cut
       // for the next start, and the conversations it cuts say so now.
       roomHandoffs.close();
-      noteTurnsCutByShutdown();
+      cutTurns.close();
       if (workspaceAccessTimer) clearInterval(workspaceAccessTimer);
       if (objectStorageTimer) clearInterval(objectStorageTimer);
       // Child MCP processes and the HTTP listener can remain alive while the

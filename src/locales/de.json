@@ -1820,5 +1820,10 @@
   "team.retryHint": "Prüfe deine Verbindung und versuche es dann erneut.",
   "chat.usage.details.titleSimple": "Nutzung",
   "chat.usage.details.subtitleSimple": "Vom Anbieter gemeldetes Kontingent und Zurücksetzungszeiten für das aktuelle Konto.",
-  "chat.usage.details.openAriaSimple": "Nutzungsdetails öffnen"
+  "chat.usage.details.openAriaSimple": "Nutzungsdetails öffnen",
+  "toolRow.unknown": "Ergebnis unbekannt",
+  "toolRow.outcomeUnknown": "Hattera wurde beendet, bevor die Antwort kam. Das kann ausgeführt worden sein oder auch nicht.",
+  "needsYou.kind.cutOff": "Abgebrochen",
+  "needsYou.line.cutOff": "Ein Neustart hat {bot} unterbrochen, bevor die Arbeit fertig war.",
+  "needsYou.line.cutOffUnknown": "Ein Neustart hat {bot} unterbrochen. Das kann ausgeführt worden sein oder auch nicht:"
 }

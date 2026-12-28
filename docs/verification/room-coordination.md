@@ -47,18 +47,28 @@ At the next start (`reconcileRestart` in `server/room-handoffs.ts`):
   told the routine failed.
 - On a quit or update, shutdown dispatches nothing more and leaves the turns
   it tears down cut for the next start, so a quit ends where a crash does,
-  whatever the engine. Each conversation with a turn still running gets
-  "error: turn interrupted — Hattera restarted", as a provider reload's
-  does, and nothing more (no unread mark, no notification), unless the next
-  start goes on with that turn: a cut teammate turn, or a requester's turn
-  that had sent work, says what happened when it resumes instead (a failed
-  line there would offer Retry and start the job twice). Any other turn, such
-  as a person's own 1:1 turn with nothing sent out, is not run again, so that
-  line answers it. A crash, or Windows' `SIGTERM`, cannot write that line;
-  the hand-off recovery above still runs.
+  whatever the engine.
+- Every running turn, in a chat, a room, delegated work or a routine, is
+  noted on disk while it runs (`server/cut-turns.ts`, `running-turns.json`).
+  What is still noted at a quit, or at the start after a crash, was cut. Its
+  conversation gets "error: turn interrupted — Hattera restarted" (no unread
+  mark, no notification), unless the next start goes on with that turn: a cut
+  teammate turn, or a requester's turn that had sent work, says what happened
+  when it resumes instead (a failed line there would offer Retry and start
+  the job twice). Any other turn is not run again.
+- A call whose answer never came says that its outcome is not known. The
+  bot's next turn in that conversation, a rerun included, opens with those
+  calls and is told to look before it does them again, until a turn that
+  carried this ends well.
+- Needs you lists such a turn once, until it is seen or the person writes in
+  that conversation. It is not listed when the person hears of it anyway: the
+  turn goes on, a routine failed with it, another bot waits for it, or a card
+  there is open.
+- A bot waiting for a `delegate_bot` task whose turn was cut is woken with
+  that failure, with model routing on or off.
 - A workspace restore is not a restart (the source may still be running): it
   ends its copy of unsettled hand-offs, "Not resumed after workspace
-  restore.", and runs none of them.
+  restore.", runs none of them and calls no turn cut.
 
 Regression checks (all use disposable fixtures):
 

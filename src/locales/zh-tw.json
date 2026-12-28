@@ -3866,5 +3866,10 @@
   "team.retryHint": "請檢查網路連線後再試一次。",
   "chat.usage.details.titleSimple": "用量",
   "chat.usage.details.subtitleSimple": "目前帳戶由供應商回報的額度與重設時間。",
-  "chat.usage.details.openAriaSimple": "開啟用量詳細資料"
+  "chat.usage.details.openAriaSimple": "開啟用量詳細資料",
+  "toolRow.unknown": "結果不明",
+  "toolRow.outcomeUnknown": "Hattera 在收到回覆前就停止了。這項操作可能已執行，也可能沒有。",
+  "needsYou.kind.cutOff": "已中斷",
+  "needsYou.line.cutOff": "重新啟動讓 {bot} 在完成前中斷。",
+  "needsYou.line.cutOffUnknown": "重新啟動中斷了 {bot}。這項操作可能已執行，也可能沒有："
 }

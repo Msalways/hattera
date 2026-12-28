@@ -175,12 +175,30 @@ export class RoomHandoffs {
   }
   /** The turn running in this conversation is one the next start goes on
    * with (it waits on its work, or runs again), so a shutdown's line that it
-   * was cut would be false; that start says what happened instead. */
-  continuesAfterRestart(threadId: string): boolean {
+   * was cut would be false; that start says what happened instead. In a room
+   * the bot is named: others speak there too. */
+  continuesAfterRestart(threadId: string, botId?: string): boolean {
     return [...this.nodes.values()].some(n => {
-      const fate = !n.groupId && n.threadId === threadId ? this.cutFate(n) : undefined;
+      const fate = (n.groupId ? n.botId === botId : true) && n.threadId === threadId ? this.cutFate(n) : undefined;
       return fate === "wait" || fate === "again";
     });
+  }
+
+  /** After a restart: whether something still goes on with the turn of this
+   * bot that the restart cut here (it runs again, or waits on its work). */
+  goesOnAfterRestart(threadId: string, botId: string): boolean {
+    return [...this.nodes.values()].some(n => n.threadId === threadId && n.botId === botId && !terminal(n) &&
+      (n.restart === "rerun" || n.restart === "cut"));
+  }
+  /** A restart ended this bot's own work here for good; its conversation is
+   * told why through the report of it. */
+  endedByRestart(threadId: string, botId: string): boolean {
+    return [...this.nodes.values()].some(n => n.threadId === threadId && n.botId === botId && !n.parentId &&
+      !n.reported && n.result === ROOM_HANDOFF_CUT_TWICE);
+  }
+  /** The turn this bot runs here now is work another bot waits for. */
+  worksForAnother(threadId: string, botId: string): boolean {
+    return [...this.nodes.values()].some(n => n.threadId === threadId && n.botId === botId && Boolean(n.parentId) && n.status === "running");
   }
 
   /** Shutdown has begun: dispatch nothing more, and leave a turn the

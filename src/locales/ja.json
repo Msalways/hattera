@@ -4084,5 +4084,10 @@
   "team.retryHint": "接続を確認してから、もう一度お試しください。",
   "chat.usage.details.titleSimple": "利用状況",
   "chat.usage.details.subtitleSimple": "現在のアカウントについて、プロバイダーが報告した利用枠とリセット時刻です。",
-  "chat.usage.details.openAriaSimple": "利用状況の詳細を開く"
+  "chat.usage.details.openAriaSimple": "利用状況の詳細を開く",
+  "toolRow.unknown": "結果は不明",
+  "toolRow.outcomeUnknown": "答えが届く前に Hattera が停止しました。実行されたかどうかはわかりません。",
+  "needsYou.kind.cutOff": "中断",
+  "needsYou.line.cutOff": "再起動により、{bot} の作業は終わる前に中断されました。",
+  "needsYou.line.cutOffUnknown": "再起動により {bot} が中断されました。次の操作は実行されたかどうかわかりません："
 }

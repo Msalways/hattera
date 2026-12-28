@@ -1818,5 +1818,10 @@
   "team.retryHint": "Verifique sua conexão e tente novamente.",
   "chat.usage.details.titleSimple": "Uso",
   "chat.usage.details.subtitleSimple": "Cota e horários de redefinição informados pelo provedor para a conta atual.",
-  "chat.usage.details.openAriaSimple": "Abrir detalhes de uso"
+  "chat.usage.details.openAriaSimple": "Abrir detalhes de uso",
+  "toolRow.unknown": "Resultado desconhecido",
+  "toolRow.outcomeUnknown": "O Hattera parou antes de a resposta chegar. Isto pode ter sido feito ou não.",
+  "needsYou.kind.cutOff": "Interrompido",
+  "needsYou.line.cutOff": "Uma reinicialização interrompeu {bot} antes do fim.",
+  "needsYou.line.cutOffUnknown": "Uma reinicialização interrompeu {bot}. Isto pode ter sido feito ou não:"
 }
