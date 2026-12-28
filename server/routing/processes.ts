@@ -344,20 +344,26 @@ export function osProcessControl(platform: NodeJS.Platform = process.platform): 
   };
 }
 
-/** The facts of one pid, read without blocking: for a row just spawned. */
-export function readProcessFacts(pid: number, platform: NodeJS.Platform = process.platform): Promise<ProcessFacts | null> {
-  if (platform === "linux") return Promise.resolve(linuxFacts(pid));
-  const command = factsCommand([pid], platform);
-  return new Promise((resolve) => {
-    execFile(command.file, command.args, { windowsHide: true, env: command.env, encoding: "utf8" }, (error, stdout) => {
-      // ps exits 1 when the pid is gone: no facts, not an error.
-      resolve(error && !stdout ? null : parseFacts(stdout, platform).get(pid) ?? null);
+/** How long the system may take to say what runs. */
+const LOOK_TIMEOUT_MS = 10_000;
+
+/** What ps or PowerShell says of these pids, given up after LOOK_TIMEOUT_MS. */
+function ask(pids: readonly number[], platform: NodeJS.Platform, parent = false): Promise<string> {
+  const command = factsCommand(pids, platform, parent);
+  return new Promise((resolve, reject) => {
+    execFile(command.file, command.args, { windowsHide: true, env: command.env, encoding: "utf8", timeout: LOOK_TIMEOUT_MS, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
+      // ps exits 1, without a word, when some pid is gone.
+      if (error && (platform === "win32" || error.code !== 1 || stderr.trim())) reject(error);
+      else resolve(stdout);
     });
   });
 }
 
-/** How long the system may take to say what runs. */
-const LOOK_TIMEOUT_MS = 10_000;
+/** The facts of each pid that exists, read without blocking: for the
+ * programs just started. */
+export async function readProcessFacts(pids: readonly number[], platform: NodeJS.Platform = process.platform): Promise<Map<number, ProcessFacts>> {
+  return platform === "linux" ? readProcessFactsSync(pids, platform) : parseFacts(await ask(pids, platform), platform);
+}
 
 /** Every pid that exists, with its facts and whether what started it is gone,
  * read without blocking: for the sweep. */
@@ -373,14 +379,7 @@ export function readProcessesNow(pids: readonly number[], platform: NodeJS.Platf
       return facts ? [[pid, { ...facts, orphan: linuxOrphan(pid) }] as const] : [];
     })));
   }
-  const command = factsCommand(wanted, platform, true);
-  return new Promise((resolve, reject) => {
-    execFile(command.file, command.args, { windowsHide: true, env: command.env, encoding: "utf8", timeout: LOOK_TIMEOUT_MS, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
-      // ps exits 1, without a word, when some pid is gone.
-      if (error && (platform === "win32" || error.code !== 1 || stderr.trim())) reject(error);
-      else resolve(parseLook(stdout, platform));
-    });
-  });
+  return ask(wanted, platform, true).then((stdout) => parseLook(stdout, platform));
 }
 
 /** Who is in the group of each leader (ProcessControl.members). */
@@ -527,12 +526,72 @@ export interface ProcessWatch {
   exited(id: string): void;
 }
 
+/** How the recorder reads what identifies a program; tests replace it. */
+export interface FactsReader {
+  read(pids: readonly number[]): Promise<Map<number, ProcessFacts>>;
+  /** How long a look waits for more programs, and for the short ones to end. */
+  waitMs: number;
+  /** After this a look is given up. */
+  limitMs: number;
+}
+
+/** Windows answers through a PowerShell, which costs as much as a small
+ * program, so one that ends within two seconds is not asked about. What that
+ * costs: a crash in that time leaves a program without a start time, which
+ * the next start leaves alone and says. */
+const osFactsReader = (): FactsReader => ({ read: readProcessFacts, waitMs: process.platform === "win32" ? 2_000 : 0, limitMs: LOOK_TIMEOUT_MS });
+
+/** Reads the facts of programs just started, one look at a time: what starts
+ * during a look goes into the next one together, and one that ended is
+ * neither asked about nor given an answer, since its number may be another's
+ * by then. A look that fails or is given up loses its programs' facts only. */
+function readStarts(reader: FactsReader, open: () => boolean, found: (id: string, pid: number, facts: ProcessFacts) => void): { add(id: string, pid: number): void; ended(id: string): void } {
+  /** The programs without an answer, by their row. */
+  const unread = new Map<string, number>();
+  let looking = false;
+  let failing = false;
+  const after = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref?.(); });
+  async function look(): Promise<void> {
+    if (reader.waitMs) await after(reader.waitMs);
+    const asked = [...unread];
+    if (!asked.length || !open()) return;
+    let facts = new Map<number, ProcessFacts>();
+    try {
+      facts = await Promise.race([reader.read(asked.map(([, pid]) => pid)), after(reader.limitMs).then(() => { throw new Error("no answer in time"); })]);
+      failing = false;
+    } catch (error) {
+      // Said once until it works again.
+      if (!failing) console.error(`[processes] the start times of programs just started could not be read: ${error instanceof Error ? error.message : String(error)} (went on without them)`);
+      failing = true;
+    }
+    for (const [id, pid] of asked) {
+      const seen = facts.get(pid);
+      if (unread.delete(id) && seen) found(id, pid, seen);
+    }
+  }
+  function next(): void {
+    if (looking || !unread.size || !open()) return;
+    looking = true;
+    void look().finally(() => {
+      looking = false;
+      next();
+    });
+  }
+  return {
+    add(id, pid) {
+      unread.set(id, pid);
+      next();
+    },
+    ended: (id) => void unread.delete(id),
+  };
+}
+
 /** spawnCli's recorder while the store is open. A child that could not be
  * recorded still runs (failing its spawn would stop the turn over
  * bookkeeping); what is lost is that a crash would leave it unswept. The
  * start time and executable are read just after the spawn, without blocking
- * it. `open` is false once the store closed. */
-export function createProcessRecorder(processes: ProcessStore, open: () => boolean, watch: ProcessWatch): CliProcessRecorder {
+ * it (readStarts). `open` is false once the store closed. */
+export function createProcessRecorder(processes: ProcessStore, open: () => boolean, watch: ProcessWatch, reader: FactsReader = osFactsReader()): CliProcessRecorder {
   // Said once until it works again: a full disk fails at every spawn.
   const failing = new Set<string>();
   function noted<T>(operation: Parameters<ProcessWatch["settled"]>[0], what: string, work: () => T): T | null {
@@ -552,18 +611,20 @@ export function createProcessRecorder(processes: ProcessStore, open: () => boole
     watch.settled(operation, failure);
     return value;
   }
+  const starts = readStarts(reader, open, (id, pid, facts) => {
+    noted("process-facts", `could not record the start time of process ${pid}`, () => processes.noteFacts(id, facts));
+  });
   return {
     spawned(child, spawn) {
       const row = noted("process-register", `could not record process ${spawn.pid}`,
         () => processes.register({ pid: spawn.pid, pgid: spawn.pgid, sessionKey: spawn.owner.threadId ?? null, cwd: spawn.cwd }));
       if (!row) return;
       child.once("exit", (code) => {
+        starts.ended(row.id);
         noted("process-exit", `could not record the exit of process ${spawn.pid}`, () => processes.exited(row.id, code));
         watch.exited(row.id);
       });
-      void readProcessFacts(spawn.pid).then((facts) => {
-        noted("process-facts", `could not record the start time of process ${spawn.pid}`, () => processes.noteFacts(row.id, facts));
-      });
+      starts.add(row.id, spawn.pid);
     },
   };
 }

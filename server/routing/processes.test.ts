@@ -2,6 +2,7 @@
 // process signalled here is one this test started; every database is a
 // fixture in its own temporary folder.
 import { spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { childEnv, DIRECT } from "../child-env.ts";
 import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { closeStore, currentStore, openStore, type Store } from "../hdb/store.ts";
 import { spawnCli } from "../procs.ts";
-import { createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts, type ProcessRow, type SeenProcess } from "./processes.ts";
+import { createProcessRecorder, createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, readProcessFactsSync, type FactsReader, type ProcessControl, type ProcessFacts, type ProcessRow, type SeenProcess } from "./processes.ts";
 import { stopRoutingSpine as stopSpine } from "./spine.ts";
 import { spineHealth } from "./spine-health.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
@@ -73,7 +74,7 @@ async function sleeper(): Promise<{ child: ChildProcess; facts: ProcessFacts }> 
   let facts: ProcessFacts | null = null;
   await until(() => Boolean(child.pid));
   for (let attempt = 0; attempt < 50 && !facts; attempt += 1) {
-    facts = await readProcessFacts(child.pid!);
+    facts = (await readProcessFacts([child.pid!])).get(child.pid!) ?? null;
     if (!facts) await new Promise((resolve) => setTimeout(resolve, 20));
   }
   if (!facts) throw new Error("could not read the sleeper's facts");
@@ -135,10 +136,10 @@ describe("process table and orphan sweep (P2-09)", () => {
     await until(() => out.includes("\n"));
     const { engine, helper } = JSON.parse(out.trim()) as { engine: number; helper: number };
     pidsToEnd.push(engine, helper);
-    const facts = await readProcessFacts(engine);
-    expect(facts).not.toBeNull();
+    const facts = (await readProcessFacts([engine])).get(engine);
+    expect(facts).toBeDefined();
     const { hdb, leftLive } = twoBoots();
-    const id = leftLive(engine, facts);
+    const id = leftLive(engine, facts!);
     const report = createProcessStore(hdb).sweep({ graceMs: 500 });
     await report.looked;
     expect(report.reaped.map((row) => [row.id, row.state])).toEqual([[id, "reaped"]]);
@@ -320,7 +321,7 @@ describe("process table and orphan sweep (P2-09)", () => {
     await until(() => out.includes("\n"));
     const pid = Number(out.trim());
     pidsToEnd.push(pid);
-    const facts = await readProcessFacts(pid);
+    const facts = (await readProcessFacts([pid])).get(pid);
     expect((await readProcessesNow([pid])).get(pid)).toEqual({ ...facts, orphan: false });
     parent.kill("SIGKILL");
     await until(() => parent.signalCode !== null);
@@ -367,6 +368,104 @@ describe("process table and orphan sweep (P2-09)", () => {
       [8124, { startTime: "win32:2026-12-16T20:43:01.1234560Z", exe: "C:\\Program Files\\nodejs\\node.exe" }],
     ]));
     expect(parseFacts("garbage\n", "darwin").size).toBe(0);
+  });
+});
+
+describe("the start times of programs just started", () => {
+  /** A recorder, the looks it made, and what answers each. */
+  function recorder(more: Partial<FactsReader> = {}) {
+    const { hdb } = twoBoots();
+    const processes = createProcessStore(hdb);
+    const looks: { pids: number[]; answer: (facts?: Map<number, ProcessFacts>) => void; fail: (error: Error) => void }[] = [];
+    const settled: string[] = [];
+    const recorded = createProcessRecorder(processes, () => hdb.db.isOpen, { settled: (_operation, why) => { if (why) settled.push(why); }, exited: () => undefined }, {
+      waitMs: 0,
+      limitMs: 60_000,
+      read: (pids) => new Promise((resolve, reject) => {
+        looks.push({ pids: [...pids], answer: (facts = new Map(pids.map((pid) => [pid, factsOf(pid)]))) => resolve(facts), fail: reject });
+      }),
+      ...more,
+    });
+    const start = (pid: number) => {
+      const child = new EventEmitter();
+      recorded.spawned(child as ChildProcess, { pid, pgid: pid, owner: {}, cwd: null });
+      return { end: () => child.emit("exit", 0) };
+    };
+    const rows = () => (hdb.db.prepare("SELECT pid, os_start_time FROM run_processes ORDER BY rowid").all() as { pid: number; os_start_time: string | null }[]).map((row) => [row.pid, row.os_start_time]);
+    return { hdb, looks, start, rows, settled };
+  }
+  const factsOf = (pid: number, startTime = `t${pid}`): ProcessFacts => ({ startTime, exe: "/bin/engine" });
+  const turn = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it("are read in two looks however many start at once, never two at a time", async () => {
+    const { looks, start, rows } = recorder();
+    const pids = Array.from({ length: 20 }, (_, index) => 5001 + index);
+    for (const pid of pids) start(pid);
+    await turn();
+    expect(looks.map((look) => look.pids)).toEqual([[5001]]);
+    looks[0]!.answer();
+    await vi.waitFor(() => expect(looks).toHaveLength(2));
+    expect(looks[1]!.pids).toEqual(pids.slice(1));
+    looks[1]!.answer();
+    await vi.waitFor(() => expect(rows()).toEqual(pids.map((pid) => [pid, `t${pid}`])));
+    await turn();
+    expect(looks).toHaveLength(2);
+  });
+
+  it("are not asked for once a program has ended, nor for one that ended while the look waited", async () => {
+    const { looks, start, rows } = recorder({ waitMs: 30 });
+    start(5001).end();
+    const short = start(5002);
+    await turn();
+    short.end();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(looks).toEqual([]);
+    start(5003);
+    await vi.waitFor(() => expect(looks.map((look) => look.pids)).toEqual([[5003]]));
+    looks[0]!.answer();
+    await vi.waitFor(() => expect(rows()).toEqual([[5001, null], [5002, null], [5003, "t5003"]]));
+  });
+
+  it("are given up when the system does not answer, which is said once, and the next look still comes", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { looks, start, rows, settled } = recorder({ limitMs: 20 });
+    for (const pid of [5001, 5002]) start(pid);
+    await vi.waitFor(() => expect(looks).toHaveLength(2));
+    looks[1]!.fail(new Error("no PowerShell"));
+    await turn();
+    // An answer that comes too late changes nothing.
+    looks[0]!.answer();
+    await turn();
+    expect(said).toHaveBeenCalledTimes(1);
+    start(5003);
+    await vi.waitFor(() => expect(looks).toHaveLength(3));
+    looks[2]!.answer();
+    await vi.waitFor(() => expect(rows()).toEqual([[5001, null], [5002, null], [5003, "t5003"]]));
+    // The store itself did not fail.
+    expect(settled).toEqual([]);
+    start(5004);
+    await vi.waitFor(() => expect(said).toHaveBeenCalledTimes(2));
+  });
+
+  it("reach the row of the program that has the number now, not of the one that had it", async () => {
+    const { looks, start, rows } = recorder();
+    const first = start(5001);
+    await turn();
+    first.end();
+    start(5001);
+    looks[0]!.answer(new Map([[5001, factsOf(5001, "of the first")]]));
+    await vi.waitFor(() => expect(looks).toHaveLength(2));
+    expect(rows()).toEqual([[5001, null], [5001, null]]);
+    looks[1]!.answer(new Map([[5001, factsOf(5001, "of the second")]]));
+    await vi.waitFor(() => expect(rows()).toEqual([[5001, null], [5001, "of the second"]]));
+  });
+
+  it("are not asked for once the store is closed", async () => {
+    const { hdb, looks, start } = recorder({ waitMs: 10 });
+    start(5001);
+    hdb.close();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(looks).toEqual([]);
   });
 });
 
