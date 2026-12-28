@@ -2,7 +2,8 @@
 // closed cleanly at exit, nothing of routing answers or is recorded, and a
 // file this build cannot open stops nothing and is said once in Needs you.
 import { execFile, spawn } from "node:child_process";
-import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -41,12 +42,13 @@ async function leftEngine(): Promise<{ engine: number; helper: number }> {
 
 const health = async () => (await h!.api("GET", "/api/needs-you")).body.items.filter((item: { kind: string }) => item.kind === "health");
 
-const start = (prepare?: (data: string) => void) => startSpineHarness({
+const start = (prepare?: (data: string) => void, more: Partial<Parameters<typeof startSpineHarness>[0]> = {}) => startSpineHarness({
   prefix: "omb-store-off-",
   seededInstances: 0,
   instances: () => ({}),
   features: { routingSpine: false },
   ...(prepare ? { prepare } : {}),
+  ...more,
 });
 
 posixOnly("a server with routing off", () => {
@@ -111,6 +113,53 @@ posixOnly("a server with routing off", () => {
       try { process.kill(-left.engine, "SIGKILL"); } catch { /* It ended. */ }
     }
   }, 90_000);
+
+  it("starts words that waited in a queue only once what a crash left running was looked at", async () => {
+    const kept = mkdtempSync(join(tmpdir(), "omb-store-kept-"));
+    try {
+      let folder = "";
+      const oneTurn = { threads: { maxConcurrentPerBot: 1 } };
+      h = await start((data) => { folder = data; }, oneTurn);
+      const bot = await h.createBot("Ada", "gated", STATIC_CLAUDE_MODELS.default);
+      await h.holdLead(bot, "first words");
+      const { body: made } = await h.api("POST", `/api/bots/${bot.id}/tasks`, { title: "Waits" });
+      const waiting: string = made.task?.threadId ?? made.threadId;
+      expect((await h.api("POST", `/api/bots/${bot.id}/messages`, { text: "queued words", threadId: waiting })).body).toMatchObject({ queued: true });
+      process.kill(h.pid, "SIGKILL");
+      await vi.waitFor(() => expect(alive(h!.pid)).toBe(false), 10_000);
+      const home = join(kept, "data");
+      cpSync(folder, home, { recursive: true, filter: (from) => !from.includes("openmausbot-server.lease") && !from.endsWith("hattera-runtime.json") });
+      await h.stop().catch(() => undefined);
+      h = null;
+
+      // The look at what still runs waits for a file.
+      const looked = join(kept, "looked");
+      const slow = join(kept, "slow-look.mjs");
+      writeFileSync(slow, `
+        import { registerHooks } from "node:module";
+        registerHooks({ load(url, context, next) {
+          const loaded = next(url, context);
+          if (!url.endsWith("/server/routing/processes.ts")) return loaded;
+          const look = "look: (pids) => readProcessesNow(pids, platform)";
+          const source = String(loaded.source);
+          if (!source.includes(look)) throw new Error("the look is not where this test expects it");
+          return { ...loaded, source: source.replace(look, \`look: async (pids) => {
+            const { existsSync } = await import("node:fs");
+            while (!existsSync(${JSON.stringify(looked)})) await new Promise((done) => setTimeout(done, 50));
+            return readProcessesNow(pids, platform);
+          }\`) };
+        } });`);
+      h = await start((data) => cpSync(home, data, { recursive: true }), { ...oneTurn, env: { NODE_OPTIONS: `--import=${slow}` } });
+      // Long enough for a queue that does not wait.
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      expect(h.dumpOf(waiting)).toBeFalsy();
+      writeFileSync(looked, "");
+      await vi.waitFor(() => expect(h!.dumpOf(waiting)).toBeTruthy(), 30_000);
+      h.release(waiting);
+    } finally {
+      rmSync(kept, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   it("takes a copy that came due in a sleep once the machine is awake", async () => {
     let folder = "";
