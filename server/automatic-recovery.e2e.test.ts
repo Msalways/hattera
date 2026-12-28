@@ -7,6 +7,7 @@ import { launchVerificationServer, runControlOmb, verificationServerEnvironment 
 import { waitForExit } from "./testing/cleanup.ts";
 import { waitForServerReady } from "./testing/server-ready.ts";
 import { STATIC_CLAUDE_MODELS } from "./drivers/claude.ts";
+import { RETRY_MAX_ATTEMPTS } from "./drivers/retry.ts";
 
 const primary = { instanceId: "opencodeGo", model: "fixture/recovery" };
 const backup = { instanceId: "claude", model: "claude-sonnet-5" };
@@ -277,11 +278,13 @@ it("uses the ordered bot list only for proven pre-prompt failures and leaves def
 }, 90_000);
 
 it.each([
-  { name: "disabled", enabled: false },
+  // Without a backup the same engine is asked again, as long as it was not
+  // given the message: that is a new connection, not a replay.
+  { name: "disabled", enabled: false, attempts: RETRY_MAX_ATTEMPTS },
   { name: "prompt already accepted", method: "session/prompt" },
   { name: "partial output", method: "session/prompt", afterOutput: true },
   { name: "authentication failure", error: { code: -32603, message: "Authentication required: invalid API key" } },
-])("does not automatically replay when $name", async ({ name: _name, ...options }) => {
+])("does not automatically replay when $name", async ({ name: _name, attempts = 1, ...options }) => {
   await withRecoveryFixture(options, async ({ api, control, calls, backupPrompts }) => {
     const { bot } = await control("new-bot", "--name", "No replay");
     const threadId = bot.activeTaskId;
@@ -293,7 +296,8 @@ it.each([
     expect((await control("wait", "--bot", bot.id, "--task", threadId, "--timeout", "30")).status)
       .toBe(options.afterOutput ? "settled" : "failed");
     expect(backupPrompts()).toHaveLength(0);
-    expect(calls().filter((call) => call.method.endsWith(".error"))).toHaveLength(1);
+    expect(calls().filter((call) => call.method.endsWith(".error"))).toHaveLength(attempts);
+    expect(calls().filter((call) => call.method === "session/prompt")).toHaveLength(options.method === "session/prompt" ? 1 : 0);
     const state = (await api("GET", "/api/bots")).bots.find((entry: any) => entry.id === bot.id);
     expect(state.tasks.find((task: any) => task.threadId === threadId)).toMatchObject({ modelSelection: primary, busy: false });
     const { messages } = await control("messages", "--bot", bot.id, "--task", threadId, "--limit", "20");

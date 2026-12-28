@@ -89,7 +89,8 @@ describe("what the image's smoke test copies into a container", () => {
     const files = importClosure(["scripts/testing/verify-provider-process-stop.ts"], repository);
     expect(files).toContain("server/procs.ts");
     // Whatever procs.ts imports today is in the list, without anyone naming it.
-    const direct = [...readFileSync(join(repository, "server/procs.ts"), "utf8").matchAll(/from "(\.\/[^"]+)"/g)].map((m) => `server/${m[1].slice(2)}`);
+    // What only names types is gone when it runs, so it is not copied.
+    const direct = [...readFileSync(join(repository, "server/procs.ts"), "utf8").matchAll(/^import (?!type\b)[^;]*?from "(\.\/[^"]+)"/gm)].map((m) => `server/${m[1].slice(2)}`);
     expect(direct.length).toBeGreaterThan(0);
     for (const file of direct) expect(files).toContain(file);
   });
