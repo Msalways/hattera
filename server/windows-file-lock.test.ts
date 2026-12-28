@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { retryOnWindowsFileLock, transientWindowsFileError } from "./antigravity-runtime.ts";
+import { retryOnWindowsFileLock, transientWindowsFileError } from "./windows-file-lock.ts";
 
 const withCode = (code: string) => Object.assign(new Error(code), { code });
 
-describe("installing the Antigravity runtime on Windows", () => {
+describe("a file or folder that Windows still holds", () => {
   it("knows the refusals Windows gives for a file something still holds open", () => {
     for (const code of ["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"]) expect(transientWindowsFileError(withCode(code)), code).toBe(true);
     expect(transientWindowsFileError(withCode("ENOENT"))).toBe(false);

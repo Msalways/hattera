@@ -297,6 +297,8 @@ import {
   parseStoredMcpServer,
 } from "./mcp-registry.ts";
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
+import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
+import { notConnected } from "./mcp-http.ts";
 import { notPerformed } from "./routes/connections.ts";
 import { type MissingApp, missingAppsNotice, missingAppsPrompt, openingApps } from "./connections/missing.ts";
 import { CutTurns, NotedSpeakers } from "./cut-turns.ts";
@@ -818,7 +820,7 @@ import { narrowAlwaysAllow } from "./always-allow.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
 import { createWorkspaceChangesRoutes } from "./routes/workspace-changes.ts";
-import { conversationProject, ensureChatWorktree, workedComponent } from "./workspaces/chat-worktree.ts";
+import { conversationProject, chatWorktreeCleared, ensureChatWorktree, workedComponent } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
 import { checkSetupFacts } from "./needs-you/check-setup.ts";
 import { ownChecksNotices } from "./needs-you/own-checks.ts";
@@ -4797,7 +4799,8 @@ try {
 // GET /api/routing/health and Settings (A3).
 if (routingSpineEnabled(cfg)) {
   try {
-    startRoutingSpine({ store: currentStore(), dataDir: DATA_DIR, programs: connections, ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
+    startRoutingSpine({ store: currentStore(), dataDir: DATA_DIR, programs: { endProgramsIn: connections.endProgramsIn, isProgram: connections.isProgram, working: (key) => registry.instances().some((instance) => instance.adapter.hasSession(key)),
+      chatAtWork: (folder) => store.bots.some((bot) => (bot.tasks ?? []).some((task) => task.cwd === folder && threadBusy(bot.id, task.threadId))) }, ports: hatteraPorts(PORT, WEBHOOK_PORT, process.env), engineSignedOut: (instanceId) => {
       const engine = threadEngine(instanceId);
       return engine ? signedOut(engine) : false;
     }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
@@ -12867,9 +12870,9 @@ function reportCancelledRuns(spine: RoutingSpine, leadId: string, wake: { runId:
  * while it slept are decided once by the cut-turn rule; their watches are
  * dropped first so the dead turn's failure is not handled a second time,
  * and their turns are stopped. */
-function handleWake(gap: SleepGap): void {
+async function handleWake(gap: SleepGap): Promise<void> {
   console.log(`[awake-clock] this machine slept about ${Math.round(gap.ms / 60_000)} minute(s); checking the runs`);
-  const decided = spineAfterWake();
+  const decided = await spineAfterWake();
   const spine = currentRoutingSpine();
   for (const run of [...decided.rerun, ...decided.interrupted]) {
     if (!run.threadId || !run.botId) continue;
@@ -12885,9 +12888,10 @@ function handleWake(gap: SleepGap): void {
   }
   keepAwake.sync();
 }
-awakeClock.onWake(handleWake);
-// On every install, and after the runs were looked at.
-awakeClock.onWake(() => void currentStore()?.timers.catchUp());
+// The timers on every install, and after the runs were looked at.
+awakeClock.onWake((gap) => void handleWake(gap)
+  .catch((error: unknown) => console.error(`[awake-clock] the runs could not be checked: ${error instanceof Error ? error.message : String(error)}`))
+  .then(() => currentStore()?.timers.catchUp()));
 
 /** The owner's keep-awake while runs are active (features.keepAwakeWhileRunning):
  * the desktop shell holds it when it runs Hattera (it reads `runs` from
@@ -14255,7 +14259,7 @@ async function startTurn(
       // ui-plan 8.2 Q2: a new chat whose bot works in a registered project
       // gets its own worktree at its first turn, unless the owner switched
       // that off; a failure says so here and the chat works in the folder.
-      if (privateWorkspace && !keptApart(threadId)) await pinChatWorktree(bot, threadId);
+      if (privateWorkspace && !keptApart(threadId)) await pinChatWorktree(bot, threadId, privateWorkspace);
       const pinnedCwd =
         privateWorkspace
           ? store.pinTaskCwd(bot.id, threadId, privateWorkspace, { privateOnly: keptApart(threadId) })
@@ -21437,16 +21441,20 @@ ROUTES.push(createProjectRoutes({ dataDir: DATA_DIR, hdb: () => currentRoutingSp
   tries: () => currentRoutingSpine()?.commandTries ?? null,
   sandbox: () => currentRoutingSpine()?.sandbox ?? null,
   checksChanged: () => needsYou.checkSetupChanged() }));
-/** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2). */
-async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> {
+/** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2), and anew
+ * at the next one after it was cleared away. */
+async function pinChatWorktree(bot: BotRecord, threadId: string, privateFolder: string): Promise<void> {
   const spine = currentRoutingSpine();
   const task = store.taskByThread(bot.id, threadId);
-  if (!spine || !task || task.cwd !== undefined) return;
+  if (!spine || !task) return;
+  const cleared = chatWorktreeCleared(spine, task);
+  if (task.cwd !== undefined && !cleared) return;
   // The owner's own chats only: a delegated run works where its lead said
   // (P2-20, "not isolated" without a workspace), a routine where it always has.
   if (task.routineRunId || delegatedRunFor(threadId, bot.id)) return;
   try {
-    const made = await ensureChatWorktree(spine, bot.cwd, threadId, task);
+    const made = await ensureChatWorktree(spine, bot.cwd, threadId, { ...task, cwd: undefined });
+    if (cleared) store.unpinTaskCwd(threadId);
     if (!made) return;
     if ("skipped" in made) {
       store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Working in the project folder: ${made.skipped}`, ok: true } });
@@ -21454,10 +21462,16 @@ async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> 
     }
     store.setChatWorktree(bot.id, threadId, { workspaceId: made.workspace.id });
     store.pinTaskCwdTo(bot.id, threadId, made.path);
+    if (cleared) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: "This chat's work copy was cleared away. It goes on in a new one", ok: true } });
   } catch (error) {
+    if (cleared) store.unpinTaskCwd(threadId);
     const why = error instanceof Error ? error.message : String(error);
     console.error(`[workspaces] chat ${threadId} works in its project folder: its own worktree could not be made: ${why}`);
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Working in the project folder: this chat's own worktree could not be made (${why.slice(0, 160)})`, ok: false } });
+  } finally {
+    // As at a first turn; a chat that has run would be taken for one from
+    // before folders were kept (pinTaskCwd).
+    if (cleared) store.pinTaskCwdTo(bot.id, threadId, bot.cwd ?? privateFolder);
   }
 }
 ROUTES.push(createChatWorktreeRoutes({
@@ -25319,6 +25333,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
       }
       if (method === "POST" && path === "/api/internal/connectors/mcp") {
+        // Whatever ends this request before the app was asked says so, for the
+        // bridge to tell it from a call that went out and got no answer.
+        const notAsked = () => notPerformed(res, "The app was not asked.");
+        notAsked();
         let bodyText = "";
         await readInternalBody((text) => { bodyText = text; });
         // Reading a streamed MCP body yields to ordinary settings requests.
@@ -25592,9 +25610,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 refuseDispatch("The outbound policy changed. Ask for approval again before sending.");
               }
             }
+            res.removeHeader(NOT_PERFORMED_HEADER);
           },
         ); } catch (error) {
           if (dispatchRefusal) return refuseOutbound(dispatchRefusal);
+          // The app was not reached: what fetch said is the cause of the words.
+          if (error instanceof Error && notConnected(error.cause)) notAsked();
           throw error;
         }
         const headers: Record<string, string> = {

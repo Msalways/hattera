@@ -1454,6 +1454,25 @@ describe("Store", () => {
     expect(reloaded.bot(second.id)?.chiefOfStaff).toBe(false);
   });
 
+  it("changes nothing when a new Chief cannot be saved, so that trying again does all of it", () => {
+    const store = new Store(selection);
+    const before = store.createBot({ section: "Work" }), archived = store.createBot({ section: "Work" });
+    store.setChiefOfStaff(before.id);
+    store.patchBot(before.id, { managedSections: ["Family"] });
+    store.patchBot(archived.id, { hidden: true });
+    const told: string[] = [];
+    store.onChange((event) => { if (event.type === "bot") told.push(event.botId); });
+    vi.spyOn(store as unknown as { saveBots(): void }, "saveBots").mockImplementationOnce(() => { throw new Error("disk full"); });
+    expect(() => store.setChiefOfStaff(archived.id)).toThrow("disk full");
+    expect(store.bot(archived.id)).toMatchObject({ hidden: true });
+    expect(store.bot(before.id)).toMatchObject({ chiefOfStaff: true, managedSections: ["Family"] });
+    expect(told).toEqual([]);
+    expect(store.setChiefOfStaff(archived.id)?.map((bot) => bot.id).sort()).toEqual([before.id, archived.id].sort());
+    expect(told.sort()).toEqual([before.id, archived.id].sort());
+    expect(new Store(selection).bot(archived.id)).toMatchObject({ chiefOfStaff: true, hidden: false });
+    expect(new Store(selection).bot(before.id)).not.toHaveProperty("managedSections");
+  });
+
   it("adds and removes members together without replacing unrelated concurrent additions", () => {
     const store = new Store(selection);
     const outgoing = store.createBot({ section: "Delivery" });

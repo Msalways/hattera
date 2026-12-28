@@ -149,21 +149,21 @@ describe("with the process table and work copies", () => {
     expect([alive(second.pid), second.folder === first!.folder]).toEqual([true, false]);
     const { entries } = await api("GET", "/api/workspaces/janitor");
     expect(entries.filter((entry: any) => entry.class === "remove"), JSON.stringify(entries)).toHaveLength(1);
-    const clear = async () => (await api("POST", "/api/workspaces/janitor/apply", {})).applied as { state: string; reason: string | null }[];
-    let cleared = await clear();
-    // A busy Windows may not say in time what runs. The copy stays then, and
-    // goes when it is cleared again, however often that takes: the test's own
-    // time is the limit.
-    while (process.platform === "win32" && existsSync(second.folder!)) {
-      expect(cleared).toMatchObject([{ state: "kept", reason: expect.stringContaining("may still run there") }]);
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
-      cleared = await clear();
-    }
+    const { applied: cleared } = await api("POST", "/api/workspaces/janitor/apply", {});
     expect(existsSync(second.folder!), `${JSON.stringify(cleared)}\n${h.output()}`).toBe(false);
     expect(alive(second.pid)).toBe(false);
     expect(lines().filter((line) => line.pid === second.pid).at(-1)).toMatchObject({ there: true });
     // The other chat's program is not touched by that.
     expect([alive(first!.pid), existsSync(first!.folder!)]).toEqual([true, true]);
+    // The chat whose copy went goes on, though its engine was ended as well.
+    const key = `${task.threadId}.${bot.id}`;
+    for (const kind of ["gate", "json"]) rmSync(join(h.gates, `${key}.${kind}`));
+    await say(bot, task.threadId);
+    expect(await call(key, "count")).toContain("count 1");
+    const again = starts().at(-1)!.folder!;
+    expect([again === repo, again === second.folder, existsSync(again)]).toEqual([false, false, true]);
+    expect((await h.messages(task.threadId)).map((message) => message.tool?.name).filter((name) => name?.includes("was cleared away"))).toHaveLength(1);
+    await endTurn(key, busyOf(bot));
   }, hostTimeout(120_000));
 
   it("gives each bot of a room its own program in the room's folder, and deleting the room ends them", async () => {
