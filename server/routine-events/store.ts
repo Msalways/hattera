@@ -39,6 +39,8 @@ export interface WatchRow extends Watch {
   told: boolean;
   /** Its last look could not read everything. */
   missedAt?: number;
+  /** What `start` said cannot be read any more. */
+  broken?: true;
 }
 export interface WaitingEvent {
   id: string;
@@ -50,16 +52,20 @@ export interface WaitingEvent {
   fields: EventFields;
   /** The fields of which only the first part is kept. */
   cut: string[];
+  /** What it said cannot be read any more. */
+  unreadable?: true;
 }
 
 export const eventId = (watch: Pick<Watch, "routineId" | "key">, key: string): string =>
   createHash("sha256").update(JSON.stringify([watch.routineId, watch.key, key])).digest("hex");
 
-/** What is kept as JSON. Only Hattera writes it, so one that cannot be read is
- * damage to the file: told as such, like the damage that SQLite finds itself. */
-function readKept<T>(text: string): T {
-  try { return JSON.parse(text) as T; }
-  catch { throw Object.assign(new Error("a saved row of an app's events cannot be read"), { code: "ERR_SQLITE_ERROR", errcode: 11 }); }
+/** What is kept as JSON, or null when it cannot be read. That is about this
+ * one row: it must not hold up any other. */
+function readKept<T extends object>(text: string): T | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === "object" ? value as T : null;
+  } catch { return null; }
 }
 
 /** An event may say anything, of any length. */
@@ -79,12 +85,18 @@ function clipped(fields: EventFields): { fields: string; cut: string | null } {
   const kept = JSON.stringify(Object.fromEntries(Object.entries(fields).slice(0, MAX_FIELDS).map(([key, value]) => [key, clip(key, value)])));
   return { fields: kept, cut: cut.size ? JSON.stringify([...cut]) : null };
 }
-const cutOf = (row: Row): string[] => row.cut ? readKept<string[]>(row.cut as string) : [];
+/** What an event said, or null when it cannot be read. */
+function saidIn(row: Row): { fields: EventFields; cut: string[] } | null {
+  const fields = readKept<EventFields>((row.fields as string | null) ?? "{}"), cut = row.cut ? readKept<string[]>(row.cut as string) : [];
+  return fields && cut && { fields, cut };
+}
+const NOT_READ: AppStart = { kind: "app", id: "", app: "", start: "" };
 
 type Row = Record<string, string | number | null>;
 const defined = <T extends object>(value: T): T => Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null)) as T;
 const watchOf = (row: Row): WatchRow => defined({
-  routineId: row.routine_id as string, key: row.start_key as string, start: readKept<AppStart>(row.start as string), since: row.since as number,
+  routineId: row.routine_id as string, key: row.start_key as string, start: readKept<AppStart>(row.start as string) ?? NOT_READ,
+  broken: readKept(row.start as string) ? undefined : true, since: row.since as number,
   countsFrom: row.counts_from as number, state: row.state as WatchRow["state"],
   bookmark: row.bookmark as string, lookedAt: row.looked_at as number, nextLookAt: row.next_look_at as number,
   failingSince: row.failing_since as number, failures: row.failures as number, failure: row.failure as WatchTrouble,
@@ -141,6 +153,10 @@ export class RoutineEventStore {
     }
     return this.watch(watch)!;
   }
+  /** The routine says itself what the row could not. */
+  mend(watch: Watch): void {
+    this.db.prepare("UPDATE routine_watches SET start = ? WHERE routine_id = ? AND start_key = ?").run(JSON.stringify(watch.start), watch.routineId, watch.key);
+  }
   /** The clock was ahead when it was turned on. */
   countFrom(watch: Pick<Watch, "routineId" | "key">, from: number): void {
     this.db.prepare("UPDATE routine_watches SET counts_from = ? WHERE routine_id = ? AND start_key = ?").run(from, watch.routineId, watch.key);
@@ -184,7 +200,7 @@ export class RoutineEventStore {
         fields, cut, outcome, waits ? null : now);
     if (waits && event.dueAt !== undefined && event.at > now) {
       this.db.prepare(`UPDATE routine_events SET outcome = 'waiting', settled_at = NULL, fields = ?, cut = ?, due_at = ?
-        WHERE id = ? AND outcome IN ('waiting', 'stopped', 'gone')`).run(fields, cut, event.dueAt, eventId(watch, event.key));
+        WHERE id = ? AND outcome IN ('waiting', 'stopped', 'gone', 'unreadable')`).run(fields, cut, event.dueAt, eventId(watch, event.key));
     }
   }
 
@@ -214,10 +230,13 @@ export class RoutineEventStore {
   /** Oldest first. One about something ahead waits for its time. */
   waiting(routineId: string, now: number): WaitingEvent[] {
     return (this.db.prepare(`SELECT * FROM routine_events WHERE routine_id = ? AND outcome = 'waiting' AND (due_at IS NULL OR due_at <= ?)
-      ORDER BY COALESCE(due_at, happened_at), saved_at, id`).all(routineId, now) as Row[]).map((row) => defined({
-      id: row.id as string, routineId: row.routine_id as string, startKey: row.start_key as string, key: row.event_key as string,
-      at: row.happened_at as number, dueAt: row.due_at as number, fields: readKept<EventFields>((row.fields as string | null) ?? "{}"), cut: cutOf(row),
-    }));
+      ORDER BY COALESCE(due_at, happened_at), saved_at, id`).all(routineId, now) as Row[]).map((row) => {
+      const said = saidIn(row);
+      return defined({
+        id: row.id as string, routineId: row.routine_id as string, startKey: row.start_key as string, key: row.event_key as string,
+        at: row.happened_at as number, dueAt: row.due_at as number, ...(said ?? { fields: {}, cut: [], unreadable: true as const }),
+      });
+    });
   }
   /** What it said is kept in full only for the run it started. Of any other
    * only `shown` is kept: what the person needs to see why it started nothing. */
@@ -238,8 +257,8 @@ export class RoutineEventStore {
   /** What an event said, for the run it started. */
   event(id: string): { what: string; at: number; fields: EventFields; cut: string[] } | null {
     const row = this.db.prepare("SELECT what, happened_at, fields, cut FROM routine_events WHERE id = ?").get(id) as Row | undefined;
-    if (!row?.fields) return null;
-    return { what: row.what as string, at: row.happened_at as number, fields: readKept<EventFields>(row.fields as string), cut: cutOf(row) };
+    const said = row?.fields ? saidIn(row) : null;
+    return said && { what: row!.what as string, at: row!.happened_at as number, ...said };
   }
   /** Why these events are too old now for the run that waited, or null. */
   tooLate(ids: readonly string[], now: number): string | null {

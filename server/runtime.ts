@@ -872,6 +872,7 @@ import { knowledgeText, routeKnowledge, type KnowledgeRouteDeps } from "./knowle
 import { heldBackFromPrompts } from "./knowledge/v1-screen.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
 import { closeStore, currentStore, onStoreFailureChanged, openStore, storeFailure } from "./hdb/store.ts";
+import { DAMAGED, isDamage } from "./hdb/damage.ts";
 import { recordStoreUse } from "./hdb/store-health.ts";
 import { clearOldRecordsDaily } from "./old-records.ts";
 import { onSpineHealthChanged, recordSpineFailure, recordSpineSuccess, spineFailingSince, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
@@ -15583,7 +15584,11 @@ const routineWatcher = new RoutineWatcher({
   sources: [],
   store: routineEventStore,
   storeFailure: () => storeFailure()?.error,
-  onStoreUse: (error) => void recordStoreUse("events of apps", error === null ? null : error instanceof Error ? error.message : String(error), Date.now()),
+  onStoreUse: (error) => void recordStoreUse("events of apps", error === null ? null : isDamage(error) ? DAMAGED : error instanceof Error ? error.message : String(error), Date.now()),
+  onLost: (routineId) => {
+    const routine = routines!.listRoutines().find(({ id }) => id === routineId);
+    if (routine) tellRoutineTrouble(routine, "something came in that Hattera saved and can no longer read, so nothing started from it.");
+  },
   manager: () => routines!,
   onTrouble: (routineIds, trouble) => {
     const named = routines!.listRoutines().filter(({ id }) => routineIds.includes(id));
@@ -15706,8 +15711,8 @@ routines = new RoutineManager({
   onWatchRefused: (routine) => tellRoutineTrouble(routine, `it is off again, since ${watchTroubleWords(routine.wentOff!)}`),
   stillStarts: (run, now) => routineWatcher.stillStarts(run, now),
   confinedPrompt: (run, prompt) => {
-    const events = (run.events ?? []).map((id) => routineEventStore()?.event(id) ?? null);
-    return events.some((event) => !event) ? null : outsideRunPrompt(prompt, events.flatMap((event) => event ?? []));
+    const events = routineWatcher.whatStarted(run);
+    return events && outsideRunPrompt(prompt, events);
   },
   startTurn: async (botId, threadId, prompt, runOn, triggerSource, onDispatchError, confined) => {
     await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError, ...(confined ? { confined } : {}) });

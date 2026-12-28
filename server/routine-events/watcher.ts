@@ -10,6 +10,7 @@ import { EVENT_MAX_AGE_MS, LOOK_MINUTES, START_LIMITS, type AppStart, type Offer
 import { appStarts, type RoutineVersion } from "../../shared/routine-version.ts";
 import type { Routine } from "../../shared/routines.ts";
 import type { RoutineManager, RoutineRun, WantedWatch } from "../routines.ts";
+import { isDamage } from "../hdb/damage.ts";
 import { WatchProblem, sourceOf, type EventSource, type FoundEvent, type Look, type Watch } from "./source.ts";
 import { isLate, TOO_OLD, type RoutineEventStore, type WaitingEvent, type WatchRow } from "./store.ts";
 import { storeTrouble, storeTroubleWords } from "./store-trouble.ts";
@@ -24,6 +25,7 @@ const AT_ONCE = 4;
 const LONGEST_WAIT_MS = HOUR;
 /** A trouble that may pass is told after this many looks, or this long. */
 const TOLD_AFTER_LOOKS = 3, TOLD_AFTER_MS = 15 * MINUTE;
+const UNREADABLE = "What started this run can no longer be read, so it did not start";
 const PASSES: ReadonlySet<WatchTrouble> = new Set(["busy", "unreachable"]);
 /** What is wrong with a whole connection, not with one thing in the app. */
 const OF_CONNECTION: ReadonlySet<WatchTrouble> = new Set(["signed-out", "busy", "unreachable", "unavailable"]);
@@ -33,7 +35,7 @@ const KEEP_AGAIN_MS = 5 * MINUTE;
 /** An end that the app does not confirm is not asked for longer than this. */
 const STOP_TRIES = 20;
 
-type Manager = Pick<RoutineManager, "wantedWatches" | "eventRules" | "startFromEvent" | "runForEvent" | "refuseWatch" | "watchingChanged" | "savedRoutineIds">;
+type Manager = Pick<RoutineManager, "wantedWatches" | "eventRules" | "startFromEvent" | "runForEvent" | "refuseWatch" | "watchingChanged" | "savedRoutineIds" | "mayBeUnread">;
 
 export interface RoutineWatcherOptions {
   /** Null while hattera.db is not open. */
@@ -46,6 +48,8 @@ export interface RoutineWatcherOptions {
   onTrouble: (routineIds: string[], trouble: NonNullable<Routine["notWatching"]>) => void;
   /** Why there is no store. */
   storeFailure?: () => unknown;
+  /** An event was saved and cannot be read any more, so it starts nothing. */
+  onLost?: (routineId: string) => void;
   /** Told the error when what it sees cannot be read or written, and null
    * when that works again. */
   onStoreUse?: (error: unknown) => void;
@@ -78,6 +82,9 @@ export class RoutineWatcher {
   /** What was left undone at the last stop, or could not be deleted, is put
    * in order. */
   private inOrder = false;
+  private saidNotInOrder = false;
+  /** Runs that wait since what started them could not be read. */
+  private readonly saidUnread = new Set<string>();
   /** One at a time for each routine, so that its limits hold. */
   private readonly starting = new Map<string, Promise<void>>();
 
@@ -100,8 +107,8 @@ export class RoutineWatcher {
     this.startedAt = this.now();
     this.inOrder = false;
     // Nothing here may stop the start of Hattera; a later round does it then.
-    try { this.putInOrder(); }
-    catch (error) { if (!this.couldNotKeep(error)) console.error("routine: what the last stop left could not be put in order", error); }
+    try { this.tidy(); }
+    catch (error) { this.couldNotKeep(error); }
     void this.readOffers();
     this.timer = setInterval(() => this.wake(), TICK_MS);
     this.timer.unref?.();
@@ -111,6 +118,16 @@ export class RoutineWatcher {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.halted = true;
+  }
+  /** Throws only what is of the file. Any other mistake in it is said once,
+   * and must not keep Hattera from looking at the apps. */
+  private tidy(): void {
+    try { this.putInOrder(); }
+    catch (error) {
+      if (ofTheFile(error)) throw error;
+      if (!this.saidNotInOrder) console.error("routine: what the last stop left could not be put in order", error);
+      this.saidNotInOrder = true;
+    }
   }
   /** Runs that were saved just before a stop are noted before anything else,
    * and so before an old run can leave the routines' file. */
@@ -141,11 +158,26 @@ export class RoutineWatcher {
       const store = this.options.store();
       if (store) return store.tooLate(events, now);
     } catch (error) {
-      // One run that waits must not hold up the others.
-      if (!this.couldNotKeep(error)) console.error("routine: what started a run that waits could not be read", error);
+      // About this run alone: a round sees it when it is the whole file.
+      if (isDamage(error)) return UNREADABLE;
+      const [name = ""] = events;
+      if (!this.saidUnread.has(name)) console.error("routine: what started a run that waits could not be read, and is tried again", error);
+      this.saidUnread.add(name);
     }
     // Its event cannot be read, and is at least as old as the run.
     return now - createdAt > EVENT_MAX_AGE_MS ? TOO_OLD : "wait";
+  }
+  /** What started a run, for the run itself. Null when any of it is not kept
+   * or cannot be read any more. */
+  whatStarted({ events = [] }: Pick<RoutineRun, "events">): NonNullable<ReturnType<RoutineEventStore["event"]>>[] | null {
+    try {
+      const store = this.options.store();
+      const said = events.flatMap((id) => store?.event(id) ?? []);
+      return said.length === events.length ? said : null;
+    } catch (error) {
+      console.error("routine: what started a run could not be read", error);
+      return null;
+    }
   }
   /** Something changed that it should look at now. */
   wake(): void {
@@ -248,7 +280,7 @@ export class RoutineWatcher {
         store.tryWriting();
         this.slept = true;
       }
-      this.putInOrder();
+      this.tidy();
       await this.lookAtAll(store, wanted, now);
     }
     catch (error) { if (!this.couldNotKeep(error)) throw error; }
@@ -264,10 +296,22 @@ export class RoutineWatcher {
     this.slept = false;
     if (slept) this.askAgainAt.clear();
     const rows = new Map(store.watches().map((row) => [nameOf(row), row]));
-    const names = new Set(wanted.map(nameOf));
+    const byName = new Map(wanted.map((watch) => [nameOf(watch), watch]));
+    const manager = this.options.manager();
     const jobs: (() => Promise<void>)[] = [];
     for (const row of rows.values()) {
-      if (names.has(nameOf(row))) continue;
+      const watch = byName.get(nameOf(row));
+      if (watch && row.broken) {
+        store.mend(watch);
+        row.start = watch.start;
+      }
+      // Of a routine this version cannot read nobody knows what it wants.
+      if (watch || manager.mayBeUnread(row.routineId)) continue;
+      if (row.broken) {
+        console.error("routine: something that is watched no more could not be read, so its app was not told");
+        store.end(row, now);
+        continue;
+      }
       if (row.state !== "ending") store.ending(row, now);
       if (row.state !== "ending" || (row.nextLookAt ?? 0) <= now) jobs.push(() => this.stopWatch(store, store.watch(row) ?? row));
     }
@@ -434,6 +478,8 @@ export class RoutineWatcher {
     try { row = store?.watch(named); }
     catch (error) { return this.lookEverywhere(error); }
     if (!store || !row || row.state !== "on" || !this.options.manager().wantedWatches()?.some((one) => nameOf(one) === nameOf(row) && one.since === row.since)) return;
+    // Put right by a round, which looks there too.
+    if (row.broken) return this.lookAgain(store, [row]);
     try { store.save(row, row.since, checked({ events }), this.now()); }
     catch (error) {
       // It says nothing that can be used, or could not be kept, so a look
@@ -450,7 +496,7 @@ export class RoutineWatcher {
     let rows: WatchRow[];
     try { rows = store.watches(); }
     catch (error) { return this.lookEverywhere(error); }
-    this.lookAgain(store, rows.filter((row) => sourceOf([source], row.start) && row.failure !== "busy"));
+    this.lookAgain(store, rows.filter((row) => (row.broken || sourceOf([source], row.start)) && row.failure !== "busy"));
   }
   private lookAgain(store: RoutineEventStore, rows: WatchRow[]): void {
     try { for (const row of rows) store.lookSoon(row, this.now()); }
@@ -485,7 +531,7 @@ export class RoutineWatcher {
     const wanted = () => new Map(manager.wantedWatches()?.map((one) => [nameOf(one), one]));
     let watches = wanted();
     const started = (since: number) => store.startedSince(routineId, this.now() - since);
-    let anHour = started(HOUR), aDay = started(24 * HOUR);
+    let anHour = started(HOUR), aDay = started(24 * HOUR), lost = false;
     for (const event of events) {
       // It went off: ending its watch settles what still waits.
       if (!rules) return;
@@ -506,7 +552,7 @@ export class RoutineWatcher {
         store.settle(event.id, "late", now);
         continue;
       }
-      let { fields, cut } = event;
+      let { fields, cut, unreadable } = event;
       if (event.dueAt !== undefined) {
         const again = await this.stillSo(store, watch, event);
         // While it read, the routine may have changed or gone off.
@@ -515,7 +561,13 @@ export class RoutineWatcher {
         watches = wanted();
         if (!rules) return;
         if (!again) continue;
-        ({ fields, cut } = again);
+        ({ fields, cut, unreadable } = again);
+      }
+      if (unreadable) {
+        store.settle(event.id, "unreadable", now);
+        if (!lost) this.options.onLost?.(routineId);
+        lost = true;
+        continue;
       }
       const unmet = firstUnmet(rules.onlyIf ?? [], watch.start.id, fields, cut);
       if (unmet) {
@@ -535,7 +587,7 @@ export class RoutineWatcher {
 
   /** Reads what is ahead once more, and gives what it says now: a meeting that
    * was moved or called off starts nothing. */
-  private async stillSo(store: RoutineEventStore, watch: WantedWatch, event: WaitingEvent): Promise<Pick<WaitingEvent, "fields" | "cut"> | null> {
+  private async stillSo(store: RoutineEventStore, watch: WantedWatch, event: WaitingEvent): Promise<Pick<WaitingEvent, "fields" | "cut" | "unreadable"> | null> {
     const source = sourceOf(this.options.sources, watch.start);
     if (!source?.again) return event;
     if ((this.askAgainAt.get(event.id) ?? 0) > this.now()) return null;

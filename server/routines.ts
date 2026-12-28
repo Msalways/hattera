@@ -764,10 +764,11 @@ export class RoutineManager {
     return true;
   }
 
-  /** What started it cannot be read now. That can take long, so it neither
-   * takes the place of the routine's next time nor keeps the computer awake. */
-  private waitsForItsEvent(run: RoutineRun, now: number): boolean {
-    return run.status === "queued" && run.triggerSource === "app" && this.options.stillStarts?.(cloneRun(run), now) === "wait";
+  /** What started it cannot be read now, or is too old by now. That can take
+   * long, or it never starts, so it neither takes the place of the routine's
+   * next time nor keeps the computer awake. */
+  private heldByItsEvent(run: RoutineRun, now: number): boolean {
+    return run.status === "queued" && run.triggerSource === "app" && Boolean(this.options.stillStarts?.(cloneRun(run), now));
   }
 
   /** Whether this computer should stay awake for routines: a run is in
@@ -777,7 +778,7 @@ export class RoutineManager {
    * it the rest of the time. */
   wakeHold(horizonMs = WAKE_HORIZON_MS): { hold: boolean; reason?: "running" | "due"; at?: number } {
     const now = this.now();
-    if (this.runs.some((run) => ["queued", "running", "waiting"].includes(run.status) && !this.waitsForItsEvent(run, now))) return { hold: true, reason: "running" };
+    if (this.runs.some((run) => ["queued", "running", "waiting"].includes(run.status) && !this.heldByItsEvent(run, now))) return { hold: true, reason: "running" };
     const due = this.routines
       // One on hold waits for the person, not for the clock.
       .filter((routine) => routine.enabled && !routine.hold && routine.nextRunAt != null && routine.nextRunAt <= now + horizonMs)
@@ -1367,6 +1368,12 @@ export class RoutineManager {
     return ids.every((id): id is string => typeof id === "string") ? ids : null;
   }
 
+  /** Whether the file may hold this routine in a form that this version
+   * cannot read: then nothing of it is ended or deleted. */
+  mayBeUnread(id: string): boolean {
+    return !this.routines.some((routine) => routine.id === id) && this.savedRoutineIds()?.includes(id) !== false;
+  }
+
   /** What is to be watched now: every app start of the routines that are on.
    * Null when the saved routines could not be read, so that nobody knows. */
   wantedWatches(): WantedWatch[] | null {
@@ -1713,7 +1720,7 @@ export class RoutineManager {
             // Frequent recurring work must not build an unbounded queue of stale
             // copies. Elapsed intervals keep their phase; cron keeps its calendar.
             const overlapping = schedule.type !== "once" && this.runs.some(
-              (run) => run.routineId === routine.id && ["queued", "running", "waiting"].includes(run.status) && !this.waitsForItsEvent(run, now),
+              (run) => run.routineId === routine.id && ["queued", "running", "waiting"].includes(run.status) && !this.heldByItsEvent(run, now),
             );
             const scheduledQueued = this.runs.some(run => run.routineId === routine.id && run.status === "queued" &&
               (run.triggerSource ?? (run.manual ? "manual" : "schedule")) === "schedule");
@@ -1892,7 +1899,7 @@ export class RoutineManager {
             const told = confined ? this.options.confinedPrompt?.(cloneRun(run), prompt)
               : composeExecutionPrompt(prompt, run.attachments, this.continuityCarry(run));
             if (!told) {
-              this.failThread(task.threadId, "What started this run is not kept any more");
+              this.failThread(task.threadId, "What started this run is not kept, or can no longer be read");
               continue;
             }
             await this.options.startTurn(

@@ -85,7 +85,7 @@ function harness() {
   undo.push(() => rmSync(dir, { recursive: true, force: true }));
   const post = postbox(), code = codehost();
   const h = {
-    now: start, post, code, told: [] as string[], toldOf: [] as string[][], refused: [] as string[], failed: [] as string[], prompts: [] as string[], confined: [] as (boolean | undefined)[],
+    now: start, post, code, told: [] as string[], toldOf: [] as string[][], refused: [] as string[], failed: [] as string[], lost: [] as string[], prompts: [] as string[], confined: [] as (boolean | undefined)[],
     db: undefined as unknown as DatabaseSync, file: join(dir, "routines.json"), noStore: false, whyNoStore: undefined as unknown, used: [] as string[], busy: false,
     manager: undefined as unknown as RoutineManager, store: undefined as unknown as RoutineEventStore, watcher: undefined as unknown as RoutineWatcher,
     /** Another process on the same files. */
@@ -97,6 +97,7 @@ function harness() {
       const watcher: RoutineWatcher = new RoutineWatcher({
         store: () => h.noStore ? null : h.store, sources: [post, code], manager: () => h.manager, now: () => h.now,
         storeFailure: () => h.whyNoStore, onStoreUse: (error) => { h.used.push(error === null ? "works" : "fails"); },
+        onLost: (id) => h.lost.push(id),
         onTrouble: (ids, trouble) => { h.told.push(`${trouble.app}: ${trouble.why}`); h.toldOf.push(ids); },
       });
       h.watcher = watcher;
@@ -109,8 +110,8 @@ function harness() {
         onRunFailed: (run) => h.failed.push(`${run.id}: ${run.error}`),
         onRemoved: (id) => watcher.removed(id), stillStarts: (run, now) => watcher.stillStarts(run, now),
         confinedPrompt: (run, prompt) => {
-          const events = (run.events ?? []).map((id) => h.store.event(id));
-          return events.some((event) => !event) ? null : `${prompt} ${JSON.stringify(events.map((event) => event!.fields))}`;
+          const events = watcher.whatStarted(run);
+          return events && `${prompt} ${JSON.stringify(events.map(({ fields }) => fields))}`;
         },
       });
       let closed = false;
@@ -988,24 +989,36 @@ describe("on a full disk", () => {
     const h = await ready(), id = await h.on(), gone = await h.on();
     h.post.items.push(mail("m1", start + MINUTE));
     await h.at(start + 5 * MINUTE);
+    const [watch] = h.store.watches().filter(({ routineId }) => routineId === id);
+    h.store.save(watch!, watch!.since, { events: [mail("waits", start + 5 * MINUTE)] }, h.now);
     h.close();
-    const saved = JSON.parse(readFileSync(h.file, "utf8"));
+    const before = readFileSync(h.file, "utf8");
+    const saved = JSON.parse(before);
     saved.routines = saved.routines.filter((row: { id: string }) => row.id !== gone).map((row: { id: string }) => ({ id: row.id, from: "a later version" }));
     const said = vi.spyOn(console, "warn").mockImplementation(() => {});
     undo.push(() => said.mockRestore());
-    const again = (routines: unknown[]) => {
+    const again = async (routines: unknown[]) => {
       writeFileSync(h.file, JSON.stringify({ ...saved, routines }));
       h.close = h.open();
       h.watcher.start();
+      await h.watcher.tick();
       h.watcher.stop();
     };
     // One that does not even say which it is may be any of them.
-    again([...saved.routines, { from: "a later version" }]);
-    expect([h.outcomes(id), h.outcomes(gone)]).toEqual([["started"], ["started"]]);
+    await again([...saved.routines, { from: "a later version" }]);
+    expect([h.outcomes(id).sort(), h.outcomes(gone)]).toEqual([["started", "waiting"], ["started"]]);
     h.close();
-    again(saved.routines);
+    await again(saved.routines);
     expect(h.manager.listRoutines()).toEqual([]);
-    expect([h.outcomes(id), h.outcomes(gone)]).toEqual([["started"], []]);
+    expect([h.outcomes(id).sort(), h.outcomes(gone)]).toEqual([["started", "waiting"], []]);
+    expect(h.post.stopped).toEqual([gone]);
+    // Updated again, it goes on where it was.
+    h.close();
+    writeFileSync(h.file, before);
+    h.close = h.open();
+    await h.watcher.readOffers();
+    await h.at(start + 10 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started", "started"]);
   });
 
   it("is never felt by an app that tells something at that moment", async () => {
@@ -1042,6 +1055,8 @@ describe("on a full disk", () => {
     expect(h.manager.wakeHold(0)).toEqual({ hold: false });
     for (let at = 5 * MINUTE; at <= 16 * MINUTE; at += MINUTE / 2) { h.now = start + at; await h.manager.tick(); await h.watcher.tick(); }
     expect(h.post.looks).toBeGreaterThan(looks);
+    // It is about that run alone, so no app is said to be watched no more.
+    expect([h.told, h.used, said.mock.calls.length]).toEqual([[], [], 1]);
     failing.mockRestore();
     h.noStore = true;
     for (let at = 1; at <= 26; at++) { h.now = start + at * HOUR; await h.manager.tick(); }
@@ -1087,20 +1102,97 @@ describe("on a full disk", () => {
     expect(h.told).toEqual([]);
   });
 
-  it.each([
-    ["what is watched", "UPDATE routine_watches SET start = '{\"kind'"],
-    ["what an app said", "UPDATE routine_events SET fields = '{\"subject', outcome = 'waiting'"],
-  ])("says that its file is damaged when a saved row cannot be read: %s", async (_what, damage) => {
+  it("looks at the apps also when the last stop cannot be put in order for another reason", async () => {
     const h = await ready(), id = await h.on();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = vi.spyOn(h.store, "unsettled").mockImplementation(() => { throw new TypeError("a mistake"); });
+    undo.push(() => { h.watcher.stop(); failing.mockRestore(); said.mockRestore(); });
+    h.watcher.start();
+    await h.watcher.tick();
     h.post.items.push(mail("m1", start + MINUTE));
-    await h.at(start + 5 * MINUTE);
+    for (let at = 5; at < 20; at++) await h.at(start + at * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started"]);
+    expect(said).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["still wanted", false], ["wanted no more", true]] as const)("puts right one row of what is watched that cannot be read, and holds up nothing: %s", async (_what, off) => {
+    const h = await ready(), id = await h.on(), other = await h.on({ starts: [requestStart] });
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     undo.push(() => said.mockRestore());
-    h.db.exec(damage);
-    await h.at(start + 10 * MINUTE);
-    expect(h.one(id).notWatching).toMatchObject({ why: "no-store", file: "damaged" });
-    expect(h.told).toEqual(["Postbox: no-store"]);
-    expect(h.used).toEqual(["fails"]);
+    h.db.prepare("UPDATE routine_watches SET start = '{\"kind' WHERE routine_id = ?").run(id);
+    if (off) h.manager.update(id, { enabled: false }, person);
+    h.post.items.push(mail("m1", start + MINUTE));
+    h.code.listener!.arrived(h.store.watches().find(({ routineId }) => routineId === other)!, [{ key: "r1", at: start, fields: { title: "Plan", draft: false } }]);
+    await h.at(start + 5 * MINUTE);
+    expect([h.outcomes(id), h.outcomes(other)]).toEqual([off ? [] : ["started"], ["started"]]);
+    expect(h.store.watches().filter(({ routineId }) => routineId === id)).toMatchObject(off ? [] : [{ start: mailStart }]);
+    expect(h.store.watches().some(({ broken }) => broken)).toBe(false);
+    expect([h.told, h.used]).toEqual([[], []]);
+  });
+
+  it("loses nothing that an app tells by itself while its row cannot be read", async () => {
+    const h = await ready(), id = await h.on({ starts: [requestStart] });
+    const [watch] = h.store.watches();
+    h.db.exec("UPDATE routine_watches SET start = '{\"kind'");
+    const event = { key: "r1", at: start, fields: { title: "Plan", draft: false } };
+    h.code.items.push(event);
+    h.code.listener!.arrived(watch!, [event]);
+    await h.at(start + MINUTE);
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("sets aside one event that cannot be read any more, says so once, and starts the others", async () => {
+    const h = await ready(), id = await h.on(), other = await h.on();
+    const [watch] = h.store.watches().filter(({ routineId }) => routineId === id);
+    h.store.save(watch!, watch!.since, { events: [mail("bad", start + MINUTE), mail("worse", start + MINUTE)] }, start + MINUTE);
+    h.db.exec("UPDATE routine_events SET fields = '{\"subject'");
+    h.post.items.push(mail("good", start + 2 * MINUTE));
+    for (const at of [5, 10, 15]) await h.at(start + at * MINUTE);
+    expect(h.outcomes(id).sort()).toEqual(["started", "unreadable", "unreadable"]);
+    expect(h.outcomes(other)).toEqual(["started"]);
+    expect(h.lost).toEqual([id]);
+    expect([h.told, h.used, h.one(id).notWatching]).toEqual([[], [], undefined]);
+  });
+
+  it("ends a run whose event cannot be read any more, in words and not in the file's", async () => {
+    const h = await ready(), id = await h.on();
+    h.busy = true;
+    h.post.items.push(mail("m1", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "queued" }]));
+    h.db.exec("UPDATE routine_events SET fields = '{\"subject'");
+    h.busy = false;
+    await h.manager.tick();
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "failed", error: "What started this run is not kept, or can no longer be read" }]));
+    expect([h.prompts, h.told, h.failed.length]).toEqual([[], [], 1]);
+    expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("tells the damage of one run's event with that run, once, and not of every app every few minutes", async () => {
+    const h = await ready();
+    h.busy = true;
+    await h.on();
+    h.post.items.push(mail("m1", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "queued" }]));
+    const failing = vi.spyOn(h.store, "tooLate").mockImplementation(() => { throw Object.assign(new Error("database disk image is malformed"), { code: "ERR_SQLITE_ERROR", errcode: 11 }); });
+    undo.push(() => failing.mockRestore());
+    for (let at = 5 * MINUTE; at <= 30 * MINUTE; at += MINUTE / 2) { h.now = start + at; await h.manager.tick(); await h.watcher.tick(); }
+    expect(h.runs()).toMatchObject([{ status: "missed", error: expect.stringContaining("no longer be read") }]);
+    expect([h.failed.length, h.told, h.used]).toEqual([1, [], []]);
+  });
+
+  it("runs at its time also on the morning a waiting run of it became too old", async () => {
+    const h = await ready();
+    h.busy = true;
+    const id = await h.on({ schedule: { type: "daily", time: timeAfter(13 * HOUR), weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    h.post.items.push(mail("m1", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "queued" }]));
+    h.now = h.one(id).nextRunAt! + MINUTE;
+    await h.manager.tick();
+    expect(h.runs().map(({ triggerSource, status }) => [triggerSource, status]).sort()).toEqual([["app", "missed"], ["schedule", "queued"]]);
+    expect(h.one(id).skippedRuns ?? 0).toBe(0);
   });
 
   it("deletes a routine all the same, and its events once it can", async () => {

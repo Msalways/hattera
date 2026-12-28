@@ -344,6 +344,9 @@ describe("spine health", () => {
       expect(storeFailureItems({ status: "failing", error: new Error(why), at: 1 })[0]!.text).toBe(DAMAGED);
     }
     expect(storeFailureItems({ status: "failing", error: new Error("database or disk is full"), at: 1 })[0]!.text).toBe("database or disk is full");
+    // An update that failed names its own way back, which must stay.
+    const update = "Migration 0108 failed: database disk image is malformed. The copy taken before migrating is /data/copies/hattera.db.";
+    expect(storeFailureItems({ status: "not_opened", error: new Error(update), at: 1 })[0]!.text).toBe(update);
   });
 
   it("a restart after an internal error informs once, spine or no spine, and the next one is new", () => {
