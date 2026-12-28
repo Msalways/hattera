@@ -4,7 +4,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { childEnv, DIRECT } from "../child-env.ts";
 import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { closeStore, currentStore, openStore, type Store } from "../hdb/store.ts";
+import type { ListedProcess, ProcessTreeSystem } from "../process-tree.ts";
 import { recordStartedElsewhere, spawnCli } from "../procs.ts";
 import { createProcessRecorder, createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, readProcessFactsSync, type FactsReader, type ProcessControl, type ProcessFacts, type ProcessRow, type ProcessStore, type SeenProcess } from "./processes.ts";
 import { endProgramsAnd, stopRoutingSpine as stopSpine } from "./spine.ts";
@@ -199,7 +200,7 @@ describe("process table and orphan sweep (P2-09)", () => {
     expect(report.left).toEqual([]);
   });
 
-  it("does not say that what a process started is gone where nobody can see it, and a folder it ran in counts as in use until the next start", async () => {
+  it("does not say that what a process started is gone where nobody can see it, and a folder it ran in counts as in use, also after the next start", async () => {
     const dataDir = tempDir();
     const spine = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
     recordStartedElsewhere(990_001, "/somewhere/inner")(false);
@@ -209,17 +210,80 @@ describe("process table and orphan sweep (P2-09)", () => {
     // However long Hattera runs.
     spine.processes.prune(Date.now() + 60_000);
     expect(spine.processes.treeUnknownUnder("/somewhere")).toHaveLength(1);
+    // On Windows the system is asked, and can say it.
     const endProgramsIn = endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, spine.processes);
-    expect([await endProgramsIn("/somewhere"), await endProgramsIn("/elsewhere")]).toEqual([{ ended: 1, left: 1 }, { ended: 1, left: 0 }]);
+    if (process.platform !== "win32") expect([await endProgramsIn("/somewhere"), await endProgramsIn("/elsewhere")]).toEqual([{ ended: 1, left: 1 }, { ended: 1, left: 0 }]);
     // Hattera was gone before them: only a group can still be asked about.
     const [grouped, alone] = [spine.processes.register({ pid: 990_003, pgid: 990_003, cwd: "/somewhere" }), spine.processes.register({ pid: 990_004, pgid: null, cwd: "/somewhere" })];
     stopRoutingSpine();
     const next = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
     await next.boot.sweep.looked;
-    expect([grouped, alone].map(({ id }) => next.processes.get(id))).toMatchObject([{ state: "gone", treeUnknown: false }, { state: "gone", treeUnknown: true }]);
+    expect([grouped, alone].map(({ id }) => next.processes.get(id))).toMatchObject([{ state: "gone", treeUnknown: false }, { state: "gone" }]);
+    if (process.platform !== "win32") expect(next.processes.treeUnknownUnder("/somewhere").map((row) => row.pid)).toEqual([990_001, 990_004]);
+  });
+
+  it("asks again whether what a process started has ended, when its folder is to go and at the next start, and settles it by a list that says so", async () => {
+    const SYSTEM = { pid: 1, parent: 0, started: "2020-01-01T00:00:00.0000000Z" };
+    let list: ListedProcess[] | undefined;
+    let asked = 0;
+    const killed: number[] = [];
+    const { control } = watched(() => undefined);
+    const trees: ProcessTreeSystem = { list: async () => { asked += 1; return list; }, kill: (pid) => { killed.push(pid); list = list?.filter((one) => one.pid !== pid); } };
+    const { hdb } = twoBoots();
+    const store = createProcessStore(hdb, Date.now, { ...control, trees });
+    const end = endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, store);
+    const started = new Date().toISOString().replace("Z", "0000Z");
+    const row = store.register({ pid: 990_001, pgid: null, cwd: "/somewhere/inner" });
+    store.exited(row.id, 0, false, { own: [[990_001, started], [990_005, started]], maybe: [], seen: true, ended: started });
+    // No list, no answer, and none that is given: the folder stays.
+    expect([await end("/somewhere"), asked]).toEqual([{ ended: 1, left: 1 }, 1]);
+    expect([await end("/elsewhere"), asked]).toEqual([{ ended: 1, left: 0 }, 1]);
+    // What was its own is ended then, and the folder can go.
+    list = [SYSTEM, { pid: 990_005, parent: 990_001, started }];
+    expect([await end("/somewhere"), killed]).toEqual([{ ended: 1, left: 0 }, [990_005]]);
+    expect(store.get(row.id)!.treeUnknown).toBe(false);
+
+    // Another start knows only when it ran.
+    const other = store.register({ pid: 990_002, pgid: null, cwd: "/somewhere" });
+    store.exited(other.id, 0, false);
+    list = [SYSTEM, { pid: 990_006, parent: 990_002, started: new Date().toISOString().replace("Z", "0000Z") }];
+    const next = createProcessStore(hdb, Date.now, { ...control, trees });
+    await next.settleTrees();
+    next.prune(Date.now() + 60_000);
+    expect(next.treeUnknownUnder("/somewhere")).toMatchObject([{ pid: 990_002 }]);
+    list = [SYSTEM];
+    await next.settleTrees();
+    expect([next.treeUnknownUnder("/somewhere"), killed]).toEqual([[], [990_005]]);
+    // Ended rows go as before once they are settled.
+    next.prune(Date.now() + 60_000);
+    expect(next.get(other.id)).toBeNull();
+  });
+
+  it("asks nobody about a process from before the computer was started", async () => {
+    const { hdb } = twoBoots();
+    let at = Date.now() - uptime() * 1_000 - 3_600_000;
+    const { control } = watched(() => undefined);
+    const store = createProcessStore(hdb, () => at, control);
+    const row = store.register({ pid: 990_001, pgid: null, cwd: "/somewhere" });
+    at = Date.now();
+    store.exited(row.id, 0, false);
+    await store.settleTrees("/somewhere");
+    expect(store.get(row.id)!.treeUnknown).toBe(false);
+  });
+
+  it("settles at the start what an earlier one could not", async () => {
+    const dataDir = tempDir();
+    const { control } = watched(() => undefined);
+    let list: ListedProcess[] | undefined;
+    const processControl = { ...control, trees: { list: async () => list, kill: () => {} } };
+    openStore({ dataDir, appVersion: "9.9.9", processControl });
+    recordStartedElsewhere(990_001, "/somewhere")(false);
+    closeStore();
+    list = [{ pid: 1, parent: 0, started: "2020-01-01T00:00:00.0000000Z" }];
+    const next = openStore({ dataDir, appVersion: "9.9.9", processControl });
+    await next.swept;
     expect(next.processes.treeUnknownUnder("/somewhere")).toEqual([]);
-    next.processes.prune(Date.now() + 60_000);
-    expect(next.processes.get(alone.id)).toBeNull();
+    closeStore();
   });
 
   it("sets exited with its time and code when a spawned child exits cleanly, and attributes it to the live run on its thread", async () => {

@@ -91,10 +91,10 @@ function clientFor({ session: key, folder, screen = false, env }: ConnectionCall
   const cwd = folder ?? homedir();
   const client: ProgramClient = new ProgramClient(spec, {
     cwd, screen, env, room, onNotification, onAsked,
-    onProcess: (pid, now) => {
+    onProcess: (pid, now, tree) => {
       // Told of its start before there is a client to keep.
       if (now === "gone" || now === "not known") programs.delete(pid);
-      send({ type: "program", pid, folder: cwd, now });
+      send({ type: "program", pid, folder: cwd, now, ...(tree ? { tree } : {}) });
     },
   });
   if (client.pid !== undefined) programs.set(client.pid, client);
