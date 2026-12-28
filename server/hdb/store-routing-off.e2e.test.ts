@@ -128,7 +128,8 @@ posixOnly("a server with routing off", () => {
       process.kill(h.pid, "SIGKILL");
       await vi.waitFor(() => expect(alive(h!.pid)).toBe(false), 10_000);
       const home = join(kept, "data");
-      cpSync(folder, home, { recursive: true, filter: (from) => !from.includes("openmausbot-server.lease") && !from.endsWith("hattera-runtime.json") });
+      cpSync(folder, home, { recursive: true });
+      for (const name of readdirSync(home)) if (name.includes(".lease") || name === "hattera-runtime.json") rmSync(join(home, name), { recursive: true, force: true });
       await h.stop().catch(() => undefined);
       h = null;
 
