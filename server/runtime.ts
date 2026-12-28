@@ -10023,7 +10023,7 @@ ROUTES.push(createBrowserSignInRoutes({
   workingBots: workingBotNames,
 }));
 /** What archiving a bot does to its routines and webhooks. */
-const botArchiving = createBotArchiving({ bots: () => store.bots, routines: () => routines, webhooks: () => webhooks, restore: (botId) => { store.patchBot(botId, { hidden: false }); } });
+const botArchiving = createBotArchiving({ bots: () => store.bots, routines: () => routines, webhooks: () => webhooks });
 ROUTES.push(createRoutineRoutes({ routines: () => routines!, switchOffArchived: botArchiving.switchOffAll, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 /** The last restart after an internal error, until the owner has seen it. */
@@ -16177,7 +16177,7 @@ function roomChangeForPerson({ botId, threadId, roomId, changes }: RoomRequestCa
 function archiveUndoneBot(botId: string): { goOn: string[]; switchedOff: string[] } {
   const bot = store.patchBot(botId, { hidden: true });
   if (!bot) return { goOn: [], switchedOff: [] };
-  const switchedOff = botArchiving.archived(botId);
+  const switchedOff = botArchiving.switchOff(botId);
   // Before the stop: a turn that ends starts on what waits.
   cancelSteeredMessagesOf(botId);
   cancelAsidesOf(botId);
@@ -28245,7 +28245,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         bot = modelChanges.patchBot({ source: "person", actor: "person" }, m[1], patch);
       }
       if (!bot) return json(res, 404, { error: "no such bot" });
-      const switchedOff = bot.hidden && !wasArchived ? botArchiving.archived(bot.id) : [];
+      const switchedOff = bot.hidden && !wasArchived ? botArchiving.switchOff(bot.id) : [];
       if (body.memoryUpkeep === false || body.memoryEnabled === false) memoryUpkeep.dropBot(bot.id);
       // A defined Works on is the newest explicit choice: this bot's
       // auto-recorded pins that now point elsewhere give way immediately, so

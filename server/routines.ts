@@ -1166,34 +1166,36 @@ export class RoutineManager {
   /** Its bot was deleted, or archived: what was on is marked then. Returns
    * the names of what this switched off. */
   disableForBot(botId: string, why: "deleted" | "archived" = "deleted"): string[] {
-    const off = this.routines.filter((routine) => routine.enabled && shownVersion(routine).who.botId === botId).map(({ id }) => id);
-    const ended = this.runs.filter((run) => run.botId === botId && ["queued", "running", "waiting"].includes(run.status)).map(({ id }) => id);
-    if (!off.length && !ended.length) return [];
-    this.commitMutation(() => {
-      for (const routine of this.routines) {
-        if (!off.includes(routine.id)) continue;
-        this.switchOff(routine);
-        if (why === "archived") routine.offByArchive = true;
-        routine.updatedAt = Math.max(this.now(), routine.updatedAt + 1);
-      }
-      for (const run of this.runs) {
-        if (!ended.includes(run.id)) continue;
-        run.status = "cancelled";
-        if (run.target === "room-goal") run.goalStatus = "stopped";
-        run.attention = undefined;
-        run.finishedAt = this.now();
-        if (why === "deleted") run.error = "The assigned bot was deleted";
-      }
-    });
-    const switchedOff = this.routines.filter(({ id }) => off.includes(id));
-    for (const routine of switchedOff) this.emitRoutine(routine);
-    for (const run of this.runs.filter(({ id }) => ended.includes(id))) {
-      this.emitRun(run);
-      if (!run.threadId) continue;
-      if (run.target === "room-goal" && run.groupId) void this.options.interruptGoal?.(run.groupId, run.threadId).catch(() => {});
-      else void this.options.interruptTurn?.(run.botId, run.threadId).catch(() => {});
+    const switchedOff: string[] = [];
+    let changed = false;
+    for (const routine of this.routines) {
+      if (shownVersion(routine).who.botId !== botId || !routine.enabled) continue;
+      this.switchOff(routine);
+      if (why === "archived") routine.offByArchive = true;
+      routine.updatedAt = Math.max(this.now(), routine.updatedAt + 1);
+      this.emitRoutine(routine);
+      switchedOff.push(shownVersion(routine).name);
+      changed = true;
     }
-    return switchedOff.map((routine) => shownVersion(routine).name);
+    for (const run of this.runs) {
+      if (run.botId !== botId || !["queued", "running", "waiting"].includes(run.status)) continue;
+      run.status = "cancelled";
+      if (run.target === "room-goal") run.goalStatus = "stopped";
+      run.attention = undefined;
+      run.finishedAt = this.now();
+      if (why === "deleted") run.error = "The assigned bot was deleted";
+      this.emitRun(run);
+      if (run.threadId) {
+        if (run.target === "room-goal" && run.groupId) {
+          void this.options.interruptGoal?.(run.groupId, run.threadId).catch(() => {});
+        } else {
+          void this.options.interruptTurn?.(run.botId, run.threadId).catch(() => {});
+        }
+      }
+      changed = true;
+    }
+    if (changed) this.save();
+    return switchedOff;
   }
 
   disableForGroup(groupId: string) {

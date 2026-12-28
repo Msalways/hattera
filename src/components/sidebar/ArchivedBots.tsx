@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Loader2, Trash2, X } from "lucide-react";
 import { api, useStore, type Bot } from "@/state/store";
 import { BotAvatar } from "../Avatar";
+import { withStillOff } from "@/lib/archived-bots";
 import { t } from "@/lib/i18n";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { archivedDeleteAllCopy, botConfirmCopy } from "./BotContextMenu";
@@ -60,7 +61,7 @@ export function ArchivedBotsPanel({
 }: {
   bots: Bot[];
   onClose: () => void;
-  onRestored: (message: string, botIds: string[]) => void;
+  onRestored: (message: string) => void;
 }) {
   const { state, dispatch } = useStore();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -94,7 +95,7 @@ export function ArchivedBotsPanel({
       });
       dispatch({ type: "botPatched", bot: response.bot });
       dispatch({ type: "select", id: bot.id });
-      onRestored(t("sidebar.archived.restored", { name: bot.name }), [bot.id]);
+      onRestored(withStillOff(t("sidebar.archived.restored", { name: bot.name }), state, [bot.id]));
       if (bots.length === 1) onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -107,7 +108,7 @@ export function ArchivedBotsPanel({
     setRestoringAll(true);
     setError("");
     try {
-      const results = await Promise.allSettled(
+      const responses = await Promise.all(
         bots.map((bot) =>
           api(`/api/bots/${bot.id}`, {
             method: "PATCH",
@@ -115,20 +116,15 @@ export function ArchivedBotsPanel({
           }),
         ),
       );
-      const back = bots.filter((_, at) => results[at]?.status === "fulfilled");
-      for (const result of results) if (result.status === "fulfilled") dispatch({ type: "botPatched", bot: result.value.bot });
-      const first = back[0];
-      if (first) {
-        dispatch({ type: "select", id: first.id });
-        onRestored(
-          back.length === 1
-            ? t("sidebar.archived.restoredOne")
-            : t("sidebar.archived.restoredMany", { count: back.length }),
-          back.map((bot) => bot.id),
-        );
-      }
-      const failed = results.find((result) => result.status === "rejected");
-      if (failed) throw failed.reason;
+      for (const response of responses) dispatch({ type: "botPatched", bot: response.bot });
+      const first = bots[0];
+      if (first) dispatch({ type: "select", id: first.id });
+      onRestored(withStillOff(
+        bots.length === 1
+          ? t("sidebar.archived.restoredOne")
+          : t("sidebar.archived.restoredMany", { count: bots.length }),
+        state, bots.map((bot) => bot.id),
+      ));
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

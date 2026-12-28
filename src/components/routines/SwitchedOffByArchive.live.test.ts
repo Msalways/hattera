@@ -4,6 +4,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { withStillOff } from "@/lib/archived-bots";
 import { SwitchedOffByArchive } from "./SwitchedOffByArchive";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -55,4 +56,10 @@ it("leaves them off when the person wants that, and is not there with nothing to
   expect(sent).toEqual([{ path: "/api/routines/birthday", body: { enabled: false } }]);
   await show("juno");
   expect(host.textContent).toBe("");
+});
+
+it("is announced when a bot is restored, and only then", () => {
+  const state = { routines, webhooks } as never;
+  expect(withStillOff("Mira restored", state, ["mira"])).toBe("Mira restored. Still off: Daily code review, New pull request. You can switch them on again on the Routines page.");
+  expect(withStillOff("Ada restored", state, ["ada"])).toBe("Ada restored");
 });

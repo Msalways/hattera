@@ -2,7 +2,7 @@ import { track } from "@/lib/analytics";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useStore, visibleMessages, type Bot, type Group } from "@/state/store";
 import { useHeldMenuMotion, useMenuMotion } from "../MenuMotion";
-import { offByArchive, shortNames, switchOnAgain } from "@/lib/archived-bots";
+import { shortNames, withStillOff } from "@/lib/archived-bots";
 import { t } from "@/lib/i18n";
 import { useDesktopCapabilities } from "../DesktopCapabilities";
 import { FOLDER_DRAG_TYPE } from "@/lib/folder-order";
@@ -94,8 +94,6 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
     error: boolean;
     text: string;
     restoreBot?: { id: string; name: string };
-    /** Just restored: what archiving switched off can go on again. */
-    restored?: string[];
   } | null>(null);
   const [query, setQuery] = useState("");
   // Chosen in Settings → Appearance; the header's collapse button only flips
@@ -198,7 +196,7 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
 
   useEffect(() => {
     if (!teamFeedback) return;
-    const timer = window.setTimeout(() => setTeamFeedback(null), teamFeedback.restored || teamFeedback.restoreBot ? 15_000 : 5000);
+    const timer = window.setTimeout(() => setTeamFeedback(null), 5000);
     return () => window.clearTimeout(timer);
   }, [teamFeedback]);
 
@@ -243,20 +241,9 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
       });
       dispatch({ type: "botPatched", bot: response.bot });
       dispatch({ type: "select", id: bot.id });
-      setTeamFeedback({ error: false, text: t("sidebar.archived.restored", { name: bot.name }), restored: [bot.id] });
+      setTeamFeedback({ error: false, text: withStillOff(t("sidebar.archived.restored", { name: bot.name }), state, [bot.id]) });
     } catch (cause) {
       setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
-    }
-  };
-
-  const switchedOffByArchive = offByArchive(state, teamFeedback?.restored ?? []);
-  const switchOnRestored = async () => {
-    const restored = teamFeedback?.restored;
-    setTeamFeedback(null);
-    try {
-      await switchOnAgain(switchedOffByArchive, dispatch);
-    } catch (cause) {
-      setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause), restored });
     }
   };
 
@@ -432,7 +419,7 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
     windowNoDragStyle, q, matchingBots, visibleGroups, botChats, sectionedRooms, unsectionedRooms, sectionIds,
     showPinnedCircleThreads, layoutInteractive, sectionCollapsed, toggleSection, moveSidebarSection,
     resetSectionDrag, updateSectionDropTarget, dropSection, archivedBots, attention, pinnedThreads,
-    pendingBotUndo, switchedOffByArchive, switchOnRestored, botRow, unsectionedChief, pinnedBots, sectionChiefs, sectionedBots, unsectionedBots,
+    pendingBotUndo, botRow, unsectionedChief, pinnedBots, sectionChiefs, sectionedBots, unsectionedBots,
     collapseToIcons,
   };
 }

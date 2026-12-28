@@ -28,7 +28,7 @@ export function SwitchedOffByArchive({ bots, routines, webhooks = [], dispatch }
     {restored.map(({ id, name, off }) => <section key={id} aria-label={t("routines.archived.title")} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-inset px-3.5 py-3 text-[12.5px] leading-relaxed text-ink">
       <p>{t("routines.archived.text", { bot: name, names: shortNames(automationNames(off)) })}</p>
       <div className="flex items-center gap-1">
-        <button type="button" disabled={busy} onClick={() => void act(switchOnAgain, off)} className={`${button} text-accent-text`}>{t("sidebar.archived.switchOnAgain")}</button>
+        <button type="button" disabled={busy} onClick={() => void act(switchOnAgain, off)} className={`${button} text-accent-text`}>{t("routines.archived.switchOnAgain")}</button>
         <button type="button" disabled={busy} onClick={() => void act(keepOff, off)} className={`${button} text-ink-secondary`}>{t("routines.archived.keepOff")}</button>
       </div>
     </section>)}

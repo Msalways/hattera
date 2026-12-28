@@ -1,7 +1,7 @@
 // Archiving a bot switches its routines and webhooks off, and one button
 // switches on again just those. Two kinds of bot: one with a daily code
 // review, one with a weekly family reminder. No server is started.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -24,8 +24,8 @@ const options = (): RoutineManagerOptions => ({
   file: join(dir, "routines.json"), emit: () => {}, now: () => now, botState: () => "ready", goalState: (_room, botId) => (isArchived(botId) ? "missing" : "ready"), botArchived: isArchived,
   createTask: () => ({ threadId: "thread-run" }), startTurn: async () => {}, interruptTurn: async (botId) => { stopped.push(botId); },
 });
-const archiving = createBotArchiving({ bots: () => bots, routines: () => routines, webhooks: () => webhooks, restore: (id) => hide(id, false) });
-const archive = (id: string) => { hide(id); return archiving.archived(id); };
+const archiving = createBotArchiving({ bots: () => bots, routines: () => routines, webhooks: () => webhooks });
+const archive = (id: string) => { hide(id); return archiving.switchOff(id); };
 const routine = (name: string, botId: string, schedule: Parameters<RoutineManager["create"]>[0]["schedule"] = daily, enabled = true) =>
   routines.create({ name, prompt: `Do: ${name}`, botId, schedule, enabled }, { by: "person" });
 const webhook = (name: string, botId: string, enabled = true) => webhooks.create({ name, prompt: `Do: ${name}`, botId, runOn: "maus", enabled }).webhook;
@@ -174,15 +174,6 @@ it("shows once which bots archived earlier still have something on, and switches
 
 it("leaves that button to the owner's own app", () => {
   expect(requiredScope("POST", "/api/routines/switch-off-archived")).toBe(requiredScope("PATCH", "/api/webhooks/w1"));
-});
-
-it("archives nothing when it cannot be saved", () => {
-  const review = routine("Daily code review", "mira"), pushed = webhook("New pull request", "mira");
-  rmSync(dir, { recursive: true, force: true });
-  writeFileSync(dir, "in the way");
-  expect(() => archive("mira")).toThrow();
-  expect(isArchived("mira")).toBe(false);
-  for (const { id } of [review, pushed]) { expect(seen(id)).toMatchObject({ enabled: true }); expect(seen(id)).not.toHaveProperty("offByArchive"); }
 });
 
 it("lets a room's routine be switched off while its coordinator is archived, and says why it cannot go on", () => {

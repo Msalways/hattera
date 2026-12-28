@@ -3,6 +3,7 @@
 // again just those it switched off (offByArchive, set by the server).
 import type { Action } from "@/state/store";
 import { request } from "@/lib/api";
+import { t } from "@/lib/i18n";
 import type { Routine } from "@/lib/routines";
 import type { WebhookTrigger } from "@/lib/webhooks";
 import { routineRoutes, type RoutinePatch } from "../../shared/api/routines";
@@ -29,6 +30,12 @@ export const automationNames = ({ routines, webhooks }: BotAutomations): string[
 /** Three names, and how many more. */
 export const shortNames = (names: readonly string[]): string =>
   [...names.slice(0, 3), ...(names.length > 3 ? [`+${names.length - 3}`] : [])].join(", ");
+
+/** What the notice says once bots are back: what stays off, and where it goes on. */
+export function withStillOff(text: string, state: BotAutomations, botIds: readonly string[]): string {
+  const names = automationNames(offByArchive(state, botIds));
+  return names.length ? `${text}. ${t("sidebar.archived.stillOff", { names: shortNames(names) })}` : text;
+}
 
 /** Each by itself. What could not be is said by name. */
 async function forEach({ routines, webhooks }: BotAutomations, dispatch: (action: Action) => void, routine: RoutinePatch, enabled: boolean): Promise<void> {
