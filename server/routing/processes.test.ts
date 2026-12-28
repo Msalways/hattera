@@ -205,6 +205,9 @@ describe("process table and orphan sweep (P2-09)", () => {
     recordStartedElsewhere(990_002, "/somewhere")(true);
     expect(spine.processes.treeUnknownUnder("/somewhere")).toMatchObject([{ pid: 990_001, state: "exited", treeUnknown: true }]);
     expect(spine.processes.treeUnknownUnder("/elsewhere")).toEqual([]);
+    // However long Hattera runs.
+    spine.processes.prune(Date.now() + 60_000);
+    expect(spine.processes.treeUnknownUnder("/somewhere")).toHaveLength(1);
     const endProgramsIn = endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, spine.processes);
     expect([await endProgramsIn("/somewhere"), await endProgramsIn("/elsewhere")]).toEqual([{ ended: 1, left: 1 }, { ended: 1, left: 0 }]);
     // Hattera was gone before them: only a group can still be asked about.
@@ -214,6 +217,8 @@ describe("process table and orphan sweep (P2-09)", () => {
     await next.boot.sweep.looked;
     expect([grouped, alone].map(({ id }) => next.processes.get(id))).toMatchObject([{ state: "gone", treeUnknown: false }, { state: "gone", treeUnknown: true }]);
     expect(next.processes.treeUnknownUnder("/somewhere")).toEqual([]);
+    next.processes.prune(Date.now() + 60_000);
+    expect(next.processes.get(alone.id)).toBeNull();
   });
 
   it("sets exited with its time and code when a spawned child exits cleanly, and attributes it to the live run on its thread", async () => {

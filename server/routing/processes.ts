@@ -113,7 +113,8 @@ export interface ProcessStore {
   /** It exited (a clean exit or not). `treeKnown` false: what it started may
    * still run. */
   exited(id: string, exitCode: number | null, treeKnown?: boolean): void;
-  /** Removes the ended rows no run owns that ended before `before`. */
+  /** Removes the ended rows no run owns that ended before `before`, but none
+   * that `treeUnknownUnder` still counts. */
   prune(before: number): void;
   get(id: string): ProcessRow | null;
   /** Live rows of a run (P2-13 stops a run's processes). */
@@ -210,7 +211,7 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
       end(id, "exited", exitCode, treeKnown);
     },
     prune(before) {
-      db.prepare("DELETE FROM run_processes WHERE state <> 'live' AND run_id IS NULL AND ended_at < ?").run(before);
+      db.prepare("DELETE FROM run_processes WHERE state <> 'live' AND run_id IS NULL AND ended_at < ? AND (tree_unknown = 0 OR boot_id <> ?)").run(before, bootId);
     },
     get,
     liveForRun(runId) {
