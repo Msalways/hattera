@@ -2439,22 +2439,18 @@ export class Store {
     const selected = id ? this.bot(id) : null;
     if (id && !selected) return null;
     const targetSection = sectionKey(selected?.section ?? section);
-    const changed: BotRecord[] = [];
-    for (const bot of this.bots) {
-      if (sectionKey(bot.section) !== targetSection) continue;
-      const next = bot.id === id;
-      if (Boolean(bot.chiefOfStaff) === next && !(next && bot.hidden)) continue;
-      if (next) {
-        bot.chiefOfStaff = true;
-        // A section's main contact must stay reachable in the sidebar.
-        bot.hidden = false;
-      } else {
-        bot.chiefOfStaff = false;
-        delete bot.managedSections;
-      }
-      changed.push(bot);
+    const changed = this.bots.filter((bot) => sectionKey(bot.section) === targetSection &&
+      (Boolean(bot.chiefOfStaff) !== (bot.id === id) || (bot.id === id && bot.hidden)));
+    if (!changed.length) return changed;
+    // A section's main contact must stay reachable in the sidebar.
+    const after = (bot: BotRecord): Partial<BotRecord> =>
+      bot.id === id ? { chiefOfStaff: true, hidden: false } : { chiefOfStaff: false, managedSections: undefined };
+    // Saved first: after a failed save, a second try changes and tells it all.
+    this.saveBots(this.bots.map((bot) => changed.includes(bot) ? { ...bot, ...after(bot) } : bot));
+    for (const bot of changed) {
+      Object.assign(bot, after(bot));
+      if (bot.id !== id) delete bot.managedSections;
     }
-    if (changed.length) this.saveBots();
     for (const bot of changed) this.emit({ type: "bot", botId: bot.id });
     return changed;
   }

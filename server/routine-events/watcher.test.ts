@@ -1407,7 +1407,7 @@ it("does not run without the event it is about", async () => {
   h.post.items.push(mail("next", start + MINUTE));
   vi.spyOn(h.store, "event").mockReturnValue(null);
   await h.at(start + 5 * MINUTE);
-  await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "failed", error: expect.stringContaining("not kept any more") }]));
+  await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "failed", error: "What started this run is not kept, or can no longer be read" }]));
   expect(h.prompts).toEqual([]);
   expect(h.outcomes(id)).toEqual(["started"]);
 });
