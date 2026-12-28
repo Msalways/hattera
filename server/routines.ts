@@ -2019,7 +2019,8 @@ export class RoutineManager {
       if (event.cost != null) run.cost = (run.cost ?? 0) + event.cost;
       if (event.denials?.length) run.denials = [...new Set([...(run.denials ?? []), ...event.denials])];
       if (!event.ok) {
-        if (this.closing) return null;
+        // Still this run's turn, and not done: nobody is told that it finished.
+        if (this.closing) return cloneRun(run);
         // the run's own last error says what failed it; a provider's stop
         // token ("error", "quota", "stop_sequence") alone says little
         this.failRun(run, run.error ?? event.stopReason ?? "The bot did not complete this run");
