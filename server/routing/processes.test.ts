@@ -355,7 +355,9 @@ describe("process table and orphan sweep (P2-09)", () => {
     const ids = new Map([engine(9_001, "resting", "/copies/one"), engine(9_002, "deaf", "/copies/one/inner"), engine(9_003, "elsewhere", "/copies/one-more")].map(({ pid, id }) => [pid, id]));
     const working = (key: string) => key === "at work";
     expect(await store.endResting("/copies/one", working, { graceMs: 100 })).toEqual({ ended: 2, left: 0 });
-    expect(signals).toEqual(["SIGTERM 9001", "SIGTERM 9002", "SIGKILL 9002"]);
+    // Which of the two is asked first is nobody's business: rows of one
+    // millisecond have no order.
+    expect([signals.slice(0, 2).sort(), signals.slice(2)]).toEqual([["SIGTERM 9001", "SIGTERM 9002"], ["SIGKILL 9002"]]);
     // One at work, and one that nothing ends, keep the folder.
     engine(9_004, "at work", "/copies/one");
     engine(9_005, "stays", "/copies/one");
