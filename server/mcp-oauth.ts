@@ -12,15 +12,15 @@
 // drivers/chatgpt-plan-auth.ts: one pending sign-in per server, a state
 // compared in constant time, single-valued parameters, and a listener that
 // lives only until the sign-in settles.
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
 import { describeFailure, holdRequests } from "../shared/request-listener.mjs";
 import { readRequestTarget } from "../shared/request-target.mjs";
 import type { McpServerSpec } from "./contracts.ts";
 import { discoverMcpAuth, type McpAuthMetadata } from "./mcp-oauth-discovery.ts";
-import { McpOAuthStore, type McpOAuthRecord, type McpOAuthTokens } from "./mcp-oauth-store.ts";
-import type { McpOAuthClientConfig } from "./mcp-registry.ts";
+import { McpOAuthStore, type McpOAuthRecord, type McpOAuthTokens, UnreadableSignIns } from "./mcp-oauth-store.ts";
+import { appAddress, isRemoteMcpServer, type McpOAuthClientConfig } from "./mcp-registry.ts";
 
 export type McpSignInPhase = "waiting" | "succeeded" | "failed" | "cancelled" | "expired";
 
@@ -30,6 +30,9 @@ export interface McpSignInStatus {
   authorizationUrl: string | null;
   expiresAt: string;
   message?: string;
+  /** The file with the sign-ins was damaged and a new one was started for this
+   * one, so every other app needs a new sign-in. */
+  startedOver?: true;
   /** The browser returns to a loopback address on this server's machine,
    * but the person is on another computer: they paste the page it ends on. */
   pasteBack?: boolean;
@@ -235,6 +238,9 @@ export class McpOAuthManager {
   private readonly refreshing = new Map<string, Promise<string | null>>();
   private readonly clients: (name: string, url: string) => McpOAuthClientConfig | undefined;
   private readonly onChange: (name: string) => void;
+  /** Renewed sign-ins that could not be saved. The token in the file, `from`,
+   * was spent for them, so without these the sign-in would be over. */
+  private readonly unsaved = new Map<string, { from: string; record: McpOAuthRecord }>();
 
   /** `clients` reads the app registered for a server from its config, at
    * the moment it is needed: its secret is never copied into this store.
@@ -265,11 +271,55 @@ export class McpOAuthManager {
     return record.state === "signed-in" && record.tokens ? "signed-in" : "needs-sign-in";
   }
 
+  /** Which app this is and who uses it: another address or command, another key
+   * or environment and another sign-in each give another one, also when that
+   * changed while Hattera was not running. A renewed token does not. `server`
+   * is the entry as it is stored, without the token of a sign-in. Undefined
+   * while the saved sign-ins cannot be read, or its own part not be saved. */
+  fingerprint(name: string, server: McpServerSpec): string | undefined {
+    const remote = isRemoteMcpServer(server);
+    const keys = Object.entries(remote ? server.headers : server.env).sort(([a], [b]) => (a < b ? -1 : 1));
+    try {
+      const signIn = remote ? this.store.signInNumber(name, server.url) : undefined;
+      return createHmac("sha256", this.store.salt()).update(JSON.stringify([appAddress(server), keys, signIn ?? null])).digest("hex");
+    } catch {
+      return undefined;
+    }
+  }
+
   /** The server answered 401 asking for OAuth: stop mounting it and show
-   * Sign in. Any tokens it had are no longer accepted, so they go. */
+   * Sign in. Any tokens it had are no longer accepted, so they go. Where that
+   * cannot be written down the server answers the same the next time. */
   markNeedsSignIn(name: string, url: string): void {
+    this.unsaved.delete(name);
     const { tokens: _dropped, ...rest } = this.store.get(name, url) ?? { url };
-    this.store.put(name, { ...rest, url, state: "needs-sign-in" });
+    this.tryToSave(() => this.store.put(name, { ...rest, url, state: "needs-sign-in" }));
+  }
+
+  /** Work for an app goes on when its sign-in cannot be saved. */
+  private tryToSave(save: () => void): boolean {
+    try {
+      save();
+      return true;
+    } catch (error) {
+      console.error(`mcp sign-ins could not be saved: ${describeFailure(error)}`);
+      return false;
+    }
+  }
+
+  /** The sign-in there is now, with what could not be saved before. */
+  private current(name: string, url: string): McpOAuthRecord | undefined {
+    const record = this.store.get(name, url);
+    const unsaved = this.unsaved.get(name);
+    if (!record || !unsaved) return record;
+    if (record.tokens?.access === unsaved.from) this.keepRenewed(name, unsaved);
+    else this.unsaved.delete(name);
+    return record.tokens?.access === unsaved.from ? unsaved.record : record;
+  }
+
+  private keepRenewed(name: string, renewed: { from: string; record: McpOAuthRecord }): void {
+    if (this.tryToSave(() => this.store.put(name, renewed.record))) this.unsaved.delete(name);
+    else this.unsaved.set(name, renewed);
   }
 
   start(name: string, url: string, wwwAuthenticate?: string | null, owner = "loopback", browser: McpSignInBrowser = { remote: false }): Promise<McpSignInStatus> {
@@ -359,8 +409,9 @@ export class McpOAuthManager {
    * In this order nothing uses the sign-in while the server takes its time. */
   async signOut(name: string, url: string): Promise<void> {
     this.cancel(name);
-    const record = this.store.get(name, url);
+    const record = this.current(name, url);
     this.store.delete(name);
+    this.unsaved.delete(name);
     this.onChange(name);
     if (record?.tokens) await this.revoke(record, record.tokens, this.recordClient(name, record) ?? undefined);
   }
@@ -370,11 +421,13 @@ export class McpOAuthManager {
     if (record.revocationEndpoint) await postForm(record.revocationEndpoint, { token: tokens.refresh ?? tokens.access }, client).catch(() => undefined);
   }
 
-  /** Drop everything for a server that was removed or pointed elsewhere. */
+  /** Drop everything for a server that was removed or pointed elsewhere. What
+   * cannot be dropped now belongs to an address nobody asks for any more. */
   forget(name: string): void {
     this.cancel(name);
     this.flows.delete(name);
-    this.store.delete(name);
+    this.unsaved.delete(name);
+    this.tryToSave(() => this.store.delete(name));
     this.onChange(name);
   }
 
@@ -384,7 +437,7 @@ export class McpOAuthManager {
    * `refused` is a token the server has just answered 401 to: it is renewed
    * however long it still had, unless a newer one is there already. */
   accessToken(name: string, url: string, refused?: string): Promise<string | null> {
-    const record = this.store.get(name, url);
+    const record = this.current(name, url);
     if (!record || record.state !== "signed-in" || !record.tokens) return Promise.resolve(null);
     const { tokens } = record;
     if (tokens.access !== refused && (!tokens.expiresAt || tokens.expiresAt > Date.now() + REFRESH_MARGIN_MS)) return Promise.resolve(tokens.access);
@@ -419,8 +472,9 @@ export class McpOAuthManager {
     }, client).catch(() => undefined);
     // Removed, re-pointed or signed in anew while this was in flight: what is
     // there now is newer than any answer to the old token, or than none.
-    const now = this.store.get(name, record.url);
-    if (now?.tokens?.access !== tokens.access) {
+    // A file that cannot be read just now says nothing of either.
+    const now = this.current(name, record.url);
+    if ((now || this.store.isReadable()) && now?.tokens?.access !== tokens.access) {
       // Signed out: nobody is to hold what came too late either. Not after a
       // new sign-in, at this address or another, which some servers would end
       // along with the old one.
@@ -440,7 +494,7 @@ export class McpOAuthManager {
       this.markNeedsSignIn(name, record.url);
       return null;
     }
-    this.store.put(name, { ...record, state: "signed-in", tokens: next });
+    this.keepRenewed(name, { from: this.unsaved.get(name)?.from ?? tokens.access, record: { ...record, state: "signed-in", tokens: next } });
     return next.access;
   }
 
@@ -602,6 +656,8 @@ export class McpOAuthManager {
       await this.acceptCallback(flow, callback);
       return flow.status.phase === "failed"
         ? { status: 400, text: `${flow.status.message} You can close this tab.` }
+        : flow.status.startedOver
+        ? { status: 200, text: "Signed in. The saved sign-ins were damaged, so Hattera set them aside and started new ones: your other apps need a new sign-in. You can close this tab and return to Hattera." }
         : { status: 200, text: "Signed in. You can close this tab and return to Hattera." };
     } catch (error) {
       return { status: error instanceof McpSignInError ? error.status : 400, text: "Invalid or expired sign-in. Return to Hattera and try again." };
@@ -650,26 +706,37 @@ export class McpOAuthManager {
       }, flow.client);
       const tokens = answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body) : null;
       if (!tokens) return "The server did not accept this sign-in. Start again.";
+      const giveBack = () => {
+        if (flow.meta.revocationEndpoint) {
+          void postForm(flow.meta.revocationEndpoint, { token: tokens.refresh ?? tokens.access }, flow.client).catch(() => undefined);
+        }
+      };
       // Cancelled, signed out or removed while the code was being spent:
       // hand the tokens back rather than resurrect a sign-in.
       if (!this.isOwnerLive(flow.owner)) this.finish(flow, "cancelled", "Your session ended. Start again.");
       if (this.flows.get(flow.name) !== flow || flow.status.phase !== "waiting") {
-        if (flow.meta.revocationEndpoint) {
-          void postForm(flow.meta.revocationEndpoint, { token: tokens.refresh ?? tokens.access }, flow.client).catch(() => undefined);
-        }
+        giveBack();
         return DISCARDED;
       }
-      this.store.put(flow.name, {
-        url: flow.url,
-        state: "signed-in",
-        issuer: flow.meta.issuer,
-        clientId: flow.client.id,
-        ...(flow.client.method !== "none" ? { tokenAuth: flow.client.method } : {}),
-        redirectUri: flow.redirectUri,
-        tokenEndpoint: flow.meta.tokenEndpoint,
-        ...(flow.meta.revocationEndpoint ? { revocationEndpoint: flow.meta.revocationEndpoint } : {}),
-        tokens,
-      });
+      try {
+        const startedOver = this.store.signIn(flow.name, {
+          url: flow.url,
+          state: "signed-in",
+          issuer: flow.meta.issuer,
+          clientId: flow.client.id,
+          ...(flow.client.method !== "none" ? { tokenAuth: flow.client.method } : {}),
+          redirectUri: flow.redirectUri,
+          tokenEndpoint: flow.meta.tokenEndpoint,
+          ...(flow.meta.revocationEndpoint ? { revocationEndpoint: flow.meta.revocationEndpoint } : {}),
+          tokens,
+          signIn: randomUUID(),
+        });
+        if (startedOver) flow.status = { ...flow.status, startedOver };
+      } catch (error) {
+        giveBack();
+        console.error(`mcp sign-ins could not be saved: ${describeFailure(error)}`);
+        return error instanceof UnreadableSignIns ? error.message : "This sign-in could not be saved. Start again.";
+      }
       this.onChange(flow.name);
       return null;
     } catch {

@@ -8,6 +8,7 @@
  * server/store.ts; the wire projection is typed so a new server field
  * fails compilation until it is either declared here or explicitly listed
  * as server-private. */
+import type { BotApps } from "./app-rights.ts";
 import type { DataBroadcast } from "./data-surface.ts";
 import type { ApprovalMode, RoomApprovalStepDown } from "./approval-mode.ts";
 import type { LastingAllow } from "./lasting-allow.ts";
@@ -406,6 +407,9 @@ export interface WireBot {
   /** Which of the app-wide MCP servers this bot mounts, by name. Absent
    * means none, never all. */
   mcpServers?: string[];
+  /** What a person allowed this bot in each of those apps, by name. Written
+   * together with the list above, which is still the one that counts. */
+  apps?: BotApps;
   /** Owner-selected original tool identities. An empty allowlist permits none. */
   toolScope?: ToolScope;
   /** Id of a named browser profile; absent = the bot's own private session. */

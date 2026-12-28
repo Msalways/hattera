@@ -7,4 +7,6 @@ export interface PrivateNetworkState {
   message: string | null;
   peers: Array<{ id: string; name: string; online: boolean; addresses: string[] }>;
   peerTransport?: boolean;
+  /** This computer itself reaches Tailscale. Absent: the helper does not say. */
+  online?: boolean;
 }
