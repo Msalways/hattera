@@ -2663,5 +2663,10 @@
   "team.retryHint": "请检查网络连接后重试。",
   "chat.usage.details.titleSimple": "用量",
   "chat.usage.details.subtitleSimple": "当前账户由提供商报告的额度和重置时间。",
-  "chat.usage.details.openAriaSimple": "打开用量详情"
+  "chat.usage.details.openAriaSimple": "打开用量详情",
+  "error.plain.serviceUnreachable": "Hattera 需要的一项服务没有响应。请检查网络连接后重试。",
+  "error.plain.modelNoAnswer": "{name} 没有响应。请检查网络连接后重试。",
+  "error.plain.modelCut": "回答到一半时与 {name} 的连接断开了。请重试。",
+  "error.plain.modelSilent": "{name} 太长时间没有发送任何内容。请重试。",
+  "error.plain.stepsRan": "之前的步骤已经执行，请只要求完成剩下的部分。"
 }

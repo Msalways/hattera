@@ -4,6 +4,7 @@
 // (429/5xx/overloaded/reset) gets up to MAX_ATTEMPTS tries, an auth or
 // request-shape problem never does.
 import type { ProviderErrorCode } from "../contracts.ts";
+import { readLostModelConnection } from "../../shared/model-connection.ts";
 import { isProviderSafetyBlock } from "../../shared/provider-safety.ts";
 
 export const RETRY_MAX_ATTEMPTS = 3;
@@ -40,10 +41,10 @@ const TRANSIENT_PATTERNS: Array<{ pattern: RegExp; reason: TransientReason }> = 
   { pattern: /\b5\d{2}\b|\binternal server error\b|\bbad gateway\b|\bservice unavailable\b/i, reason: "server_error" },
   {
     pattern:
-      /\b(?:econnreset|econnrefused|epipe|etimedout|eai_again|connection reset|connection refused|socket hang up|network error|fetch failed)\b/i,
+      /\b(?:econnreset|econnrefused|econnaborted|epipe|etimedout|eai_again|enotfound|enetunreach|enetdown|ehostunreach|connection reset|connection refused|socket hang up|other side closed|und_err_socket|und_err_connect_timeout|network error|fetch failed)\b/i,
     reason: "connection_reset",
   },
-  { pattern: /\btimeout(ed)?\b|\btimed? out\b/i, reason: "timeout" },
+  { pattern: /\btimeout(ed)?\b|\btimed? out\b|\bund_err_(?:headers|body)_timeout\b/i, reason: "timeout" },
 ];
 
 /** A subscription's usage running out, in a provider's words. Its window
@@ -89,9 +90,20 @@ interface FailureText {
 /** The failure shapes drivers actually hand the classifier. */
 type FailureInput = Error | CliExit | FailureText | null;
 
+/** The system's name for what failed ("ECONNRESET"), from the error or its
+ * cause. The message often lacks it: a connection cut while an answer is read
+ * says only "terminated" or "aborted". */
+export function failureCode(err: Error): string | undefined {
+  for (const at of [err, err.cause]) {
+    const code = at instanceof Error && "code" in at ? at.code : undefined;
+    if (typeof code === "string") return code;
+  }
+  return undefined;
+}
+
 const messageOf = (err: FailureInput): string => {
   if (!err) return "";
-  if (err instanceof Error) return `${err.message}${err.cause ? ` ${String(err.cause)}` : ""}`;
+  if (err instanceof Error) return [err.message, err.cause ? String(err.cause) : "", failureCode(err) ?? ""].filter(Boolean).join(" ");
   if ("text" in err) return err.text;
   return [err.stderr ?? "", ""].join(" ").trim();
 };
@@ -107,6 +119,9 @@ export function classifyError(err: FailureInput): ErrorClassification {
   const text = messageOf(err);
   // A surrounding HTTP 5xx/429 must not replay a provider safety block.
   if (isProviderSafetyBlock(text)) return { transient: false, reason: "provider_safety" };
+  // Hattera's own sentence, whatever the provider in it is called.
+  const lost = readLostModelConnection(text);
+  if (lost) return { transient: true, reason: lost.loss === "silent" ? "timeout" : "connection_reset" };
   if (err && "exitCode" in err) {
     const { exitCode: code } = err;
     if (code !== null && code < 0) return { transient: false, reason: "interrupted" };

@@ -3866,5 +3866,10 @@
   "team.retryHint": "請檢查網路連線後再試一次。",
   "chat.usage.details.titleSimple": "用量",
   "chat.usage.details.subtitleSimple": "目前帳戶由供應商回報的額度與重設時間。",
-  "chat.usage.details.openAriaSimple": "開啟用量詳細資料"
+  "chat.usage.details.openAriaSimple": "開啟用量詳細資料",
+  "error.plain.serviceUnreachable": "Hattera 需要的一項服務沒有回應。請檢查網路連線，然後再試一次。",
+  "error.plain.modelNoAnswer": "{name} 沒有回應。請檢查網路連線，然後再試一次。",
+  "error.plain.modelCut": "回答到一半時與 {name} 的連線中斷了。請再試一次。",
+  "error.plain.modelSilent": "{name} 太久沒有傳送任何內容。請再試一次。",
+  "error.plain.stepsRan": "先前的步驟已經執行，請只要求完成剩下的部分。"
 }

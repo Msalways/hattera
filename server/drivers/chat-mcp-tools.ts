@@ -6,6 +6,7 @@ import { CHANGED_CODE, connectionIdentity, EDITION_HEADER, NOT_PERFORMED_CODE, O
 import type { MissingApp } from "../connections/missing.ts";
 import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
 import type { SendTurnInput } from "../contracts.ts";
+import { awakeLimit } from "../awake-limit.ts";
 import { augmentedPath } from "../env-path.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import { chatImage, type ChatImagePart } from "./chat-images.ts";
@@ -34,9 +35,12 @@ export class ChatToolSessionError extends Error {}
 /** Hattera's own word that a call was not performed. The model reads it and
  * the turn goes on. */
 class NotPerformed extends Error {}
+/** The server did not come up in time, ended, or answered that it cannot. One
+ * that breaks the protocol, or lists what no turn can use, is not among them. */
+class NotReached extends Error {}
 export interface ChatToolSession {
   definitions: ChatToolDefinition[];
-  /** The bot's own apps this turn goes on without. */
+  /** What this turn goes on without. */
   missing: MissingApp[];
   validate(name: string, args: unknown): void;
   /** A searched server's search_tools and describe_tool read only its
@@ -65,7 +69,10 @@ interface Mount {
 function chatToolName(server: string, tool: string): string {
   return `${server}_${tool}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 64) || "mcp_tool";
 }
-const STARTUP_MS = 8_000;
+/** How long a server may take to list its tools, as long as an app may take to
+ * open (connections/gateway.ts). A healthy one costs a turn only the time it
+ * needs, also on a slow computer. */
+const STARTUP_MS = REMOTE_MCP_STARTUP_MS;
 /** Historic per-call ceiling for a bot's MCP tools; a turn can override it
  * with SendTurnInput.mcpCallTimeoutMs (server config `mcp.callTimeoutMinutes`). */
 const DEFAULT_CALL_MS = 10 * 60_000;
@@ -119,14 +126,14 @@ class ChatMcpClient {
       this.child = spawnCli(server.command, server.args, {
         stdio: ["pipe", "pipe", "pipe"], env: chatMcpEnvironment(server.env, process.env, computerBridge),
       });
-    } catch { throw new Error("MCP server could not start; check its command and installation"); }
+    } catch { throw new NotReached("MCP server could not start; check its command and installation"); }
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk: string) => this.onData(chunk));
     // Stderr may contain credentials; drain without recording or returning it.
     this.child.stderr.on("data", () => {});
-    this.child.on("error", () => this.fail(new Error("MCP server could not start; check its command and installation")));
-    this.child.on("exit", () => this.fail(new Error("MCP server exited before the session closed")));
-    this.child.stdin.on("error", () => this.fail(new Error("MCP server input closed")));
+    this.child.on("error", () => this.fail(new NotReached("MCP server could not start; check its command and installation")));
+    this.child.on("exit", () => this.fail(new NotReached("MCP server exited before the session closed")));
+    this.child.stdin.on("error", () => this.fail(new NotReached("MCP server input closed")));
   }
 
   private fail(error: Error): void {
@@ -176,7 +183,7 @@ class ChatMcpClient {
       if (typeof message.method === "string") {
         if (typeof message.id === "number" || typeof message.id === "string") {
           try { this.write({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Client method not supported" } }); }
-          catch { return this.fail(new Error("MCP server input closed")); }
+          catch { return this.fail(new NotReached("MCP server input closed")); }
         }
         continue;
       }
@@ -188,21 +195,22 @@ class ChatMcpClient {
       // code that its gateway lets no app use.
       const { code, message: words } = this.throughGateway && object(message.error) ? message.error : {};
       if ((code === CHANGED_CODE || code === NOT_PERFORMED_CODE) && typeof words === "string") entry.reject(new NotPerformed(words));
-      else if ("error" in message) entry.reject(new Error(code === OUTCOME_UNKNOWN_CODE ? `The app did not finish this call. ${OUTCOME_UNKNOWN}` : "MCP request failed; inspect the configured integration"));
+      else if ("error" in message) entry.reject(new NotReached(code === OUTCOME_UNKNOWN_CODE ? `The app did not finish this call. ${OUTCOME_UNKNOWN}` : "MCP request failed; inspect the configured integration"));
       else if (!("result" in message)) entry.reject(new Error("MCP response has no result"));
       else entry.resolve(message.result);
     }
     if (Buffer.byteLength(this.buffer) > this.frameBytes) this.fail(new Error("MCP response exceeds the frame limit"));
   }
 
-  async call(method: string, params: unknown, signal: AbortSignal, timeout: number): Promise<unknown> {
+  /** `timeout`: for this request alone; a start has one limit for all of its. */
+  async call(method: string, params: unknown, signal: AbortSignal, timeout?: number): Promise<unknown> {
     if (signal.aborted) { await this.close(); throw aborted(); }
     if (this.closed) throw new Error("MCP session closed");
     const id = this.nextId++;
     try {
       return await new Promise((resolve, reject) => {
         const finish = (error?: Error, value?: unknown) => {
-          clearTimeout(timer);
+          limit?.cancel();
           signal.removeEventListener("abort", cancel);
           this.pending.delete(id);
           if (error) reject(error); else resolve(value);
@@ -214,12 +222,11 @@ class ChatMcpClient {
           catch { /* cleanup owns transport failure */ }
           lost(aborted());
         };
-        const timer = setTimeout(() => lost(new Error("MCP request timed out")), timeout);
-        timer.unref();
+        const limit = timeout === undefined ? undefined : awakeLimit(timeout, () => lost(new Error("MCP request timed out")));
         signal.addEventListener("abort", cancel, { once: true });
         this.pending.set(id, { resolve: (value) => finish(undefined, value), reject: finish, lost });
         try { this.write({ jsonrpc: "2.0", id, method, params }); }
-        catch { finish(new Error("MCP request could not be sent")); }
+        catch { finish(new NotReached("MCP request could not be sent")); }
       });
     } catch (error) {
       if (!(error instanceof NotPerformed)) await this.close();
@@ -227,15 +234,16 @@ class ChatMcpClient {
     }
   }
 
-  async tools(signal: AbortSignal, include: (tool: unknown) => boolean = () => true, startupMs = STARTUP_MS): Promise<unknown[]> {
-    const deadline = Date.now() + startupMs;
-    const remaining = () => {
-      if (Date.now() >= deadline) throw new Error("MCP startup timed out");
-      return deadline - Date.now();
-    };
+  async tools(signal: AbortSignal, include: (tool: unknown) => boolean = () => true): Promise<unknown[]> {
+    const limit = awakeLimit(STARTUP_MS, () => this.fail(new NotReached("MCP startup timed out")));
+    try { return await this.start(signal, include); }
+    finally { limit.cancel(); }
+  }
+
+  private async start(signal: AbortSignal, include: (tool: unknown) => boolean): Promise<unknown[]> {
     const initialized = await this.call("initialize", {
       protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "openmausbot-chat", version: "1" },
-    }, signal, remaining());
+    }, signal);
     if (!object(initialized)) throw new Error("MCP initialization returned an invalid result");
     if (signal.aborted) throw aborted();
     this.write({ jsonrpc: "2.0", method: "notifications/initialized" });
@@ -243,7 +251,7 @@ class ChatMcpClient {
     const cursors = new Set<string>();
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page += 1) {
-      const result = await this.call("tools/list", cursor ? { cursor } : {}, signal, remaining());
+      const result = await this.call("tools/list", cursor ? { cursor } : {}, signal);
       if (!object(result) || !Array.isArray(result.tools)) throw new Error("MCP tools/list returned an invalid result");
       tools.push(...result.tools.filter(include));
       if (tools.length > TOOL_COUNT) throw new Error("MCP tool count exceeds the 128-tool limit");
@@ -367,9 +375,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
       // the selection by the proxy, which checks call_tool's target as well.
       const include = (tool: unknown) => scope === undefined || (object(tool) && typeof tool.name === "string"
         && ((searchable.has(name) && isDirectoryTool(tool.name)) || allowsTool(scope, { kind: "mcp", server: name, name: tool.name })));
-      // A searched URL server answers over the internet: its initialize and
-      // whole tools/list get the URL budget; command servers keep theirs.
-      const tools = await client.tools(signal, include, searchable.has(name) ? REMOTE_MCP_STARTUP_MS : STARTUP_MS);
+      const tools = await client.tools(signal, include);
       // Harness mounts are known by the descriptor the harness passed, never
       // by a name a configured server could also claim.
       // What the server is, for a grant: hashed, so no credential is kept.
@@ -387,10 +393,15 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         if (mount.status === "rejected") throw mount.reason;
         register(mount.value);
       } catch (error) {
-        // One of the bot's apps never stops the turn; Hattera's own tools do.
-        if (signal.aborted || closed || !connections.has(descriptor)) throw error;
+        // An app never stops the turn, and neither do Hattera's own tools when
+        // they are late or cannot be reached: nothing has been done yet, most
+        // messages need none of them, and an engine that starts its tools
+        // itself goes on without them too. One that speaks nonsense is a
+        // fault of Hattera's own, which is not to be passed over.
+        const own = !connections.has(descriptor);
+        if (signal.aborted || closed || (own && !(error instanceof NotReached))) throw error;
         for (const { function: { name: tool } } of definitions.splice(before)) registered.delete(tool);
-        missing.push({ name, why: mount.status === "rejected" ? "unreachable" : "tools" });
+        missing.push({ name, why: mount.status === "rejected" ? "unreachable" : "tools", ...(own ? { own } : {}) });
         await clients.get(descriptor)?.close();
       }
     }
