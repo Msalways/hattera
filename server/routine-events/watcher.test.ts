@@ -275,7 +275,7 @@ describe("a stop in between", () => {
     } else {
       const [watch] = h.store.watches();
       h.store.save(watch!, watch!.since, { events: [mail("cut", start + MINUTE)] }, start + MINUTE);
-      h.manager.startFromEvent(id, h.store.waiting(id, start + MINUTE)[0]!.id);
+      h.manager.startFromEvent(id, h.store.waiting(id, start + MINUTE)[0]!.id, mailStart);
     }
     await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "running" }]));
     const runId = h.runs()[0]!.id;
