@@ -55,6 +55,13 @@ export interface WaitingEvent {
 export const eventId = (watch: Pick<Watch, "routineId" | "key">, key: string): string =>
   createHash("sha256").update(JSON.stringify([watch.routineId, watch.key, key])).digest("hex");
 
+/** What is kept as JSON. Only Hattera writes it, so one that cannot be read is
+ * damage to the file: told as such, like the damage that SQLite finds itself. */
+function readKept<T>(text: string): T {
+  try { return JSON.parse(text) as T; }
+  catch { throw Object.assign(new Error("a saved row of an app's events cannot be read"), { code: "ERR_SQLITE_ERROR", errcode: 11 }); }
+}
+
 /** An event may say anything, of any length. */
 function clipped(fields: EventFields): { fields: string; cut: string | null } {
   const cut = new Set<string>();
@@ -72,12 +79,12 @@ function clipped(fields: EventFields): { fields: string; cut: string | null } {
   const kept = JSON.stringify(Object.fromEntries(Object.entries(fields).slice(0, MAX_FIELDS).map(([key, value]) => [key, clip(key, value)])));
   return { fields: kept, cut: cut.size ? JSON.stringify([...cut]) : null };
 }
-const cutOf = (row: Row): string[] => row.cut ? JSON.parse(row.cut as string) as string[] : [];
+const cutOf = (row: Row): string[] => row.cut ? readKept<string[]>(row.cut as string) : [];
 
 type Row = Record<string, string | number | null>;
 const defined = <T extends object>(value: T): T => Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null)) as T;
 const watchOf = (row: Row): WatchRow => defined({
-  routineId: row.routine_id as string, key: row.start_key as string, start: JSON.parse(row.start as string) as AppStart, since: row.since as number,
+  routineId: row.routine_id as string, key: row.start_key as string, start: readKept<AppStart>(row.start as string), since: row.since as number,
   countsFrom: row.counts_from as number, state: row.state as WatchRow["state"],
   bookmark: row.bookmark as string, lookedAt: row.looked_at as number, nextLookAt: row.next_look_at as number,
   failingSince: row.failing_since as number, failures: row.failures as number, failure: row.failure as WatchTrouble,
@@ -209,7 +216,7 @@ export class RoutineEventStore {
     return (this.db.prepare(`SELECT * FROM routine_events WHERE routine_id = ? AND outcome = 'waiting' AND (due_at IS NULL OR due_at <= ?)
       ORDER BY COALESCE(due_at, happened_at), saved_at, id`).all(routineId, now) as Row[]).map((row) => defined({
       id: row.id as string, routineId: row.routine_id as string, startKey: row.start_key as string, key: row.event_key as string,
-      at: row.happened_at as number, dueAt: row.due_at as number, fields: JSON.parse((row.fields as string | null) ?? "{}") as EventFields, cut: cutOf(row),
+      at: row.happened_at as number, dueAt: row.due_at as number, fields: readKept<EventFields>((row.fields as string | null) ?? "{}"), cut: cutOf(row),
     }));
   }
   /** What it said is kept in full only for the run it started. Of any other
@@ -232,7 +239,7 @@ export class RoutineEventStore {
   event(id: string): { what: string; at: number; fields: EventFields; cut: string[] } | null {
     const row = this.db.prepare("SELECT what, happened_at, fields, cut FROM routine_events WHERE id = ?").get(id) as Row | undefined;
     if (!row?.fields) return null;
-    return { what: row.what as string, at: row.happened_at as number, fields: JSON.parse(row.fields as string) as EventFields, cut: cutOf(row) };
+    return { what: row.what as string, at: row.happened_at as number, fields: readKept<EventFields>(row.fields as string), cut: cutOf(row) };
   }
   /** Why these events are too old now for the run that waited, or null. */
   tooLate(ids: readonly string[], now: number): string | null {
