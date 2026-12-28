@@ -10,10 +10,7 @@
 // change one by building the table again.
 //
 // `told`: which troubles the person was told of since it last went well, by
-// name. `not_before`: until then the app itself wants no question. `left_at`:
-// since when an app never confirmed that something is off there.
-// Nothing here writes these two yet: they are for the part that watches the
-// first app, and are here since a table is easier to make than to change.
+// name.
 //
 // timers: the new kind `old_records`, the daily clearing of records that are
 // too old to keep; the ref says which (server/old-records.ts). The table is
@@ -39,8 +36,6 @@ export const migration0108RoutineEvents: HdbMigration = {
       failure TEXT,
       told TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(told)),
       missed_at INTEGER,
-      not_before INTEGER,
-      left_at INTEGER,
       PRIMARY KEY (routine_id, start_key)
     ) STRICT;
     CREATE TABLE routine_events (
