@@ -111,7 +111,7 @@ describe("a crash", () => {
     vi.restoreAllMocks();
     let answer!: () => void;
     const looked = new Promise<Map<number, SeenProcess>>((resolve) => { answer = () => resolve(new Map()); });
-    const next = startRoutingSpine({ dataDir, appVersion: "9.9.9", processControl: { facts: () => new Map(), members: async () => new Map(), look: () => looked, signal: () => undefined } });
+    const next = startRoutingSpine({ dataDir, appVersion: "9.9.9", processControl: { facts: async () => new Map(), members: async () => new Map(), look: () => looked, signal: () => undefined } });
     // The reading looks the work copy up first, a moment after it was asked.
     const reads = vi.spyOn(next.workspaces, "get");
     // What the first turn there waits for.

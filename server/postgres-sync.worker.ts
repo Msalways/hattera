@@ -8,6 +8,10 @@ const db = knex({ client: "pg", connection: url, pool: { min: 0, max: 3 } });
 const messages = new PostgresMessages(db);
 const documents = new PostgresDocuments(db);
 let receiptTransaction: Knex.Transaction | null = null;
+/** The server drops an unfinished transaction with its connection, and why a
+ * ROLLBACK failed must not hide what failed before it. */
+const undo = (trx: Knex.Transaction) => trx.rollback().catch((error: unknown) =>
+  console.error(`[postgres] a transaction could not be rolled back: ${error instanceof Error ? error.message : String(error)}`));
 
 async function perform(method: string, args: unknown[]): Promise<unknown> {
   if (method === "ping") { await db.raw("SELECT 1"); return true; }
@@ -36,7 +40,7 @@ async function perform(method: string, args: unknown[]): Promise<unknown> {
       if (existing) { await trx.commit(); return existing.result; }
       receiptTransaction = trx;
       return null;
-    } catch (error) { await trx.rollback(); throw error; }
+    } catch (error) { await undo(trx); throw error; }
   }
   if (method === "receipt.commit") {
     const trx = receiptTransaction;
@@ -46,13 +50,13 @@ async function perform(method: string, args: unknown[]): Promise<unknown> {
     try {
       await trx("omb_command_receipts").insert({ kind, key, at, result: JSON.stringify(result) });
       await trx.commit();
-    } catch (error) { await trx.rollback(); throw error; }
+    } catch (error) { await undo(trx); throw error; }
     return true;
   }
   if (method === "receipt.rollback") {
     const trx = receiptTransaction;
     receiptTransaction = null;
-    if (trx) await trx.rollback();
+    if (trx) await undo(trx);
     return true;
   }
   if (method === "latestPersonLineAts") {

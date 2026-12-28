@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
 import { childEnv, DIRECT } from "../../child-env.ts";
+import { windowsConnectionOwners, windowsProcessList } from "../../windows-processes.ts";
 
 /** One fact an agent's debug log states about what it is doing. */
 export type LogSignal =
@@ -170,21 +171,12 @@ async function samplePosix(root: number): Promise<ProcessSample> {
 }
 
 async function sampleWindows(root: number): Promise<ProcessSample> {
-  const script =
-    "$ErrorActionPreference='SilentlyContinue';" +
-    "$all=Get-CimInstance Win32_Process|Select-Object ProcessId,ParentProcessId,KernelModeTime,UserModeTime;" +
-    `$ids=@(${root});$q=@(${root});` +
-    "while($q.Count){$p=$q[0];$q=@($q|Select-Object -Skip 1);foreach($c in $all|Where-Object{$_.ParentProcessId -eq $p}){if($ids -notcontains $c.ProcessId){$ids+=$c.ProcessId;$q+=$c.ProcessId}}};" +
-    "$cpu=($all|Where-Object{$ids -contains $_.ProcessId}|ForEach-Object{[double]$_.KernelModeTime+[double]$_.UserModeTime}|Measure-Object -Sum).Sum/10000;" +
-    "$n=@(Get-NetTCPConnection -State Established|Where-Object{$ids -contains $_.OwningProcess}).Count;" +
-    "Write-Output \"$cpu $n\"";
-  const out = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], 8_000);
-  const [cpu, n] = (out ?? "").trim().split(/\s+/);
-  const cpuMs = Number(cpu);
-  const connections = Number(n);
+  const [all, owners] = await Promise.all([windowsProcessList(), windowsConnectionOwners()]);
+  if (!all?.some((one) => one.pid === root)) return { cpuMs: null, connections: null };
+  const pids = new Set(treePids(all.map(({ pid, parent }) => ({ pid, ppid: parent })), root));
   return {
-    cpuMs: cpu !== undefined && Number.isFinite(cpuMs) ? cpuMs : null,
-    connections: n !== undefined && Number.isFinite(connections) ? connections : null,
+    cpuMs: all.reduce((sum, one) => sum + (pids.has(one.pid) ? one.cpuMs : 0), 0),
+    connections: owners ? owners.filter((pid) => pids.has(pid)).length : null,
   };
 }
 

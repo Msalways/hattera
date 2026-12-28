@@ -3,10 +3,10 @@
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
-import { closeMessageDb,
+import { appendMessage, closeMessageDb,
   deleteThread,
   indexMemoryFile,
   indexedMemoryFiles,
@@ -23,8 +23,9 @@ import { closeMessageDb,
   recallMessages,
   searchMessages,
   setActiveLeaf,
-  updateMessage, describeMissingFts5 } from "./message-db.ts";
+  saveChatFollowup, updateMessage, withCommandReceipt, describeMissingFts5 } from "./message-db.ts";
 import { withPeerProvenance } from "./peer-provenance.ts";
+import { type PostgresSync, setPostgresSync } from "./postgres-sync.ts";
 import { Store, type Message } from "./store.ts";
 import type { ModelSelection } from "./contracts.ts";
 
@@ -383,6 +384,62 @@ describe("message-db", () => {
     // both branches survive in the tree
     expect(reloaded.messagesFor(bot.threadId).filter((m) => m.parentId === first.parentId)).toHaveLength(2);
   });
+});
+
+describe("a disk that fills up", () => {
+  const FULL = "database or disk is full";
+  const count = (table: string) => {
+    const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
+    try { return (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n; } finally { db.close(); }
+  };
+  beforeEach(() => {
+    closeMessageDb();
+    rmSync(DATA_DIR, { recursive: true, force: true });
+    mkdirSync(DATA_DIR, { recursive: true });
+    insertMessage("t0", msg("first", "Before the disk was full"));
+    // As SQLite does on a full disk: it says so and ends the transaction itself.
+    const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
+    try {
+      for (const table of ["messages", "chat_followups"]) {
+        db.exec(`CREATE TRIGGER full_${table} BEFORE INSERT ON ${table} WHEN NEW.id LIKE 'full%' BEGIN SELECT RAISE(ROLLBACK, '${FULL}'); END`);
+      }
+    } finally { db.close(); }
+  });
+
+  it("is what every write says, and the next one works", () => {
+    expect(() => appendMessage("t1", msg("full-1", "Review the pull request"))).toThrow(FULL);
+    expect(() => saveChatFollowup({ id: "full-2", kind: "bot", ownerId: "b", threadId: "t1", payload: { text: "Then remind me to call Mum" } })).toThrow(FULL);
+    writeFileSync(legacy("t2"), JSON.stringify([msg("full-3", "An old message")]));
+    expect(() => readThread("t2", legacy("t2"))).toThrow(FULL);
+    expect(() => withCommandReceipt("send", "k1", () => { appendMessage("t1", msg("full-4", "Nested")); return "{}"; }, 1)).toThrow(FULL);
+    appendMessage("t1", msg("kept", "There is room again"));
+    expect(count("messages")).toBe(2);
+    expect(count("chat_followups")).toBe(0);
+  });
+
+  it("keeps nothing of a command that went on after one of its writes ended the transaction", () => {
+    const command = (last: () => void) => withCommandReceipt("send", "k2", () => {
+      try { appendMessage("t1", msg("full-5", "Lost")); } catch { /* the command goes on */ }
+      last();
+      return "{}";
+    }, 1);
+    expect(() => command(() => {})).toThrow(FULL);
+    expect(() => command(() => appendMessage("t1", msg("half", "Half of a command")))).toThrow(FULL);
+    expect(count("messages")).toBe(1);
+    expect(count("command_receipts")).toBe(0);
+  });
+});
+
+it("tells why a command failed on PostgreSQL, also when undoing it fails as well", () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  setPostgresSync({ call: (method: string) => {
+    if (method === "receipt.rollback") throw new Error("Connection terminated");
+    return null;
+  } } as unknown as PostgresSync);
+  try {
+    expect(() => withCommandReceipt("send", "k3", () => { throw new Error("disk full"); }, 1)).toThrow("disk full");
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining("Connection terminated"));
+  } finally { setPostgresSync(null); logged.mockRestore(); }
 });
 
 describe("latestPersonLineAts", () => {

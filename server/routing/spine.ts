@@ -50,7 +50,7 @@ import { NEEDS_YES } from "./usable.ts";
 import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
-import { createGitKind, GIT_WORKTREE_KIND, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
+import { clearMovedAside, createGitKind, GIT_WORKTREE_KIND, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
 import { comparablePath } from "../workspaces/real-path.ts";
 import { legacyWorkspaceRoot, workspaceRoot } from "../workspaces/root.ts";
@@ -243,8 +243,9 @@ export function startRoutingSpine(options: {
    * where they were made. */
   workspaceRoot?: string;
   /** The apps' programs (connections/gateway.ts): ended before the folder they
-   * work in is deleted. */
-  programs?: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }>; isProgram(pid: number): boolean };
+   * work in is deleted. `working`: whether a turn runs in an engine session;
+   * an engine without one is ended as well. */
+  programs?: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }>; isProgram(pid: number): boolean; working(sessionKey: string): boolean; chatAtWork?(folder: string): boolean };
   /** The ports Hattera itself listens on, which a confined command never
    * reaches. Without them no command can be confined (sandbox.ts). */
   ports?: readonly number[];
@@ -348,7 +349,7 @@ export function startRoutingSpine(options: {
     const ownerSetup = createOwnerSetup({ env: commandEnv, launch });
     const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, ownerSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
       after: sweep.looked, reviewInUse: reviewCheckoutUse({ runs, processes, ...(options.programs ? { isProgram: options.programs.isProgram } : {}) }),
-      ...(options.programs ? { endProgramsIn: endProgramsAnd(options.programs, processes) } : {}), ...reviewStore });
+      ...(options.programs ? { endProgramsIn: endProgramsAnd(options.programs, processes, options.programs.working, options.programs.chatAtWork) } : {}), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
     activeReviewCheckouts = reviewCheckouts;
     const endedCheckouts = reviewCheckouts;
@@ -381,6 +382,7 @@ export function startRoutingSpine(options: {
     // delivers them once the runtime's handlers are registered.
     const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, legacyRoot, outbox, reviewPins: reviewStore, ...(options.now ? { now: options.now } : {}) });
     const missing = janitor.reconcileMissing();
+    void clearMovedAside(workspaces, legacyRoot);
     // A4: review pins whose checkout is gone (a crash between discard and
     // the pin's deletion, or a record removed by hand).
     void janitor.prunePins().then((pruned) => {
@@ -575,21 +577,26 @@ export function cancelSpineUnstartedOf(botId: string, by: string, reason: string
  * died while it slept are decided once by the cut-turn rule (rerun once, or
  * interrupted with the requester woken). The runtime then fires the durable
  * timers that came due. May: a store error leaves those turns to fail on
- * their own, as before; it is recorded. Returns the runs decided. */
-export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
-  const decided = guarded("may", "after-wake", "could not check the runs after a sleep", { rerun: [], interrupted: [] },
+ * their own, as before; it is recorded. Returns the runs decided, once the
+ * system has said what still runs. */
+export function spineAfterWake(): Promise<{ rerun: Run[]; interrupted: Run[] }> {
+  return guardedLater("may", "after-wake", "could not check the runs after a sleep", { rerun: [], interrupted: [] },
     (spine) => reconcileAfterWake({ db: spine.hdb.db, runs: spine.runs, timers: spine.timers, outbox: spine.outbox, now: Date.now, bootId: spine.hdb.bootId, processes: spine.processes }));
-  return decided;
 }
 
-/** Ends the programs in a folder that is to go, and counts as left those that
- * have ended but may have left something that runs, asked about once more:
- * the list of processes may have come too late before. */
-export function endProgramsAnd(programs: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }> }, processes: Pick<ProcessStore, "treeUnknownUnder" | "settleTrees">) {
+/** Ends what runs in a folder that is to go: the apps' programs, and the
+ * engines that only wait there for the next message. Counted as left are also
+ * those that have ended but may have left something that runs, asked about
+ * once more: the list of processes may have come too late before. */
+export function endProgramsAnd(programs: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }> }, processes: Pick<ProcessStore, "treeUnknownUnder" | "settleTrees" | "endResting">, working: (sessionKey: string) => boolean, chatAtWork: (folder: string) => boolean = () => false) {
   return async (folder: string) => {
-    const { ended, left } = await programs.endProgramsIn(folder);
+    // Its turn may only be starting, with no engine to see yet.
+    if (chatAtWork(folder)) return { ended: 0, left: 1 };
+    const ofApps = await programs.endProgramsIn(folder);
+    const engines = await processes.endResting(folder, working);
+    const left = ofApps.left + engines.left;
     if (!left) await processes.settleTrees(folder);
-    return { ended, left: left + processes.treeUnknownUnder(folder).length };
+    return { ended: ofApps.ended + engines.ended, left: left + processes.treeUnknownUnder(folder).length };
   };
 }
 
@@ -632,18 +639,35 @@ function guarded<T>(kind: SpineFailureKind, operation: SpineOperation, what: str
   try {
     value = work(current);
   } catch (error) {
-    if (error instanceof RouteRefusedError || error instanceof LeadWaitError) {
-      recordSpineSuccess(operation);
-      throw error;
-    }
-    const failure = new SpineStoreError(operation, what, error);
-    recordSpineFailure(operation, kind, failure.message);
-    console.error(`[routing-spine] ${failure.message}${kind === "may" ? " (went on without it)" : ""}`);
-    if (kind === "must") throw failure;
-    return whileOff;
+    return failed(kind, operation, what, whileOff, error);
   }
   recordSpineSuccess(operation);
   return value;
+}
+
+/** The same for work that waits. */
+async function guardedLater<T>(kind: SpineFailureKind, operation: SpineOperation, what: string, whileOff: T, work: (spine: RoutingSpine) => Promise<T>): Promise<T> {
+  if (!current) return whileOff;
+  let value: T;
+  try {
+    value = await work(current);
+  } catch (error) {
+    return failed(kind, operation, what, whileOff, error);
+  }
+  recordSpineSuccess(operation);
+  return value;
+}
+
+function failed<T>(kind: SpineFailureKind, operation: SpineOperation, what: string, whileOff: T, error: unknown): T {
+  if (error instanceof RouteRefusedError || error instanceof LeadWaitError) {
+    recordSpineSuccess(operation);
+    throw error;
+  }
+  const failure = new SpineStoreError(operation, what, error);
+  recordSpineFailure(operation, kind, failure.message);
+  console.error(`[routing-spine] ${failure.message}${kind === "may" ? " (went on without it)" : ""}`);
+  if (kind === "must") throw failure;
+  return whileOff;
 }
 
 /** Runtime hook for session.started. May: the record only names the model
