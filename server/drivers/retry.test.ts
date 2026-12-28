@@ -1,3 +1,4 @@
+import { lostModelConnectionText } from "../../shared/model-connection.ts";
 import { describe, expect, it } from "vitest";
 
 import { BACKOFF_BASE_MS, RETRY_MAX_ATTEMPTS, classifyError, computeBackoff } from "./retry.ts";
@@ -147,4 +148,13 @@ describe("classifyError — usage limits", () => {
       expect(classifyError({ text }), text).toEqual({ transient: true, reason: "rate_limited" });
     }
   });
+});
+
+it("knows a lost connection by its code, and by Hattera's own sentence whatever the provider is called", () => {
+  const cut = Object.assign(new TypeError("terminated"), { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) });
+  expect(classifyError(cut)).toEqual({ transient: true, reason: "connection_reset" });
+  expect(classifyError(new Error("terminated"))).toMatchObject({ transient: false });
+  const named = (loss: "no-answer" | "silent") => new Error(lostModelConnectionText({ loss, name: "Quota subscription 401", stepsRan: false }, "fetch failed"));
+  expect(classifyError(named("no-answer"))).toEqual({ transient: true, reason: "connection_reset" });
+  expect(classifyError(named("silent"))).toEqual({ transient: true, reason: "timeout" });
 });

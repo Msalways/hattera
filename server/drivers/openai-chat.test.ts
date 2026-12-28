@@ -644,7 +644,7 @@ describe("createOpenAIChatRuntime stream termination", () => {
   it("reports a stream truncated before finish_reason as an error, not an interrupt", async () => {
     const events = await runTurn('data: {"choices":[{"index":0,"delta":{"content":"Hel"}}]}\n\n');
     expect(events.find((event) => event.type === "runtime.error")).toMatchObject({
-      message: "Stream ended before completion",
+      message: expect.stringMatching(/^\S.* stopped in the middle of its answer: the connection was lost\. \(Stream ended before completion\)$/),
     });
     expect(events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: "error" });
   });
@@ -825,10 +825,12 @@ describe("createOpenAIChatRuntime rejected keys", () => {
     [429, { error: { message: "You exceeded your current quota", code: "insufficient_quota" } }],
     [403, { error: { message: "You do not have access to this model" } }],
   ])("HTTP %i %j leaves the key Ready", async (status, body) => {
+    vi.stubEnv("FAKE_CHAT_RETRY_SCALE", "0.01");
     const instance = await create(`fixture-limited-key-${status}-${JSON.stringify(body).length}`);
     answer(() => new Response(JSON.stringify(body), { status }));
     await turn(instance);
     expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: true });
+    vi.unstubAllEnvs();
     await instance.dispose();
   });
 });
