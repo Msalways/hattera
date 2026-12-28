@@ -83,8 +83,8 @@ const route: SessionRoute = {
 describe("guarded uses in spine.ts", () => {
   it("are each classified must or may, once per operation, and match the classified list", () => {
     const source = readFileSync(SPINE, "utf8");
-    const calls = [...source.matchAll(/\bguarded\(/g)].length; // the definition is guarded<T>(
-    const uses = [...source.matchAll(/\bguarded\(\s*"(must|may)",\s*"([a-z-]+)"/g)].map((match) => [match[2]!, match[1]!] as const);
+    const calls = [...source.matchAll(/\bguarded(?:Later)?\(/g)].length; // the definition is guarded<T>(
+    const uses = [...source.matchAll(/\bguarded(?:Later)?\(\s*"(must|may)",\s*"([a-z-]+)"/g)].map((match) => [match[2]!, match[1]!] as const);
     expect(uses).toHaveLength(calls);
     expect(new Set(uses.map(([operation]) => operation)).size).toBe(uses.length);
     expect(Object.fromEntries(uses)).toEqual(CLASSIFIED);

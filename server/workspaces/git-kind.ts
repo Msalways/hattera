@@ -60,6 +60,7 @@ import { noteWork, readWriters, type NotedWork } from "./commit-makers.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { comparablePath, realPath } from "./real-path.ts";
+import { retryOnWindowsFileLock } from "../windows-file-lock.ts";
 import { workspaceFolder } from "./root.ts";
 import type { OwnerSetup } from "./owner-setup.ts";
 import type { SandboxedSetup } from "./sandboxed-setup.ts";
@@ -174,8 +175,8 @@ export interface GitKindDeps {
    * every caller (review-checkouts.ts reviewCheckoutUse). Without it, a
    * review checkout is discarded whenever asked. */
   reviewInUse?: (workspaceId: string, path: string) => string | null;
-  /** Ends the apps' programs that work in a folder which is deleted next
-   * (connections/supervisor.ts). One left running would write into it, and
+  /** Ends the apps' programs that work in a folder which is deleted next, and
+   * the engines that rest in it (spine.ts endProgramsAnd). One left running would write into it, and
    * on Windows keep it from going. */
   endProgramsIn?: (folder: string) => Promise<{ ended: number; left: number }>;
   /** Where Hattera's own git folders for its calls on work copies are made
@@ -622,10 +623,36 @@ async function openFolders(folder: string): Promise<void> {
 /** Deletes a folder Hattera made, whatever its tools left, read-only folders
  * included. Access comes first, never after a delete that failed: `rm`
  * rejects at its first refusal while its other deletions still run, and
- * those then succeed under whoever walks the tree to open it. */
+ * those then succeed under whoever walks the tree to open it. On Windows a
+ * program that has just ended may hold it for a moment more. A held folder
+ * cannot be renamed, so it is gone whole or not at all: one with half of its
+ * files would pass for work somebody did. */
 async function deleteTree(path: string): Promise<void> {
   await openFolders(path);
-  await rm(path, { recursive: true, force: true });
+  if (process.platform !== "win32" || !existsSync(path)) return rm(path, { recursive: true, force: true });
+  const gone = `${path}.gone`;
+  await retryOnWindowsFileLock(() => rename(path, gone));
+  // Moved aside, the copy is gone. What cannot be deleted yet is deleted at the
+  // next start (clearMovedAside).
+  await retryOnWindowsFileLock(() => rm(gone, { recursive: true, force: true })).catch((error: unknown) =>
+    console.error(`[workspaces] ${gone} is left to delete at the next start: ${error instanceof Error ? error.message : String(error)}`));
+}
+
+/** Deletes what an earlier process moved aside (deleteTree) and did not get to
+ * delete; the folders deleted. */
+export async function clearMovedAside(workspaces: Pick<WorkspaceStore, "list">, legacyRoot: string): Promise<string[]> {
+  const cleared: string[] = [];
+  for (const workspace of workspaces.list()) {
+    const gone = `${workspaceFolder(workspace, legacyRoot)}.gone`;
+    if (!existsSync(gone)) continue;
+    try {
+      await rm(gone, { recursive: true, force: true });
+      cleared.push(gone);
+    } catch (error) {
+      console.error(`[workspaces] ${gone} could not be deleted: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return cleared;
 }
 
 /** Most names `newBranchName` tries before it refuses. */
@@ -792,11 +819,11 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   const recover = async (located: Located) => own.recover(located.workspace.id, (await sourceOf(located, false)).source.data);
   const headOf = async (git: WorkCopyGit) => (await runGit(git.gitDir, ["rev-parse", "HEAD"], git.options())).trim();
 
-  /** Why the folder cannot go because of an app's program, or null: none ran
-   * there, or they have ended. */
+  /** Why the folder cannot go because of what runs there, or null: nothing
+   * did, or it has ended. */
   async function endPrograms(path: string): Promise<{ why: string | null; ended: number }> {
     const { ended, left } = await deps.endProgramsIn?.(path) ?? { ended: 0, left: 0 };
-    return { ended, why: left ? "a program of an app, or something it started, may still run there" : null };
+    return { ended, why: left ? "an engine at work, a program of an app, or something one of them started, may still run there" : null };
   }
 
   /** Takes a worktree's folder away and has git forget it, or says why not.

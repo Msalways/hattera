@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
+import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
+import { NO_USABLE_ANSWER } from "./mcp-http.ts";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "connector-proxy.ts");
 let child: ChildProcessWithoutNullStreams | null = null;
@@ -321,7 +323,7 @@ describe("connector MCP bridge", () => {
     const asks = { jsonrpc: "2.0", id: 31, method: "elicitation/create", params: {} };
     const other = { jsonrpc: "2.0", id: 30, result: { content: [{ type: "text", text: "for another call" }] } };
     const refusal = { code: -32600, message: "Invalid request" };
-    const unanswered = { jsonrpc: "2.0", id: 31, result: { content: [{ type: "text", text: "The connector service did not answer this request, so its outcome is unknown." }], isError: true } };
+    const unanswered = { jsonrpc: "2.0", id: 31, result: { content: [{ type: "text", text: NO_USABLE_ANSWER }], isError: true } };
     const bodies: Array<[unknown[], unknown]> = [
       [[answer, asks, other], answer],
       [[asks], unanswered],
@@ -341,6 +343,45 @@ describe("connector MCP bridge", () => {
       child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "GMAIL_SEND_EMAIL", arguments: {} } })}\n`);
       expect(await nextJson(lines), JSON.stringify(sent)).toEqual(expected);
     }
+  });
+
+  it("tells a call that may have been carried out from one that nothing came of", async () => {
+    const answers: Array<[string, RequestListener, string]> = [
+      ["a fault", (_request, response) => { response.writeHead(500).end(); }, NO_USABLE_ANSWER],
+      ["a gateway's limit", (_request, response) => { response.writeHead(504).end(); }, NO_USABLE_ANSWER],
+      ["a request that took too long", (_request, response) => { response.writeHead(408).end(); }, NO_USABLE_ANSWER],
+      ["a lost connection", (request) => { request.socket.destroy(); }, NO_USABLE_ANSWER],
+      ["half an answer", (request, response) => {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.write('{"jsonrpc":"2.0",', () => request.socket.destroy());
+      }, NO_USABLE_ANSWER],
+      ["an empty answer", (_request, response) => { response.writeHead(200).end(); }, NO_USABLE_ANSWER],
+      ["a refusal", (_request, response) => { response.writeHead(403).end(); }, "connector service returned HTTP 403"],
+      ["a fault before the app was asked", (_request, response) => {
+        response.writeHead(503, { [NOT_PERFORMED_HEADER]: "Not%20asked" }).end();
+      }, "connector service returned HTTP 503"],
+    ];
+    let answer!: RequestListener;
+    const upstream = await listen((request, response) => {
+      request.resume();
+      request.on("end", () => answer(request, response));
+    });
+    const call = `${JSON.stringify({ jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "GMAIL_SEND_EMAIL", arguments: {} } })}\n`;
+    const said = (text: string) => ({ jsonrpc: "2.0", id: 12, result: { content: [{ type: "text", text }], isError: true } });
+    const lines = start({ OMB_CONNECTOR_UPSTREAM_URL: upstream });
+    for (const [name, given, expected] of answers) {
+      answer = given;
+      child!.stdin.write(call);
+      expect(await nextJson(lines), name).toEqual(said(expected));
+    }
+    // Nobody listens there any more, so the call never left.
+    server!.closeAllConnections();
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = null;
+    child!.stdin.write(call);
+    const unreached = (await nextJson(lines)).result;
+    expect(unreached.isError).toBe(true);
+    expect(unreached.content[0].text).not.toContain(NO_USABLE_ANSWER);
   });
 
   it("sends its headers to the configured address only", async () => {

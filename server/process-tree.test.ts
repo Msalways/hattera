@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { describe, expect, it } from "vitest";
 
-import { type ListedProcess, oneAtATime, parseProcessList, ProcessTree } from "./process-tree.ts";
+import { type ListedProcess, oneAtATime, ProcessTree, windowsProcesses } from "./process-tree.ts";
 
 const at = (second: number) => `2026-01-05T10:00:${String(second).padStart(2, "0")}.0000000Z`;
 
@@ -191,31 +191,22 @@ describe("what a program started", () => {
     expect(answers).toHaveLength(4);
   });
 
-  const WHOLE = `0|0|\r\n4|0|${at(0)}\r\n10|4|${at(1)}\r\nwhole\r\n`;
-  it("is read from the system's list", () => {
-    expect(parseProcessList(WHOLE)).toEqual([{ pid: 0, parent: 0, started: "" }, { pid: 4, parent: 0, started: at(0) }, { pid: 10, parent: 4, started: at(1) }]);
-  });
-
-  it.each([
-    ["was cut off after a line", WHOLE.replace("whole\r\n", "")],
-    ["was cut off in a line", WHOLE.slice(0, -20)],
-    ["has a line that says something else", WHOLE.replace("10|4|", "an error\r\n10|4|")],
-    ["is empty", ""],
-    ["has nothing in it", "whole\r\n"],
-  ])("is not known from a list that %s", async (_, printed) => {
-    expect(parseProcessList(printed)).toBeUndefined();
-  });
-
   it("is not said to be gone when the list is cut off while it is ended", async () => {
-    const print = (all: ListedProcess[]) => all.map((one) => `${one.pid}|${one.parent}|${one.started}\r\n`).join("");
-    let printed = `${print([OTHER, WRAPPER, APP])}whole\r\n`;
-    const killed: number[] = [];
-    const tree = new ProcessTree(10, () => true, { list: async () => parseProcessList(printed), kill: (pid) => { killed.push(pid); } });
+    const windows = system([OTHER, WRAPPER, APP]);
+    const tree = new ProcessTree(10, () => true, windows);
     await tree.look();
-    printed = print([OTHER]);
+    windows.state.all = undefined;
     expect(await tree.end(1_000)).toBe(false);
-    expect(killed).toEqual([]);
+    expect(windows.state.killed).toEqual([]);
   });
+
+  it.runIf(process.platform === "win32")("is listed on a real Windows whose environment names no modules", async () => {
+    const modules = process.env.PSModulePath;
+    delete process.env.PSModulePath;
+    try {
+      expect((await windowsProcesses.list())?.map((one) => one.pid)).toContain(process.pid);
+    } finally { if (modules !== undefined) process.env.PSModulePath = modules; }
+  }, 60_000);
 
   it.runIf(process.platform === "win32")("is ended on a real Windows", async () => {
     const wrapper = spawn(process.execPath, ["-e", "const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000)"], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });

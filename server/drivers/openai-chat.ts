@@ -359,6 +359,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
      * it before its next completion. Kept out of messages[] until then:
      * a parked item must never look like delivered input. */
     asides: string[];
+    /** The model has had its last word; the turn is only being cleaned up. */
+    settled: boolean;
   }>();
   /** Models whose endpoint rejected an echoed `reasoning_content`. In memory
    * only: later rounds and turns omit the field instead of failing again. */
@@ -721,7 +723,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     });
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => { resolveDone = resolve; });
-    const turnEntry = { abort, turnId, done, approval, asides: [] as string[] };
+    const turnEntry = { abort, turnId, done, approval, asides: [] as string[], settled: false };
     active.set(key, turnEntry);
     emit({ ...base(turn.threadId, turnId), type: "turn.started" });
     emit({ ...base(turn.threadId, turnId), type: "session.started", sessionId: null, model, modelSource: "requested" });
@@ -776,6 +778,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
           // batch) and the provider sees it as the newest input.
           const parked = turnEntry.asides.splice(0);
           if (parked.length) messages.push({ role: "user", content: parked.join("\n\n") });
+          // No round is left to answer a line that comes now: it is refused, and
+          // starts a turn of its own.
+          if (round === MAX_CHAT_ROUNDS - 1) turnEntry.settled = true;
           native("out", options.nativeLog.outgoing(turn, messages, model, tools.definitions));
           let attempt = 0;
           let completion: Completion;
@@ -895,6 +900,12 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
               stopReason = "tool_error";
               throw new ChatProtocolError("One or more tool operations failed or were denied. See the tool results; the final response is not an execution receipt.");
             }
+            if (turnEntry.asides.length) {
+              // They came while the model wrote what would be its last
+              // words. They were accepted, so this turn answers them.
+              messages.push({ role: "assistant", content: reply });
+              continue;
+            }
             ok = true;
             break;
           }
@@ -1013,6 +1024,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         stopReason = abort.signal.aborted ? "interrupted" : stopReason ?? "error";
         failure = safeText(asError(value).message).slice(0, 2_000);
       } finally {
+        // From here nothing reads them any more.
+        turnEntry.settled = true;
         approval.close();
         kept.endTurn(turn);
         let cleanupFailed = false;
@@ -1113,7 +1126,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         // if the turn settles first, the harness's transcript record
         // keeps them for the next turn (they are never re-sent here).
         const running = active.get(key);
-        if (!running) return "refused";
+        if (!running || running.settled) return "refused";
         running.asides.push(text);
         return "steered";
       },

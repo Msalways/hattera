@@ -182,6 +182,8 @@ const UPSERT_MESSAGE =
  * (tests wipe DATA_DIR between cases; a fresh Store must get a fresh DB,
  * not a handle onto an unlinked inode). */
 function db(): DatabaseSync {
+  // A write after the open transaction was lost would be kept on its own.
+  if (transactionDepth > 0 && !handle?.isTransaction) throw givenUp();
   if (handle && handlePath === DB_FILE() && existsSync(DB_FILE())) return handle;
   try {
     handle?.close();
@@ -194,6 +196,14 @@ function db(): DatabaseSync {
 /** Nested writes use savepoints: even a caught inner error must not commit
  * half of an inner command. The outer transaction still owns durability. */
 let transactionDepth = 0;
+/** What ended the open transaction while an inner write ran in it. */
+let endedBy: unknown;
+const givenUp = () => endedBy ?? new Error("An earlier write of this command failed, so nothing of it was kept.");
+/** SQLite ends a transaction by itself when the disk is full or fails. There
+ * is nothing left to undo then, and the error of trying would hide the first. */
+function undo(database: DatabaseSync, ...commands: string[]): void {
+  for (const command of commands) if (database.isTransaction) database.exec(command);
+}
 function transaction<T>(fn: (database: DatabaseSync) => T): T {
   const database = db();
   if (transactionDepth > 0) {
@@ -205,8 +215,8 @@ function transaction<T>(fn: (database: DatabaseSync) => T): T {
       database.exec(`RELEASE ${savepoint}`);
       return result;
     } catch (error) {
-      database.exec(`ROLLBACK TO ${savepoint}`);
-      database.exec(`RELEASE ${savepoint}`);
+      undo(database, `ROLLBACK TO ${savepoint}`, `RELEASE ${savepoint}`);
+      if (!database.isTransaction) endedBy = error;
       throw error;
     } finally { transactionDepth -= 1; }
   }
@@ -214,13 +224,15 @@ function transaction<T>(fn: (database: DatabaseSync) => T): T {
   transactionDepth = 1;
   try {
     const result = fn(database);
+    if (!database.isTransaction) throw givenUp();
     database.exec("COMMIT");
     return result;
   } catch (error) {
-    database.exec("ROLLBACK");
+    undo(database, "ROLLBACK");
     throw error;
   } finally {
     transactionDepth = 0;
+    endedBy = undefined;
   }
 }
 
@@ -281,11 +293,8 @@ export interface ChatFollowup {
 function writeFollowups(write: (connection: DatabaseSync) => void): void {
   const connection = db();
   connection.exec("PRAGMA synchronous = FULL");
-  try {
-    connection.exec("BEGIN IMMEDIATE");
-    try { write(connection); connection.exec("COMMIT"); }
-    catch (error) { connection.exec("ROLLBACK"); throw error; }
-  } finally { connection.exec("PRAGMA synchronous = NORMAL"); }
+  try { transaction(write); }
+  finally { connection.exec("PRAGMA synchronous = NORMAL"); }
 }
 
 export interface StoredCommandReceipt {
@@ -323,7 +332,11 @@ export function withCommandReceipt(
       const result = apply();
       bridge.call("receipt.commit", kind, key, at, result);
       return { result, replayed: false };
-    } catch (error) { bridge.call("receipt.rollback"); throw error; }
+    } catch (error) {
+      try { bridge.call("receipt.rollback"); }
+      catch (failure) { console.error(`[message-db] a cut command could not be undone: ${failure instanceof Error ? failure.message : String(failure)}`); }
+      throw error;
+    }
   }
   return transaction((database) => {
     const existing = database
@@ -331,7 +344,7 @@ export function withCommandReceipt(
       .get(kind, key) as { result: string } | undefined;
     if (existing) return { result: existing.result, replayed: true };
     const result = apply();
-    database
+    db()
       .prepare("INSERT INTO command_receipts(kind, key, at, result) VALUES (?, ?, ?, ?)")
       .run(kind, key, at, result);
     return { result, replayed: false };
@@ -446,18 +459,10 @@ function importLegacy(threadId: string, legacyFile: string): ThreadRows {
     messages = ((raw as { messages?: Message[] }).messages ?? []) as Message[];
     activeLeafId = (raw as { activeLeafId?: string | null }).activeLeafId ?? null;
   }
-  const insert = db().prepare(UPSERT_MESSAGE);
-  db().exec("BEGIN");
-  try {
-    for (const message of messages) {
-      insert.run(threadId, message.id, message.at, message.role, message.kind, message.text ?? null, JSON.stringify(message));
-    }
+  transaction(() => {
+    for (const message of messages) insertMessage(threadId, message);
     setActiveLeaf(threadId, activeLeafId);
-    db().exec("COMMIT");
-  } catch (error) {
-    db().exec("ROLLBACK");
-    throw error;
-  }
+  });
   // left beside the DB as a one-time backup, renamed so the import never
   // runs twice against a thread whose rows were later deleted
   try {

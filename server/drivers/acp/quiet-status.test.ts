@@ -117,7 +117,7 @@ describe("process probe", () => {
     expect(treePids([{ pid: 2, ppid: 1 }, { pid: 3, ppid: 2 }, { pid: 4, ppid: 9 }], 1)).toEqual([1, 2, 3]);
   });
 
-  it.skipIf(process.platform === "win32")("counts this process's open connections and CPU", async () => {
+  it("counts this process's open connections and CPU", async () => {
     const server = createServer(() => {});
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as { port: number };
@@ -131,9 +131,9 @@ describe("process probe", () => {
       // used under a second of CPU honestly reads 0 there.
       expect(sample.cpuMs).not.toBeNull();
       expect(sample.cpuMs!).toBeGreaterThanOrEqual(0);
-      if (process.platform === "darwin") expect(sample.cpuMs!).toBeGreaterThan(0);
+      if (process.platform !== "linux") expect(sample.cpuMs!).toBeGreaterThan(0);
       // lsof may be missing on a minimal Linux box: unknown, never zero
-      if (sample.connections !== null) expect(sample.connections).toBeGreaterThanOrEqual(1);
+      if (sample.connections !== null || process.platform === "win32") expect(sample.connections).toBeGreaterThanOrEqual(1);
     } finally {
       socket.destroy();
       server.close();

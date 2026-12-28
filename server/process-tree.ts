@@ -4,9 +4,7 @@
 // program runs, and what was seen to be its own is ended by id and start time.
 // Something that names a process of ours that has ended may be ours or not: it
 // is left alone, and the answer is that nobody knows.
-import { execFile } from "node:child_process";
-
-import { childEnv, DIRECT } from "./child-env.ts";
+import { windowsProcessList } from "./windows-processes.ts";
 
 export interface ListedProcess {
   pid: number;
@@ -23,10 +21,6 @@ export interface ProcessTreeSystem {
   kill(pid: number): void;
 }
 
-/** The last line, so a list that was cut off is told from a whole one. */
-const WHOLE = "whole";
-const LIST = "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)|$($_.ParentProcessId)|$(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') })\" }; "
-  + `'${WHOLE}'`;
 /** As long as the process table waits for the same answer (routing/processes.ts):
  * a list that is given up is work for nothing, and a computer that was too
  * slow for it is so the next time as well. */
@@ -37,24 +31,6 @@ const TRY_AGAIN_MS = 500;
 /** What a look can take: the list that is being read, and the next one. */
 export const LOOK_MS = 2 * LIST_MS;
 const FIRST_LOOK_MS = 2_000;
-
-const run = (file: string, args: string[]) => new Promise<string>((resolve) => {
-  execFile(file, args, { windowsHide: true, timeout: LIST_MS, maxBuffer: 16 * 1024 * 1024, encoding: "utf8", env: childEnv({ pass: DIRECT }) }, (_error, stdout) => resolve(stdout));
-});
-
-/** Undefined unless all of it can be read: what is missing in a list counts as
- * ended. */
-export function parseProcessList(text: string): ListedProcess[] | undefined {
-  const lines = text.trimEnd().split(/\r?\n/);
-  if (lines.pop() !== WHOLE) return undefined;
-  const found: ListedProcess[] = [];
-  for (const line of lines) {
-    const [, pid, parent, started] = /^(\d+)\|(\d+)\|(\d{4}-\S+Z)?$/.exec(line) ?? [];
-    if (pid === undefined) return undefined;
-    found.push({ pid: Number(pid), parent: Number(parent), started: started ?? "" });
-  }
-  return found.length ? found : undefined;
-}
 
 /** One list at a time, however many programs start or end at once. One that is
  * being read may be older than the question, so who asks meanwhile gets the
@@ -72,7 +48,7 @@ export function oneAtATime<T>(read: () => Promise<T>): () => Promise<T> {
 
 export const windowsProcesses: ProcessTreeSystem = {
   // A PowerShell, which costs as much as a small program.
-  list: oneAtATime(async () => parseProcessList(await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", LIST]))),
+  list: oneAtATime(() => windowsProcessList(LIST_MS)),
   // Not taskkill with its tree: that goes by the parent's id alone, and so
   // would end what is left alone here.
   kill: (pid) => { try { process.kill(pid, "SIGKILL"); } catch { /* it has ended, or the next look finds it */ } },
