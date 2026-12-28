@@ -2929,6 +2929,9 @@ describe("harness HTTP API", () => {
 
     // A card holds only its own task: the person can start another while it
     // waits, and the card stays in its task to be answered there.
+    // A card that waits for the person's answer still holds the room's setup.
+    const blocked = await api("PATCH", "/api/groups/test-stranded-room", { bulletin: "Changed during approval" });
+    expect(blocked).toMatchObject({ status: 409, body: { error: expect.stringMatching(/waiting on you/) } });
     const created = await api("POST", "/api/groups/test-stranded-room/tasks", {});
     expect(created.status).toBe(201);
     const taskThreadId = created.body.task.threadId as string;
@@ -2945,26 +2948,27 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("keeps Chief room changes behind pending user approvals", async () => {
+  it("does not hold up a Chief's room change for one that lies aside", async () => {
     const bot = (await api("POST", "/api/bots", { name: "Pending Chief", section: "Pending room" })).body.bot;
     const peer = (await api("POST", "/api/bots", { name: "Pending peer", section: "Pending room" })).body.bot;
     await api("PATCH", `/api/bots/${bot.id}`, { chiefOfStaff: true });
     const room = (await api("POST", "/api/groups", { name: "Pending room", memberIds: [bot.id], section: "Pending room" })).body.group;
     try {
       const roomToken = await mintTestCapability(BASE, bot.id, room.threadId);
-      // A change for a teammate waits for the person (one to itself applies).
+      // A change for a teammate asked for in a room is checked, not waited
+      // for. This engine cannot check, so it lies aside and the room is free.
       const proposed = await fetch(`${BASE}/api/internal/profile-requests`, {
         method: "POST", headers: { authorization: `Bearer ${roomToken}`, "content-type": "application/json" },
-        body: JSON.stringify({ fromBotId: bot.id, fromThreadId: room.threadId, forBotId: peer.id, changes: { description: "Only after approval" }, reason: "Fixture check" }),
+        body: JSON.stringify({ fromBotId: bot.id, fromThreadId: room.threadId, forBotId: peer.id, changes: { description: "Only after a check" }, reason: "Fixture check" }),
       });
       expect(proposed.status).toBe(201);
-      await proposed.json();
+      expect(await proposed.json()).toMatchObject({ state: "aside" });
+      expect((await api("GET", "/api/bots?messages=0")).body.bots.find((candidate: { id: string }) => candidate.id === peer.id).description).toBe("");
       const token = await mintTestCapability(BASE, bot.id, bot.threadId);
       const changed = await chiefRoomRequest(BASE, token, "manage-room", {
-        roomId: room.id, action: "set_bulletin", bulletin: "Changed during approval",
+        roomId: room.id, action: "set_bulletin", bulletin: "Changed in the meantime",
       });
-      expect(changed.status).toBe(409);
-      expect(changed.body.error).toMatch(/waiting on you/);
+      expect(changed.status, JSON.stringify(changed.body)).toBe(200);
       expect((await chiefRoomRequest(BASE, token, "manage-room", { roomId: "test-dm", action: "rename", name: "A room" })).status).toBe(403);
     } finally {
       await api("DELETE", `/api/groups/${room.id}`);
@@ -10878,10 +10882,11 @@ describe("harness HTTP API", () => {
       const latestHistory = (await api("GET", `/api/bots/${bot.id}/history`)).body;
       expect((await api("POST", `/api/bots/${bot.id}/history/rollback`, { id: "missing", expectedRevision: latestHistory.revision })).status).toBe(400);
 
-      // The rollback moved the profile, so the first change's Undo refuses.
-      const stale = await api("POST", `/api/threads/${bot.threadId}/undo`, { requestId: proposed.requestId });
-      expect(stale).toMatchObject({ status: 409, body: { code: "changed-since" } });
-      expect((await api("GET", "/api/bots")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id).name).toBe("Kiwi");
+      // The rollback wrote the instructions anew: Undo leaves them alone,
+      // puts the name back and says so.
+      const partly = await api("POST", `/api/threads/${bot.threadId}/undo`, { requestId: proposed.requestId });
+      expect(partly).toMatchObject({ status: 200, body: { undone: true, partly: true } });
+      expect((await api("GET", "/api/bots")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id)).toMatchObject({ name: bot.name, soul: "" });
 
       // A fresh change undoes once, back to exactly what it replaced.
       const againResponse = await fetch(`${BASE}/api/internal/profile-requests`, {
@@ -11037,7 +11042,9 @@ describe("harness HTTP API", () => {
       })).status).toBe(200);
 
       rmSync(fakeClaudeDump, { force: true });
-      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "prepare a skill" })).status).toBe(202);
+      // Typed in the app: what a script asks for is checked first.
+      expect((await fetch(`${BASE}/api/bots/${bot.id}/messages`, { method: "POST", headers: { "content-type": "application/json", origin: BASE },
+        body: JSON.stringify({ text: "prepare a skill" }) })).status).toBe(202);
       const dump = await readJsonFileWhenReady<{
         mcpConfig: { mcpServers: { agents: { env: { OMB_COMMS_TOKEN: string } } } };
       }>(fakeClaudeDump);

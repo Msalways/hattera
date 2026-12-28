@@ -697,6 +697,39 @@ describe("a config.json saved with a byte order mark", () => {
   });
 });
 
+describe("what a person said only changes things in an app", () => {
+  const file = join(DATA_DIR, "config.json");
+  const notes = { command: "npx", args: ["notes-mcp"] };
+  const write = (value: unknown) => { mkdirSync(DATA_DIR, { recursive: true }); writeFileSync(file, JSON.stringify(value)); };
+
+  it("is kept beside the apps, whose entries stay as an older version reads them", () => {
+    write({ mcpServers: { notes } });
+    try {
+      saveConfig({ onlyChanges: { app: { file_card: "shape" } } });
+      saveConfig({ language: "en" });
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ mcpServers: { notes }, onlyChanges: { app: { file_card: "shape" } } });
+      expect(loadConfig().onlyChanges).toEqual({ app: { file_card: "shape" } });
+    } finally { rmSync(file, { force: true }); }
+  });
+
+  it("costs neither an app nor another setting when it cannot be read", () => {
+    try {
+      for (const onlyChanges of ["all", ["file_card"], 1, null]) {
+        write({ mcpServers: { notes }, language: "de", onlyChanges });
+        expect(loadConfig(), JSON.stringify(onlyChanges)).toMatchObject({ mcpServers: { notes }, language: "de" });
+        expect(loadConfig().onlyChanges).toBeUndefined();
+      }
+      // One bad value inside stays by itself.
+      write({ onlyChanges: { app: 7, other: { file_card: "shape" } } });
+      expect(loadConfig().onlyChanges).toEqual({ app: 7, other: { file_card: "shape" } });
+    } finally { rmSync(file, { force: true }); }
+  });
+
+  it("is not brought by a change of the settings from a client", () => {
+    expect(parseConfigPatch({ language: "en", onlyChanges: { app: { file_card: "shape" } } })).toEqual({ language: "en" });
+  });
+});
+
 describe("saving the newer sections", () => {
   it("persists the Anthropic key, the spend limit and the price list, section by section", () => {
     const path = join(DATA_DIR, "config.json");

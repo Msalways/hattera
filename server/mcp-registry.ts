@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { z } from "zod";
 
 import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "./contracts.ts";
@@ -46,6 +48,14 @@ export type McpServerListing = StdioMcpServerListing | RemoteMcpServerListing;
 export function isRemoteMcpServer(server: McpServerSpec): server is RemoteMcpSpec {
   return "url" in server;
 }
+
+/** Which app an entry is: its address, or the command that starts it. */
+export const appAddress = (server: McpServerSpec): readonly unknown[] =>
+  isRemoteMcpServer(server) ? ["url", server.url] : ["command", server.command, server.args];
+
+/** The same as a key, to keep something under that is true of the app for
+ * everybody, whoever is signed in. */
+export const appKey = (server: McpServerSpec): string => createHash("sha256").update(JSON.stringify(appAddress(server))).digest("hex");
 
 export const MAX_MCP_SERVERS = 20;
 const MAX_ARGS = 64;

@@ -8,6 +8,8 @@
 // - `cancelRequestedFrom(requester)`: the owner stopped a conversation. The
 //   runs its lead asked for from there are the request's children; each is
 //   treated by its own `on_parent_cancel`, then its tree is walked.
+// - `cancelUnstartedOf(bot)`: the bot that asked was archived by Undo. Only
+//   what never ran is cancelled.
 // - Per child: `cancel` (the default) is cancelled with reason
 //   `parent_cancelled` and its children are walked in turn; `detach` keeps
 //   running and its tree becomes its own for reporting; `finish` keeps the
@@ -58,7 +60,8 @@ export interface CancelReport {
   cancelled: Run[];
   /** Runs that keep running on their own (`detach`). */
   detached: Run[];
-  /** Runs that finish the turn they are in, then end (`finish`). */
+  /** Runs that finish the turn they are in, then end (`finish`), or that
+   * were left at work (`cancelUnstartedOf`). */
   finishing: Run[];
   /** The one outbox row that tells the requester, if anything was stopped. */
   noticeId: string | null;
@@ -124,6 +127,38 @@ export function cancelRequestedFrom(deps: CancelDeps, requester: { botId?: strin
   });
   afterCommit(deps, report);
   return report;
+}
+
+/** The bot that asked was archived by Undo: what it asked for and never ran
+ * is dropped, detached or not, since nobody is there to use it. What has
+ * started goes on, with the reviews that belong to it (`finishing`). One
+ * report per conversation it asked from. */
+export function cancelUnstartedOf(deps: CancelDeps, botId: string, by: string, reason: string): CancelReport[] {
+  const reports = new Map<string | null, CancelReport>();
+  const ran = (run: Run) => deps.runs.ended(run) || deps.runs.transitions(run.id).some((step) => step.toStatus === "running");
+  const asked = (run: Run | null) => run?.requester?.botId === botId;
+  deps.runs.atomic(() => {
+    for (const { id } of deps.runs.askedBy(botId).filter(asked)) {
+      // Read again: one before it may have taken it along.
+      const run = deps.runs.get(id);
+      if (!run || deps.runs.ended(run)) continue;
+      const threadId = run.requester!.threadId;
+      const report = reports.get(threadId) ?? empty();
+      reports.set(threadId, report);
+      // A review is a child of the work it reads; a rework follows it in its root.
+      const above = [run.parentRunId, run.rootRunId].flatMap((other) => other && other !== run.id ? deps.runs.get(other) ?? [] : []);
+      if (ran(run) || above.some((other) => asked(other) && ran(other))) {
+        report.finishing.push(run);
+        continue;
+      }
+      deps.runs.markCancel(run.id, by);
+      end(deps, run, reason, report);
+      walk(deps, run.id, by, report);
+    }
+    for (const [threadId, report] of reports) notify(deps, report, { runId: null, threadId, requester: botId, by, reason, wake: false });
+  });
+  for (const report of reports.values()) afterCommit(deps, report);
+  return [...reports.values()];
 }
 
 /** A child of something cancelled, by its own rule. */
