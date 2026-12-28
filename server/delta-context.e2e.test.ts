@@ -773,12 +773,10 @@ it.each(["SIGTERM", "SIGKILL"] as const)("runs each teammate turn a restart cut 
       expect(rows.filter((name: string) => name === "Resuming after a restart"), botId).toHaveLength(1);
       expect(rows.filter((name: string) => name.startsWith("error:")), botId).toEqual([]);
     }
-    // A person's own turn is not run again; a quit or update says in its
-    // conversation that it was cut (a crash cannot, nor can Windows' kill).
-    // That line is all: no unread mark, no notification.
+    // A person's own turn is not run again; its conversation says that it was
+    // cut, after a crash as after a quit. No unread mark, no notification.
     expect(f.launches(f.qa.id)).toHaveLength(1);
-    const said = signal === "SIGTERM" && process.platform !== "win32";
-    expect((await f.messages(f.qa.activeTaskId)).filter((m: any) => m.tool?.name === "error: turn interrupted — Hattera restarted")).toHaveLength(said ? 1 : 0);
+    expect((await f.messages(f.qa.activeTaskId)).filter((m: any) => m.tool?.name === "error: turn interrupted — Hattera restarted")).toHaveLength(1);
     expect((await f.api("/api/bots")).bots.find((b: any) => b.id === f.qa.id).tasks
       .find((task: any) => task.threadId === f.qa.activeTaskId).unread).toBe(false);
   } finally {

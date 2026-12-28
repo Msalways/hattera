@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { allowsTool, canUseMcpServer, parseToolScope, type ToolIdentity } from "../../shared/tool-scope.ts";
 import { CALL_TOOL, directoryCallTarget, isDirectoryTool } from "../mcp-directory.ts";
 import { isAnswer } from "../mcp-frame.ts";
+import { type AwakeLimit, awakeLimit } from "../awake-limit.ts";
 import { OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS } from "../mcp-http.ts";
 
 interface McpServerDef {
@@ -87,7 +88,6 @@ interface PiExtensionApi {
   setActiveTools?(names: string[]): void;
 }
 
-const MCP_STARTUP_TIMEOUT_MS = 8_000;
 const MCP_MAX_LIST_PAGES = 100;
 const MCP_MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const TOOL_OUTPUT_MAX_BYTES = 50 * 1024;
@@ -102,13 +102,11 @@ export class StdioMcp {
   private nextId = 1;
   private disposed = false;
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; lost: (e: Error) => void }>();
-  /** A searched URL server answers over the internet: initialize and its
-   * whole tools/list share one longer budget. Others keep 8 s for each. */
-  private readonly remote: boolean;
-  private listDeadline: number | undefined;
+  /** initialize and the whole tools/list share one limit, as long as an app
+   * may take to open (connections/gateway.ts). */
+  private startLimit: AwakeLimit | undefined;
 
   constructor(def: McpServerDef) {
-    this.remote = def.directory === true;
     this.child = spawn(def.command, def.args ?? [], {
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, ...def.env },
@@ -194,8 +192,8 @@ export class StdioMcp {
     this.child.stdin.write(JSON.stringify(frame) + "\n");
   }
 
-  /** Without `timeoutMs` it waits for the answer as long as the turn lasts. */
-  private call(method: string, params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+  /** Waits for the answer as long as the turn lasts; a start has its own limit. */
+  private call(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
     if (this.disposed) return Promise.reject(new Error("MCP client is closed"));
     if (signal?.aborted) return Promise.reject(new Error(`MCP ${method} aborted`));
 
@@ -203,7 +201,6 @@ export class StdioMcp {
     return new Promise<unknown>((resolve, reject) => {
       let settled = false;
       const cleanup = () => {
-        clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
       };
       const settle = (fn: () => void) => {
@@ -223,8 +220,6 @@ export class StdioMcp {
         settle(() => reject(new Error(reason + unknown)));
       };
       const onAbort = () => cancel(`MCP ${method} aborted`);
-      const timer = timeoutMs === undefined ? undefined : setTimeout(() => cancel(`MCP ${method} timed out after ${timeoutMs}ms`), timeoutMs);
-      timer?.unref?.();
       signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, {
         resolve: (value) => settle(() => resolve(value)),
@@ -245,8 +240,7 @@ export class StdioMcp {
   }
 
   async init(): Promise<void> {
-    const budget = this.remote ? REMOTE_MCP_STARTUP_MS : MCP_STARTUP_TIMEOUT_MS;
-    this.listDeadline = this.remote ? Date.now() + budget : undefined;
+    this.startLimit = this.startsWithin();
     await this.call(
       "initialize",
       {
@@ -254,22 +248,28 @@ export class StdioMcp {
         capabilities: {},
         clientInfo: { name: "openmausbot-pi", version: "1" },
       },
-      budget,
     );
     this.notify("notifications/initialized");
   }
 
+  private startsWithin(): AwakeLimit {
+    return awakeLimit(REMOTE_MCP_STARTUP_MS, () => this.closeWithError(new Error(`MCP startup timed out after ${REMOTE_MCP_STARTUP_MS}ms`)));
+  }
+
   async listTools(): Promise<McpTool[]> {
+    const limit = this.startLimit ?? this.startsWithin();
+    try { return await this.listPages(); }
+    finally { limit.cancel(); }
+  }
+
+  private async listPages(): Promise<McpTool[]> {
     const tools: McpTool[] = [];
     const seenCursors = new Set<string>();
-    const deadline = this.listDeadline ?? Date.now() + MCP_STARTUP_TIMEOUT_MS;
     let cursor: string | undefined;
     for (let page = 0; page < MCP_MAX_LIST_PAGES; page += 1) {
-      const remainingMs = Math.max(1, deadline - Date.now());
       const res = (await this.call(
         "tools/list",
         cursor ? { cursor } : {},
-        remainingMs,
       )) as { tools?: unknown; nextCursor?: unknown } | undefined;
       if (!Array.isArray(res?.tools)) throw new Error("MCP tools/list returned no tools array");
       tools.push(...(res.tools as McpTool[]));
@@ -287,7 +287,6 @@ export class StdioMcp {
     const res = (await this.call(
       "tools/call",
       { name, arguments: args ?? {} },
-      undefined,
       signal,
     )) as { content?: unknown; isError?: boolean } | undefined;
     const rawContent = Array.isArray(res?.content) ? res.content : [];

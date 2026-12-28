@@ -162,11 +162,16 @@ export interface Routine {
   hold?: RoutineHold;
   /** What it lacks to be switched on: its bot or its room is gone. */
   missing?: RoutineField[];
+  /** It is on, and none of its runs starts, since its bot is archived. */
+  botArchived?: true;
   /** A change that waits beside the version in use. */
   proposed?: RoutineVersion;
   madeFrom?: RoutineMadeFrom;
   /** It has not been on yet. */
   neverOn?: true;
+  /** It was on when its bot was archived, which switched it off. Until
+   * somebody switches it on or off. */
+  offByArchive?: true;
   /** A bot made it by itself before Hattera said so. Until the person has looked. */
   look?: true;
   /** How many earlier versions there are to go back to. */

@@ -6,7 +6,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs, NATIVE_DIR } from "../config.ts";
 import { BUILT_IN_DATA_SYSTEM_PROMPT } from "../data/instructions.ts";
@@ -88,6 +88,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
 `;
 
 const cleanups: Array<() => Promise<void>> = [];
+beforeEach(() => { vi.stubEnv("FAKE_CHAT_RETRY_SCALE", "0.01"); });
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
@@ -404,11 +405,12 @@ describe("optional built-in question compatibility", () => {
     });
     await f.start({ integrations: undefined });
     expect(await f.completed()).toMatchObject({ ok: false });
-    expect(f.requests).toHaveLength(1);
-    expect(f.requests[0].tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
+    // A busy or failing provider is asked again; a refusal is not.
+    expect(f.requests).toHaveLength(status === 429 || status === 500 ? 3 : 1);
+    for (const request of f.requests) expect(request.tools?.map(tool => tool.function.name)).toEqual(["ask_user"]);
   });
 
-  it("does not retry network failures or strip tools mounted by the person", async () => {
+  it("never strips tools mounted by the person, and asks again only for a lost connection", async () => {
     for (const network of [false, true]) {
       const f = await fixture((_body, response) => {
         if (network) return response.destroy(new Error("tools are not supported"));
@@ -417,8 +419,11 @@ describe("optional built-in question compatibility", () => {
       });
       await f.start(network ? { integrations: undefined } : {});
       expect(await f.completed()).toMatchObject({ ok: false });
-      expect(f.requests).toHaveLength(1);
-      if (!network) expect(f.requests[0].tools?.some(tool => tool.function.name === "audit_write")).toBe(true);
+      expect(f.requests).toHaveLength(network ? 3 : 1);
+      for (const request of f.requests) {
+        if (network) expect(request.tools).toEqual(f.requests[0].tools);
+        else expect(request.tools?.some(tool => tool.function.name === "audit_write")).toBe(true);
+      }
       expect(f.effects()).toEqual([]);
     }
   });
@@ -442,6 +447,21 @@ describe("optional built-in question compatibility", () => {
     expect(await f.completed()).toMatchObject({ ok: false });
     expect(f.requests).toHaveLength(1);
     expect(f.recorder.events.some(event => event.type === "content.delta")).toBe(true);
+  });
+
+  it("does not repeat a tool that ran when the connection drops after it, and says that it ran", async () => {
+    const f = await fixture((_body, response, round) => {
+      if (round === 1) return sse(response, [chunk({ tool_calls: [toolCall()] }, "tool_calls")]);
+      response.destroy();
+    });
+    await f.start();
+    await f.decide();
+    expect(await f.completed()).toMatchObject({ ok: false });
+    expect(f.effects()).toEqual([{ name: "receipt", value: "done" }]);
+    expect(f.requests).toHaveLength(2);
+    expect(f.recorder.events.find((event) => event.type === "runtime.error")).toMatchObject({
+      message: expect.stringMatching(/ did not answer: the connection failed\. The steps before it already ran, so ask only for what's left\. \(/),
+    });
   });
 
   it("does not replay after a question has been answered", async () => {

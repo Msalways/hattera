@@ -9,6 +9,7 @@ import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { awakeSignal } from "./awake-limit.ts";
 import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
 import type { RemoteMcpSpec } from "./contracts.ts";
 import { idValue } from "./mcp-frame.ts";
@@ -508,7 +509,7 @@ export class RemoteMcpClient {
     if (failure instanceof McpSessionGoneError) return true;
     if (!(failure instanceof McpHttpError) || failure.status !== 400 || failure.notPerformed !== undefined || !this.sessionId) return false;
     try {
-      await this.request("ping", undefined, AbortSignal.any([signal, AbortSignal.timeout(PING_MS)]));
+      await this.request("ping", undefined, AbortSignal.any([signal, awakeSignal(PING_MS)]));
       return false;
     } catch (error) {
       return error instanceof McpHttpError && (error.status === 400 || error.status === 404);

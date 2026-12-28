@@ -115,7 +115,7 @@ export function readAppStart(raw: Record<string, unknown>, at: number): AppStart
  * on. `filtered`: a condition did not hold. `late`: too old when it could have
  * started. `own`: the account's own doing. `stopped`: the routine went off
  * while it waited. `gone`: what it was about was moved or called off. */
-export const EVENT_OUTCOMES = ["waiting", "started", "filtered", "late", "before", "own", "stopped", "gone"] as const;
+export const EVENT_OUTCOMES = ["waiting", "started", "filtered", "late", "before", "own", "stopped", "gone", "unreadable"] as const;
 export type RoutineEventOutcome = typeof EVENT_OUTCOMES[number];
 /** An event as the list of a routine shows it. */
 export interface RoutineEventRow {

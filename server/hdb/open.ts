@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { migrationCopyOf, migrationCopyStem, pruneMigrationCopies, vacuumInto } from "./backup.ts";
-import { DAMAGED, isDamage } from "./damage.ts";
+import { COPY_TAKEN, DAMAGED, isDamage } from "./damage.ts";
 import { applyPending, checkMigrationList, HdbOpenError, pendingMigrations, schemaVersion, verifyApplied, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { assertRoom, NEW_STORE } from "./room.ts";
@@ -95,7 +95,7 @@ export function openHdb(options: OpenHdbOptions): Hdb {
     } catch (error) {
       // The owner's way back is the copy taken a moment ago: name it.
       if (!backupFile || !(error instanceof HdbOpenError)) throw error;
-      throw new HdbOpenError(error.code, `${error.message} The copy taken before migrating is ${backupFile}.`, { cause: error.cause, backupFile });
+      throw new HdbOpenError(error.code, `${error.message} ${COPY_TAKEN} ${backupFile}.`, { cause: error.cause, backupFile });
     }
     if (backupFile) pruneMigrationCopies(options.dataDir, backupFile);
     const startedAt = now().getTime();

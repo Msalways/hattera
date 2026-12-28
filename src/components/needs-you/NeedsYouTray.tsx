@@ -22,6 +22,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from "react-dom";
 import { ChevronDown, ChevronRight, Inbox, X } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { shortNames } from "@/lib/archived-bots";
 import { t } from "@/lib/i18n";
 import { openAppLink } from "@/lib/app-link";
 import { request } from "@/lib/api";
@@ -32,9 +33,10 @@ import { useWorkMode } from "@/lib/work-mode";
 import { withModelNames } from "@/lib/model-name";
 import { useModelNames } from "@/state/model-names";
 import type { NeedsYouItem, NeedsYouRead } from "../../../shared/api/needs-you";
+import { routineRoutes } from "../../../shared/api/routines";
 import { routingRoutes } from "../../../shared/api/routing";
 import { threadUpdatedLabel, useRelativeNow } from "../SidebarThreadRow";
-import { HELD_FOR_CHECKS, detailIsCommand, isCheckItem, isReviewItem, itemLine, kindChip, kindTone, mainAction, reviewerLines, trayGroups, type MainAction } from "./needs-you-items";
+import { HELD_FOR_CHECKS, detailIsCommand, isArchiveItem, isCheckItem, isReviewItem, itemLine, kindChip, kindTone, mainAction, reviewerLines, trayGroups, type MainAction } from "./needs-you-items";
 
 /** Go to an item's place: a conversation, the routines calendar, or a spot
  * in Settings (a link ending in `#spot`). */
@@ -49,6 +51,7 @@ const MAIN_LABEL: Record<MainAction["kind"], Parameters<typeof t>[0]> = {
   settings: "needsYou.action.settings",
   openResult: "needsYou.action.openResult",
   acceptReview: "needsYou.action.accept",
+  switchOffArchived: "needsYou.action.switchOff",
   open: "needsYou.action.open",
 };
 
@@ -236,7 +239,8 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
   };
 
   const go = (item: NeedsYouItem) => {
-    if (item.read === "new") void saveRead([item.id], "seen");
+    // Seen, the archived bots' item would leave with its button.
+    if (item.read === "new" && !isArchiveItem(item)) void saveRead([item.id], "seen");
     onClose(false);
     openNeedsYouLink(item.link);
   };
@@ -289,6 +293,20 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
     }
   };
 
+  /** Archived before archiving switched anything off: now it is. The item
+   * leaves by its needs_you.changed frame. */
+  const switchOffArchived = async (item: NeedsYouItem) => {
+    setError("");
+    markBusy(item.id, true);
+    try {
+      await request(routineRoutes.switchOffArchived);
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      markBusy(item.id, false);
+    }
+  };
+
   const act = (item: NeedsYouItem, index: number) => {
     lastIndex.current = index;
     const action = mainAction(item);
@@ -309,6 +327,8 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
       case "settings":
         onClose(false);
         return openNeedsYouLink(item.link);
+      case "switchOffArchived":
+        return void switchOffArchived(item);
       case "acceptReview":
         return void acceptReview(item, action.runId);
       case "answer":
@@ -348,6 +368,11 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
           <p className={cn("mt-1 line-clamp-3 break-words text-[12px] text-ink-secondary", detailIsCommand(item) && "rounded bg-inset px-1.5 py-1 font-mono text-[11.5px] text-ink")}>
             {withModelNames(item.text, item.models, words)}
           </p>
+        )}
+        {isArchiveItem(item) && (
+          <ul data-needs-you-archived="" className="mt-1 flex flex-col gap-0.5 text-[12px] text-ink-secondary">
+            {item.archived.bots.map(({ name, on }, at) => <li key={at}>{`${name}: ${shortNames(on)}`}</li>)}
+          </ul>
         )}
         {isCheckItem(item) && item.checks.proposed.length > 0 && (
           <div data-needs-you-commands="" className="mt-1 text-[12px] text-ink-secondary">

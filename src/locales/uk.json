@@ -2277,5 +2277,15 @@
   "team.retryHint": "Перевірте з’єднання та спробуйте ще раз.",
   "chat.usage.details.titleSimple": "Використання",
   "chat.usage.details.subtitleSimple": "Ліміт і час скидання для поточного облікового запису за даними провайдера.",
-  "chat.usage.details.openAriaSimple": "Відкрити подробиці використання"
+  "chat.usage.details.openAriaSimple": "Відкрити подробиці використання",
+  "toolRow.unknown": "Результат невідомий",
+  "toolRow.outcomeUnknown": "Hattera зупинилася, перш ніж надійшла відповідь. Можливо, це було виконано, а можливо, ні.",
+  "needsYou.kind.cutOff": "Перервано",
+  "needsYou.line.cutOff": "Перезапуск перервав роботу {bot} до її завершення.",
+  "needsYou.line.cutOffUnknown": "Перезапуск перервав роботу {bot}. Можливо, це було виконано, а можливо, ні:",
+  "error.plain.serviceUnreachable": "Служба, потрібна Hattera, не відповіла. Перевірте з’єднання з інтернетом і спробуйте ще раз.",
+  "error.plain.modelNoAnswer": "{name} не відповідає. Перевірте з’єднання з інтернетом і спробуйте ще раз.",
+  "error.plain.modelCut": "З’єднання з {name} обірвалося посеред відповіді. Спробуйте ще раз.",
+  "error.plain.modelSilent": "{name} надто довго нічого не надсилає. Спробуйте ще раз.",
+  "error.plain.stepsRan": "Попередні кроки вже виконано, тож попросіть лише про решту."
 }

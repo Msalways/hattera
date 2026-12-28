@@ -169,6 +169,45 @@ export function createCardSource(deps: {
   };
 }
 
+// ── turns a restart cut off ────────────────────────────────────────────
+
+/** A turn a restart cut (server/cut-turns.ts) that the person was not told
+ * of in another way, with the calls whose outcome nobody knows. */
+export interface OpenCutTurn {
+  threadId: string;
+  botId: string;
+  cutAt: number;
+  calls: readonly string[];
+}
+
+export const CUT_TURN_SOURCE = "cut";
+export const cutTurnItemId = (turn: Pick<OpenCutTurn, "threadId" | "botId" | "cutAt">): string => `${CUT_TURN_SOURCE}:${turn.threadId}:${turn.botId}:${turn.cutAt}`;
+
+export function createCutTurnSource(deps: { places: Places; open(): readonly OpenCutTurn[] }): NeedsYouSource {
+  return {
+    name: CUT_TURN_SOURCE,
+    items() {
+      return deps.open().flatMap((turn): NeedsYouOpen[] => {
+        const place = deps.places.place(turn.threadId);
+        if (!place || !deps.places.botExists(turn.botId)) return [];
+        const calls = text(turn.calls.join("; "));
+        return [{
+          id: cutTurnItemId(turn),
+          kind: "cut_by_restart",
+          botId: turn.botId,
+          where: place.where,
+          link: place.link,
+          createdAt: turn.cutAt,
+          mode: deps.places.mode(turn.botId, place.where.roomId),
+          blocking: false,
+          durable: true,
+          ...(calls ? { text: calls } : {}),
+        }];
+      });
+    },
+  };
+}
+
 // ── routine runs ───────────────────────────────────────────────────────
 
 export function createRoutineSource(deps: {

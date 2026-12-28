@@ -29,7 +29,7 @@ export function routineState(routine: Routine): RoutineState {
   if (routine.missing?.length) return "missing";
   if (!routine.enabled) return "off";
   // Its app cannot be watched: that must never look like nothing happening.
-  return routine.hold ? "hold" : routine.notWatching ? "blind" : "on";
+  return routine.hold || routine.botArchived ? "hold" : routine.notWatching ? "blind" : "on";
 }
 export const STATE_NAMES: Record<RoutineState, LocaleKey> = {
   on: "routines.state.on", off: "routines.state.off", missing: "routines.state.missing", hold: "routines.state.hold", blind: "routines.state.blind", finished: "routines.state.finished",
@@ -49,6 +49,7 @@ export const watchTrouble = ({ why, app, file }: { why: WatchTrouble; app: strin
 export function routineTrouble(routine: Routine): string {
   const state = routineState(routine);
   if (state === "missing") return t(routine.missing?.includes("who.groupId") ? "routines.missing.room" : "routines.missing.bot");
+  if (state === "hold" && routine.botArchived) return t("routines.hold.archived");
   if (state === "blind") {
     return t("routines.notWatching", { time: routineDateTime(routine.notWatching!.since), why: watchTrouble(routine.notWatching!) });
   }

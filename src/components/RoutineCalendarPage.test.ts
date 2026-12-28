@@ -13,6 +13,10 @@ vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({ state: fixture.state ?? original.initialState, dispatch: fixture.dispatch }) };
 });
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => ({ state: fixture.state ?? initialState, dispatch: fixture.dispatch }) as never),
+}));
 // The real useDesktopCapabilities rides along: it only asks this module for the
 // window chrome, and these tests render the desktop-neutral layout.
 vi.mock("./DesktopCapabilities", async (importOriginal) => ({
@@ -23,6 +27,7 @@ vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
 
 const { initialState } = await import("@/state/store");
 const { RoutinesPage } = await import("./RoutineCalendarPage");
+const { WebhooksPanel } = await import("./WebhooksPanel");
 
 const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "runner", threadId: "execution", name: "Runner", title: "", description: "", color: "green",
@@ -105,4 +110,11 @@ describe("routine failure indicators", () => {
     expect(markup).not.toContain("Fine brief");
     expect(markup).toContain('<option value="problems" selected="">Problems</option>');
   });
+});
+
+it("still names the archived bot of a webhook", () => {
+  fixture.state = { ...initialState, bots: [{ ...bot, hidden: true }], webhooks: [{ id: "w1", endpointId: "e1", name: "New pull request", prompt: "Look", botId: bot.id, runOn: "maus", enabled: false, deliveryCount: 0, createdAt: 1, updatedAt: 1 }] };
+  const html = renderToStaticMarkup(createElement(WebhooksPanel, { bots: [], createRequest: 0, onCreateHandled: () => {} }));
+  expect(html).toContain("Runner");
+  expect(html).not.toContain("Deleted bot");
 });

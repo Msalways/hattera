@@ -291,6 +291,20 @@ describe("the tray", () => {
     expect(sent).toContainEqual({ type: "markRoutineRunSeen", runId: "run-1" });
   });
 
+  it("says that a restart cut a bot off, and which act nobody knows about", async () => {
+    await render([
+      bot("cut:t-pepper:pepper:1", { kind: "cut_by_restart", blocking: false, durable: true, text: "mail__send: to Eli" }),
+      bot("cut:t-pepper:pepper:2", { kind: "cut_by_restart", blocking: false, durable: true }),
+    ]);
+    await openTray();
+    expect(items()[0]!.textContent).toContain("A restart cut Pepper off. This may or may not have been carried out:");
+    expect(items()[0]!.textContent).toContain("mail__send: to Eli");
+    expect(items()[1]!.textContent).toContain("A restart cut Pepper off before it finished.");
+    expect(button(items()[0]!, "Dismiss")).toBeTruthy();
+    await click(main(items()[0]!));
+    expect(routes).toEqual([{ view: { kind: "bot", botId: "pepper", threadId: "t-pepper" } }]);
+  });
+
   it("Open on a restart notice goes to its thread", async () => {
     await render([restart]);
     await openTray();
@@ -405,6 +419,26 @@ describe("the tray", () => {
     // The main action opens the roles in Model routing; the badge counts it.
     expect(main(item).textContent).toBe("Open in Settings");
     expect(trayGroups([waiting]).count).toBe(1);
+  });
+
+  it("archived bots with something still on: names them, and one button switches it off", async () => {
+    server.handle = () => ({ ok: true });
+    await render([{ id: "archived:still_on", kind: "archived_still_on", where: null, link: "/routines", createdAt: NOW - 60_000, mode: "both", blocking: false, durable: true, read: "new",
+      archived: { bots: [{ name: "Mira", on: ["Daily code review"] }, { name: "Juno", on: ["Family reminder", "School mail"] }] } }]);
+    await openTray();
+    let item = itemOf("archived_still_on");
+    expect(item.textContent).toContain("Archived bots still have routines or webhooks switched on.");
+    expect(item.textContent).toContain("Mira: Daily code review");
+    expect(item.textContent).toContain("Juno: Family reminder, School mail");
+    expect(item.textContent).toContain("Dismiss");
+    // Looking at it does not take its button away.
+    await click([...item.querySelectorAll("button")].find((button) => button.textContent!.startsWith("Archived bots still"))!);
+    expect(server.calls.filter((call) => call.path.includes("read"))).toEqual([]);
+    await openTray();
+    item = itemOf("archived_still_on");
+    expect(main(item).textContent).toBe("Switch off");
+    await click(main(item));
+    expect(server.calls.filter((call) => call.path.includes("switch-off"))).toMatchObject([{ path: "/api/routines/switch-off-archived", method: "POST" }]);
   });
 
   it("no model can review: the item points to the pool and offers no bot", async () => {

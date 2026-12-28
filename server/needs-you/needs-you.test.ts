@@ -22,7 +22,7 @@ import type { StoreChange } from "../store.ts";
 import { NEEDS_YOU_INTERVAL_MS } from "./index.ts";
 import { createServerNeedsYou } from "./server.ts";
 import type { SetupFacts } from "./setup-notices.ts";
-import type { WaitingDiscussion } from "./sources.ts";
+import type { OpenCutTurn, WaitingDiscussion } from "./sources.ts";
 import type { EngineEnforcementView, PoolEntry } from "../../shared/routing.ts";
 
 // Pepper everyone sees; Scout only Ada. Pepper's own room is open to all;
@@ -57,6 +57,7 @@ function fixture(options: { dir?: string; openAtStart?: Array<{ threadId: string
   const runs: RoutineRun[] = [];
   const waiting: WaitingDiscussion[] = [];
   const setupListeners: Array<() => void> = [];
+  const cut: OpenCutTurn[] = [];
   const owners = (threadId: string) => bots.find((bot) => bot.tasks.some((task) => task.threadId === threadId));
   const needsYou = createServerNeedsYou({
     store: {
@@ -71,6 +72,7 @@ function fixture(options: { dir?: string; openAtStart?: Array<{ threadId: string
     routineRuns: () => runs,
     routineReportsTo: (routineRun) => routineRun.sourceThreadId,
     waitingOwner: () => waiting,
+    cutTurns: { open: () => [...cut], seen: (turn) => void cut.splice(cut.findIndex((open) => open.threadId === turn.threadId), 1) },
     setupFacts: () => options.setup?.facts ?? null,
     onSetupFactsChanged: (listener) => setupListeners.push(listener),
     broadcast: (frame) => frames.push(frame),
@@ -81,7 +83,7 @@ function fixture(options: { dir?: string; openAtStart?: Array<{ threadId: string
   const needsYouFrames = () => frames.flatMap((frame) => (frame.kind === "needs_you.changed" ? [frame] : []));
   const settle = () => vi.advanceTimersByTime(NEEDS_YOU_INTERVAL_MS);
   const byKind = (kind: NeedsYouItem["kind"]) => needsYou.list().filter((item) => item.kind === kind);
-  return { dir, needsYou, runs, waiting, message, change, frames, needsYouFrames, settle, byKind, setupChanged };
+  return { dir, needsYou, runs, waiting, cut, message, change, frames, needsYouFrames, settle, byKind, setupChanged };
 }
 
 /** The link the router reads for an item's place (shared/app-paths.ts; the
@@ -297,6 +299,30 @@ describe("needs-you frames", () => {
     f.change({ type: "thread.deleted", threadId: "t-pepper-2" });
     f.settle();
     expect(f.needsYouFrames().map((frame) => [frame.itemId, frame.open])).toEqual([["card:t-pepper-2:approve", true], ["card:t-pepper-2:approve", false]]);
+  });
+});
+
+describe("turns a restart cut off", () => {
+  it("are listed with the calls nobody knows about, and go when seen or answered in the conversation", () => {
+    const f = fixture();
+    f.cut.push({ threadId: "t-pepper", botId: "pepper", cutAt: 3_000, calls: ["mail__send: to Eli"] }, { threadId: "t-home-task", botId: "pepper", cutAt: 4_000, calls: [] });
+    f.needsYou.cutTurnsChanged();
+    f.settle();
+    const items = f.needsYou.list();
+    expect(items).toMatchObject([
+      { id: "cut:t-home-task:pepper:4000", kind: "cut_by_restart", blocking: false, link: roomPath("room-home", "t-home-task") },
+      { id: "cut:t-pepper:pepper:3000", kind: "cut_by_restart", blocking: false, text: "mail__send: to Eli", link: botPath("pepper", "t-pepper") },
+    ]);
+    expect(items[0]).not.toHaveProperty("text");
+    f.needsYou.setRead(["cut:t-pepper:pepper:3000"], "seen");
+    // Told once: the record itself no longer waits for the person.
+    expect(f.cut.map((turn) => turn.threadId)).toEqual(["t-home-task"]);
+    expect(f.needsYou.list().map((item) => item.id)).toEqual(["cut:t-home-task:pepper:4000"]);
+    f.cut.length = 0;
+    f.needsYou.cutTurnsChanged();
+    f.settle();
+    expect(f.needsYou.list()).toEqual([]);
+    expect(f.needsYouFrames().at(-1)).toMatchObject({ itemId: "cut:t-home-task:pepper:4000", open: false });
   });
 });
 

@@ -14,6 +14,7 @@
 // for being idle, or crashed.
 import { homedir } from "node:os";
 
+import { awakeSignal } from "../awake-limit.ts";
 import type { McpServerSpec } from "../contracts.ts";
 import { AnswerRoom, McpHttpError, McpRpcError, OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS, RemoteMcpClient, plainHttpProxyFetch, refusesRequest } from "../mcp-http.ts";
 import { JsonText, oneLine, textField } from "../mcp-message-text.ts";
@@ -90,10 +91,10 @@ function clientFor({ session: key, folder, screen = false, env }: ConnectionCall
   const cwd = folder ?? homedir();
   const client: ProgramClient = new ProgramClient(spec, {
     cwd, screen, env, room, onNotification, onAsked,
-    onProcess: (pid, now) => {
+    onProcess: (pid, now, tree) => {
       // Told of its start before there is a client to keep.
       if (now === "gone" || now === "not known") programs.delete(pid);
-      send({ type: "program", pid, folder: cwd, now });
+      send({ type: "program", pid, folder: cwd, now, ...(tree ? { tree } : {}) });
     },
   });
   if (client.pid !== undefined) programs.set(client.pid, client);
@@ -111,7 +112,7 @@ function sessionOf(call: ConnectionCall): AppSession {
   const client = clientFor(call);
   // Under a deadline of its own: several requests may wait for it, and one
   // that is cancelled does not cancel it for the others.
-  const opened = client.initialize("Hattera", AbortSignal.timeout(REMOTE_MCP_STARTUP_MS)).then((result) => served(String(result ?? "{}")));
+  const opened = client.initialize("Hattera", awakeSignal(REMOTE_MCP_STARTUP_MS)).then((result) => served(String(result ?? "{}")));
   const session: AppSession = { client, place, opened, uses: 0, left: false };
   sessions.set(key, session);
   opened.catch(() => leave(key, session));
@@ -185,7 +186,7 @@ async function perform(call: ConnectionCall, params: JsonText | undefined, one: 
     signal.throwIfAborted();
     // Another call may have found meanwhile that the app ended this session.
     if (session.left) continue;
-    const deadline = call.method === "tools/call" ? undefined : AbortSignal.timeout(ANSWER_MS);
+    const deadline = call.method === "tools/call" ? undefined : awakeSignal(ANSWER_MS);
     const limit = deadline ? AbortSignal.any([signal, deadline]) : signal;
     const before = () => leaving(call.id, one);
     session.uses += 1;

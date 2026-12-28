@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Loader2, Trash2, X } from "lucide-react";
 import { api, useStore, type Bot } from "@/state/store";
 import { BotAvatar } from "../Avatar";
+import { withStillOff } from "@/lib/archived-bots";
 import { t } from "@/lib/i18n";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { archivedDeleteAllCopy, botConfirmCopy } from "./BotContextMenu";
@@ -94,7 +95,7 @@ export function ArchivedBotsPanel({
       });
       dispatch({ type: "botPatched", bot: response.bot });
       dispatch({ type: "select", id: bot.id });
-      onRestored(t("sidebar.archived.restored", { name: bot.name }));
+      onRestored(withStillOff(t("sidebar.archived.restored", { name: bot.name }), state, [bot.id]));
       if (bots.length === 1) onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -118,11 +119,12 @@ export function ArchivedBotsPanel({
       for (const response of responses) dispatch({ type: "botPatched", bot: response.bot });
       const first = bots[0];
       if (first) dispatch({ type: "select", id: first.id });
-      onRestored(
+      onRestored(withStillOff(
         bots.length === 1
           ? t("sidebar.archived.restoredOne")
           : t("sidebar.archived.restoredMany", { count: bots.length }),
-      );
+        state, bots.map((bot) => bot.id),
+      ));
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
