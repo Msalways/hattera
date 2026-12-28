@@ -149,16 +149,7 @@ describe("with the process table and work copies", () => {
     expect([alive(second.pid), second.folder === first!.folder]).toEqual([true, false]);
     const { entries } = await api("GET", "/api/workspaces/janitor");
     expect(entries.filter((entry: any) => entry.class === "remove"), JSON.stringify(entries)).toHaveLength(1);
-    const clear = async () => (await api("POST", "/api/workspaces/janitor/apply", {})).applied as { state: string; reason: string | null }[];
-    let cleared = await clear();
-    // A busy Windows may not say in time what runs. The copy stays then, and
-    // goes when it is cleared again, however often that takes: the test's own
-    // time is the limit.
-    while (process.platform === "win32" && existsSync(second.folder!)) {
-      expect(cleared).toMatchObject([{ state: "kept", reason: expect.stringContaining("may still run there") }]);
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
-      cleared = await clear();
-    }
+    const { applied: cleared } = await api("POST", "/api/workspaces/janitor/apply", {});
     expect(existsSync(second.folder!), `${JSON.stringify(cleared)}\n${h.output()}`).toBe(false);
     expect(alive(second.pid)).toBe(false);
     expect(lines().filter((line) => line.pid === second.pid).at(-1)).toMatchObject({ there: true });

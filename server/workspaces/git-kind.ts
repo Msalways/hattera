@@ -60,6 +60,7 @@ import { noteWork, readWriters, type NotedWork } from "./commit-makers.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { comparablePath, realPath } from "./real-path.ts";
+import { retryOnWindowsFileLock } from "../windows-file-lock.ts";
 import { workspaceFolder } from "./root.ts";
 import type { OwnerSetup } from "./owner-setup.ts";
 import type { SandboxedSetup } from "./sandboxed-setup.ts";
@@ -622,10 +623,16 @@ async function openFolders(folder: string): Promise<void> {
 /** Deletes a folder Hattera made, whatever its tools left, read-only folders
  * included. Access comes first, never after a delete that failed: `rm`
  * rejects at its first refusal while its other deletions still run, and
- * those then succeed under whoever walks the tree to open it. */
+ * those then succeed under whoever walks the tree to open it. On Windows a
+ * program that has just ended may hold it for a moment more. A held folder
+ * cannot be renamed, so it is gone whole or not at all: one with half of its
+ * files would pass for work somebody did. */
 async function deleteTree(path: string): Promise<void> {
   await openFolders(path);
-  await rm(path, { recursive: true, force: true });
+  if (process.platform !== "win32" || !existsSync(path)) return rm(path, { recursive: true, force: true });
+  const gone = `${path}.gone`;
+  await retryOnWindowsFileLock(() => rename(path, gone));
+  await retryOnWindowsFileLock(() => rm(gone, { recursive: true, force: true }));
 }
 
 /** Most names `newBranchName` tries before it refuses. */
