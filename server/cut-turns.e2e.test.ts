@@ -179,7 +179,7 @@ it("a plain answer cut off by a kill ends, and Needs you lets it go once seen", 
 
 it.each(["SIGKILL", "SIGTERM"] as const)("a bot cut off in a room says so there, and is told when it speaks there again (%s)", (signal) => fixture(async (f) => {
   const bots = [await f.newBot("Rel"), await f.newBot("Doc")];
-  const { group } = await f.api("POST", "/api/groups", { name: "Release", memberIds: bots.map((bot) => bot.id), setup: { bulletin: "", defaultResponder: { kind: "bot", botId: bots[0].id } } });
+  const { group } = await f.api("POST", "/api/groups", { name: "Release", memberIds: bots.map((bot) => bot.id), setup: { bulletin: "", defaultResponder: { kind: "member", botId: bots[0].id } } });
   await f.api("POST", `/api/groups/${group.id}/messages`, { text: play("@Rel Publish version 2.1.", { calls: [["publish_release", { what: "v2.1" }]] }) });
   await f.acted(1);
   await f.restart(signal);
@@ -218,7 +218,7 @@ it("a routine cut off by a kill is listed once, as the failed routine", () => fi
 it.each(["SIGKILL", "SIGTERM"] as const)("a teammate whose cut turn runs again is told which call has no answer, and nobody is asked to look twice (%s)", (signal) => fixture(async (f) => {
   const mate = await f.newBot("Mira");
   const chief = await f.newBot("Clive", { chiefOfStaff: true, managedSections: ["Home"], acknowledgePeerScope: true });
-  await f.say(chief, play("Have Mira publish version 3.", { calls: [["coordinate_bots", { bot_ids: [mate.id], request_key: "publish", message: play("Publish version 3.", { calls: [["publish_release", { what: "v3" }]] }) }]] }));
+  await f.say(chief, play("Have Mira publish version 3.", { calls: [["coordinate_bots", { bot_ids: [mate.id], message: play("Publish version 3.", { calls: [["publish_release", { what: "v3" }]] }) }]] }));
   await f.acted(1);
   const work = JSON.parse(readFileSync(join(f.dataDir, "room-handoffs.json"), "utf8")).find((node: any) => node.botId === mate.id).threadId;
   await f.restart(signal);
@@ -233,21 +233,31 @@ it.each(["SIGKILL", "SIGTERM"] as const)("a teammate whose cut turn runs again i
   expect(f.acts()).toHaveLength(1);
 }), hostTimeout(120_000));
 
-it.each(["SIGKILL", "SIGTERM"] as const)("a bot that waits for a delegated turn a restart cut hears that it was cut, and what nobody knows (%s)", (signal) => fixture(async (f) => {
-  const mate = await f.newBot("Mira");
-  const ada = await f.newBot("Ada");
-  await f.say(ada, play("Have Mira write grandpa.", { calls: [["delegate_bot", { bot_id: mate.id, message: play("Write grandpa.", { calls: [["send_mail", { what: "Happy birthday" }]] }) }]], say: "Mira is on it." }));
-  await f.replied(ada.threadId, "Mira is on it.");
+const chats = async (f: any, bot: any) => (await f.api("GET", "/api/bots")).bots.find((one: any) => one.id === bot.id).tasks.map((task: any) => task.threadId) as string[];
+/** The one chat of `bot` with this line in it. */
+async function chatWith(f: any, bot: any, line: string): Promise<string> {
+  const found: string[] = [];
+  for (const threadId of await chats(f, bot)) if ((await f.rows(threadId)).some((name: string) => name.startsWith(line))) found.push(threadId);
+  expect(found).toHaveLength(1);
+  return found[0]!;
+}
+it.each(["SIGKILL", "SIGTERM"] as const)("work a routine handed out and a restart cut stands in the routine's chat, and Needs you lists the routine alone (%s)", (signal) => fixture(async (f) => {
+  const mira = await f.newBot("Mira"), ada = await f.newBot("Ada");
+  const { routine } = await f.api("POST", "/api/routines", { name: "Birthdays", prompt: play("Have Mira write grandpa.", { calls: [["delegate_bot", { bot_id: mira.id, message: play("Write grandpa.", { calls: [["send_mail", { what: "Happy birthday" }]] }) }]], say: "Mira is on it." }), botId: ada.id,
+    enabled: false, schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 } });
+  const { run } = await f.api("POST", `/api/routines/${routine.id}/run`);
   await f.acted(1);
+  const { threadId } = (await f.api("GET", "/api/routines")).runs.find((one: any) => one.id === run.id);
+  await f.replied(threadId, "Mira is on it.");
   await f.restart(signal);
-  await expect.poll(async () => (await f.rows(ada.threadId)).filter((name: string) => name.startsWith("Delegation to @Mira failed")), { timeout: hostTimeout(30_000) }).toHaveLength(1);
-  await expect.poll(() => f.asked.filter((text: string) => /Hattera restarted while it was running/.test(text)).length, { timeout: hostTimeout(30_000) }).toBe(1);
-  const work = (await f.api("GET", "/api/bots")).bots.find((bot: any) => bot.id === mate.id).tasks.map((task: any) => task.threadId);
-  const cut = (await Promise.all(work.map(async (threadId: string) => ({ threadId, rows: await f.rows(threadId) })))).filter(({ rows }) => rows.includes(CUT));
-  expect(cut).toHaveLength(1);
-  expect(await f.call(cut[0]!.threadId, "send_mail")).toMatchObject({ ok: false, outcomeUnknown: true });
-  // The bot that asked tells the person; the list does not say it as well.
-  expect(await f.needs()).toEqual([]);
+  const told = async () => (await f.rows(threadId)).filter((name: string) => name.startsWith("Delegation to @Mira failed"));
+  await expect.poll(told, { timeout: hostTimeout(30_000) }).toEqual([expect.stringContaining("Hattera restarted while it was running")]);
+  expect(await f.call(await chatWith(f, mira, CUT), "send_mail")).toMatchObject({ ok: false, outcomeUnknown: true });
+  expect(await f.needs()).toMatchObject([{ kind: "routine_failed", botId: ada.id }]);
+  expect(await f.needs()).toHaveLength(1);
+  // Said once: a second start does not say it again.
+  await f.restart();
   await quiet();
+  expect(await told()).toHaveLength(1);
   expect(f.acts()).toHaveLength(1);
 }), hostTimeout(120_000));
