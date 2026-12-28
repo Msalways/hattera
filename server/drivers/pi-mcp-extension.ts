@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { allowsTool, canUseMcpServer, parseToolScope, type ToolIdentity } from "../../shared/tool-scope.ts";
 import { CALL_TOOL, directoryCallTarget, isDirectoryTool } from "../mcp-directory.ts";
 import { isAnswer } from "../mcp-frame.ts";
-import { REMOTE_MCP_STARTUP_MS } from "../mcp-http.ts";
+import { OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS } from "../mcp-http.ts";
 
 interface McpServerDef {
   command: string;
@@ -88,7 +88,6 @@ interface PiExtensionApi {
 }
 
 const MCP_STARTUP_TIMEOUT_MS = 8_000;
-const MCP_TOOL_TIMEOUT_MS = 10 * 60_000;
 const MCP_MAX_LIST_PAGES = 100;
 const MCP_MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const TOOL_OUTPUT_MAX_BYTES = 50 * 1024;
@@ -102,7 +101,7 @@ export class StdioMcp {
   private buf = "";
   private nextId = 1;
   private disposed = false;
-  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; lost: (e: Error) => void }>();
   /** A searched URL server answers over the internet: initialize and its
    * whole tools/list share one longer budget. Others keep 8 s for each. */
   private readonly remote: boolean;
@@ -131,7 +130,7 @@ export class StdioMcp {
   }
 
   private failAll(err: Error): void {
-    for (const [, p] of this.pending) p.reject(err);
+    for (const [, p] of this.pending) p.lost(err);
     this.pending.clear();
   }
 
@@ -195,7 +194,8 @@ export class StdioMcp {
     this.child.stdin.write(JSON.stringify(frame) + "\n");
   }
 
-  private call(method: string, params: unknown, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
+  /** Without `timeoutMs` it waits for the answer as long as the turn lasts. */
+  private call(method: string, params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
     if (this.disposed) return Promise.reject(new Error("MCP client is closed"));
     if (signal?.aborted) return Promise.reject(new Error(`MCP ${method} aborted`));
 
@@ -212,6 +212,7 @@ export class StdioMcp {
         cleanup();
         fn();
       };
+      const unknown = method === "tools/call" ? `. ${OUTCOME_UNKNOWN}` : "";
       const cancel = (reason: string) => {
         this.pending.delete(id);
         try {
@@ -219,15 +220,16 @@ export class StdioMcp {
         } catch {
           /* the transport may already be gone */
         }
-        settle(() => reject(new Error(reason)));
+        settle(() => reject(new Error(reason + unknown)));
       };
       const onAbort = () => cancel(`MCP ${method} aborted`);
-      const timer = setTimeout(() => cancel(`MCP ${method} timed out after ${timeoutMs}ms`), timeoutMs);
-      timer.unref?.();
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => cancel(`MCP ${method} timed out after ${timeoutMs}ms`), timeoutMs);
+      timer?.unref?.();
       signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, {
         resolve: (value) => settle(() => resolve(value)),
         reject: (err) => settle(() => reject(err)),
+        lost: (err) => settle(() => reject(new Error(err.message + unknown))),
       });
       try {
         this.write({ jsonrpc: "2.0", id, method, params });
@@ -285,7 +287,7 @@ export class StdioMcp {
     const res = (await this.call(
       "tools/call",
       { name, arguments: args ?? {} },
-      MCP_TOOL_TIMEOUT_MS,
+      undefined,
       signal,
     )) as { content?: unknown; isError?: boolean } | undefined;
     const rawContent = Array.isArray(res?.content) ? res.content : [];

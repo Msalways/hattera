@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { parseToolScope, type ToolScope } from "../shared/tool-scope.ts";
 
 import { DATA_DIR } from "./config.ts";
+import { BUDGET_HEADER, EDITION_HEADER } from "./connections/types.ts";
 import { DEFAULT_RESULT_BUDGET } from "./mcp-trim.ts";
 import { REMOTE_MCP_CONFIG_ENV, remoteMcpSpec } from "./mcp-http.ts";
 import { nodeProxyEnv } from "./proxy-env.ts";
@@ -27,6 +28,15 @@ export function resultBudget(env: NodeJS.ProcessEnv = process.env): number {
  * the harness's spill, and it sweeps them after a day. */
 export function spillDir(threadId: string): string {
   return join(DATA_DIR, "tool-results", threadId.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 80) || "thread");
+}
+
+/** A connection as an engine is given it (connections/gateway.ts), with the
+ * budget its results are cut to: for a mount without a gate, which would cut
+ * them itself. Any other server is returned as it is. */
+export function withResultBudget<Server>(server: Server, budget: number): Server {
+  const remote = remoteMcpSpec(server);
+  if (budget <= 0 || !remote || !Object.hasOwn(remote.headers, EDITION_HEADER)) return server;
+  return { ...server, headers: { ...remote.headers, [BUDGET_HEADER]: String(budget) } };
 }
 
 export interface StdioServer {

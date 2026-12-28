@@ -4917,6 +4917,7 @@
   "mcp.probe.toolsOne": "· 1 tool: {names}",
   "mcp.probe.toolsMany": "· {count} tools: {names}",
   "mcp.probe.noTools": "· no tools advertised",
+  "mcp.probe.limits": "Bots use this app through its tools. The app itself cannot ask you a question, ask which folders a bot works in, or have a bot's model write something for it.",
   "mcp.transport.stdio": "Run a command",
   "mcp.transport.remote": "Connect to a URL",
   "mcp.field.url": "Server URL",

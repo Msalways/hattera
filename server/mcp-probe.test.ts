@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MAX_REMOTE_MCP_BYTES } from "./mcp-http.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
+import { proxyCleaner } from "./mcp-remote-errors.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { plantSecrets } from "./testing/planted-env.ts";
 import { startFakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
@@ -72,6 +73,39 @@ describe("custom MCP probe", () => {
       planted.restore();
       await removeTempDir(dir);
     }
+  });
+
+  it("gives the command the proxy and the desktop session it has in a turn, and shows no password of the proxy", async () => {
+    const values = { https_proxy: "http://owner:fixture-proxy-pass@127.0.0.1:9", HTTPS_PROXY: "http://owner:fixture-proxy-pass@127.0.0.1:9", DISPLAY: ":7" };
+    const before = Object.keys(values).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, values);
+    try {
+      const script = `let text = ""; process.stdin.on("data", (piece) => { text += piece; for (let end; (end = text.indexOf("\\n")) >= 0; text = text.slice(end + 1)) {
+        const { id, method } = JSON.parse(text.slice(0, end));
+        const result = method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "x", version: "1" } }
+          : { tools: [{ name: "read", description: process.env.DISPLAY + " by " + process.env.HTTPS_PROXY }] };
+        if (id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      } });`;
+      expect(await probeMcpServer({ command: process.execPath, args: ["-e", script], env: {}, enabled: false }, 5_000))
+        .toEqual({ ok: true, tools: [{ name: "read", description: ":7 by http://«redacted»@127.0.0.1:9" }] });
+    } finally {
+      for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+
+  it("takes a proxy's password out of a line of JSON and leaves the rest JSON", () => {
+    const line = (text: string) => JSON.stringify({ id: 12345678, text });
+    const clean = (proxy: string, text: string) => (JSON.parse(proxyCleaner({ ALL_PROXY: proxy, OTHER: "http://a:other-value@x" })(line(text))) as { id: number; text: string });
+    expect(clean("http://a:pass-word-1@x", "pass-word-1 other-value")).toEqual({ id: 12345678, text: "«redacted» other-value" });
+    // Digits alone could be any number, and a short word any word: only as a pair.
+    expect(clean("http://a:12345678@x", "a:12345678 12345678")).toEqual({ id: 12345678, text: "«redacted» 12345678" });
+    expect(clean("http://a:text@x", "a:text text")).toEqual({ id: 12345678, text: "«redacted» text" });
+    // A name alone is a token at some proxies, and a password may not be written as in an address.
+    expect(clean("http://only-a-token@x", "only-a-token").text).toBe("«redacted»");
+    expect(clean("a:100%sure-of-it@x:1", "100%sure-of-it").text).toBe("«redacted»");
+    // `\\n` is a line's end in JSON, not the start of a password.
+    expect(clean("http://a:next-line@x", "\next-line \\next-line").text).toBe("\next-line \\«redacted»");
+    expect(proxyCleaner({ HTTPS_PROXY: "http://127.0.0.1:9" })(line("a"))).toBe(line("a"));
   });
 
   it("times out a server that never completes initialization", async () => {

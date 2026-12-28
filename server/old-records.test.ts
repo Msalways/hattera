@@ -126,3 +126,16 @@ it("keeps every timer of an existing database as it was", () => {
   for (const kind of TIMER_KINDS) after.schedule(kind, "each", start);
   expect(() => db.prepare("INSERT INTO timers (id, kind, ref, due_at, state, created_at) VALUES ('no', 'nonsense', 'x', 1, 'pending', 1)").run()).toThrow(/CHECK/);
 });
+
+it("fits a database that has either of the last two changes and not the other", () => {
+  for (const without of [107, 108]) {
+    const dataDir = folder();
+    const before = openHdb({ dataDir, appVersion: "9.9.8", migrations: HDB_MIGRATIONS.filter(({ number }) => number !== without) });
+    createTimerService(before, { now: () => start, alarm: { set: () => 0, clear: () => {} } }).schedule("run_resume", "run-1", start + 5);
+    before.db.close();
+    const { db, timers } = opened(dataDir);
+    expect(timers.pending({ kind: "run_resume", ref: "run-1" })).toHaveLength(1);
+    for (const kind of TIMER_KINDS) timers.schedule(kind, "each", start);
+    expect(db.prepare("SELECT max(number) AS latest FROM migrations").get()).toEqual({ latest: HDB_MIGRATIONS.at(-1)!.number });
+  }
+});

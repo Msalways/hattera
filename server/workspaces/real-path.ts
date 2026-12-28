@@ -47,3 +47,9 @@ export const comparablePath = (path: string, system: PathSystem = HERE): string 
 /** The path on disk as the disk spells it, on every system: links followed,
  * and the case of each name as it is there. Throws when nothing is there. */
 export const pathOnDisk = (path: string, system: PathSystem = HERE): string => system.native(path);
+
+/** Whether `path` is this folder or in it, links followed on both sides. */
+export function folderHolds(folder: string, path: string): boolean {
+  const inside = here.relative(canonicalPath(folder), canonicalPath(path));
+  return inside === "" || (inside !== ".." && !inside.startsWith(`..${here.sep}`) && !here.isAbsolute(inside));
+}

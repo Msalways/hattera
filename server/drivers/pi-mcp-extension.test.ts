@@ -230,8 +230,26 @@ describe("StdioMcp", () => {
     const controller = new AbortController();
     const pending = client.callTool("slow", {}, controller.signal);
     controller.abort();
-    await expect(pending).rejects.toThrow(/aborted/);
+    await expect(pending).rejects.toThrow(/aborted.*check before making it again/);
     await vi.waitFor(() => expect(JSON.parse(readFileSync(dump, "utf8"))).toMatchObject({ requestId: 2 }));
+  });
+
+  it("waits for a tool as long as the turn lasts, and says so when its server is gone before it answered", async () => {
+    const client = createClient(`
+      import { createInterface } from "node:readline";
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { capabilities: { tools: {} } } }) + "\\n");
+        if (msg.method === "tools/call") setTimeout(() => process.exit(3), 300);
+      });
+    `);
+    await client.init();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = client.callTool("slow", {}).then(() => "", (error: Error) => error.message);
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+      expect(await pending).toMatch(/exited.*check before making it again/);
+    } finally { vi.useRealTimers(); }
   });
 });
 

@@ -242,6 +242,9 @@ export function startRoutingSpine(options: {
    * outside the data folder (root.ts). Workspaces made before 0089 stay
    * where they were made. */
   workspaceRoot?: string;
+  /** The apps' programs (connections/gateway.ts): ended before the folder they
+   * work in is deleted. */
+  programs?: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }>; isProgram(pid: number): boolean };
   /** The ports Hattera itself listens on, which a confined command never
    * reaches. Without them no command can be confined (sandbox.ts). */
   ports?: readonly number[];
@@ -344,7 +347,8 @@ export function startRoutingSpine(options: {
     const launch = checksLaunch();
     const ownerSetup = createOwnerSetup({ env: commandEnv, launch });
     const gitKind = createGitKind({ projects, workspaces, root, legacyRoot, sandboxedSetup, ownerSetup, hooksFolder: join(options.dataDir, "git-no-hooks"), ownGitFolder: join(options.dataDir, "git-own"),
-      after: sweep.looked, reviewInUse: reviewCheckoutUse({ runs, processes }), ...reviewStore });
+      after: sweep.looked, reviewInUse: reviewCheckoutUse({ runs, processes, ...(options.programs ? { isProgram: options.programs.isProgram } : {}) }),
+      ...(options.programs ? { endProgramsIn: endProgramsAnd(options.programs, processes) } : {}), ...reviewStore });
     reviewCheckouts = createReviewCheckouts({ db: hdb.db, runs, workspaces, gitKind, processes, legacyRoot });
     activeReviewCheckouts = reviewCheckouts;
     const endedCheckouts = reviewCheckouts;
@@ -576,6 +580,15 @@ export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
   const decided = guarded("may", "after-wake", "could not check the runs after a sleep", { rerun: [], interrupted: [] },
     (spine) => reconcileAfterWake({ db: spine.hdb.db, runs: spine.runs, timers: spine.timers, outbox: spine.outbox, now: Date.now, bootId: spine.hdb.bootId, processes: spine.processes }));
   return decided;
+}
+
+/** Ends the programs in a folder that is to go, and counts as left those that
+ * have ended but may have left something that runs. */
+export function endProgramsAnd(programs: { endProgramsIn(folder: string): Promise<{ ended: number; left: number }> }, processes: Pick<ProcessStore, "treeUnknownUnder">) {
+  return async (folder: string) => {
+    const { ended, left } = await programs.endProgramsIn(folder);
+    return { ended, left: left + processes.treeUnknownUnder(folder).length };
+  };
 }
 
 // ── Hooks ──────────────────────────────────────────────────────────────
