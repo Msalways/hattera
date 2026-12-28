@@ -109,7 +109,8 @@ import { extractMcpImages } from "../../mcp-tool-images.ts";
 import { redactSecretsInText } from "../../redact.ts";
 import { recoveryPromptFor } from "../../resume-recovery.ts";
 import { sessionIdlePolicy } from "../session-idle.ts";
-import { classifyError } from "../retry.ts";
+import { type AwakeLimit, awakeLimit } from "../../awake-limit.ts";
+import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "../retry.ts";
 import { inReviewFolder, REVIEW_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAnswer, reviewModel } from "../review-call.ts";
 import { canUseMcpServer, narrowsNativeTools, parseToolScope } from "../../../shared/tool-scope.ts";
 import { gateServer, mcpStdioServer } from "../../mcp-gate-config.ts";
@@ -1192,8 +1193,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             method: string;
             resolve: (v: any) => void;
             reject: (e: Error) => void;
-            timer: ReturnType<typeof setTimeout> | null;
-            idleTimer: ReturnType<typeof setTimeout> | null;
+            timer: AwakeLimit | null;
+            idleTimer: AwakeLimit | null;
             armIdle: () => void;
           }
         >();
@@ -1220,23 +1221,22 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           new Promise<any>((resolve, reject) => {
             const id = nextId++;
             if (method === "_x.ai/mcp/list") privateResponses.add(id);
-            let timer: ReturnType<typeof setTimeout> | null = null;
+            let timer: AwakeLimit | null = null;
             if (timeoutMs) {
-              timer = setTimeout(() => {
+              timer = awakeLimit(timeoutMs, () => {
                 rpcPending.delete(id);
                 reject(new AcpTimeoutError(`${method} timed out`));
-              }, timeoutMs);
-              timer.unref?.();
+              });
             }
             // Idle watchdog: unlike a wall-clock timeout, the deadline restarts
             // on every inbound line (see the stdout handler), so a long-lived
             // streaming agent is never cut off — only one that has gone fully
             // silent trips it.
-            let idleTimer: ReturnType<typeof setTimeout> | null = null;
+            let idleTimer: AwakeLimit | null = null;
             const armIdle = () => {
               if (!(idleMs && idleMs > 0)) return;
-              if (idleTimer) clearTimeout(idleTimer);
-              idleTimer = setTimeout(() => {
+              idleTimer?.cancel();
+              idleTimer = awakeLimit(idleMs, () => {
                 // Waiting for a person, or for a tool the agent is running,
                 // is not an unresponsive agent.
                 if (session.current?.asks.size || session.current?.runningTools.size) { armIdle(); return; }
@@ -1244,8 +1244,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 const error = new Error((typeof idleMessage === "function" ? idleMessage() : idleMessage) ?? `${method} stopped responding`);
                 Object.assign(error, { acpPromptStall: true });
                 reject(error);
-              }, idleMs);
-              idleTimer.unref?.();
+              });
             };
             armIdle();
             rpcPending.set(id, {
@@ -1268,8 +1267,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           touch: () => { for (const p of rpcPending.values()) p.armIdle(); },
           failAll: (error: Error) => {
             for (const p of rpcPending.values()) {
-              if (p.timer) clearTimeout(p.timer);
-              if (p.idleTimer) clearTimeout(p.idleTimer);
+              p.timer?.cancel();
+              p.idleTimer?.cancel();
               p.reject(error);
             }
             rpcPending.clear();
@@ -1703,8 +1702,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               const pend = rpcPending.get(msg.id);
               if (pend) {
                 rpcPending.delete(msg.id);
-                if (pend.timer) clearTimeout(pend.timer);
-                if (pend.idleTimer) clearTimeout(pend.idleTimer);
+                pend.timer?.cancel();
+                pend.idleTimer?.cancel();
                 if (msg.error) {
                   pend.reject(acpRpcError(msg.error, pend.method));
                 } else {
@@ -1760,7 +1759,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         return session;
       };
 
-      const sendTurn = async (turn: SendTurnInput) => {
+      /** `again`: the same turn once more, on a fresh process, after its first
+       * one failed before it was given the message. */
+      const sendTurn = async (turn: SendTurnInput, again?: { turnId: string; attempt: number; stop: AbortSignal }): Promise<{ turnId: string }> => {
         if (startupModelRefresh) await startupModelRefresh;
         const parsedScope = parseToolScope(turn.toolScope);
         if (!parsedScope.ok) throw new Error(parsedScope.error);
@@ -1772,7 +1773,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // Process, stop handle, remembered allows and retiring children all
         // belong to the session, so two keys on one thread never meet.
         const key = sessionKeyOf(turn);
-        if (active.has(key)) throw new Error("a turn is already running in this session");
+        if (active.has(key) && active.get(key)!.turnId !== again?.turnId) throw new Error("a turn is already running in this session");
         // Provider-instance `fullAuto` predates per-bot approval levels. Every
         // harness turn now carries the bot's mode, so Ask/Auto must explicitly
         // put the native agent back into its interactive mode. Otherwise a
@@ -1787,7 +1788,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         if (controlsHost && turnConfig.fullAuto && turn.approvalMode !== "full") {
           throw new Error("local computer control requires interactive provider approvals");
         }
-        const turnId = newId();
+        const turnId = again?.turnId ?? newId();
+        const announce = () => { if (!again) emit({ ...base(threadId, turnId), type: "turn.started" }); };
+        /** Ends a turn that has no process. */
+        const end = (ok: boolean, stopReason: string) => {
+          if (again) active.delete(key);
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, cost: null });
+          return { turnId };
+        };
         const cwd = support.fixedCwd?.(turnConfig) ?? turn.cwd ?? turnConfig.workspace ?? homedir();
         const env = childEnv(turnConfig);
         if (
@@ -1795,10 +1803,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           && !skipSubscriptionAuthForLocalInject(turn.model)
           && !(await readSignIn(env, turnConfig))
         ) {
-          emit({ ...base(threadId, turnId), type: "turn.started" });
+          announce();
           emit({ ...base(threadId, turnId), type: "runtime.error", message: support.loginNote, setup: true });
-          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "auth_required", cost: null });
-          return { turnId };
+          return end(false, "auth_required");
         }
         const resolvedModel = support.resolveTurnModel?.(turn.model, env);
         const mcpServers = acpMcpServers(turn);
@@ -1818,15 +1825,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             ? await support.resolveCommand(env, turnConfig, instanceId)
             : { command: turnConfig.cli };
         } catch (error) {
-          emit({ ...base(threadId, turnId), type: "turn.started" });
+          announce();
           emit({
             ...base(threadId, turnId),
             type: "runtime.error",
             message: error instanceof Error ? error.message : String(error),
             setup: true,
           });
-          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "setup_required", cost: null });
-          return { turnId };
+          return end(false, "setup_required");
         }
 
         // The spawn contract: everything that changes what process a turn
@@ -1882,6 +1888,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         };
         const sessionKey = JSON.stringify([mcpServers, turn.toolScope ?? null, inheritedScopeFingerprint]);
 
+        // From here to the turn's own Stop below nothing waits.
+        if (again?.stop.aborted) return end(true, "cancelled");
         if (turn.sessionReset) {
           closeSession(key, "reset");
         }
@@ -2009,7 +2017,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
         };
         active.set(key, { stop: () => { state.stopped = true; closeSession(key, "stop"); }, interrupt, turnId, asks });
-        emit({ ...base(threadId, turnId), type: "turn.started" });
+        announce();
         session.current = current;
 
         (async () => {
@@ -2472,9 +2480,38 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // is discarded either way, so a fresh one can take the turn.
               const retryableStartup = approvalUnconfirmed || (transientStartup && (!code || code === "upstream_outage")
                 && ![-32700, -32600, -32601, -32602].includes((e as any)?.code));
-              if (turn.startupRecovery && retryableStartup && !needsAuth && !accountError && !denied
-                  && !state.promptSent && !state.startupActivity && !state.producedItem && !state.text
-                  && !state.stopped && !session.closing && !asks.size && !current.runningTools.size) {
+              const nothingBegun = !needsAuth && !accountError && !denied
+                && !state.promptSent && !state.startupActivity && !state.producedItem && !state.text
+                && !state.stopped && !session.closing && !asks.size && !current.runningTools.size;
+              const attempt = again?.attempt ?? 0;
+              // The agent could not reach its own service and was not given the
+              // message yet, so a fresh process may take it. With a backup set
+              // the harness decides instead (startupRecovery). An agent that
+              // said nothing for a whole time limit is not asked again.
+              if (!turn.startupRecovery && nothingBegun && retryableStartup && failure.transient
+                  && !(e instanceof AcpTimeoutError) && attempt < RETRY_MAX_ATTEMPTS - 1) {
+                state.settled = true;
+                session.current = null;
+                const stop = new AbortController();
+                const cancel = () => stop.abort();
+                active.set(key, { stop: cancel, interrupt: cancel, turnId, asks });
+                closeSession(key, "startup-retry");
+                const retry = { turnId, attempt: attempt + 1, stop: stop.signal };
+                const over = (ok: boolean, stopReason: string, problem?: string) => {
+                  active.delete(key);
+                  if (problem) emit({ ...base(threadId, turnId), type: "runtime.error", message: problem });
+                  emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, cost: null });
+                };
+                if (!await killCliTree(session.child).catch(() => false)) return over(stop.signal.aborted, stop.signal.aborted ? "cancelled" : "rpc_error", stop.signal.aborted ? undefined : message);
+                if (stop.signal.aborted) return over(true, "cancelled");
+                const delayMs = computeBackoff(attempt);
+                emit({ ...base(threadId, turnId), type: "turn.retrying", attempt: retry.attempt, delayMs, reason: failure.reason });
+                await interruptibleDelay(delayMs * envOr("FAKE_ACP_RETRY_SCALE", 1), stop.signal).promise;
+                if (stop.signal.aborted) return over(true, "cancelled");
+                await sendTurn(turn, retry).catch((problem: unknown) => over(false, "rpc_error", problem instanceof Error ? problem.message : String(problem)));
+                return;
+              }
+              if (turn.startupRecovery && retryableStartup && nothingBegun) {
                 // Quiesce before killing: the child's close event must not
                 // publish a terminal completion before the harness can recover.
                 state.settled = true;
@@ -2678,7 +2715,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // generateMemoryText runs the model the caller names (K-04).
             ...(support.backgroundText === false ? {} : { oneShot: "any-model" as const }),
           },
-          sendTurn,
+          sendTurn: (turn) => sendTurn(turn),
           interruptTurn: async (key) => active.get(key)?.interrupt(),
           // A running turn is stopped (its session closed under it); a pooled
           // idle process gets stdin EOF, killed after the usual grace.

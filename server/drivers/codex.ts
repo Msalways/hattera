@@ -45,6 +45,7 @@ import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, S
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { inReviewFolder, REVIEW_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
 import { augmentedPath, splitCliString } from "../env-path.ts";
+import { awakeLimit } from "../awake-limit.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative } from "./native.ts";
 import { KeptAnswers, type AskedAction } from "../kept-answers.ts";
@@ -1450,13 +1451,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           if (method === "config/read") sensitiveResponseIds.add(id);
           // a wedged app-server can accept stdin and never reply; without this
           // the handshake await hangs forever and the bot stays busy for good
-          const timer = setTimeout(() => {
+          const limit = awakeLimit(timeoutMs, () => {
             if (rpcPending.delete(id)) reject(new Error(`codex ${method} timed out after ${timeoutMs}ms`));
-          }, timeoutMs);
-          if (typeof timer.unref === "function") timer.unref();
+          });
           rpcPending.set(id, {
             resolve: (v) => {
-              clearTimeout(timer);
+              limit.cancel();
               if (method === "thread/start" || method === "thread/resume") {
                 // Notifications can follow the thread response in the same
                 // stdout chunk, before the handshake await resumes.
@@ -1484,7 +1484,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               resolve(v);
             },
             reject: (e) => {
-              clearTimeout(timer);
+              limit.cancel();
               reject(e);
             },
           });

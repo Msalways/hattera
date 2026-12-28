@@ -147,7 +147,14 @@ describe("with the process table and work copies", () => {
     expect([alive(second.pid), second.folder === first!.folder]).toEqual([true, false]);
     const { entries } = await api("GET", "/api/workspaces/janitor");
     expect(entries.filter((entry: any) => entry.class === "remove"), JSON.stringify(entries)).toHaveLength(1);
-    const cleared = await api("POST", "/api/workspaces/janitor/apply", {});
+    const clear = async () => (await api("POST", "/api/workspaces/janitor/apply", {})).applied as { state: string; reason: string | null }[];
+    let cleared = await clear();
+    // A busy Windows may not say in time what runs. The copy stays then, and
+    // goes when it is cleared again.
+    for (let again = 0; process.platform === "win32" && again < 2 && existsSync(second.folder!); again += 1) {
+      expect(cleared).toMatchObject([{ state: "kept", reason: expect.stringContaining("may still run there") }]);
+      cleared = await clear();
+    }
     expect(existsSync(second.folder!), `${JSON.stringify(cleared)}\n${h.output()}`).toBe(false);
     expect(alive(second.pid)).toBe(false);
     expect(lines().filter((line) => line.pid === second.pid).at(-1)).toMatchObject({ there: true });
@@ -210,6 +217,17 @@ describe("with the process table and work copies", () => {
     expect(existsSync(third.folder!), h.output()).toBe(false);
     for (const { pid } of [main!, third]) await gone(pid);
     expect(lines().filter((line) => line.pid === third.pid).at(-1), `deleted in ${took} ms\n${h.output()}`).toMatchObject({ there: true });
+  }, hostTimeout(120_000));
+
+  it("removes at the next start what is left of a deleted bot", async () => {
+    const data = join(h.home, ".openmausbot");
+    const left = join(data, "workspaces", "deleted-before");
+    await h.restart("SIGTERM", () => {
+      mkdirSync(left, { recursive: true });
+      writeFileSync(join(left, "MEMORY.md"), "a fixture\n");
+      writeFileSync(join(data, "deleted-bots.json"), JSON.stringify(["deleted-before"]));
+    });
+    await expect.poll(() => existsSync(left), { timeout: hostTimeout(30_000), message: h.output() }).toBe(false);
   }, hostTimeout(120_000));
 
   // What a process leaves behind on Windows is told apart by its tree

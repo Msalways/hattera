@@ -74,6 +74,10 @@ describe("routine list", () => {
     expect(hold).toContain(">On hold<");
     expect(hold).toContain("Changed since it was turned on: When, Do.");
     expect(hold).not.toContain("Next Jan");
+    const archived = list({ routines: [{ ...routine, botArchived: true }] });
+    expect(archived).toContain(">On hold<");
+    expect(archived).toContain("Its bot is archived. Restore the bot, or switch this off.");
+    expect(archived).not.toContain("Next Jan");
   });
 
   it("says that a change waits, for a routine that is on and for one that is off", () => {

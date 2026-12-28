@@ -22,7 +22,7 @@ export function RoutineList({ routines, runs, bots, groups = [], loading, error,
     {error && <div role="alert" className="rounded-lg bg-danger/10 p-3 text-[12px] text-danger">{t("routines.loadError")}</div>}
     {loading && <p role="status" className="flex items-center gap-2 p-3 text-[12px] text-ink-secondary"><Loader2 size={14} className="animate-spin" />{t("routines.loading")}</p>}
     {!loading && !error && sorted.length === 0 && <div className="rounded-xl border border-dashed border-hairline/50 p-5 text-center text-[13px] text-ink-secondary"><Repeat2 size={20} className="mx-auto mb-2 opacity-60" />{t("routines.empty")}</div>}
-    <RoutineNotices routines={sorted} onOpen={onOpen} />
+    <RoutineNotices routines={bots ? sorted.filter((routine) => !bots.some((bot) => bot.hidden && bot.id === routine.botId)) : sorted} onOpen={onOpen} />
     {sorted.map((routine) => {
       const latest = latestRoutineRun(routine.id, runs);
       const state = routineState(routine);

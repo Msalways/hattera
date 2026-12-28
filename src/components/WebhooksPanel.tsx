@@ -137,7 +137,7 @@ export function WebhookEditor({ webhook, bots, onClose, onCredential }: { webhoo
       setError(`Unfinished tasks at once must be a whole number from 1 to ${WEBHOOK_MAX_PENDING_RUNS_LIMIT}.`);
       return;
     }
-    const input: WebhookTriggerInput = { name: name.trim() || suggestedName(prompt, bot), prompt: prompt.trim(), botId, ...webhookActivationDefaults(webhook), eventTypes: eventTypes.split(",").map((value) => value.trim()).filter(Boolean), maxPendingRuns: pendingLimit };
+    const input: Partial<WebhookTriggerInput> = { name: name.trim() || suggestedName(prompt, bot), prompt: prompt.trim(), botId, ...(webhook ? {} : webhookActivationDefaults()), eventTypes: eventTypes.split(",").map((value) => value.trim()).filter(Boolean), maxPendingRuns: pendingLimit };
     setSaving(true);
     setError("");
     try {
@@ -316,7 +316,8 @@ export function WebhooksPanel({
   }, [createRequest, onCreateHandled]);
 
   const selected = state.webhooks.find((webhook) => webhook.id === selectedId) ?? null;
-  const selectedBot = selected ? bots.find((bot) => bot.id === selected.botId) : undefined;
+  // Of all bots: an archived one still has its name.
+  const selectedBot = selected ? state.bots.find((bot) => bot.id === selected.botId) : undefined;
   const activity = useMemo<ActivityItem[]>(
     () => selected ? webhookActivity(selected, state.webhookAttempts, state.routineRuns) : [],
     [selected, state.routineRuns, state.webhookAttempts],
@@ -349,7 +350,7 @@ export function WebhooksPanel({
               </div>
               <nav className="flex gap-1 overflow-x-auto md:block md:space-y-1 md:overflow-visible">
                 {state.webhooks.map((webhook) => {
-                  const bot = bots.find((candidate) => candidate.id === webhook.botId);
+                  const bot = state.bots.find((candidate) => candidate.id === webhook.botId);
                   const status = statusFor(webhook);
                   return (
                     <button key={webhook.id} onClick={() => { setSelectedId(webhook.id); setTab("setup"); setError(""); }} className={cn("flex min-w-[210px] items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors md:w-full md:min-w-0", webhook.id === selected.id ? "bg-raised text-ink shadow-sm" : "text-ink-secondary hover:bg-raised/55 hover:text-ink")}>

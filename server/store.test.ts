@@ -3,7 +3,8 @@
 // except `busy`, which never does (no turn survives one either).
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -2685,6 +2686,40 @@ describe("soul", () => {
     expect(existsSync(soulFile(bot.id))).toBe(true);
     store.deleteBot(bot.id);
     expect(existsSync(join(DATA_DIR, "bots", bot.id))).toBe(false);
+  });
+
+  it("a deleted bot's folder that cannot go is removed at a later start, and nobody else's", () => {
+    const store = new Store(selection);
+    const [bot, other] = [store.createBot(), store.createBot()];
+    const folder = join(DATA_DIR, "workspaces", bot.id);
+    const kept = join(DATA_DIR, "workspaces", other.id);
+    for (const path of [folder, kept]) { mkdirSync(path, { recursive: true }); writeFileSync(join(path, "MEMORY.md"), "a fixture\n"); }
+    const said = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const held = vi.spyOn(fs, "rmSync").mockImplementation((path) => { throw Object.assign(new Error(`busy: ${String(path)}`), { code: "EBUSY" }); });
+    syncBuiltinESMExports();
+    try {
+      expect(store.deleteBot(bot.id)).toBe(true);
+      new Store(selection).finishDeletions();
+    } finally {
+      held.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(said).toHaveBeenCalledWith(expect.stringContaining("tried again at the next start"));
+    said.mockRestore();
+    expect(existsSync(join(folder, "MEMORY.md"))).toBe(true);
+    const list = join(DATA_DIR, "deleted-bots.json");
+    expect(JSON.parse(readFileSync(list, "utf8"))).toEqual([bot.id]);
+    // Hattera was stopped as it deleted the other one, before that was saved.
+    writeFileSync(list, JSON.stringify([bot.id, other.id, "..", "../.."]));
+    // Nothing goes while the list of bots cannot be read.
+    const bots = readFileSync(join(DATA_DIR, "bots.json"), "utf8");
+    writeFileSync(join(DATA_DIR, "bots.json"), "{");
+    new Store(selection).finishDeletions();
+    expect(existsSync(folder)).toBe(true);
+    writeFileSync(join(DATA_DIR, "bots.json"), bots);
+    new Store(selection).finishDeletions();
+    expect([existsSync(folder), existsSync(join(kept, "MEMORY.md")), existsSync(DATA_DIR)]).toEqual([false, true, true]);
+    expect(JSON.parse(readFileSync(list, "utf8"))).toEqual([]);
   });
 
   it("deleteBot removes the memory journal, the memory index, and the in-memory baseline", async () => {

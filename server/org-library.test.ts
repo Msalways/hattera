@@ -418,6 +418,25 @@ describe("adding from the shelf", () => {
     expect(app.store.bots).toHaveLength(3);
   });
 
+  it("does not leave a withdrawn routine to be switched on again after its bot was archived", async () => {
+    const app = await installation();
+    const library = app.open();
+    const team = release("full-team.v2.json");
+    app.writeBlob(team.bytes);
+    library.applyRelay(relay(catalog([entry(TEAM_ID, team)])));
+    await library.settled();
+    library.add(TEAM_ID, app.importDeps);
+    const daily = app.routines.packageStamps().find((routine) => routine.stamp.key === "daily-digest")!;
+    app.routines.update(daily.routineId, { enabled: true }, { by: "person" });
+    app.routines.disableForBot(daily.botId, "archived");
+    const seen = () => app.routines.listRoutines().find((routine) => routine.id === daily.routineId)!;
+    expect(seen()).toMatchObject({ enabled: false, offByArchive: true });
+    library.applyRelay(relay(catalog([entry(TEAM_ID, team, { release: null, withdrawnReleases: [{ version: "1.3.0", sha256: team.sha256 }] })])));
+    await library.settled();
+    expect(seen()).toMatchObject({ enabled: false });
+    expect(seen()).not.toHaveProperty("offByArchive");
+  });
+
   it("marks an install removed once the person deletes its last record", async () => {
     const app = await installation();
     const library = app.open();

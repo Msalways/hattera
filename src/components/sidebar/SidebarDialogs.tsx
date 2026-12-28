@@ -2,6 +2,7 @@ import { createPortal } from "react-dom";
 import { Archive, Trash2 } from "lucide-react";
 import { api, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { automationNames, onNow } from "@/lib/archived-bots";
 import { t } from "@/lib/i18n";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { TeamLibraryPanel } from "../TeamLibraryPanel";
@@ -50,7 +51,7 @@ export function renderSidebarDialogs(s: SidebarController) {
       }} />}
       <ConfirmDialog
         open={confirm !== null}
-        {...(confirm ? botConfirmCopy(confirm.kind, confirm.bot.name) : botConfirmCopy("archive", ""))}
+        {...(confirm ? botConfirmCopy(confirm.kind, confirm.bot.name, automationNames(onNow(state, confirm.bot.id))) : botConfirmCopy("archive", ""))}
         icon={confirm?.kind === "delete" ? <Trash2 size={18} /> : <Archive size={18} />}
         onCancel={cancelConfirm}
         returnFocusRef={sidebarRef}

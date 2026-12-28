@@ -26,7 +26,7 @@ import type { ChildProcess } from "node:child_process";
 import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "../contracts.ts";
 import { BACKOFF_MS, CRASH_WINDOW_MS, IDLE_MS, MAX_CRASHES } from "../knowledge/embedder/client.ts";
 import { OUTCOME_UNKNOWN, remoteMcpSpec } from "../mcp-http.ts";
-import { LOOK_MS as LIST_LOOK_MS } from "../process-tree.ts";
+import { LOOK_MS as LIST_LOOK_MS, type SeenTree } from "../process-tree.ts";
 import { recordStartedElsewhere } from "../procs.ts";
 import { folderHolds } from "../workspaces/real-path.ts";
 import { forkConnectionChild } from "./fork.ts";
@@ -125,8 +125,9 @@ interface Program {
   folder: string;
   /** Settled when it has ended. */
   gone: Promise<void>;
-  /** `treeKnown` false: what it started may still run. */
-  isGone(treeKnown: boolean): void;
+  /** `treeKnown` false: what it started may still run. `tree`: what is known
+   * of that. */
+  isGone(treeKnown: boolean, tree?: SeenTree): void;
   /** Tells its helper to end it. */
   end(): void;
   /** Its helper has begun to. */
@@ -359,19 +360,19 @@ class Helper {
       if (message.type !== "program") return;
       const { pid, folder } = message;
       if (message.now === "over") return void over.add(pid);
-      if (message.now !== "running") return programs.get(pid)?.isGone(message.now === "gone");
+      if (message.now !== "running") return programs.get(pid)?.isGone(message.now === "gone", message.tree);
       const noted = recordStartedElsewhere(pid, folder);
       let settle!: () => void;
       const gone = new Promise<void>((resolve) => { settle = resolve; });
       own.add(pid);
       programs.set(pid, {
         folder, gone,
-        isGone(treeKnown) {
+        isGone(treeKnown, tree) {
           own.delete(pid);
           stopping.delete(pid);
           over.delete(pid);
           programs.delete(pid);
-          noted(treeKnown);
+          noted(treeKnown, tree);
           settle();
         },
         end: () => { child.send({ type: "end", pid } satisfies ToConnectionChild, () => {}); },

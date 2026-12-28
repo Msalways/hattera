@@ -104,8 +104,9 @@ interface Options {
   /** Per-driver capability resolver for engine-switch warnings on the card. */
   driverCapabilities?(instanceId: string): DriverCapabilities | undefined;
   /** Archives a bot and stops its work, which can be taken back. Returns the
-   * teammates that go on with what it had given them. */
-  archiveBot?(botId: string): string[];
+   * teammates that go on with what it had given them, and the names of the
+   * routines and webhooks this switched off. */
+  archiveBot?(botId: string): { goOn: string[]; switchedOff: string[] };
   /** Whether the target runs more without asking than the asking bot. */
   widerLevel?(botId: string, targetBotId: string, threadId: string): boolean;
   /** Whether the new model charges for each use where the other one does not. */
@@ -428,9 +429,12 @@ export class TeamSetupRequestService {
     // Nothing is left when its one change went back by itself (modelCameBack).
     if (partly && !operations.length && !madeBots.length) return { ...cannot(UNDO_STALE), stale: true };
     if (operations.length) this.options.store.applyTeamSetup({ ...request, requestId: newId(), operations, newTeams: [], result: undefined, undo: undefined });
-    const goOn = [...new Set(madeBots.flatMap((botId) => this.options.archiveBot?.(botId) ?? []))].filter((botId) => !madeBots.includes(botId))
+    const archived = madeBots.flatMap((botId) => this.options.archiveBot?.(botId) ?? []);
+    const switchedOff = archived.flatMap((one) => one.switchedOff);
+    const goOn = [...new Set(archived.flatMap((one) => one.goOn))].filter((botId) => !madeBots.includes(botId))
       .flatMap((botId) => this.options.store.bot(botId)?.name ?? []);
-    this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true, ...(partly ? { undonePartly: true } : {}), ...(goOn.length ? { undoneGoOn: goOn } : {}) } });
+    this.options.store.patchMessage(args.threadId, message.id, { card: { ...card, undone: true, ...(partly ? { undonePartly: true } : {}), ...(goOn.length ? { undoneGoOn: goOn } : {}),
+      ...(switchedOff.length ? { undoneSwitchedOff: switchedOff } : {}) } });
     return { claimed: true, state: "undone", ...(partly ? { partly } : {}) };
   }
 
