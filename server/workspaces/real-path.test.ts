@@ -46,7 +46,7 @@ describe("comparing paths", () => {
   it("off Windows a link is followed only where it was before, and nothing asks for the native spelling", () => {
     const root = temp("omb-real-path-");
     mkdirSync(join(root, "real"));
-    symlinkSync(join(root, "real"), join(root, "link"));
+    symlinkSync(join(root, "real"), join(root, "link"), "junction");
     const here: PathSystem = { platform: "linux", real: () => join(root, "real"), native: () => { throw new Error("not asked"); } };
     expect([realPath(join(root, "link"), here), canonicalPath(join(root, "link"), here)]).toEqual([join(root, "real"), join(root, "real")]);
     expect(comparablePath(join(root, "link", "..", "link"), here)).toBe(join(root, "link"));

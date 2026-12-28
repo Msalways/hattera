@@ -132,12 +132,16 @@ const call = (session: ConnectionSession, name: string, args: object = {}, signa
   session.request("tools/call", JSON.stringify({ name, arguments: args }), signal, undefined, budget);
 const textOf = (result: string) => (JSON.parse(result) as { content: { text: string }[] }).content[0]!.text;
 const folder = (name: string) => { const path = join(dir, name); mkdirSync(path, { recursive: true }); return path; };
-async function failureOf(attempt: Promise<unknown>): Promise<ConnectionCallError> {
-  const error = await attempt.then(() => { throw new Error("the call did not fail"); }, (failure: unknown) => failure);
-  expect(error).toBeInstanceOf(ConnectionCallError);
-  const { message, stack } = error as ConnectionCallError;
-  for (const secret of [KEY, ARGUMENT]) expect(`${message} ${stack}`).not.toContain(secret);
-  return error as ConnectionCallError;
+function failureOf(attempt: Promise<unknown>): Promise<ConnectionCallError> {
+  const failed = attempt.then(() => { throw new Error("the call did not fail"); }, (error: unknown) => {
+    expect(error).toBeInstanceOf(ConnectionCallError);
+    const { message, stack } = error as ConnectionCallError;
+    for (const secret of [KEY, ARGUMENT]) expect(`${message} ${stack}`).not.toContain(secret);
+    return error as ConnectionCallError;
+  });
+  // A test that fails before it asks for this has one reason, not two.
+  failed.catch(() => {});
+  return failed;
 }
 
 describe("an app that is a program", () => {
@@ -375,7 +379,9 @@ describe("an app that is a program", () => {
     expect(textOf(await call(await helpers.session("notes", ATLAS), "stray"))).toBe("read");
   });
 
-  it("counts a program that no longer reads as ended: its calls end, and the next one starts it anew", async () => {
+  // On Windows a program cannot close this end alone: Node's stdin holds a
+  // second handle to it, so what is written still arrives.
+  it.skipIf(process.platform === "win32")("counts a program that no longer reads as ended: its calls end, and the next one starts it anew", async () => {
     const { helpers } = gateway({ notes: program() });
     const session = await helpers.session("notes", ATLAS);
     const waiting = failureOf(call(session, "wait"));
@@ -581,15 +587,18 @@ process.send({ type: "ready" });
 
   it("when Hattera itself is gone", async () => {
     // A process that has the helper, and dies without a word.
-    const parent = join(dir, "parent.ts");
-    writeFileSync(parent, `import { createConnectionHelpers } from ${JSON.stringify(fileURLToPath(new URL("./supervisor.ts", import.meta.url)))};
+    const [parent, reached] = [join(dir, "parent.ts"), join(dir, "reached")];
+    writeFileSync(parent, `import { writeFileSync } from "node:fs";
+import { createConnectionHelpers } from ${JSON.stringify(new URL("./supervisor.ts", import.meta.url).href)};
 const helpers = createConnectionHelpers({ settings: async () => (${JSON.stringify(program("stubborn"))}) });
 const session = await helpers.session("notes", { botId: "atlas", threadId: "thread-1" });
 await session.request("tools/call", '{"name":"count"}', new AbortController().signal);
+writeFileSync(${JSON.stringify(reached)}, "");
 process.kill(process.pid, "SIGKILL");
 `);
     const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", parent], { stdio: "inherit" });
     await once(child, "exit");
+    expect(existsSync(reached), "the parent called its program and was killed").toBe(true);
     expect(pids()).toHaveLength(2);
     await until("both processes ended", () => !pids().some(alive));
   });

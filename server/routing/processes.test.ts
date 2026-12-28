@@ -303,7 +303,8 @@ describe("process table and orphan sweep (P2-09)", () => {
     const { stopped, done } = spine.processes.stopRun(run.id, { graceMs: 1_000 });
     expect(stopped.map(({ pid }) => pid)).toEqual([engine]);
     await until(() => spine.processes.get(row.id)!.state === "exited");
-    expect(alive(helper)).toBe(process.platform !== "win32");
+    // Windows ends both at once, in an order of its own.
+    if (process.platform !== "win32") expect(alive(helper)).toBe(true);
     await done;
     await until(() => !alive(helper));
   }, 60_000);
