@@ -54,6 +54,8 @@ posixOnly("a lasting change asked for in a room", () => {
   const undo = (room: Room, requestId: string, status = 200) => api("POST", `/api/threads/${room.threadId}/undo`, { requestId }, status);
   const takeUp = (room: Room, requestId: string, more: object = {}, status = 200) =>
     api("POST", `/api/threads/${room.threadId}/respond`, { requestId, behavior: "allow", ...more }, status);
+  const decisions = (): any[] => readdirSync(join(home, ".openmausbot", "decisions")).filter((name) => name.endsWith(".ndjson"))
+    .flatMap((name) => readFileSync(join(home, ".openmausbot", "decisions", name), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)));
   const skillMd = (name: string, text: string) => `---\nname: ${name}\ndescription: Checks links on a site.\n---\n\n${text}\n`;
   const skills = async (bot: Bot) => ((await api("GET", `/api/bots/${bot.id}/skills`)).skills as any[]).map((skill) => skill.name);
 
@@ -154,8 +156,9 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     expect(await skills(nova)).toContain("mumbled");
     await takeUp(room, refused.requestId);
     expect((await botNow(nova.id)).description).toContain("SEND-IT-AWAY");
-    const rows = readdirSync(join(home, ".openmausbot", "decisions")).flatMap((name) => readFileSync(join(home, ".openmausbot", "decisions", name), "utf8").trim().split("\n").map((row) => JSON.parse(row)));
-    expect(rows.filter((row) => row.requestId === refused.requestId).map((row) => `${row.decision}:${row.source}`)).toEqual(["auto-denied:change-check", "user-approved:user"]);
+    // Written in the background on purpose: the answer can come before the row.
+    await expect.poll(() => decisions().filter((row) => row.requestId === refused.requestId).map((row) => `${row.decision}:${row.source}`), { timeout: 20_000 })
+      .toEqual(["auto-denied:change-check", "user-approved:user"]);
   }, 90_000);
 
   it("checks rooms and bots a Chief makes, and leaves a new team to the person", async () => {
