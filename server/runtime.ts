@@ -32585,6 +32585,7 @@ const gracefulShutdown = createGracefulShutdown({
       // for the next start, and the conversations it cuts say so now.
       roomHandoffs.close();
       cutTurns.close();
+      routines?.close();
       if (workspaceAccessTimer) clearInterval(workspaceAccessTimer);
       if (objectStorageTimer) clearInterval(objectStorageTimer);
       // Child MCP processes and the HTTP listener can remain alive while the
@@ -32599,7 +32600,6 @@ const gracefulShutdown = createGracefulShutdown({
       for (const idle of localVmIdles.values()) idle.cancel();
       vps.closeAllVpsDesktopTunnels();
       watchdog.stop();
-      routines?.stop();
       routineWatcher.stop();
       calendarCalls?.stop();
       memoryUpkeep.stop();

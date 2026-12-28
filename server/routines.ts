@@ -535,6 +535,7 @@ export class RoutineManager {
   private webhookRunReceipts: WebhookRunReceipt[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
+  private closing = false;
   /** The file existed but could not be read (corrupt JSON or a schema
    * failure). Saves are refused while set so a fresh empty state can never
    * overwrite whatever is on disk. Missing means a first run. */
@@ -1658,13 +1659,22 @@ export class RoutineManager {
     this.timer.unref?.();
   }
 
+  /** Stands still, as while the workspace is backed up. start() goes on. */
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
+  /** Hattera is stopping: start nothing more, and leave a run whose turn the
+   * teardown ends as it is, for the next start to find cut. A quit then ends
+   * where a crash does: that run is told of once, and what waits behind it
+   * still has its turn. A run that finishes meanwhile keeps its result. */
+  close() {
+    this.stop();
+    this.closing = true;
+  }
 
   async tick(): Promise<void> {
-    if (this.ticking) return;
+    if (this.ticking || this.closing) return;
     this.ticking = true;
     try {
       const now = this.now();
@@ -1764,6 +1774,7 @@ export class RoutineManager {
       // another request rolls back a failed routine-definition write.
       for (const id of this.runs.map((run) => run.id)) {
         const run = this.runs.find((candidate) => candidate.id === id);
+        if (this.closing) return;
         if (!run || run.status !== "queued") continue;
         // A queued interval represents the latest useful check, not a backlog
         // item. If the bot stayed busy across later occurrences, align this
@@ -1961,6 +1972,7 @@ export class RoutineManager {
       if (event.cost != null) run.cost = (run.cost ?? 0) + event.cost;
       if (event.denials?.length) run.denials = [...new Set([...(run.denials ?? []), ...event.denials])];
       if (!event.ok) {
+        if (this.closing) return null;
         // the run's own last error says what failed it; a provider's stop
         // token ("error", "quota", "stop_sequence") alone says little
         this.failRun(run, run.error ?? event.stopReason ?? "The bot did not complete this run");
@@ -1983,7 +1995,7 @@ export class RoutineManager {
 
   failThread(threadId: string, message: string) {
     const run = this.runs.find((r) => r.threadId === threadId && ["running", "waiting"].includes(r.status));
-    if (!run) return;
+    if (!run || this.closing) return;
     this.failRun(run, message);
     queueMicrotask(() => void this.tick());
   }
@@ -1995,6 +2007,7 @@ export class RoutineManager {
         ["running", "waiting"].includes(candidate.status),
     );
     if (!run || status === "working") return null;
+    if (this.closing && status !== "completed" && status !== "needs-input") return null;
     const safeDetail = redactSecretsInText(detail).trim();
     run.goalStatus = status;
     // Only a completed goal is a completed run. A team asking the human a
