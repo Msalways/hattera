@@ -101,9 +101,11 @@ export class RoutineWatcher {
   }
 
   start(): void {
-    // With nothing to watch there is nothing to do, now or later.
-    if (this.timer || !this.options.sources.length) return;
+    if (this.timer) return;
     this.halted = false;
+    // With nothing to watch there is nothing to do, now or later, but to
+    // delete what could not be deleted.
+    if (!this.options.sources.length) return this.cannotKeep ? this.deleteLater() : undefined;
     // Whatever came while it stood still is caught up on.
     this.slept = true;
     this.startedAt = this.now();
@@ -157,7 +159,21 @@ export class RoutineWatcher {
     catch (error) {
       this.inOrder = false;
       if (!this.couldNotKeep(error)) console.error("routine: the events of a deleted routine could not be deleted", error);
+      if (!this.options.sources.length && !this.halted) this.deleteLater();
     }
+  }
+  /** Without a source no round does it. Rests again once it is done. */
+  private deleteLater(): void {
+    this.timer ??= setInterval(() => {
+      try {
+        this.options.store()?.tryWriting();
+        this.tidy();
+      } catch (error) { return void this.couldNotKeep(error); }
+      if (this.timer) clearInterval(this.timer);
+      this.timer = null;
+      this.keepsAgain();
+    }, KEEP_AGAIN_MS);
+    this.timer.unref?.();
   }
   /** Whether a run that an event started, and that waited, may still start. */
   stillStarts({ events = [], createdAt }: Pick<RoutineRun, "events" | "createdAt">, now: number): string | null {
@@ -335,9 +351,11 @@ export class RoutineWatcher {
       await this.lookAtAll(store, wanted, now);
     }
     catch (error) { if (!this.couldNotKeep(error)) throw error; }
-    if (this.cannotKeep !== before) return;
+    if (this.cannotKeep === before) this.keepsAgain();
+  }
+  private keepsAgain(): void {
+    if (this.cannotKeep) this.options.onStoreUse?.(null);
     this.cannotKeep = null;
-    if (before) this.options.onStoreUse?.(null);
     for (const routineId of this.toldNoStore) this.options.manager().watchingChanged(routineId);
     this.toldNoStore.clear();
   }
