@@ -17,11 +17,12 @@ const HOUR = 3_600_000, DAY = 24 * HOUR;
 const daily = { type: "daily" as const, time: "08:00", weekdays: [1, 2, 3, 4, 5] };
 const weekly = { type: "daily" as const, time: "18:00", weekdays: [0] };
 let dir: string, now: number, routines: RoutineManager, webhooks: WebhookManager, stopped: string[];
+let shown: { id: string }[] = [];
 let bots: { id: string; name: string; hidden?: boolean }[];
 const hide = (id: string, hidden = true) => { bots.find((bot) => bot.id === id)!.hidden = hidden; };
 const isArchived = (id: string) => Boolean(bots.find((bot) => bot.id === id)?.hidden);
 const options = (): RoutineManagerOptions => ({
-  file: join(dir, "routines.json"), emit: () => {}, now: () => now, botState: () => "ready", goalState: (_room, botId) => (isArchived(botId) ? "missing" : "ready"), botArchived: isArchived,
+  file: join(dir, "routines.json"), emit: (frame) => { if (frame.kind === "routine") shown.push(frame.routine as { id: string }); }, now: () => now, botState: () => "ready", goalState: (_room, botId) => (isArchived(botId) ? "missing" : "ready"), botArchived: isArchived,
   createTask: () => ({ threadId: "thread-run" }), startTurn: async () => {}, interruptTurn: async (botId) => { stopped.push(botId); },
 });
 const archiving = createBotArchiving({ bots: () => bots, routines: () => routines, webhooks: () => webhooks });
@@ -183,6 +184,19 @@ it("says of a room's routine that its lead is archived, not gone, and lets it be
   hide("juno");
   expect(seen(room.id)).not.toHaveProperty("missing");
   expect(seen(room.id)).toMatchObject({ enabled: true, botArchived: true });
+  // Its own routine does run, so it is not called stopped.
+  hide("juno", false);
+  const own = routine("Family reminder", "juno", weekly);
+  shown.length = 0;
+  hide("juno");
+  routines.showAgain("juno");
+  expect(seen(own.id)).not.toHaveProperty("botArchived");
+  expect(shown.find(({ id }) => id === room.id)).toHaveProperty("botArchived", true);
+  hide("juno", false);
+  routines.showAgain("juno");
+  expect(shown.filter(({ id }) => id === room.id).at(-1)).not.toHaveProperty("botArchived");
+  hide("juno");
+  routines.update(own.id, { enabled: false }, { by: "person" });
   now = (seen(room.id) as { nextRunAt: number }).nextRunAt;
   await routines.tick();
   expect(routines.listRuns()[0]).toMatchObject({ status: "failed", error: "This bot is archived. Restore it first." });

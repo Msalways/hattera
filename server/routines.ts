@@ -677,7 +677,8 @@ export class RoutineManager {
       ...(routine.switchedOn && routine.enabled ? { switchedOn: { by: routine.switchedOn.by, at: routine.switchedOn.at } } : {}),
       ...(routine.hold ? { hold: structuredClone(routine.hold) } : {}),
       ...(missing.length ? { missing } : {}),
-      ...(routine.enabled && this.options.botArchived?.(flat.botId) ? { botArchived: true as const } : {}),
+      // A run of its own on this computer still starts.
+      ...(routine.enabled && (flat.groupId || flat.runOn === "cloud") && this.options.botArchived?.(flat.botId) ? { botArchived: true as const } : {}),
       ...(routine.proposed ? { proposed: structuredClone(routine.proposed) } : {}),
       ...(version.madeFrom ? { madeFrom: { ...version.madeFrom } } : {}),
       ...(routine.active ? {} : { neverOn: true as const }),
@@ -1164,6 +1165,11 @@ export class RoutineManager {
     for (const run of cancelledRuns) this.emitRun(run);
     this.options.emit?.({ kind: "routine.deleted", routineId: id });
     return true;
+  }
+
+  /** Its bot was archived or restored, which its routines show. */
+  showAgain(botId: string): void {
+    for (const routine of this.routines) if (shownVersion(routine).who.botId === botId) this.emitRoutine(routine);
   }
 
   /** Its bot was deleted, or archived: what was on is marked then. Returns

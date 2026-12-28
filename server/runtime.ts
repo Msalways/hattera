@@ -28259,6 +28259,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         bot = modelChanges.patchBot({ source: "person", actor: "person" }, m[1], patch);
       }
       if (!bot) return json(res, 404, { error: "no such bot" });
+      if (body.hidden !== undefined) routines?.showAgain(bot.id);
       if (body.memoryUpkeep === false || body.memoryEnabled === false) memoryUpkeep.dropBot(bot.id);
       // A defined Works on is the newest explicit choice: this bot's
       // auto-recorded pins that now point elsewhere give way immediately, so
