@@ -17,7 +17,7 @@ import { idValue } from "../mcp-frame.ts";
 import { type AnswerRoom, answerTo, type BeforeSending, frameText, handshake, MAX_REMOTE_MCP_BYTES, McpHttpError, McpRpcError, type RemoteMcpClient, unwrap } from "../mcp-http.ts";
 import { type TextMessage, textMessages } from "../mcp-message-text.ts";
 import { proxyCleaner } from "../mcp-remote-errors.ts";
-import { ProcessTree, type ProcessTreeSystem } from "../process-tree.ts";
+import { ProcessTree, type ProcessTreeSystem, type SeenTree } from "../process-tree.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 
 /** "over": it has ended, and it is not known yet whether all it started has. */
@@ -72,8 +72,8 @@ export interface ProgramOptions {
   /** The program asked for something, and was refused or answered. */
   onAsked?: (method: string) => void;
   /** Told of the process, and once it is gone: with what it started, or
-   * without anybody knowing that. */
-  onProcess?: (pid: number, now: ProgramState) => void;
+   * without anybody knowing that, and then with what is known. */
+  onProcess?: (pid: number, now: ProgramState, tree?: SeenTree) => void;
   /** Where no process group holds together what it starts: on Windows. */
   processes?: ProcessTreeSystem;
 }
@@ -244,7 +244,9 @@ export class ProgramClient implements AppClient {
       }
       const treeGone = await this.tree.end(TERM_MS);
       // Itself is ended also when it is in no list.
-      if (await ownEnd(child)) this.options.onProcess?.(child.pid!, treeGone ? "gone" : "not known");
+      if (!await ownEnd(child)) return;
+      if (treeGone) this.options.onProcess?.(child.pid!, "gone");
+      else this.options.onProcess?.(child.pid!, "not known", this.tree.known());
     })();
     return this.stopping;
   }
