@@ -275,6 +275,12 @@ export class CutTurns {
       calls: this.hooks.messages(threadId).filter((message) => calls.includes(message.id) && message.tool?.ok !== true).map((message) => callLine(message.tool!)) }));
   }
 
+  /** This stop cut the turn that is waited for, so the next start reports
+   * it; what the teardown makes of that turn is not its end. */
+  keepsWait(threadId: string): boolean {
+    return this.closed && this.cut.some((turn) => turn.threadId === threadId && turn.watch);
+  }
+
   /** The waits a restart cut, each handed out once. */
   takeWaits(): CutTurn[] {
     const waits = this.cut.filter((turn) => turn.watch).map((turn) => ({ ...turn }));

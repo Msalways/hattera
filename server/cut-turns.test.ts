@@ -174,6 +174,21 @@ describe("a turn a restart cut off", () => {
     expect(w.restart().takeWaits()).toEqual([]);
   });
 
+  it("keeps the wait from the stop's own teardown, so that its end is told once", () => {
+    const w = world();
+    const before = w.start();
+    before.begin("alone", "ada");
+    w.about = { asked: true, watch: { toBotId: "ada", taskId: "task-1" } };
+    before.begin("t", "ada");
+    expect(before.keepsWait("t")).toBe(false);
+    before.close();
+    expect(before.keepsWait("t")).toBe(true);
+    expect(before.keepsWait("alone")).toBe(false);
+    const after = w.restart();
+    expect(after.takeWaits()).toHaveLength(1);
+    expect(after.keepsWait("t")).toBe(false);
+  });
+
   it("tells of both turns when the one that read the note is cut too", () => {
     const w = world();
     const first = w.start();

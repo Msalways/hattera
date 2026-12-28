@@ -170,6 +170,34 @@ const idsIn = (text: string) => ({
 });
 const brief = (goal: string) => ({ goal, scope_in: "the files named", scope_out: "everything else", files: ["src/a.ts"], done_check: "pnpm test passes" });
 
+/** Starts the server on the test's data, at first and again after a stop. */
+const startServer = async () => {
+  const port = Number(new URL(base).port);
+  child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+    cwd: ROOT,
+    env: {
+      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+      HOME: home,
+      USERPROFILE: home,
+      OMB_PORT: String(port),
+      OMB_WEBHOOK_PORT: String(port + 1),
+      OMB_LOOPBACK_TRUST: "owner",
+      OMB_TEST_HARNESS: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stderr!.on("data", (chunk) => (stderr += chunk));
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}: ${stderr}`);
+    try {
+      if ((await fetch(`${base}/api/health`)).status === 200) break;
+    } catch {}
+    if (Date.now() >= deadline) throw new Error(`server never became healthy: ${stderr}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+};
+
 beforeAll(async () => {
   chmodSync(FAKE_CLAUDE, 0o755);
   chmodSync(FAKE_ACP, 0o755);
@@ -232,29 +260,7 @@ beforeAll(async () => {
   }));
   const port = await freePortBlock([0, 1]);
   base = `http://127.0.0.1:${port}`;
-  child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
-    cwd: ROOT,
-    env: {
-      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
-      HOME: home,
-      USERPROFILE: home,
-      OMB_PORT: String(port),
-      OMB_WEBHOOK_PORT: String(port + 1),
-      OMB_LOOPBACK_TRUST: "owner",
-      OMB_TEST_HARNESS: "1",
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  child.stderr!.on("data", (chunk) => (stderr += chunk));
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}: ${stderr}`);
-    try {
-      if ((await fetch(`${base}/api/health`)).status === 200) break;
-    } catch {}
-    if (Date.now() >= deadline) throw new Error(`server never became healthy: ${stderr}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
+  await startServer();
   // Every engine's models are in the pool before anything is delegated.
   const seeded = Date.now() + 30_000;
   while (new Set(((await pool()).entries ?? []).filter((entry) => entry.available).map((entry) => entry.instanceId)).size < 3) {
@@ -763,5 +769,27 @@ posixOnly("the lead's wake while its other runs go on", () => {
     await expect.poll(() => wakesOf(lead.threadId).length, { timeout: 20_000 }).toBe(3);
     await quiet();
     expect(wakesOf(lead.threadId)).toHaveLength(3);
+  }, 120_000);
+
+  it.each(["SIGKILL", "SIGTERM"] as const)("a run a restart cut goes on by the routing's own rule: once, with no line that it failed and nothing in Needs you (%s)", async (signal) => {
+    const { lead, team: [worker], delegate } = await startTeam(`restart ${signal}`, 1);
+    const run = await delegate(worker!, "the cut slice");
+    release(lead.threadId);
+    await expect.poll(() => statusOf(run.runId), { timeout: 20_000 }).toBe("running");
+    await liveToken(run.threadId);
+    await expect.poll(async () => Boolean((await taskOf(lead.id, lead.threadId))?.busy), { timeout: 20_000 }).toBe(false);
+    rmSync(join(gates, `${run.threadId}.json`), { force: true });
+    await waitForExit(child, { signal });
+    await startServer();
+    // Its worker's turn runs again.
+    await liveToken(run.threadId);
+    expect(statusOf(run.runId)).toBe("running");
+    const rows = async (threadId: string) => (await messages(threadId)).map((message) => message.tool?.name ?? "").filter((name) => /^error:|failed|Hattera restarted/.test(name));
+    expect(await rows(run.threadId)).toEqual([]);
+    expect(await rows(lead.threadId)).toEqual([]);
+    expect(((await api("GET", "/api/needs-you")).body.items as any[]).filter((item) => item.botId === worker!.id || item.kind === "cut_by_restart")).toEqual([]);
+    expect(wakesOf(lead.threadId)).toEqual([]);
+    await finish(run, done);
+    await expect.poll(() => wakesOf(lead.threadId).length, { timeout: 20_000 }).toBe(1);
   }, 120_000);
 });

@@ -11820,7 +11820,7 @@ function finalizeDelegationWatch(
   failureName = "Delegated turn did not finish",
 ): boolean {
   const watched = delegationWatch.get(threadId);
-  if (!watched) return false;
+  if (!watched || cutTurns.keepsWait(threadId)) return false;
   delegationWatch.delete(threadId);
   // A delegated run (P1-08) reports its short structured result instead,
   // or the failure table keeps it going (P1-16) and the lead hears later.
