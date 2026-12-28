@@ -40,11 +40,18 @@ it("still ends on a computer so busy that every step is late", () => {
   expect(expired).toHaveBeenCalledTimes(1);
 });
 
-it("does nothing after it was cancelled, and ends a signal like a timeout", () => {
+it("does nothing after it was cancelled", () => {
   const expired = vi.fn();
   awakeLimit(1_000, expired).cancel();
-  const signal = awakeSignal(1_000);
-  vi.advanceTimersByTime(1_000);
+  vi.advanceTimersByTime(5_000);
   expect(expired).not.toHaveBeenCalled();
+});
+
+it("ends a signal like a timeout", async () => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  const signal = awakeSignal(50);
+  expect(signal.aborted).toBe(false);
+  await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
   expect(signal.reason).toMatchObject({ name: "TimeoutError" });
 });

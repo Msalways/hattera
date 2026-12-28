@@ -197,7 +197,7 @@ let closing = false;
 /** Every page of the upstream catalog, read under its own deadline so a
  * cancelled first request does not cancel it for the next one. */
 async function readCatalog(): Promise<CatalogTool[]> {
-  const signal = AbortSignal.any([closed.signal, AbortSignal.timeout(CATALOG_MS)]);
+  const signal = AbortSignal.any([closed.signal, awakeSignal(CATALOG_MS)]);
   const tools: CatalogTool[] = [];
   const cursors = new Set<string>();
   let cursor: string | undefined;
@@ -265,7 +265,7 @@ function currentCatalog(signal: AbortSignal): Promise<Catalog> {
 const LIST_LATE = "This app's list of tools did not come in time, so nothing was sent to it. Try again later.";
 /** The catalog for one call, which waits for it no longer than for a list. */
 async function catalogFor(signal: AbortSignal): Promise<Catalog> {
-  const late = AbortSignal.timeout(CATALOG_MS);
+  const late = awakeSignal(CATALOG_MS);
   try { return await currentCatalog(AbortSignal.any([signal, late])); }
   catch (failure) { throw late.aborted && !signal.aborted ? new Refusal(-32603, LIST_LATE) : failure; }
 }
@@ -334,7 +334,7 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
     if (message.method === "tools/call") { error(exact.id, -32602, "Invalid tool call"); return; }
     // initialize() has already sent this once with its negotiated version.
     if (message.method === "notifications/initialized" && initialized) return;
-    try { await (await session()).notify(message.method, exact.params, AbortSignal.timeout(30_000)); }
+    try { await (await session()).notify(message.method, exact.params, awakeSignal(30_000)); }
     catch { /* notifications have no reply and must not print remote details */ }
     return;
   }
@@ -345,7 +345,7 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
   // without: the engine keeps its own (Gemini CLI waits ten minutes), or none,
   // and cancels through this proxy, which cancels upstream.
   const calls = message.method === "tools/call";
-  const signal = calls ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+  const signal = calls ? controller.signal : AbortSignal.any([controller.signal, awakeSignal(30_000)]);
   /** The call went out, so without an answer nobody knows what came of it. */
   let sent = false;
   const before = async () => { sent = calls; };

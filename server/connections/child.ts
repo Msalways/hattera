@@ -186,7 +186,7 @@ async function perform(call: ConnectionCall, params: JsonText | undefined, one: 
     signal.throwIfAborted();
     // Another call may have found meanwhile that the app ended this session.
     if (session.left) continue;
-    const deadline = call.method === "tools/call" ? undefined : AbortSignal.timeout(ANSWER_MS);
+    const deadline = call.method === "tools/call" ? undefined : awakeSignal(ANSWER_MS);
     const limit = deadline ? AbortSignal.any([signal, deadline]) : signal;
     const before = () => leaving(call.id, one);
     session.uses += 1;

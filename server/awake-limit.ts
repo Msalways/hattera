@@ -12,30 +12,43 @@ const STEP_MS = 1_000;
 
 export interface AwakeLimit { cancel(): void }
 
-/** Calls `expired` once, after `ms` of time awake, unless cancelled. Does not
- * keep the process alive. */
-export function awakeLimit(ms: number, expired: () => void): AwakeLimit {
+/** Walks `ms` of time awake with `wait`, a timer for one step, which returns
+ * how to stop it. */
+function walk(ms: number, wait: (length: number, done: () => void) => () => void, expired: () => void): AwakeLimit {
   let left = ms;
   let paused = false;
-  let timer: ReturnType<typeof setTimeout>;
+  let stop: () => void;
   const step = () => {
     const length = Math.min(STEP_MS, left);
     const due = performance.now() + length;
-    timer = setTimeout(() => {
+    stop = wait(length, () => {
       paused = !paused && performance.now() - due > STEP_MS;
       if (!paused) left -= length;
       if (left > 0) step();
       else expired();
-    }, length);
-    timer.unref?.();
+    });
   };
   step();
-  return { cancel: () => clearTimeout(timer) };
+  return { cancel: () => stop() };
+}
+
+/** Calls `expired` once, after `ms` of time awake, unless cancelled. Does not
+ * keep the process alive. */
+export function awakeLimit(ms: number, expired: () => void): AwakeLimit {
+  return walk(ms, (length, done) => {
+    const timer = setTimeout(done, length);
+    timer.unref?.();
+    return () => clearTimeout(timer);
+  }, expired);
 }
 
 /** AbortSignal.timeout, counted the same way. */
 export function awakeSignal(ms: number): AbortSignal {
   const controller = new AbortController();
-  awakeLimit(ms, () => controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")));
+  walk(ms, (length, done) => {
+    const signal = AbortSignal.timeout(length);
+    signal.addEventListener("abort", done, { once: true });
+    return () => signal.removeEventListener("abort", done);
+  }, () => controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")));
   return controller.signal;
 }
