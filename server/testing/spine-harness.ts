@@ -59,6 +59,8 @@ export interface SpineHarness {
    * and starts it again on the same data and port. `between` runs while it is
    * down. */
   restart(signal: NodeJS.Signals, between?: () => void): Promise<void>;
+  /** The last lines of the server's log, for a test that fails. */
+  output(): string;
   /** Stops the server; throws if it ever ran `security`. `left` looks at the
    * data folder the stopped server leaves, before it is removed. */
   stop(left?: (data: string) => void): Promise<void>;
@@ -290,6 +292,7 @@ export async function startSpineHarness(options: {
         db.close();
       }
     },
+    output: () => stderr.split("\n").slice(-30).join("\n"),
     securityCalls: () => fakeSecurity?.calls() ?? [],
     async restart(signal, between) {
       await waitForExit(child, { signal });

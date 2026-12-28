@@ -27,7 +27,15 @@ export interface ProcessTreeSystem {
 const WHOLE = "whole";
 const LIST = "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)|$($_.ParentProcessId)|$(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') })\" }; "
   + `'${WHOLE}'`;
-const LIST_MS = 5_000;
+/** As long as the process table waits for the same answer (routing/processes.ts):
+ * a list that is given up is work for nothing, and a computer that was too
+ * slow for it is so the next time as well. */
+const LIST_MS = 10_000;
+/** How often in a row the list may fail, and what lies between. */
+const TRIES = 2;
+const TRY_AGAIN_MS = 500;
+/** What a look can take: the list that is being read, and the next one. */
+export const LOOK_MS = 2 * LIST_MS;
 const FIRST_LOOK_MS = 2_000;
 
 const run = (file: string, args: string[]) => new Promise<string>((resolve) => {
@@ -76,12 +84,18 @@ export class ProcessTree {
   private readonly system: ProcessTreeSystem;
   /** When each process that was seen to belong to it was started. */
   private readonly own = new Map<number, string>();
+  private rootSeen = false;
 
-  /** `rootRuns`: whether the program itself has not ended, by who started it. */
-  constructor(root: number, rootRuns: () => boolean, system: ProcessTreeSystem = windows) {
+  /** `rootRuns`: whether the program itself has not ended, by who started it,
+   * which was just now. */
+  constructor(root: number, rootRuns: () => boolean, system: ProcessTreeSystem = windows, now = Date.now()) {
     this.root = root;
     this.rootRuns = rootRuns;
     this.system = system;
+    // Until a list says when, this is before anything it can have started, so
+    // one that ended before it was seen is judged too. The system's clock for
+    // processes may be a little behind.
+    this.own.set(root, new Date(now - 1_000).toISOString().slice(0, -1));
   }
 
   /** Looks once after a while, by when a wrapper such as npx has started the
@@ -96,8 +110,12 @@ export class ProcessTree {
     const all = await this.system.list();
     const now = new Map(all?.map((one) => [one.pid, one.started]));
     // Its id is its own for as long as it runs.
-    if (!this.own.size && this.rootRuns() && now.has(this.root)) this.own.set(this.root, now.get(this.root)!);
-    if (!all || !this.own.size) return undefined;
+    if (!this.rootSeen && this.rootRuns() && now.has(this.root)) {
+      this.own.set(this.root, now.get(this.root)!);
+      this.rootSeen = true;
+    }
+    // Never seen, it is known only when it has ended and nothing has its id.
+    if (!all || (!this.rootSeen && (this.rootRuns() || now.has(this.root)))) return undefined;
     const runs = (pid: number) => this.own.has(pid) && now.get(pid) === this.own.get(pid);
     const fromOurs = (one: ListedProcess) => !runs(one.pid) && this.own.has(one.parent) && one.started >= this.own.get(one.parent)!;
     for (let found = true; found;) {
@@ -113,15 +131,24 @@ export class ProcessTree {
     return { running: [...this.own.keys()].filter(runs), unsure };
   }
 
-  /** Ends all of it. Whether all of it is known to be gone. */
+  /** Ends all of it. Whether all of it is known to be gone, at the latest `ms`
+   * after it was told to: a list that comes late takes nothing from that. */
   async end(ms: number): Promise<boolean> {
-    for (const until = Date.now() + ms; ;) {
+    let failed = 0;
+    for (let until = Infinity; ;) {
       const seen = await this.look();
-      if (!seen) return false;
+      if (!seen) {
+        failed += 1;
+        if (failed === TRIES) return false;
+        await new Promise((resolve) => setTimeout(resolve, TRY_AGAIN_MS));
+        continue;
+      }
+      failed = 0;
       if (!seen.running.length) return !seen.unsure;
       if (Date.now() > until) return false;
       // What it started was noted after it, and goes first.
       for (const pid of seen.running.reverse()) this.system.kill(pid);
+      until = Math.min(until, Date.now() + ms);
     }
   }
 }

@@ -38,10 +38,32 @@ describe("what a program started", () => {
     expect(windows.state.all).toEqual([OTHER]);
   });
 
-  it("is not said to be gone when it was never seen, when one stays, or when the list cannot be read", async () => {
-    const unseen = system([APP]);
-    expect(await new ProcessTree(10, () => false, unseen).end(1_000)).toBe(false);
-    expect(unseen.state.killed).toEqual([]);
+  it("is judged also when it ended before a list was read", async () => {
+    const started = Date.parse(at(1));
+    const ended = (listed: ListedProcess[], runs = false) => {
+      const windows = system(listed);
+      return new ProcessTree(10, () => runs, windows, started).end(1_000).then((gone) => [gone, windows.state.killed]);
+    };
+    // It left nothing: another's child is older than it.
+    expect(await ended([OTHER, { pid: 14, parent: 10, started: "2026-12-28T09:59:00.0000000Z" }])).toEqual([true, []]);
+    expect(await ended([OTHER, { ...APP, started: at(1) }])).toEqual([false, []]);
+    // It is in the list, or has to be: that list says nothing of it.
+    expect(await ended([OTHER, WRAPPER])).toEqual([false, []]);
+    expect(await ended([OTHER], true)).toEqual([false, []]);
+  });
+
+  it("is asked for once more when a list could not be read", async () => {
+    const windows = system([OTHER, WRAPPER, APP]);
+    let [asked, unread] = [0, 1];
+    const tree = new ProcessTree(10, () => true, { ...windows, list: async () => { asked += 1; return unread-- > 0 ? undefined : windows.list(); } });
+    expect(await tree.end(1)).toBe(true);
+    expect(windows.state.killed).toEqual([11, 10]);
+    [asked, unread] = [0, Infinity];
+    expect(await tree.end(1_000)).toBe(false);
+    expect(asked).toBe(2);
+  });
+
+  it("is not said to be gone when one stays, or when the list cannot be read", async () => {
     const stays = system([WRAPPER, APP]);
     stays.state.deaf.add(11);
     expect(await new ProcessTree(10, () => true, stays).end(30)).toBe(false);

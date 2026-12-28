@@ -92,7 +92,7 @@ function clientFor({ session: key, folder, screen = false, env }: ConnectionCall
     cwd, screen, env, room, onNotification, onAsked,
     onProcess: (pid, now) => {
       // Told of its start before there is a client to keep.
-      if (now !== "running") programs.delete(pid);
+      if (now === "gone" || now === "not known") programs.delete(pid);
       send({ type: "program", pid, folder: cwd, now });
     },
   });

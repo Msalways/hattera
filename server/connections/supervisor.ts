@@ -26,6 +26,7 @@ import type { ChildProcess } from "node:child_process";
 import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "../contracts.ts";
 import { BACKOFF_MS, CRASH_WINDOW_MS, IDLE_MS, MAX_CRASHES } from "../knowledge/embedder/client.ts";
 import { OUTCOME_UNKNOWN, remoteMcpSpec } from "../mcp-http.ts";
+import { LOOK_MS as LIST_LOOK_MS } from "../process-tree.ts";
 import { recordStartedElsewhere } from "../procs.ts";
 import { folderHolds } from "../workspaces/real-path.ts";
 import { forkConnectionChild } from "./fork.ts";
@@ -59,6 +60,11 @@ export interface ConnectionHelpersOptions {
   lookMs?: number;
   backoffMs?: readonly number[];
   now?: () => number;
+  stopMs?: number;
+  /** How much longer a helper may take to end a program because it looks first
+   * at what the program has started: on Windows. A program that were ended
+   * meanwhile would never have been told. */
+  lookFirstMs?: number;
 }
 
 export { forkConnectionChild };
@@ -123,6 +129,8 @@ interface Program {
   isGone(treeKnown: boolean): void;
   /** Tells its helper to end it. */
   end(): void;
+  /** Its helper has begun to. */
+  ending(): boolean;
   /** It has not ended in time. A helper that did not even hear of it is ended;
    * one that did still has the programs of other conversations, so there only
    * this program is. */
@@ -256,7 +264,7 @@ class Helper {
     for (const waiting of this.calls.values()) waiting.reject(waiting.sent ? interrupted() : notStarted());
     if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
     child.send({ type: "shutdown" } satisfies ToConnectionChild, () => {});
-    const kill = setTimeout(() => child.kill("SIGKILL"), STOP_MS);
+    const kill = setTimeout(() => child.kill("SIGKILL"), this.options.stopMs + this.options.lookFirstMs);
     const exited = new Promise<void>((resolve) => {
       child.once("exit", () => {
         clearTimeout(kill);
@@ -340,6 +348,8 @@ class Helper {
     const own = new Set<number>();
     /** Those the helper has begun to end. */
     const stopping = new Set<number>();
+    /** Those that have ended themselves: their id may be another's by now. */
+    const over = new Set<number>();
     const kill = (pid: number) => {
       // Each leads a process group (procs.ts); on Windows there is none.
       try { process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL"); } catch { /* it is gone */ }
@@ -348,6 +358,7 @@ class Helper {
       if (message.type === "ending") return void stopping.add(message.pid);
       if (message.type !== "program") return;
       const { pid, folder } = message;
+      if (message.now === "over") return void over.add(pid);
       if (message.now !== "running") return programs.get(pid)?.isGone(message.now === "gone");
       const noted = recordStartedElsewhere(pid, folder);
       let settle!: () => void;
@@ -358,12 +369,14 @@ class Helper {
         isGone(treeKnown) {
           own.delete(pid);
           stopping.delete(pid);
+          over.delete(pid);
           programs.delete(pid);
           noted(treeKnown);
           settle();
         },
         end: () => { child.send({ type: "end", pid } satisfies ToConnectionChild, () => {}); },
-        giveUp: () => { if (stopping.has(pid)) kill(pid); else child.kill("SIGKILL"); },
+        ending: () => stopping.has(pid),
+        giveUp: () => { if (over.has(pid)) return; if (stopping.has(pid)) kill(pid); else child.kill("SIGKILL"); },
       });
     });
     // It ends its programs itself when it can; one that was killed could not.
@@ -447,6 +460,8 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
     lookMs: options.lookMs ?? LOOK_MS,
     backoffMs: options.backoffMs ?? BACKOFF_MS,
     now: options.now ?? Date.now,
+    stopMs: options.stopMs ?? STOP_MS,
+    lookFirstMs: options.lookFirstMs ?? (process.platform === "win32" ? LIST_LOOK_MS : 0),
     working: (session) => {
       const open = sessions.get(session);
       return open !== undefined && (options.working?.(open.caller) ?? false);
@@ -571,9 +586,9 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
       for (const { session, connection, caller } of sessions.values()) if (holds(connection, caller)) void session.close();
     },
     async endProgramsIn(folder) {
-      const within = async (all: Promise<unknown>) => {
+      const within = async (all: Promise<unknown>, ms = settings.stopMs) => {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, STOP_MS); })]);
+        await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, ms); })]);
         clearTimeout(timer);
       };
       leaving.add(folder);
@@ -584,6 +599,7 @@ export function createConnectionHelpers(options: ConnectionHelpersOptions): Conn
         const all = Promise.all(there.map((program) => program.gone.then(() => waiting.delete(program))));
         for (const program of there) program.end();
         await within(all);
+        if ([...waiting].some((program) => program.ending())) await within(all, settings.lookFirstMs);
         for (const program of waiting) program.giveUp();
         if (waiting.size) await within(all);
         return { ended: there.length - waiting.size, left: waiting.size };

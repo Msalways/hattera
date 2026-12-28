@@ -545,29 +545,41 @@ describe("a program is ended, with all it started,", () => {
     }
   });
 
-  it("alone when that takes too long: the programs of other conversations go on", async () => {
-    // A stand-in helper: it hears that a program is to end, and never gets there.
+  /** A stand-in helper: it hears that a program is to end, and does not get
+   * there; or `says` something of it first, or ends it after `lateMs`. */
+  function slowHelpers(options: Partial<ConnectionHelpersOptions>, { says = "", lateMs = 0 } = {}) {
     const helper = join(dir, "slow-helper.mjs");
     writeFileSync(helper, `import { spawn } from "node:child_process";
+import { appendFileSync } from "node:fs";
 const programs = [];
 process.on("message", ({ type, id, pid, folder }) => {
   if (type === "ping") process.send({ type: "pong" });
-  if (type === "end") process.send({ type: "ending", pid });
+  if (type === "end") {
+    process.send({ type: "ending", pid });
+    if (${JSON.stringify(says)}) process.send({ type: "program", pid, folder, now: ${JSON.stringify(says)} });
+    if (${lateMs}) setTimeout(() => programs.find((one) => one.pid === pid).kill("SIGTERM"), ${lateMs});
+  }
+  if (type === "shutdown" && ${lateMs}) setTimeout(() => { for (const program of programs) program.kill("SIGKILL"); process.exit(0); }, ${lateMs});
   if (type === "go") process.send({ type: "result", id, result: "{}" });
   if (type !== "request") return;
   const program = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
   programs.push(program);
   process.send({ type: "program", pid: program.pid, folder, now: "running" });
-  program.once("exit", () => process.send({ type: "program", pid: program.pid, folder, now: "gone" }));
+  program.once("exit", (code, signal) => { appendFileSync(${JSON.stringify(log)}, JSON.stringify({ pid: program.pid, signal }) + "\\n"); process.send({ type: "program", pid: program.pid, folder, now: "gone" }); });
   process.send({ type: "leaving", id });
 });
 process.on("disconnect", () => { for (const program of programs) program.kill("SIGKILL"); process.exit(0); });
 process.send({ type: "ready" });
 `);
-    const { helpers, started } = gateway({ notes: program() }, {
+    return gateway({ notes: program() }, {
       place: ({ botId }) => ({ folder: folder(botId === "atlas" ? "work" : "work-2"), spillDir: "" }),
       spawn: () => fork(helper, [], { execArgv: [], serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"] }),
+      ...options,
     });
+  }
+
+  it("alone when that takes too long: the programs of other conversations go on", async () => {
+    const { helpers, started } = slowHelpers({ lookFirstMs: 0 });
     await call(await helpers.session("notes", ATLAS), "count");
     await call(await helpers.session("notes", NOVA), "count");
     expect(await helpers.endProgramsIn(join(dir, "work"))).toEqual({ ended: 1, left: 0 });
@@ -575,6 +587,48 @@ process.send({ type: "ready" });
     expect([started[0]!.exitCode, started[0]!.signalCode]).toEqual([null, null]);
     expect(await helpers.endProgramsIn(join(dir, "work-2"))).toEqual({ ended: 1, left: 0 });
   }, 30_000);
+
+  it("by its helper, for as long as that first looks at what it has started", async () => {
+    const { helpers } = slowHelpers({ stopMs: 300, lookFirstMs: 10_000 }, { lateMs: 900 });
+    await call(await helpers.session("notes", ATLAS), "count");
+    expect(await helpers.endProgramsIn(join(dir, "work"))).toEqual({ ended: 1, left: 0 });
+    // Not by SIGKILL, which would have come before its time.
+    expect(noted()).toMatchObject([{ signal: "SIGTERM" }]);
+  });
+
+  it("before its helper is, which has as long for that when it is stopped", async () => {
+    const { helpers, started } = slowHelpers({ stopMs: 300, lookFirstMs: 10_000 }, { lateMs: 900 });
+    await call(await helpers.session("notes", ATLAS), "count");
+    await helpers.reset("notes");
+    expect([started[0]!.exitCode, started[0]!.signalCode]).toEqual([0, null]);
+  });
+
+  it("and not by its number once it has ended, which may be another's by then", async () => {
+    // Its process plays the other one here.
+    const { helpers } = slowHelpers({ stopMs: 300, lookFirstMs: 0 }, { says: "over" });
+    await call(await helpers.session("notes", ATLAS), "count");
+    expect(await helpers.endProgramsIn(join(dir, "work"))).toEqual({ ended: 0, left: 1 });
+    expect(noted()).toEqual([]);
+  });
+
+  it("is told to end only after a slow look at what it started, and says so before that is known to have gone", async () => {
+    // Windows, on a list that is written here and comes late.
+    const said: string[] = [];
+    let lists = 0;
+    const list = async () => {
+      lists += 1;
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      const [pid] = pids();
+      return [{ pid: 1, parent: 0, started: "2020-01-01T00:00:00.0Z" }, ...(alive(pid!) ? [{ pid: pid!, parent: 1, started: new Date().toISOString() }] : [])];
+    };
+    const client = new ProgramClient(program(), { cwd: dir, onProcess: (_pid, now) => { said.push(now); }, processes: { list, kill: () => { said.push("killed"); } } });
+    cleanups.push(() => client.close());
+    await client.initialize("test", live());
+    await client.close();
+    expect(noted().at(-1)).toMatchObject({ ended: true });
+    expect(said).toEqual(["running", "over", "gone"]);
+    expect(lists).toBe(2);
+  });
 
   // Windows has no way to hold a process.
   it.skipIf(process.platform === "win32")("when its helper no longer listens and the folder is to go", async () => {

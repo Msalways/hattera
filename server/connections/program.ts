@@ -17,10 +17,11 @@ import { idValue } from "../mcp-frame.ts";
 import { type AnswerRoom, answerTo, type BeforeSending, frameText, handshake, MAX_REMOTE_MCP_BYTES, McpHttpError, McpRpcError, type RemoteMcpClient, unwrap } from "../mcp-http.ts";
 import { type TextMessage, textMessages } from "../mcp-message-text.ts";
 import { proxyCleaner } from "../mcp-remote-errors.ts";
-import { ProcessTree } from "../process-tree.ts";
+import { ProcessTree, type ProcessTreeSystem } from "../process-tree.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 
-export type ProgramState = "running" | "gone" | "not known";
+/** "over": it has ended, and it is not known yet whether all it started has. */
+export type ProgramState = "running" | "over" | "gone" | "not known";
 
 /** What a connection's helper asks of an app, however it is reached. */
 export type AppClient = Pick<RemoteMcpClient, "streamEnded" | "initialize" | "request" | "notify" | "listen" | "lostSession" | "close">;
@@ -28,8 +29,8 @@ export type AppClient = Pick<RemoteMcpClient, "streamEnded" | "initialize" | "re
 /** How long a program that was told to stop has to end by itself, and then to
  * obey SIGTERM. With the second killCliTree waits after SIGKILL that is less
  * than a helper has to stop (STOP_MS in supervisor.ts). On Windows the looks
- * at the list of processes come on top, so a helper may be ended before it is
- * done: then nobody knows what its programs had started. */
+ * at the list of processes come on top, the first of them before the program
+ * is told, and a helper has that much longer there (lookMs). */
 const LEAVE_MS = 1_000;
 const TERM_MS = 2_000;
 /** What a program has written before it ended is read for this long. */
@@ -73,6 +74,8 @@ export interface ProgramOptions {
   /** Told of the process, and once it is gone: with what it started, or
    * without anybody knowing that. */
   onProcess?: (pid: number, now: ProgramState) => void;
+  /** Where no process group holds together what it starts: on Windows. */
+  processes?: ProcessTreeSystem;
 }
 
 interface Pending {
@@ -112,7 +115,10 @@ export class ProgramClient implements AppClient {
     const { child } = this;
     const { pid } = child;
     if (pid) options.onProcess?.(pid, "running");
-    if (pid && process.platform === "win32") this.tree = new ProcessTree(pid, () => child.exitCode === null && child.signalCode === null);
+    if (pid && (options.processes || process.platform === "win32")) {
+      this.tree = new ProcessTree(pid, () => child.exitCode === null && child.signalCode === null, options.processes);
+      child.once("exit", () => options.onProcess?.(pid, "over"));
+    }
     child.once("error", () => { if (pid === undefined) this.failedToStart(); });
     // Read, so that it can go on, and kept nowhere: it often holds secrets.
     child.stderr.resume();

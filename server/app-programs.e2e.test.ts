@@ -20,12 +20,13 @@ import { LISTED_TOOLS_MAX } from "./mcp-directory.ts";
 import { RemoteMcpClient } from "./mcp-http.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
-import { SHORT_LIMITS } from "./testing/short-limits.ts";
+import { SHORT_LIMITS_OF_PROGRAMS } from "./testing/short-limits.ts";
 import { startSpineHarness, type SpineHarness } from "./testing/spine-harness.ts";
 import { fixtureRepo, OWNER } from "./testing/workspace-fixture.ts";
 
 const MODEL = STATIC_CLAUDE_MODELS.default;
-/** Longer than two minutes of a program that runs with SHORT_LIMITS. */
+/** Longer than two minutes of a program that runs with SHORT_LIMITS_OF_PROGRAMS,
+ * and than the least it leaves a limit. */
 const LONG_MS = 8_000;
 const TOOLS = ["count", "commit", "wait", ...Array.from({ length: LISTED_TOOLS_MAX }, (_, n) => `report_${n}`)];
 /** Writes down each start and its end: `folder` is where it works, `there`
@@ -146,8 +147,8 @@ describe("with the process table and work copies", () => {
     expect([alive(second.pid), second.folder === first!.folder]).toEqual([true, false]);
     const { entries } = await api("GET", "/api/workspaces/janitor");
     expect(entries.filter((entry: any) => entry.class === "remove"), JSON.stringify(entries)).toHaveLength(1);
-    await api("POST", "/api/workspaces/janitor/apply", {});
-    expect(existsSync(second.folder!)).toBe(false);
+    const cleared = await api("POST", "/api/workspaces/janitor/apply", {});
+    expect(existsSync(second.folder!), `${JSON.stringify(cleared)}\n${h.output()}`).toBe(false);
     expect(alive(second.pid)).toBe(false);
     expect(lines().filter((line) => line.pid === second.pid).at(-1)).toMatchObject({ there: true });
     // The other chat's program is not touched by that.
@@ -203,10 +204,12 @@ describe("with the process table and work copies", () => {
     await endTurn(`${group.threadId}.${bot.id}`, busyOf(bot));
     const third = starts().at(-1)!;
     expect([existsSync(third.folder!), alive(third.pid)]).toEqual([true, true]);
+    const from = Date.now();
     await api("DELETE", `/api/bots/${bot.id}`);
-    expect(existsSync(third.folder!)).toBe(false);
+    const took = Date.now() - from;
+    expect(existsSync(third.folder!), h.output()).toBe(false);
     for (const { pid } of [main!, third]) await gone(pid);
-    expect(lines().filter((line) => line.pid === third.pid).at(-1)).toMatchObject({ there: true });
+    expect(lines().filter((line) => line.pid === third.pid).at(-1), `deleted in ${took} ms\n${h.output()}`).toMatchObject({ there: true });
   }, hostTimeout(120_000));
 
   // What a process leaves behind on Windows is told apart by its tree
@@ -252,9 +255,9 @@ describe("a call that takes longer than two minutes, with every limit shortened"
       "} });",
       'const children = createRequire(import.meta.url)("node:child_process");',
       "const { fork } = children;",
-      `children.fork = (entry, args, options) => fork(entry, args, { ...options, execArgv: [...options.execArgv, "--import", ${JSON.stringify(SHORT_LIMITS)}] });`,
+      `children.fork = (entry, args, options) => fork(entry, args, { ...options, execArgv: [...options.execArgv, "--import", ${JSON.stringify(SHORT_LIMITS_OF_PROGRAMS)}] });`,
       "syncBuiltinESMExports();",
-      `await import(${JSON.stringify(SHORT_LIMITS)});`,
+      `await import(${JSON.stringify(SHORT_LIMITS_OF_PROGRAMS)});`,
     ].join("\n"));
     const engine = (id: "codex" | "pi", env: Record<string, string>) => {
       const cli = join(dir, `${id}.mjs`);
@@ -296,7 +299,7 @@ describe("a call that takes longer than two minutes, with every limit shortened"
   async function ask(id: "codex" | "pi", ...asked: { method: string; params: unknown }[]): Promise<any[]> {
     await expect.poll(() => givenTo(id), { timeout: hostTimeout(30_000) }).toBeDefined();
     const { program, env } = givenTo(id)!;
-    const proxy = spawn(program.command, ["--import", SHORT_LIMITS, ...program.args], { env: { PATH: process.env.PATH, ...env }, stdio: ["pipe", "pipe", "inherit"] });
+    const proxy = spawn(program.command, ["--import", SHORT_LIMITS_OF_PROGRAMS, ...program.args], { env: { PATH: process.env.PATH, ...env }, stdio: ["pipe", "pipe", "inherit"] });
     try {
       const replies = new Map<number, (value: any) => void>();
       createInterface({ input: proxy.stdout }).on("line", (line) => { const frame = JSON.parse(line); replies.get(frame.id)?.(frame); });
@@ -352,7 +355,7 @@ describe("a call that takes longer than two minutes, with every limit shortened"
   }, hostTimeout(90_000));
 
   // Its limits are not shortened: the server starts its program for the app
-  // with an environment of its own, without SHORT_LIMITS. This is about the way
+  // with an environment of its own, without SHORT_LIMITS_OF_PROGRAMS. This is about the way
   // there, search and permission included; that no limit is left on it is shown
   // in mcp-remote-proxy.test.ts.
   it("is answered to a model's API", async () => {
@@ -377,7 +380,10 @@ describe("a call that takes longer than two minutes, with every limit shortened"
       const bot = await botWithDesk("Long API", "openaiCompat", "fixture-model");
       await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Use the desk." });
       const card = async () => (await h.messages(bot.threadId)).find((message) => message.kind === "options" && message.card?.requestId && !message.card.answered)?.card.requestId;
-      await expect.poll(card, { timeout: hostTimeout(30_000) }).toBeDefined();
+      // Without the app the turn ends, and says why there.
+      const said = async () => (await h.messages(bot.threadId)).map((message) => message.tool?.name ?? message.text ?? message.kind);
+      try { await expect.poll(card, { timeout: hostTimeout(30_000) }).toBeDefined(); }
+      catch (error) { throw new Error(`no question came: ${JSON.stringify(await said())}\n${h.output()}`, { cause: error }); }
       await api("POST", `/api/threads/${bot.threadId}/respond`, { requestId: await card(), behavior: "allow" });
       await expect.poll(() => told, { timeout: hostTimeout(60_000) }).toContain("waited");
     } finally {
