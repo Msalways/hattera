@@ -265,6 +265,19 @@ describe("a stop in between", () => {
     expect(h.runs().filter((one) => one.events)).toEqual([]);
   });
 
+  it("remembers what was begun for a routine that went off meanwhile, until the app ends it", async () => {
+    const h = await ready();
+    const made = h.manager.create({ name: "Mail", prompt: "Read it.", botId: "bot-a", starts: [mailStart], enabled: true }, person);
+    h.post.duringBegin = () => { h.manager.update(made.id, { enabled: false }, person); };
+    h.post.stopTrouble = new Error("offline");
+    await h.watcher.tick();
+    expect(h.store.watches()).toMatchObject([{ routineId: made.id, bookmark: "0" }]);
+    h.post.stopTrouble = null;
+    await h.at(start + 5 * MINUTE);
+    await h.at(start + 10 * MINUTE);
+    expect([h.post.stopped, h.store.watches()]).toEqual([[made.id], []]);
+  });
+
   it("does not turn a routine off when it stops during the first look", async () => {
     const h = await ready();
     h.post.duringBegin = () => { h.watcher.stop(); h.close(); };
@@ -897,6 +910,96 @@ describe("on a full disk", () => {
     for (let at = MINUTE; at < 7 * MINUTE; at += MINUTE) await h.at(start + 2 * HOUR + at);
     expect(h.one(id).notWatching).toBeUndefined();
     expect(h.outcomes(id)).toEqual(["started"]);
+  });
+
+  it("knows a disk that is really full, whatever SQLite has undone by itself", async () => {
+    const h = await ready(), id = await h.on();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    undo.push(() => said.mockRestore());
+    h.db.exec("CREATE TABLE filler (x BLOB)");
+    h.db.exec(`PRAGMA max_page_count = ${(h.db.prepare("PRAGMA page_count").get() as { page_count: number }).page_count}`);
+    for (const size of [4_000, 100, 1]) {
+      try { for (;;) h.db.prepare("INSERT INTO filler VALUES (zeroblob(?))").run(size); } catch { /* full */ }
+    }
+    for (let at = 0; at < 50; at++) h.post.items.push(mail(`m${at} ${"long ".repeat(60)}`, start + MINUTE));
+    const { looks } = h.post;
+    for (let at = 5 * MINUTE; at < 15 * MINUTE; at += MINUTE / 6) await h.at(start + at);
+    expect(h.post.looks - looks).toBe(2);
+    expect(said).toHaveBeenCalledTimes(1);
+    expect(h.told).toEqual(["Postbox: no-store"]);
+    expect(h.one(id).notWatching).toMatchObject({ file: "full" });
+    expect(h.runs()).toEqual([]);
+    h.db.exec("PRAGMA max_page_count = 1000000");
+    await h.at(start + 15 * MINUTE);
+    expect(h.one(id).notWatching).toBeUndefined();
+    expect(h.outcomes(id).length).toBeGreaterThan(1);
+  });
+
+  it("keeps the events of a routine that this version cannot read", async () => {
+    const h = await ready(), id = await h.on(), gone = await h.on();
+    h.post.items.push(mail("m1", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    h.close();
+    const saved = JSON.parse(readFileSync(h.file, "utf8"));
+    saved.routines = saved.routines.filter((row: { id: string }) => row.id !== gone).map((row: { id: string }) => ({ id: row.id, from: "a later version" }));
+    const said = vi.spyOn(console, "warn").mockImplementation(() => {});
+    undo.push(() => said.mockRestore());
+    const again = (routines: unknown[]) => {
+      writeFileSync(h.file, JSON.stringify({ ...saved, routines }));
+      h.close = h.open();
+      h.watcher.start();
+      h.watcher.stop();
+    };
+    // One that does not even say which it is may be any of them.
+    again([...saved.routines, { from: "a later version" }]);
+    expect([h.outcomes(id), h.outcomes(gone)]).toEqual([["started"], ["started"]]);
+    h.close();
+    again(saved.routines);
+    expect(h.manager.listRoutines()).toEqual([]);
+    expect([h.outcomes(id), h.outcomes(gone)]).toEqual([["started"], []]);
+  });
+
+  it("is never felt by an app that tells something at that moment", async () => {
+    const h = await ready();
+    await h.on({ starts: [requestStart] });
+    const [watch] = h.store.watches();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = [vi.spyOn(h.store, "watch"), vi.spyOn(h.store, "watches")];
+    for (const one of failing) one.mockImplementation(() => { throw full(); });
+    undo.push(() => { for (const one of [...failing, said]) one.mockRestore(); });
+    const event = { key: "r1", at: start, fields: { title: "r1", draft: false } };
+    h.code.items.push(event);
+    expect(() => h.code.listener!.arrived(watch!, [event])).not.toThrow();
+    expect(() => h.code.listener!.interrupted()).not.toThrow();
+    expect(h.told).toEqual(["Code Host: no-store"]);
+    for (const one of failing) one.mockRestore();
+    await h.at(start + 6 * MINUTE);
+    expect(h.runs()).toHaveLength(1);
+  });
+
+  const timeAfter = (ms: number) => { const at = new Date(start + ms); return `${String(at.getHours()).padStart(2, "0")}:00`; };
+
+  it("neither rests longer nor stops the routine's own times for a run whose event cannot be read", async () => {
+    const h = await ready();
+    h.busy = true;
+    const id = await h.on({ schedule: { type: "daily", time: timeAfter(6 * HOUR), weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    h.post.items.push(mail("m1", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "queued" }]));
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = vi.spyOn(h.store, "tooLate").mockImplementation(() => { throw full(); });
+    undo.push(() => { failing.mockRestore(); said.mockRestore(); });
+    const { looks } = h.post;
+    expect(h.manager.wakeHold(0)).toEqual({ hold: false });
+    for (let at = 5 * MINUTE; at <= 16 * MINUTE; at += MINUTE / 2) { h.now = start + at; await h.manager.tick(); await h.watcher.tick(); }
+    expect(h.post.looks).toBeGreaterThan(looks);
+    failing.mockRestore();
+    h.noStore = true;
+    for (let at = 1; at <= 26; at++) { h.now = start + at * HOUR; await h.manager.tick(); }
+    const runs = h.runs().filter((run) => run.routineId === id);
+    expect(runs.filter(({ triggerSource }) => triggerSource === "app")).toMatchObject([{ status: "missed", error: expect.stringContaining("too old") }]);
+    expect(runs.some(({ triggerSource }) => triggerSource === "schedule")).toBe(true);
+    expect(h.one(id).skippedRuns ?? 0).toBe(0);
   });
 
   it("starts Hattera all the same, and does afterwards what a start puts in order", async () => {

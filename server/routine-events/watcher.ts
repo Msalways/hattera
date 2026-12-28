@@ -6,13 +6,13 @@
 // An app that cannot be watched is never silent: the routine says since when
 // and why, and the person is told once.
 import { firstUnmet } from "../../shared/routine-conditions.ts";
-import { LOOK_MINUTES, START_LIMITS, type AppStart, type OfferedStart, type StoreTrouble, type WatchTrouble } from "../../shared/routine-starts.ts";
+import { EVENT_MAX_AGE_MS, LOOK_MINUTES, START_LIMITS, type AppStart, type OfferedStart, type StoreTrouble, type WatchTrouble } from "../../shared/routine-starts.ts";
 import { appStarts, type RoutineVersion } from "../../shared/routine-version.ts";
 import type { Routine } from "../../shared/routines.ts";
 import { MOST_PAST, type StartPast } from "../../shared/routine-tryout.ts";
 import type { RoutineManager, RoutineRun, WantedWatch } from "../routines.ts";
 import { WatchProblem, sourceOf, type EventSource, type FoundEvent, type Look, type Watch } from "./source.ts";
-import { clipped, isLate, type RoutineEventStore, type WaitingEvent, type WatchRow } from "./store.ts";
+import { clipped, isLate, TOO_OLD, type RoutineEventStore, type WaitingEvent, type WatchRow } from "./store.ts";
 import { storeTrouble, storeTroubleWords } from "./store-trouble.ts";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
@@ -34,7 +34,7 @@ const KEEP_AGAIN_MS = 5 * MINUTE;
 /** An end that the app does not confirm is not asked for longer than this. */
 const STOP_TRIES = 20;
 
-type Manager = Pick<RoutineManager, "wantedWatches" | "eventRules" | "startFromEvent" | "runForEvent" | "refuseWatch" | "watchingChanged" | "listRoutines">;
+type Manager = Pick<RoutineManager, "wantedWatches" | "eventRules" | "startFromEvent" | "runForEvent" | "refuseWatch" | "watchingChanged" | "savedRoutineIds">;
 
 export interface RoutineWatcherOptions {
   /** Null while hattera.db is not open. */
@@ -122,8 +122,9 @@ export class RoutineWatcher {
       const runId = manager.runForEvent(id);
       if (runId) store.settle(id, "started", this.now(), { runId });
     }
-    // Null while the routines cannot be read: none of them is gone then.
-    if (manager.wantedWatches()) store.forgetOthers(manager.listRoutines().map(({ id }) => id));
+    // Null while not every routine can be read: none of them is gone then.
+    const saved = manager.savedRoutineIds();
+    if (saved) store.forgetOthers(saved);
     this.inOrder = true;
   }
   /** A routine is deleted, and its events with it. That it is gone holds also
@@ -136,15 +137,16 @@ export class RoutineWatcher {
     }
   }
   /** Whether a run that an event started, and that waited, may still start. */
-  stillStarts({ events = [] }: Pick<RoutineRun, "events">, now: number): string | null {
+  stillStarts({ events = [], createdAt }: Pick<RoutineRun, "events" | "createdAt">, now: number): string | null {
     try {
       const store = this.options.store();
-      return store ? store.tooLate(events, now) : "wait";
+      if (store) return store.tooLate(events, now);
     } catch (error) {
       // One run that waits must not hold up the others.
-      if (!this.couldNotKeep(error)) throw error;
-      return "wait";
+      if (!this.couldNotKeep(error)) console.error("routine: what started a run that waits could not be read", error);
     }
+    // Its event cannot be read, and is at least as old as the run.
+    return now - createdAt > EVENT_MAX_AGE_MS ? TOO_OLD : "wait";
   }
   /** Something changed that it should look at now. */
   wake(): void {
@@ -265,7 +267,9 @@ export class RoutineWatcher {
     if (!store) return this.sayNoStore(wanted);
     const before = this.cannotKeep, now = this.now();
     // Routines that went on meanwhile say it too.
-    if (before && now >= before.since && now < before.retryAt) return this.sayNoStore(wanted);
+    if (before && now < before.retryAt && before.retryAt - now <= KEEP_AGAIN_MS) return this.sayNoStore(wanted);
+    // Only here is it tried again, so only here does another rest begin.
+    if (before) before.retryAt = now + KEEP_AGAIN_MS;
     try {
       if (before) {
         // A round can go by without a write, and that shows nothing. What
@@ -315,7 +319,9 @@ export class RoutineWatcher {
     if (this.halted) return true;
     const now = this.now();
     if (!this.cannotKeep) console.error("routine: what an app told could not be kept, and is tried again every few minutes", error);
-    this.cannotKeep = { since: this.cannotKeep?.since ?? now, retryAt: now + KEEP_AGAIN_MS, error };
+    // Others fail meanwhile too, and must not make the rest longer.
+    const { since, retryAt } = this.cannotKeep ?? { since: now, retryAt: now + KEEP_AGAIN_MS };
+    this.cannotKeep = { since, retryAt, error };
     this.options.onStoreUse?.(error);
     this.sayNoStore(this.options.manager().wantedWatches() ?? []);
     return true;
@@ -361,7 +367,11 @@ export class RoutineWatcher {
       }
       if (this.halted) return;
       if (!this.stillWanted(watch)) {
-        await inTime((signal) => source.stop(watch, signal)).catch(() => {});
+        try { await inTime((signal) => source.stop(watch, signal)); }
+        catch {
+          // Only this says what was begun there: kept, so that a later round ends it.
+          if (!this.halted) store.begin(watch, watch.since, { events: [], bookmark: present.bookmark }, this.now(), undefined);
+        }
         return;
       }
       const now = this.now();
@@ -449,7 +459,9 @@ export class RoutineWatcher {
       early.push(...events);
       return;
     }
-    const row = store?.watch(named);
+    let row: WatchRow | undefined;
+    try { row = store?.watch(named); }
+    catch (error) { return this.lookEverywhere(error); }
     if (!store || !row || row.state !== "on" || !this.options.manager().wantedWatches()?.some((one) => nameOf(one) === nameOf(row) && one.since === row.since)) return;
     try { store.save(row, row.since, checked({ events }), this.now()); }
     catch (error) {
@@ -464,15 +476,21 @@ export class RoutineWatcher {
   private catchUpOn(source: EventSource): void {
     const store = this.options.store();
     if (!store || this.halted) return;
-    this.lookAgain(store, store.watches().filter((row) => sourceOf([source], row.start) && row.failure !== "busy"));
+    let rows: WatchRow[];
+    try { rows = store.watches(); }
+    catch (error) { return this.lookEverywhere(error); }
+    this.lookAgain(store, rows.filter((row) => sourceOf([source], row.start) && row.failure !== "busy"));
   }
   private lookAgain(store: RoutineEventStore, rows: WatchRow[]): void {
-    // It is told in the source's own turn, which this must never end.
     try { for (const row of rows) store.lookSoon(row, this.now()); }
-    catch (error) {
-      if (!this.couldNotKeep(error)) console.error("routine: a look at an app could not be noted", error);
-      this.slept = true;
-    }
+    catch (error) { return this.lookEverywhere(error); }
+    this.wake();
+  }
+  /** Where to look could not be read or noted. This is told in the source's
+   * own turn, which must never end by it. */
+  private lookEverywhere(error: unknown): void {
+    if (!this.couldNotKeep(error)) console.error("routine: a look at an app could not be noted", error);
+    this.slept = true;
     this.wake();
   }
 

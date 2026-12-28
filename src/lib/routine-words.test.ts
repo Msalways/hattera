@@ -9,7 +9,7 @@ it("says what is wrong with Hattera's own file and what to do, or only that it c
     notWatching: { since: 0, why: "no-store", app: "Postbox", ...(file ? { file } : {}) },
   } as unknown as Routine);
   expect(words("full")).toContain("sees in Postbox: the disk is full. Make room.");
-  expect(words("damaged")).toContain("is damaged. Needs you says what to do.");
+  expect(words("damaged")).toContain("is damaged. The owner sees in Needs you what to do.");
   expect(words("newer")).toContain("Update Hattera.");
   expect(words()).toContain("cannot use its file for this");
 });

@@ -29,6 +29,7 @@ import { HdbOpenError } from "../hdb/open.ts";
 import type { StoreFailure } from "../hdb/store.ts";
 import { boundText } from "../live/tool-events.ts";
 import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
+import { storeWords } from "../hdb/damage.ts";
 import { NEEDS_YOU_TEXT_CHARS } from "./sources.ts";
 
 export const HEALTH_SOURCE = "health";
@@ -48,7 +49,7 @@ export function storeFailureItems(failure: StoreFailure | null): NeedsYouOpen[] 
     mode: "both",
     blocking: false,
     durable: true,
-    ...(words ? { text: boundText(words, NEEDS_YOU_TEXT_CHARS) } : {}),
+    ...(words ? { text: boundText(storeWords(words), NEEDS_YOU_TEXT_CHARS) } : {}),
   }];
 }
 
@@ -76,7 +77,7 @@ export function spineHealthItems(facts: SpineHealthFacts): NeedsYouOpen[] {
     mode: "both",
     blocking: notStarted,
     durable: true,
-    ...(words?.trim() ? { text: boundText(words.trim(), NEEDS_YOU_TEXT_CHARS) } : {}),
+    ...(words?.trim() ? { text: boundText(storeWords(words.trim()), NEEDS_YOU_TEXT_CHARS) } : {}),
   }];
 }
 
