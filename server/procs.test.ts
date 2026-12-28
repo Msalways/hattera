@@ -8,6 +8,8 @@ import {
   assertSafeCliArgv,
   describeSpawnFailure,
   estimatedWindowsCommandLineChars,
+  recordStartedElsewhere,
+  setCliProcessRecorder,
   spawnCli,
   WINDOWS_SAFE_COMMAND_LINE_CHARS,
 } from "./procs.ts";
@@ -62,6 +64,22 @@ describe("Windows CLI argument safety", () => {
       setup: false,
     });
     expect(failure.message).not.toContain("private prompt contents");
+  });
+});
+
+describe("a process that another one of Hattera's started", () => {
+  it.each([true, false])("is recorded with its folder, and as ended with what is known of what it started (%s)", (treeKnown) => {
+    const seen: unknown[] = [];
+    setCliProcessRecorder({ spawned: (child, spawn) => {
+      seen.push(spawn);
+      child.once("exit", (code, _signal, known) => { seen.push([code, known]); });
+    } });
+    try {
+      const gone = recordStartedElsewhere(4_000_000, "/work");
+      expect(seen).toMatchObject([{ pid: 4_000_000, cwd: "/work" }]);
+      gone(treeKnown);
+      expect(seen[1]).toEqual([null, treeKnown]);
+    } finally { setCliProcessRecorder(null); }
   });
 });
 

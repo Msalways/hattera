@@ -28,15 +28,19 @@ import {
   type DirectoryContext,
 } from "./mcp-directory.ts";
 import {
+  type BeforeSending,
   MAX_REMOTE_MCP_BYTES,
   McpHttpError,
   McpRpcError,
+  OUTCOME_UNKNOWN,
   REMOTE_MCP_CONFIG_ENV,
   REMOTE_MCP_STARTUP_MS,
   RemoteMcpClient,
   plainHttpProxyFetch,
+  refusesRequest,
   remoteMcpSpec,
 } from "./mcp-http.ts";
+import { EDITION_HEADER, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE } from "./connections/types.ts";
 import { CREDENTIALS_REFUSED, addressProblem, remoteErrorCleaner } from "./mcp-remote-errors.ts";
 import { NEGOTIATED_TOOL_CALL_FIELDS, idValue, mcpLine, misspellsToolMethod, readMcpMessage, type McpRequest } from "./mcp-frame.ts";
 import { lenientToolValidator, schemaProblems } from "./mcp-schema-validator.ts";
@@ -112,6 +116,8 @@ function directorySettings(raw: string | undefined): { server: string; scope: To
 const directory = directorySettings(settings.OMB_REMOTE_MCP_DIRECTORY);
 
 const remoteErrorText = remoteErrorCleaner(spec);
+/** The address is Hattera's own gateway, which says when nothing was performed. */
+const throughGateway = spec.headers[EDITION_HEADER] !== undefined;
 const allowed = (name: string) => !directory?.scope || allowsTool(directory.scope, { kind: "mcp", server: directory.server, name });
 
 // ── the directory (only with OMB_REMOTE_MCP_DIRECTORY) ──
@@ -147,23 +153,39 @@ const connect = () => new RemoteMcpClient(spec, {
 const NAME = "Hattera tool proxy";
 let client = connect();
 let opened: Promise<unknown> = Promise.resolve();
-/** The server's session as it is now. The older transport carries every answer
- * on one stream; when that has ended, the session went with it, and the next
- * request opens another, as an engine's own client would. */
+/** Whose session the server does not know any more, or could not be opened. */
+let gone: RemoteMcpClient | undefined;
+/** The server's session as it is now. It ends with the older transport's one
+ * stream, which carries every answer, or when the server says that it does not
+ * know it: the next request opens another, as an engine's own client would. */
 async function session(): Promise<RemoteMcpClient> {
-  if (client.streamEnded) {
+  if (client.streamEnded || client === gone) {
     void client.close();
     const next = client = connect();
     opened = next.initialize(NAME, AbortSignal.timeout(REMOTE_MCP_STARTUP_MS));
-    // One that could not be opened is closed, which ends its stream as well.
-    opened.catch(() => next.close());
+    opened.catch(() => {
+      gone = next;
+      return next.close();
+    });
   }
   await opened;
   return client;
 }
+/** A request in that session. A server that does not know it did not take the
+ * request, so that is sent once more in a new one. */
+async function ask(method: string, params: unknown, signal: AbortSignal, before?: BeforeSending): Promise<unknown> {
+  const current = await session();
+  try { return await current.request(method, params, signal, before); }
+  catch (failure) {
+    if (!await current.lostSession(failure, signal)) throw failure;
+    if (client === current) gone = current;
+    const next = await session().catch(() => { throw failure; });
+    return next.request(method, params, signal, before);
+  }
+}
 /** The engine's own handshake. */
 function initialize(signal: AbortSignal): Promise<unknown> {
-  if (client.streamEnded) client = connect();
+  if (client.streamEnded || client === gone) client = connect();
   return client.initialize(NAME, signal);
 }
 const pending = new Map<string, AbortController>();
@@ -179,7 +201,7 @@ async function readCatalog(): Promise<CatalogTool[]> {
   const cursors = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < CATALOG_PAGES; page += 1) {
-    const result = await (await session()).request("tools/list", cursor === undefined ? {} : { cursor }, signal);
+    const result = await ask("tools/list", cursor === undefined ? {} : { cursor }, signal);
     if (!isRecord(result) || !Array.isArray(result.tools)) throw new Error("invalid tool catalog");
     for (const tool of result.tools) {
       if (isRecord(tool) && typeof tool.name === "string" && tool.name.trim()) tools.push(tool as CatalogTool);
@@ -239,25 +261,33 @@ function currentCatalog(signal: AbortSignal): Promise<Catalog> {
   return raced(loading, signal);
 }
 
+const LIST_LATE = "This app's list of tools did not come in time, so nothing was sent to it. Try again later.";
+/** The catalog for one call, which waits for it no longer than for a list. */
+async function catalogFor(signal: AbortSignal): Promise<Catalog> {
+  const late = AbortSignal.timeout(CATALOG_MS);
+  try { return await currentCatalog(AbortSignal.any([signal, late])); }
+  catch (failure) { throw late.aborted && !signal.aborted ? new Refusal(-32603, LIST_LATE) : failure; }
+}
+
 /** `params` is what to read, `exact` the same params to send on. */
-async function callTool(params: unknown, exact: unknown, signal: AbortSignal): Promise<unknown> {
+async function callTool(params: unknown, exact: unknown, signal: AbortSignal, before: BeforeSending): Promise<unknown> {
   if (!isRecord(params) || typeof params.name !== "string" || (params.arguments !== undefined && !isRecord(params.arguments))) {
     throw new Refusal(-32602, "Invalid tool call");
   }
   // With the directory on these names always mean the directory: a catalog
   // that uses one of them itself is searched, never listed.
-  if (params.name === SEARCH_TOOL) return (await currentCatalog(signal)).tools.search(params.arguments);
-  if (params.name === DESCRIBE_TOOL) return (await currentCatalog(signal)).tools.describe(params.arguments);
+  if (params.name === SEARCH_TOOL) return (await catalogFor(signal)).tools.search(params.arguments);
+  if (params.name === DESCRIBE_TOOL) return (await catalogFor(signal)).tools.describe(params.arguments);
   if (params.name === CALL_TOOL) {
-    const call = (await currentCatalog(signal)).tools.call(params.arguments);
+    const call = (await catalogFor(signal)).tools.call(params.arguments);
     if ("answer" in call) return call.answer;
     // The catalog holds only selected tools; checked again all the same.
     if (!allowed(call.name)) return { content: [{ type: "text", text: SELECTION_EXCLUDES }], isError: true };
-    return (await session()).request("tools/call", { ...(isRecord(params._meta) ? { _meta: params._meta } : {}), name: call.name, arguments: exactArguments(exact) }, signal);
+    return ask("tools/call", { ...(isRecord(params._meta) ? { _meta: params._meta } : {}), name: call.name, arguments: exactArguments(exact) }, signal, before);
   }
   // A tool listed while the catalog was small stays callable by its name.
   if (!allowed(params.name)) throw new Refusal(-32602, SELECTION_EXCLUDES);
-  return (await session()).request("tools/call", exact, signal);
+  return ask("tools/call", exact, signal, before);
 }
 
 /** The arguments inside call_tool's own, with every number as written. */
@@ -266,7 +296,7 @@ function exactArguments(params: unknown): Json {
   return isRecord(outer) ? outer : {};
 }
 
-async function directed(message: Json, exact: Json, signal: AbortSignal): Promise<unknown> {
+async function directed(message: Json, exact: Json, signal: AbortSignal, before: BeforeSending): Promise<unknown> {
   if (message.method === "initialize") {
     const result = await initialize(signal);
     if (!isRecord(result)) return result;
@@ -283,8 +313,8 @@ async function directed(message: Json, exact: Json, signal: AbortSignal): Promis
     const { tools, searched } = await currentCatalog(signal);
     return { tools: searched ? tools.listed(context) : tools.tools };
   }
-  if (message.method === "tools/call") return callTool(message.params, exact.params, signal);
-  return (await session()).request(message.method as string, exact.params, signal);
+  if (message.method === "tools/call") return callTool(message.params, exact.params, signal, before);
+  return ask(message.method as string, exact.params, signal);
 }
 
 async function handle(message: McpRequest, exact: Json): Promise<void> {
@@ -310,18 +340,20 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
   if (pending.has(id)) { error(exact.id, -32600, "Duplicate request ID"); return; }
   const controller = new AbortController();
   pending.set(id, controller);
-  // A tool call has no deadline of its own here: the engine keeps its own
-  // (Gemini CLI and Qwen Code wait ten minutes) and cancels through this
-  // proxy, which cancels upstream. Only the directory, mounted for engines
-  // that cannot search tools, keeps two minutes.
-  const deadline = message.method !== "tools/call" ? 30_000 : directory ? 120_000 : undefined;
-  const signal = deadline === undefined ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(deadline)]);
+  // A tool call has no deadline of its own here, with the directory or
+  // without: the engine keeps its own (Gemini CLI waits ten minutes), or none,
+  // and cancels through this proxy, which cancels upstream.
+  const calls = message.method === "tools/call";
+  const signal = calls ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+  /** The call went out, so without an answer nobody knows what came of it. */
+  let sent = false;
+  const before = async () => { sent = calls; };
   try {
     const result = directory
-      ? await directed(message, exact, signal)
+      ? await directed(message, exact, signal, before)
       : message.method === "initialize"
         ? await initialize(signal)
-        : await (await session()).request(message.method, exact.params, signal);
+        : await ask(message.method, exact.params, signal, before);
     if (message.method === "initialize") initialized = true;
     send({ jsonrpc: "2.0", id: exact.id, result });
   } catch (failure) {
@@ -329,11 +361,16 @@ async function handle(message: McpRequest, exact: Json): Promise<void> {
     // server's own JSON-RPC error is its answer (a bad argument, an unknown
     // id), relayed with its code once nothing configured or secret is left.
     const elsewhere = addressProblem(failure);
-    if (failure instanceof Refusal) error(exact.id, failure.code, failure.message);
+    const unsure = sent && !(failure instanceof McpHttpError && (failure.neverSent || refusesRequest(failure)));
+    const refused = throughGateway && failure instanceof McpHttpError ? failure.notPerformed : undefined;
+    if (refused !== undefined) error(exact.id, NOT_PERFORMED_CODE, decodeURIComponent(refused));
+    else if (failure instanceof Refusal) error(exact.id, failure.code, failure.message);
     else if (failure instanceof McpRpcError) error(exact.id, failure.code ?? -32603, remoteErrorText(failure.detail));
-    else if (elsewhere) error(exact.id, -32603, elsewhere);
+    else if (elsewhere) error(exact.id, unsure ? OUTCOME_UNKNOWN_CODE : -32603, unsure ? `${elsewhere} ${OUTCOME_UNKNOWN}` : elsewhere);
     else if (failure instanceof McpHttpError && failure.status === 401) error(exact.id, -32603, CREDENTIALS_REFUSED);
-    else error(exact.id, signal.aborted ? -32800 : -32603, signal.aborted ? "MCP request cancelled" : "Remote MCP request failed");
+    else if (signal.aborted) error(exact.id, -32800, unsure ? `MCP request cancelled after it had been sent. ${OUTCOME_UNKNOWN}` : "MCP request cancelled");
+    else if (unsure) error(exact.id, OUTCOME_UNKNOWN_CODE, `The app gave no usable answer. ${OUTCOME_UNKNOWN}`);
+    else error(exact.id, -32603, "Remote MCP request failed");
   } finally { pending.delete(id); }
 }
 

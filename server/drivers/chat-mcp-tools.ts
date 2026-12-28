@@ -2,7 +2,8 @@
 // owned by the caller; only registered, schema-validated calls reach this file.
 import { createHash } from "node:crypto";
 import type { ValidateFunction } from "ajv";
-import { CHANGED, CHANGED_CODE, connectionIdentity, EDITION_HEADER } from "../connections/types.ts";
+import { CHANGED_CODE, connectionIdentity, EDITION_HEADER, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE } from "../connections/types.ts";
+import type { MissingApp } from "../connections/missing.ts";
 import { childEnv, CONTAINER_CLIENT, DESKTOP_SESSION, DIRECT, TOOL_HOMES, TOOL_SETTINGS } from "../child-env.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -10,7 +11,7 @@ import { killCliTree, spawnCli } from "../procs.ts";
 import { chatImage, type ChatImagePart } from "./chat-images.ts";
 import { CALL_TOOL, directoryCallTarget, isDirectoryTool } from "../mcp-directory.ts";
 import { mcpStdioServer } from "../mcp-gate-config.ts";
-import { REMOTE_MCP_STARTUP_MS, remoteMcpSpec } from "../mcp-http.ts";
+import { OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS, remoteMcpSpec } from "../mcp-http.ts";
 import { compileToolSchema } from "../mcp-schema-validator.ts";
 import { allowsTool, canUseMcpServer, parseToolScope, type ToolScope } from "../../shared/tool-scope.ts";
 
@@ -30,8 +31,13 @@ export interface ChatToolCallView { title: string; input: Record<string, unknown
 /** The transport cannot safely continue this turn. A dispatched operation may
  * already have taken effect, so callers must not retry it through a new round. */
 export class ChatToolSessionError extends Error {}
+/** Hattera's own word that a call was not performed. The model reads it and
+ * the turn goes on. */
+class NotPerformed extends Error {}
 export interface ChatToolSession {
   definitions: ChatToolDefinition[];
+  /** The bot's own apps this turn goes on without. */
+  missing: MissingApp[];
   validate(name: string, args: unknown): void;
   /** A searched server's search_tools and describe_tool read only its
    * catalog, so they need no card; call_tool is shown as the tool it runs.
@@ -44,6 +50,17 @@ export interface ChatToolSession {
 }
 
 type Server = { command: string; args: string[]; env: Record<string, string> };
+/** A server that started, and its tools. */
+interface Mount {
+  name: string;
+  client: ChatMcpClient;
+  launch: string;
+  builtInBrowser: boolean;
+  agents: boolean;
+  hostComputer: boolean;
+  machine: boolean;
+  tools: unknown[];
+}
 /** A provider-safe tool name: the server's name and the tool's, joined. */
 function chatToolName(server: string, tool: string): string {
   return `${server}_${tool}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 64) || "mcp_tool";
@@ -87,7 +104,7 @@ class ChatMcpClient {
   private frames = 0;
   private closed = false;
   private closing?: Promise<void>;
-  private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+  private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void; lost(error: Error): void }>();
 
   /** It answers with what Hattera's own gateway says (connections/gateway.ts). */
   private readonly throughGateway: boolean;
@@ -115,7 +132,7 @@ class ChatMcpClient {
   private fail(error: Error): void {
     if (this.closed) return;
     this.closed = true;
-    for (const entry of this.pending.values()) entry.reject(error);
+    for (const entry of this.pending.values()) entry.lost(error);
     this.pending.clear();
     // Capture rejection here; mount/execute finally await close and surface it.
     void this.close().catch(() => {});
@@ -124,7 +141,7 @@ class ChatMcpClient {
   close(): Promise<void> {
     if (this.closing) return this.closing;
     this.closed = true;
-    for (const entry of this.pending.values()) entry.reject(new Error("MCP session closed"));
+    for (const entry of this.pending.values()) entry.lost(new Error("MCP session closed"));
     this.pending.clear();
     this.buffer = "";
     // Confirm within the codebase-default grace: Windows reaps the tree via
@@ -169,8 +186,9 @@ class ChatMcpClient {
       this.pending.delete(message.id);
       // An app's own words are not passed on; these are Hattera's, known by a
       // code that its gateway lets no app use.
-      if ("error" in message) entry.reject(new Error(this.throughGateway && object(message.error) && message.error.code === CHANGED_CODE
-        ? CHANGED : "MCP request failed; inspect the configured integration"));
+      const { code, message: words } = this.throughGateway && object(message.error) ? message.error : {};
+      if ((code === CHANGED_CODE || code === NOT_PERFORMED_CODE) && typeof words === "string") entry.reject(new NotPerformed(words));
+      else if ("error" in message) entry.reject(new Error(code === OUTCOME_UNKNOWN_CODE ? `The app did not finish this call. ${OUTCOME_UNKNOWN}` : "MCP request failed; inspect the configured integration"));
       else if (!("result" in message)) entry.reject(new Error("MCP response has no result"));
       else entry.resolve(message.result);
     }
@@ -189,20 +207,22 @@ class ChatMcpClient {
           this.pending.delete(id);
           if (error) reject(error); else resolve(value);
         };
+        /** Given up after it was sent. */
+        const lost = (error: Error) => finish(method === "tools/call" ? new Error(`${error.message}. ${OUTCOME_UNKNOWN}`) : error);
         const cancel = () => {
           try { this.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id, reason: "Cancelled" } }); }
           catch { /* cleanup owns transport failure */ }
-          finish(aborted());
+          lost(aborted());
         };
-        const timer = setTimeout(() => finish(new Error("MCP request timed out; execution outcome may be uncertain")), timeout);
+        const timer = setTimeout(() => lost(new Error("MCP request timed out")), timeout);
         timer.unref();
         signal.addEventListener("abort", cancel, { once: true });
-        this.pending.set(id, { resolve: (value) => finish(undefined, value), reject: (error) => finish(error) });
+        this.pending.set(id, { resolve: (value) => finish(undefined, value), reject: finish, lost });
         try { this.write({ jsonrpc: "2.0", id, method, params }); }
         catch { finish(new Error("MCP request could not be sent")); }
       });
     } catch (error) {
-      await this.close();
+      if (!(error instanceof NotPerformed)) await this.close();
       throw error;
     }
   }
@@ -289,14 +309,15 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     servers.push([name, descriptor]);
   }
   if (servers.length > 32) throw new Error("MCP server count exceeds the 32-server limit");
-  const clients: ChatMcpClient[] = [];
+  const clients = new Map<Server, ChatMcpClient>();
+  const missing: MissingApp[] = [];
   let closed = false;
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
     if (closing) return closing;
     closed = true;
     signal.removeEventListener("abort", cancel);
-    closing = Promise.allSettled(clients.map((client) => client.close())).then((results) => {
+    closing = Promise.allSettled([...clients.values()].map((client) => client.close())).then((results) => {
       if (results.some((result) => result.status === "rejected")) throw new ChatToolSessionError("MCP server shutdown could not be confirmed; execution outcome may be uncertain");
     });
     return closing;
@@ -305,16 +326,43 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
   signal.addEventListener("abort", cancel, { once: true });
   const definitions: ChatToolDefinition[] = [];
   const registered = new Map<string, { client: ChatMcpClient; server: string; launch: string; builtInBrowser: boolean; agents: boolean; hostComputer: boolean; machine: boolean; name: string; schema: ValidateFunction; searched: boolean }>();
+  const register = (mount: Mount) => {
+    const { name: server, client, launch, builtInBrowser, agents, hostComputer, machine, tools } = mount;
+    const originalNames = new Set<string>();
+    for (const tool of tools) {
+      if (!object(tool) || typeof tool.name !== "string" || !tool.name.trim() || originalNames.has(tool.name)) throw new Error("MCP server advertised an invalid or duplicate tool name");
+      originalNames.add(tool.name);
+      if (definitions.length >= TOOL_COUNT) throw new Error("MCP tool count exceeds the 128-tool limit");
+      if (!object(tool.inputSchema) || tool.inputSchema.type !== "object") throw new Error("MCP tools require an object input schema");
+      if (Buffer.byteLength(JSON.stringify(tool.inputSchema)) > SCHEMA_BYTES) throw new Error("MCP tool schema exceeds the 64KB limit");
+      const schema = compileToolSchema(tool.inputSchema);
+      const parameters = { ...tool.inputSchema };
+      const constraints: Record<string, unknown> = {};
+      if (computerUse) {
+        for (const key of ["anyOf", "oneOf", "allOf", "not"]) {
+          if (key in parameters) { constraints[key] = parameters[key]; delete parameters[key]; }
+        }
+      }
+      const description = (typeof tool.description === "string" ? tool.description : "Configured MCP tool") +
+        (Object.keys(constraints).length ? " Additional argument constraints (validated before execution): " + JSON.stringify(constraints) : "");
+      const base = chatToolName(server, tool.name);
+      let name = base;
+      for (let index = 2; registered.has(name); index += 1) { const suffix = `_${index}`; name = base.slice(0, 64 - suffix.length) + suffix; }
+      registered.set(name, { client, server, launch, builtInBrowser, agents, hostComputer, machine, name: tool.name, schema, searched: searchable.has(server) });
+      definitions.push({ type: "function", function: { name, description, parameters } });
+      if (Buffer.byteLength(JSON.stringify(definitions)) > CATALOG_BYTES) throw new Error("MCP tool catalog exceeds the 1MB limit");
+    }
+  };
   try {
     if (signal.aborted) throw aborted();
     // Start independent servers concurrently; consume results in config order
     // so names and collision suffixes remain stable across startup timings.
-    const mounts = await Promise.allSettled(servers.map(async ([name, descriptor]) => {
+    const mounts = await Promise.allSettled(servers.map(async ([name, descriptor]): Promise<Mount> => {
       if (signal.aborted || closed) throw aborted();
       // Every mounted MCP server can return images when the caller enables
       // image delivery, including custom servers. Text stays bounded below.
       const client = new ChatMcpClient(descriptor, computerUse, descriptor === integrations?.localComputer, throughGateway.has(descriptor));
-      clients.push(client);
+      clients.set(descriptor, client);
       // A searched server's three directory tools are already narrowed to
       // the selection by the proxy, which checks call_tool's target as well.
       const include = (tool: unknown) => scope === undefined || (object(tool) && typeof tool.name === "string"
@@ -332,32 +380,18 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         hostComputer: descriptor === integrations?.localComputer && integrations?.localComputer?.scope === "local-computer",
         machine: descriptor === integrations?.localComputer && integrations?.localComputer?.scope !== "local-computer", tools };
     }));
-    for (const mount of mounts) {
-      if (mount.status === "rejected") throw mount.reason;
-      const { name: server, client, launch, builtInBrowser, agents, hostComputer, machine, tools } = mount.value;
-      const originalNames = new Set<string>();
-      for (const tool of tools) {
-        if (!object(tool) || typeof tool.name !== "string" || !tool.name.trim() || originalNames.has(tool.name)) throw new Error("MCP server advertised an invalid or duplicate tool name");
-        originalNames.add(tool.name);
-        if (definitions.length >= TOOL_COUNT) throw new Error("MCP tool count exceeds the 128-tool limit");
-        if (!object(tool.inputSchema) || tool.inputSchema.type !== "object") throw new Error("MCP tools require an object input schema");
-        if (Buffer.byteLength(JSON.stringify(tool.inputSchema)) > SCHEMA_BYTES) throw new Error("MCP tool schema exceeds the 64KB limit");
-        const schema = compileToolSchema(tool.inputSchema);
-        const parameters = { ...tool.inputSchema };
-        const constraints: Record<string, unknown> = {};
-        if (computerUse) {
-          for (const key of ["anyOf", "oneOf", "allOf", "not"]) {
-            if (key in parameters) { constraints[key] = parameters[key]; delete parameters[key]; }
-          }
-        }
-        const description = (typeof tool.description === "string" ? tool.description : "Configured MCP tool") +
-          (Object.keys(constraints).length ? " Additional argument constraints (validated before execution): " + JSON.stringify(constraints) : "");
-        const base = chatToolName(server, tool.name);
-        let name = base;
-        for (let index = 2; registered.has(name); index += 1) { const suffix = `_${index}`; name = base.slice(0, 64 - suffix.length) + suffix; }
-        registered.set(name, { client, server, launch, builtInBrowser, agents, hostComputer, machine, name: tool.name, schema, searched: searchable.has(server) });
-        definitions.push({ type: "function", function: { name, description, parameters } });
-        if (Buffer.byteLength(JSON.stringify(definitions)) > CATALOG_BYTES) throw new Error("MCP tool catalog exceeds the 1MB limit");
+    for (const [index, mount] of mounts.entries()) {
+      const [name, descriptor] = servers[index]!;
+      const before = definitions.length;
+      try {
+        if (mount.status === "rejected") throw mount.reason;
+        register(mount.value);
+      } catch (error) {
+        // One of the bot's apps never stops the turn; Hattera's own tools do.
+        if (signal.aborted || closed || !connections.has(descriptor)) throw error;
+        for (const { function: { name: tool } } of definitions.splice(before)) registered.delete(tool);
+        missing.push({ name, why: mount.status === "rejected" ? "unreachable" : "tools" });
+        await clients.get(descriptor)?.close();
       }
     }
     if (signal.aborted || closed) throw aborted();
@@ -389,7 +423,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
     return { title: chatToolName(tool.server, runs), input: object(args.arguments) ? args.arguments : {}, ask: true, ...kept };
   };
   return {
-    definitions, validate, view, close,
+    definitions, missing, validate, view, close,
     async execute(name, args, callSignal) {
       validate(name, args);
       if (callSignal.aborted) { await close(); throw aborted(); }
@@ -412,6 +446,7 @@ export async function mountChatTools(integrations: SendTurnInput["integrations"]
         return { text: boundedText(parts.join("\n") || (images.length ? "Screenshot captured." : "(empty result)")), ok: result.isError !== true && unsupported === 0,
           ...(images.length ? { images } : {}) };
       } catch (error) {
+        if (error instanceof NotPerformed) return { text: error.message, ok: false };
         await close();
         throw new ChatToolSessionError(error instanceof Error ? error.message : "MCP transport failed; execution outcome may be uncertain");
       }

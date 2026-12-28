@@ -83,6 +83,7 @@ import { migration0103Levels } from "./0103_levels.ts";
 import { migration0104LevelUpkeep } from "./0104_level_upkeep.ts";
 import { migration0105CommitMakers } from "./0105_commit_makers.ts";
 import { migration0106ConnectionCalls } from "./0106_connection_calls.ts";
+import { migration0107ProcessTree } from "./0107_process_tree.ts";
 import { migration0108RoutineEvents } from "./0108_routine_events.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
@@ -167,5 +168,6 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0104LevelUpkeep,
   migration0105CommitMakers,
   migration0106ConnectionCalls,
+  migration0107ProcessTree,
   migration0108RoutineEvents,
 ];

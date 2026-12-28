@@ -30,13 +30,13 @@
 // goes on meanwhile.
 import { execFile, execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { childEnv, DIRECT } from "../child-env.ts";
 import { ulid } from "../hdb/ulid.ts";
 import type { CliProcessRecorder } from "../procs.ts";
-import { canonicalPath as canonical } from "../workspaces/real-path.ts";
+import { folderHolds } from "../workspaces/real-path.ts";
 
 export type ProcessState = "live" | "exited" | "reaped" | "gone";
 
@@ -71,6 +71,8 @@ export interface ProcessRow {
   /** The folder it was started in, as given; null when the spawn named
    * none (0090). */
   cwd: string | null;
+  /** It has ended, and nobody knows whether what it started has (0107). */
+  treeUnknown: boolean;
 }
 
 /** Filled once `looked` settles. */
@@ -108,16 +110,21 @@ export interface ProcessStore {
   register(spawn: { pid: number; pgid: number | null; sessionKey?: string | null; cwd?: string | null }): ProcessRow;
   /** Its start time and executable, read just after the spawn. */
   noteFacts(id: string, facts: ProcessFacts | null): void;
-  /** Removes the ended rows no run owns that ended before `before`. */
+  /** It exited (a clean exit or not). `treeKnown` false: what it started may
+   * still run. */
+  exited(id: string, exitCode: number | null, treeKnown?: boolean): void;
+  /** Removes the ended rows no run owns that ended before `before`, but none
+   * that `treeUnknownUnder` still counts. */
   prune(before: number): void;
-  /** It exited (a clean exit or not). */
-  exited(id: string, exitCode: number | null): void;
   get(id: string): ProcessRow | null;
   /** Live rows of a run (P2-13 stops a run's processes). */
   liveForRun(runId: string): ProcessRow[];
   /** Live rows whose working folder is `folder` or inside it, whatever
    * spawned them (A4: a review checkout is in use while one runs there). */
   liveUnder(folder: string): ProcessRow[];
+  /** Rows of this boot whose working folder is `folder` or inside it, and that
+   * have ended without anybody knowing whether what they started has. */
+  treeUnknownUnder(folder: string): ProcessRow[];
   /** Whether the process of a live row is still there (P2-14's probe after
    * a sleep): its pid exists and, when its start time and executable were
    * read, they still match. A row whose facts were never read counts as
@@ -125,8 +132,8 @@ export interface ProcessStore {
   isAlive(row: ProcessRow): boolean;
   /** Stops a cancelled run's processes (P2-13): each live process this boot
    * spawned for the run gets SIGTERM (its group; Windows ends its tree),
-   * then SIGKILL after the grace if it has not exited. Returns the rows
-   * signalled. */
+   * then SIGKILL after the grace for what is left of its group. Answers at
+   * once with the rows it stops. */
   stopRun(runId: string, options?: { graceMs?: number }): { stopped: ProcessRow[]; done: Promise<void> };
   /** At the start: stop earlier boots' orphans. */
   sweep(options?: { graceMs?: number }): SweepReport;
@@ -147,6 +154,7 @@ interface Row {
   started_at: number;
   ended_at: number | null;
   cwd: string | null;
+  tree_unknown: number;
 }
 
 function toProcess(row: Row): ProcessRow {
@@ -165,11 +173,16 @@ function toProcess(row: Row): ProcessRow {
     startedAt: Number(row.started_at),
     endedAt: row.ended_at === null ? null : Number(row.ended_at),
     cwd: row.cwd ?? null,
+    treeUnknown: row.tree_unknown === 1,
   };
 }
 
 /** Default grace between SIGTERM and SIGKILL for a reaped orphan. */
 export const ORPHAN_GRACE_MS = 5_000;
+/** The longest a SIGTERM waits for the system to say who is in the group. */
+const MEMBERS_WITHIN_MS = 500;
+
+const pause = (ms: number) => new Promise<null>((resolve) => { setTimeout(() => resolve(null), ms).unref?.(); });
 
 export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now, control: ProcessControl = osProcessControl()): ProcessStore {
   const { db, bootId } = hdb;
@@ -177,8 +190,22 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
     const row = db.prepare("SELECT * FROM run_processes WHERE id = ?").get(id) as Row | undefined;
     return row ? toProcess(row) : null;
   };
-  const end = (id: string, state: Exclude<ProcessState, "live">, exitCode: number | null = null) => {
-    db.prepare("UPDATE run_processes SET state = ?, exit_code = ?, ended_at = ? WHERE id = ? AND state = 'live'").run(state, exitCode, now(), id);
+  const end = (id: string, state: Exclude<ProcessState, "live">, exitCode: number | null = null, treeKnown = true) => {
+    db.prepare("UPDATE run_processes SET state = ?, exit_code = ?, ended_at = ?, tree_unknown = ? WHERE id = ? AND state = 'live'").run(state, exitCode, now(), treeKnown ? 0 : 1, id);
+  };
+
+  /** SIGKILL for what is left of groups that got a SIGTERM. `before`: who was
+   * in each of them then. Rejects when the system does not answer. */
+  const endLeft = async (rows: readonly ProcessRow[], before: Map<number, string[]>): Promise<void> => {
+    const later = await control.members(rows.map((row) => row.pid));
+    for (const { pid, pgid } of rows) {
+      const left = later.get(pid) ?? [];
+      if (!left.length) continue;
+      if (left.some((member) => before.get(pid)?.includes(member))) control.signal({ pid, pgid }, "SIGKILL");
+      // The group went away in the grace period, and its number may be
+      // another program's by now.
+      else console.log(`[processes] what runs in the group of process ${pid} now is left alone: it cannot be told from another program`);
+    }
   };
 
   return {
@@ -198,23 +225,23 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
       if (!facts) return;
       db.prepare("UPDATE run_processes SET os_start_time = ?, exe = ? WHERE id = ?").run(facts.startTime, facts.exe, id);
     },
-    exited(id, exitCode) {
-      end(id, "exited", exitCode);
+    exited(id, exitCode, treeKnown) {
+      end(id, "exited", exitCode, treeKnown);
     },
     prune(before) {
-      db.prepare("DELETE FROM run_processes WHERE state <> 'live' AND run_id IS NULL AND ended_at < ?").run(before);
+      db.prepare("DELETE FROM run_processes WHERE state <> 'live' AND run_id IS NULL AND ended_at < ? AND (tree_unknown = 0 OR boot_id <> ?)").run(before, bootId);
     },
     get,
     liveForRun(runId) {
       return (db.prepare("SELECT * FROM run_processes WHERE run_id = ? AND state = 'live' ORDER BY started_at, id").all(runId) as unknown as Row[]).map(toProcess);
     },
     liveUnder(folder) {
-      const base = canonical(folder);
       return (db.prepare("SELECT * FROM run_processes WHERE state = 'live' AND cwd IS NOT NULL ORDER BY started_at, id").all() as unknown as Row[]).map(toProcess)
-        .filter((row) => {
-          const inside = relative(base, canonical(row.cwd!));
-          return inside === "" || (!inside.startsWith("..") && !isAbsolute(inside));
-        });
+        .filter((row) => folderHolds(folder, row.cwd!));
+    },
+    treeUnknownUnder(folder) {
+      return (db.prepare("SELECT * FROM run_processes WHERE tree_unknown = 1 AND boot_id = ? AND cwd IS NOT NULL ORDER BY started_at, id").all(bootId) as unknown as Row[]).map(toProcess)
+        .filter((row) => folderHolds(folder, row.cwd!));
     },
     isAlive(row) {
       const seen = control.facts([row.pid]).get(row.pid);
@@ -226,17 +253,18 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
       // checks start time and executable before it signals.
       const rows = (db.prepare("SELECT * FROM run_processes WHERE run_id = ? AND state = 'live' AND boot_id = ? ORDER BY started_at, id").all(runId, bootId) as unknown as Row[])
         .map(toProcess).filter(signalable);
-      for (const row of rows) control.signal(row, "SIGTERM");
-      const done = !rows.length ? Promise.resolve() : new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          // A process that exited in the grace period has its row ended; its
-          // pid may already belong to another process.
-          for (const row of rows) if (get(row.id)?.state === "live") control.signal(row, "SIGKILL");
-          resolve();
-        }, graceMs);
-        timer.unref?.();
-      });
-      return { stopped: rows, done };
+      const live = (row: ProcessRow) => db.isOpen && get(row.id)?.state === "live";
+      const stop = async (): Promise<void> => {
+        // Windows has no groups, and ends the tree at once.
+        const before = process.platform === "win32" ? null : await Promise.race([control.members(rows.map((row) => row.pid)), pause(MEMBERS_WITHIN_MS)]).catch(() => null);
+        for (const row of rows) if (live(row) || before?.get(row.pid)?.length) control.signal(row, "SIGTERM");
+        await pause(graceMs);
+        if (before && await endLeft(rows, before).then(() => true, () => false)) return;
+        // The system does not say who is left. One that exited meanwhile has
+        // its row ended; its pid may already belong to another process.
+        for (const row of rows) if (live(row)) control.signal(row, "SIGKILL");
+      };
+      return { stopped: rows, done: rows.length ? stop() : Promise.resolve() };
     },
     sweep({ graceMs = ORPHAN_GRACE_MS } = {}) {
       const rows = (db.prepare("SELECT * FROM run_processes WHERE state = 'live' AND boot_id != ? ORDER BY started_at, id").all(bootId) as unknown as Row[]).map(toProcess);
@@ -266,7 +294,8 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
             continue;
           }
           if (verdict.is === "gone") {
-            end(row.id, "gone");
+            // Windows keeps no group by which to see what it had started.
+            end(row.id, "gone", null, row.pgid !== null);
             report.gone.push(get(row.id)!);
           }
           if (verdict.why) report.left.push({ row: get(row.id)!, why: verdict.why });
@@ -277,16 +306,8 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
       });
       report.done = report.looked.then(async () => {
         if (!report.reaped.length) return;
-        await new Promise<void>((resolve) => { setTimeout(resolve, graceMs).unref?.(); });
-        const later = await control.members(report.reaped.map((row) => row.pid));
-        for (const { pid, pgid } of report.reaped) {
-          const left = later.get(pid) ?? [];
-          if (!left.length) continue;
-          if (left.some((member) => before.get(pid)?.includes(member))) control.signal({ pid, pgid }, "SIGKILL");
-          // The group went away in the grace period, and its number may be
-          // another program's by now.
-          else console.log(`[processes] what runs in the group of process ${pid} now is left alone: it cannot be told from another program`);
-        }
+        await pause(graceMs);
+        await endLeft(report.reaped, before);
       }).catch((error: unknown) => {
         console.error(`[processes] whether every process an earlier start left has ended could not be looked at: ${error instanceof Error ? error.message : String(error)}`);
       });
@@ -619,9 +640,9 @@ export function createProcessRecorder(processes: ProcessStore, open: () => boole
       const row = noted("process-register", `could not record process ${spawn.pid}`,
         () => processes.register({ pid: spawn.pid, pgid: spawn.pgid, sessionKey: spawn.owner.threadId ?? null, cwd: spawn.cwd }));
       if (!row) return;
-      child.once("exit", (code) => {
+      child.once("exit", (code, _signal, treeKnown) => {
         starts.ended(row.id);
-        noted("process-exit", `could not record the exit of process ${spawn.pid}`, () => processes.exited(row.id, code));
+        noted("process-exit", `could not record the exit of process ${spawn.pid}`, () => processes.exited(row.id, code, treeKnown));
         watch.exited(row.id);
       });
       starts.add(row.id, spawn.pid);

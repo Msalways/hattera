@@ -1347,7 +1347,7 @@ describe("OpenCode session variants", () => {
   it("is stored as a status row the person always sees", () => {
     const source = readFileSync(new URL("../../runtime.ts", import.meta.url), "utf8");
     const handler = source.slice(source.indexOf('case "runtime.notice":'), source.indexOf('case "runtime.error":'));
-    expect(handler).toContain("name: `notice: ${event.message.slice(0, 240)}`");
+    expect(handler).toMatch(/kind: "activity", tool: \{ name: `notice: \$\{event\.message[^`]*`, ok: true \}/);
   });
 
   it("still switches to a model the session offers", async () => {

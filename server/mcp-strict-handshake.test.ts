@@ -182,9 +182,10 @@ describe("strict initialize fixture", () => {
 
   // An ACP agent that connected to a URL server by itself waited as long as
   // its own MCP timeout (Gemini CLI, Qwen Code: ten minutes). Through the
-  // proxy a long call must not be cut at the proxy's old two minutes; only
-  // the tool directory keeps them. The clock runs fifty times fast here.
-  it("lets a long call finish through an ACP mount; only the tool directory keeps its two minutes", async () => {
+  // proxy a long call must not be cut at the proxy's old two minutes, with the
+  // tool directory (Pi, a model's API) or without. The clock runs fifty times
+  // fast here.
+  it("lets a long call finish through an ACP mount, and through the tool directory", async () => {
     fake = await startFakeHttpMcp({ tools: TOOLS, callDelayMs: 3_000 });
     const acp = startProxy(mcpStdioServer({ type: "http", url: fake.url, headers: {} }, { nodeEnv: { ELECTRON_RUN_AS_NODE: "1" } })!, FAST_CLOCK);
     await acp(1, "initialize", CODEX);
@@ -192,7 +193,7 @@ describe("strict initialize fixture", () => {
     const stopped = once(child!, "close"); child!.kill(); await stopped;
     const searched = startProxy(mcpStdioServer({ type: "http", url: fake.url, headers: {} }, { directory: { name: "voluum" } })!, FAST_CLOCK);
     await searched(1, "initialize", CODEX);
-    expect((await searched(2, "tools/call", { name: "report", arguments: {} })).error).toEqual({ code: -32800, message: "MCP request cancelled" });
+    expect((await searched(2, "tools/call", { name: "report", arguments: {} })).result.content[0].text).toBe("remote execution recorded");
   }, 20_000);
 
   // An internal http:// server reachable only through the person's
