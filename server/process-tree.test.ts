@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { type ListedProcess, oneAtATime, parseProcessList, ProcessTree } from "./process-tree.ts";
 
-const at = (second: number) => `2026-12-28T10:00:${String(second).padStart(2, "0")}.0000000Z`;
+const at = (second: number) => `2026-01-05T10:00:${String(second).padStart(2, "0")}.0000000Z`;
 
 function system(listed: ListedProcess[]) {
   const state = { all: listed as ListedProcess[] | undefined, killed: [] as number[], deaf: new Set<number>() };
@@ -44,12 +44,60 @@ describe("what a program started", () => {
       const windows = system(listed);
       return new ProcessTree(10, () => runs, windows, started).end(1_000).then((gone) => [gone, windows.state.killed]);
     };
+    const before = "2026-01-05T09:59:00.0000000Z";
+    const SYSTEM = { pid: 1, parent: 0, started: before };
     // It left nothing: another's child is older than it.
-    expect(await ended([OTHER, { pid: 14, parent: 10, started: "2026-12-28T09:59:00.0000000Z" }])).toEqual([true, []]);
-    expect(await ended([OTHER, { ...APP, started: at(1) }])).toEqual([false, []]);
-    // It is in the list, or has to be: that list says nothing of it.
-    expect(await ended([OTHER, WRAPPER])).toEqual([false, []]);
-    expect(await ended([OTHER], true)).toEqual([false, []]);
+    expect(await ended([SYSTEM, OTHER, { pid: 14, parent: 10, started: before }])).toEqual([true, []]);
+    expect(await ended([SYSTEM, OTHER, { ...APP, started: at(1) }])).toEqual([false, []]);
+    // Nobody saw what it had started, so one that lost its parent since may
+    // come from that: here npx started a shell, and that one the app.
+    expect(await ended([SYSTEM, OTHER, BROWSER])).toEqual([false, []]);
+    // A list that does not have it while it runs says nothing.
+    expect(await ended([SYSTEM, OTHER], true)).toEqual([false, []]);
+  });
+
+  it("is asked about again after it has ended, with what was known then", async () => {
+    const windows = system([WRAPPER, APP]);
+    let runs = true;
+    const tree = new ProcessTree(10, () => runs, windows);
+    await tree.look();
+    runs = false;
+    const listed = [OTHER, APP, { ...BROWSER, parent: 13 }];
+    windows.state.all = undefined;
+    expect(await tree.end(1_000)).toBe(false);
+    const again = () => new ProcessTree(10, () => false, windows, 0, JSON.parse(JSON.stringify(tree.known())));
+    // What was its own is ended. Of what others started, nothing counts.
+    windows.state.all = listed;
+    expect(await again().end(1_000)).toBe(true);
+    expect(windows.state.killed).toEqual([11]);
+  });
+
+  it("is not settled while one that may be its own runs, or what that one started, and is once they have ended", async () => {
+    const [SYSTEM, long] = [{ pid: 1, parent: 0, started: "2020-01-01T00:00:00.0000000Z" }, { ...OTHER, started: "2020-01-01T00:00:00.0000000Z" }];
+    const windows = system([SYSTEM, long, APP]);
+    const tree = ProcessTree.unseen(10, Date.parse(at(1)), Date.parse(at(5)), windows);
+    expect(await tree.end(1_000)).toBe(false);
+    windows.state.all = [SYSTEM, long, APP, { pid: 15, parent: 11, started: at(40) }];
+    expect(await tree.end(1_000)).toBe(false);
+    windows.state.all = [SYSTEM, long, { pid: 15, parent: 11, started: at(40) }];
+    expect(await tree.end(1_000)).toBe(false);
+    // Started and left behind between two lists.
+    windows.state.all = [SYSTEM, long, { pid: 17, parent: 15, started: at(41) }];
+    expect(await tree.end(1_000)).toBe(false);
+    expect(windows.state.killed).toEqual([]);
+    // What came after it had ended, from others, does not count.
+    windows.state.all = [SYSTEM, long, { pid: 16, parent: 77, started: at(41) }];
+    expect(await tree.end(1_000)).toBe(true);
+  });
+
+  it("is looked at again while it runs when the first look failed", async () => {
+    const windows = system([WRAPPER, APP]);
+    let asked = 0;
+    const tree = new ProcessTree(10, () => true, { ...windows, list: async () => { asked += 1; return asked > 1 ? windows.list() : undefined; } });
+    tree.lookLater(5);
+    await expect.poll(() => tree.known().seen).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(asked).toBe(2);
   });
 
   it("is asked for once more when a list could not be read", async () => {

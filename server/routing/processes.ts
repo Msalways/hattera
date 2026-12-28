@@ -30,11 +30,13 @@
 // goes on meanwhile.
 import { execFile, execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { uptime } from "node:os";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { childEnv, DIRECT } from "../child-env.ts";
 import { ulid } from "../hdb/ulid.ts";
+import { ProcessTree, type ProcessTreeSystem, type SeenTree, windowsProcesses } from "../process-tree.ts";
 import type { CliProcessRecorder } from "../procs.ts";
 import { folderHolds } from "../workspaces/real-path.ts";
 
@@ -103,6 +105,8 @@ export interface ProcessControl {
   members(leaders: readonly number[]): Promise<Map<number, string[]>>;
   /** Stops a process tree: POSIX signals its group, Windows ends its tree. */
   signal(row: Pick<ProcessRow, "pid" | "pgid">, signal: "SIGTERM" | "SIGKILL"): void;
+  /** Where no group holds together what a process started: on Windows. */
+  trees?: ProcessTreeSystem;
 }
 
 export interface ProcessStore {
@@ -111,8 +115,8 @@ export interface ProcessStore {
   /** Its start time and executable, read just after the spawn. */
   noteFacts(id: string, facts: ProcessFacts | null): void;
   /** It exited (a clean exit or not). `treeKnown` false: what it started may
-   * still run. */
-  exited(id: string, exitCode: number | null, treeKnown?: boolean): void;
+   * still run, and `tree` is what is known of that. */
+  exited(id: string, exitCode: number | null, treeKnown?: boolean, tree?: SeenTree): void;
   /** Removes the ended rows no run owns that ended before `before`, but none
    * that `treeUnknownUnder` still counts. */
   prune(before: number): void;
@@ -122,9 +126,12 @@ export interface ProcessStore {
   /** Live rows whose working folder is `folder` or inside it, whatever
    * spawned them (A4: a review checkout is in use while one runs there). */
   liveUnder(folder: string): ProcessRow[];
-  /** Rows of this boot whose working folder is `folder` or inside it, and that
-   * have ended without anybody knowing whether what they started has. */
+  /** Rows whose working folder is `folder` or inside it, and that have ended
+   * without anybody knowing whether what they started has. */
   treeUnknownUnder(folder: string): ProcessRow[];
+  /** Asks again about those, or about all of them, ends what is known to come
+   * from them, and settles each of which nothing runs. Never rejects. */
+  settleTrees(folder?: string): Promise<void>;
   /** Whether the process of a live row is still there (P2-14's probe after
    * a sleep): its pid exists and, when its start time and executable were
    * read, they still match. A row whose facts were never read counts as
@@ -181,6 +188,10 @@ function toProcess(row: Row): ProcessRow {
 export const ORPHAN_GRACE_MS = 5_000;
 /** The longest a SIGTERM waits for the system to say who is in the group. */
 const MEMBERS_WITHIN_MS = 500;
+/** How long what a program left has to go once it was ended. */
+const TREE_END_MS = 2_000;
+/** The clock may have been set a little since the computer was started. */
+const CLOCK_CHANGED_MS = 60_000;
 
 const pause = (ms: number) => new Promise<null>((resolve) => { setTimeout(() => resolve(null), ms).unref?.(); });
 
@@ -190,6 +201,10 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
     const row = db.prepare("SELECT * FROM run_processes WHERE id = ?").get(id) as Row | undefined;
     return row ? toProcess(row) : null;
   };
+  /** What is known of the rows treeUnknownUnder counts, while this runs. */
+  const trees = new Map<string, ProcessTree>();
+  const treeUnknown = (folder?: string) => (db.prepare("SELECT * FROM run_processes WHERE tree_unknown = 1 ORDER BY started_at, id").all() as unknown as Row[]).map(toProcess)
+    .filter((row) => folder === undefined || (row.cwd !== null && folderHolds(folder, row.cwd)));
   const end = (id: string, state: Exclude<ProcessState, "live">, exitCode: number | null = null, treeKnown = true) => {
     db.prepare("UPDATE run_processes SET state = ?, exit_code = ?, ended_at = ?, tree_unknown = ? WHERE id = ? AND state = 'live'").run(state, exitCode, now(), treeKnown ? 0 : 1, id);
   };
@@ -225,11 +240,13 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
       if (!facts) return;
       db.prepare("UPDATE run_processes SET os_start_time = ?, exe = ? WHERE id = ?").run(facts.startTime, facts.exe, id);
     },
-    exited(id, exitCode, treeKnown) {
+    exited(id, exitCode, treeKnown, tree) {
       end(id, "exited", exitCode, treeKnown);
+      const row = tree && get(id);
+      if (row?.treeUnknown) trees.set(id, new ProcessTree(row.pid, () => false, control.trees, row.startedAt, tree));
     },
     prune(before) {
-      db.prepare("DELETE FROM run_processes WHERE state <> 'live' AND run_id IS NULL AND ended_at < ? AND (tree_unknown = 0 OR boot_id <> ?)").run(before, bootId);
+      db.prepare("DELETE FROM run_processes WHERE state <> 'live' AND run_id IS NULL AND ended_at < ? AND tree_unknown = 0").run(before);
     },
     get,
     liveForRun(runId) {
@@ -239,9 +256,26 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
       return (db.prepare("SELECT * FROM run_processes WHERE state = 'live' AND cwd IS NOT NULL ORDER BY started_at, id").all() as unknown as Row[]).map(toProcess)
         .filter((row) => folderHolds(folder, row.cwd!));
     },
-    treeUnknownUnder(folder) {
-      return (db.prepare("SELECT * FROM run_processes WHERE tree_unknown = 1 AND boot_id = ? AND cwd IS NOT NULL ORDER BY started_at, id").all(bootId) as unknown as Row[]).map(toProcess)
-        .filter((row) => folderHolds(folder, row.cwd!));
+    treeUnknownUnder: treeUnknown,
+    async settleTrees(folder) {
+      const booted = Date.now() - uptime() * 1_000 - CLOCK_CHANGED_MS;
+      const gone = async (row: ProcessRow): Promise<boolean> => {
+        // The computer was started since, and nothing outlives that.
+        if (row.startedAt < booted) return true;
+        if (!control.trees) return false;
+        const tree = trees.get(row.id) ?? ProcessTree.unseen(row.pid, row.startedAt, row.endedAt ?? now(), control.trees);
+        trees.set(row.id, tree);
+        return tree.end(TREE_END_MS, 1);
+      };
+      try {
+        await Promise.all(treeUnknown(folder).map(async (row) => {
+          if (!await gone(row) || !db.isOpen) return;
+          db.prepare("UPDATE run_processes SET tree_unknown = 0 WHERE id = ?").run(row.id);
+          trees.delete(row.id);
+        }));
+      } catch (error) {
+        console.error(`[processes] whether what ended programs had started still runs could not be asked: ${error instanceof Error ? error.message : String(error)}`);
+      }
     },
     isAlive(row) {
       const seen = control.facts([row.pid]).get(row.pid);
@@ -345,6 +379,7 @@ export function osProcessControl(platform: NodeJS.Platform = process.platform): 
     facts: (pids) => readProcessFactsSync(pids, platform),
     look: (pids) => readProcessesNow(pids, platform),
     members: (leaders) => readGroups(leaders, platform),
+    ...(platform === "win32" ? { trees: windowsProcesses } : {}),
     signal(row, signal) {
       if (platform === "win32") {
         // No groups: taskkill ends the tree, by force (no TERM on Windows).
@@ -640,9 +675,9 @@ export function createProcessRecorder(processes: ProcessStore, open: () => boole
       const row = noted("process-register", `could not record process ${spawn.pid}`,
         () => processes.register({ pid: spawn.pid, pgid: spawn.pgid, sessionKey: spawn.owner.threadId ?? null, cwd: spawn.cwd }));
       if (!row) return;
-      child.once("exit", (code, _signal, treeKnown) => {
+      child.once("exit", (code, _signal, treeKnown, tree) => {
         starts.ended(row.id);
-        noted("process-exit", `could not record the exit of process ${spawn.pid}`, () => processes.exited(row.id, code, treeKnown));
+        noted("process-exit", `could not record the exit of process ${spawn.pid}`, () => processes.exited(row.id, code, treeKnown, tree));
         watch.exited(row.id);
       });
       starts.add(row.id, spawn.pid);

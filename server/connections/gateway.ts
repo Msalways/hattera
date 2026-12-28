@@ -8,6 +8,7 @@
 // runtime.ts only wires it.
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
+import { type AwakeLimit, awakeLimit } from "../awake-limit.ts";
 import type { McpServerSpec, RemoteMcpSpec } from "../contracts.ts";
 import { spillDir } from "../mcp-gate-config.ts";
 import { REMOTE_MCP_STARTUP_MS } from "../mcp-http.ts";
@@ -233,15 +234,15 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
           else down.delete(name);
           return why;
         });
-        let limit: ReturnType<typeof setTimeout> | undefined;
+        let limit: AwakeLimit | undefined;
         waiting.add(name);
         const why = await Promise.race([opening, new Promise<"unreachable">((resolve) => {
-          limit = setTimeout(() => {
+          limit = awakeLimit(down.get(name) === id ? openingMs.again : openingMs.first, () => {
             down.set(name, id);
             resolve("unreachable");
-          }, down.get(name) === id ? openingMs.again : openingMs.first);
+          });
         })]);
-        clearTimeout(limit);
+        limit?.cancel();
         waiting.delete(name);
         return why && { name, why };
       }));

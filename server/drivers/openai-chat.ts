@@ -19,6 +19,7 @@ import { ASK_USER_TOOL, ASK_USER_TOOL_DEFINITION, askQuestionSummary, parseAskQu
 import { allowsTool, parseToolScope } from "../../shared/tool-scope.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { toolDetailPreview } from "../tool-summary.ts";
+import { awakeLimit, type AwakeLimit } from "../awake-limit.ts";
 import { missingAppsNotice, missingAppsPrompt } from "../connections/missing.ts";
 import { ChatToolSessionError, mountChatTools, type ChatToolDefinition, type ChatToolSession, type ChatToolResult } from "./chat-mcp-tools.ts";
 import { assertImageTransport, chatImageBudget, chatToolImages, chatUserContent, type ChatContentPart } from "./chat-images.ts";
@@ -28,7 +29,8 @@ import { createChatToolApproval } from "./chat-tool-approval.ts";
 import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, object, type ChatToolCall } from "./openai-chat-protocol.ts";
 import { appendNative } from "./native.ts";
 import { REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
-import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
+import { lostModelConnectionText } from "../../shared/model-connection.ts";
+import { classifyError, computeBackoff, failureCode, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { classifyContinuable, writeTurnHandoff } from "../turn-continuation.ts";
 import { KEY_REJECTED_REASON, keyRejected, noteKeyAccepted, noteKeyRejected, rejectsKey } from "../key-rejections.ts";
 
@@ -140,6 +142,7 @@ interface RuntimeOptions<Config> {
   billing?: "metered";
   includeUsageInCompleted?: boolean;
   noBodyError?: string;
+  /** Shortens or stretches the waits before another try, for tests. */
   retryScale?: number;
   /** Explicit text-only mode for endpoints/models that cannot accept tools. */
   tools?: boolean;
@@ -171,6 +174,17 @@ const asError = (value: unknown): Error =>
   value instanceof Error ? value : new Error(String(value));
 
 class UnsupportedChatToolsError extends Error {}
+
+/** The answer's connection closed in an orderly way, but before its end. */
+class AnswerCutError extends Error {}
+
+/** Nothing came for as long as this provider is waited for. */
+const SILENT = "Streaming idle timeout elapsed";
+
+/** Whether a request failed because its connection did, not because of
+ * anything the provider said. */
+const lostConnection = (error: Error) => error instanceof AnswerCutError ||
+  (!(error instanceof ChatProtocolError) && classifyError(error).reason === "connection_reset");
 
 /** One turn's safety stops: model steps, and tool calls across all of them.
  * Tool-heavy models (a memory server, a browser) take dozens of steps, and
@@ -381,12 +395,10 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
   ): Promise<Completion> => {
     // Idle timer that is renewed on every received chunk during streaming
     const timeoutController = new AbortController();
-    let idleTimer: NodeJS.Timeout | null = null;
+    let idle: AwakeLimit | undefined;
     const resetIdleTimer = () => {
-      if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        timeoutController.abort(new DOMException("Streaming idle timeout elapsed", "AbortError"));
-      }, options.timeoutMs);
+      idle?.cancel();
+      idle = awakeLimit(options.timeoutMs, () => timeoutController.abort(new DOMException(SILENT, "AbortError")));
     };
 
     resetIdleTimer();
@@ -537,7 +549,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
               const bodyError = body ? completionError(body, "completion error") : null;
               if (bodyError) throw bodyError;
             }
-            throw new ChatProtocolError("Stream ended before completion");
+            throw new AnswerCutError("Stream ended before completion");
           }
           resetIdleTimer();
           buffer += decoder.decode(value, { stream: true });
@@ -556,8 +568,36 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       if (!sawChoice) throw new ChatProtocolError("provider returned no streaming completion choice");
       return { text, reasoning, usage, toolCalls: calls.finish(finishReason, malformedFrame), finishReason, protocolReasoning, protocolReasoningDetails: details.blocks };
     } finally {
-      if (idleTimer) clearTimeout(idleTimer);
+      idle?.cancel();
     }
+  };
+
+  const retryScale = options.retryScale ?? Number(process.env.FAKE_CHAT_RETRY_SCALE ?? "1");
+
+  /** One prompt, one text, no tools. A lost connection gets a second try;
+   * what the provider answered is the caller's to deal with. */
+  const completeText = async (prompt: string, model: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"]): Promise<Completion> => {
+    const ask = () => complete([{ role: "user", content: prompt }], model, false, signal, undefined, [], onUsage);
+    try {
+      return await ask();
+    } catch (error) {
+      if (signal?.aborted || !lostConnection(asError(error))) throw error;
+      await interruptibleDelay(computeBackoff(0) * retryScale, signal).promise;
+      signal?.throwIfAborted();
+      return ask();
+    }
+  };
+
+  /** What a turn says that ended because its model's connection was lost. */
+  const lostText = (error: Error, streamed: boolean, stepsRan: boolean): string | undefined => {
+    const silent = error.message === SILENT;
+    if (!silent && !lostConnection(error)) return undefined;
+    const code = failureCode(error);
+    return lostModelConnectionText({
+      loss: silent ? "silent" : streamed ? "cut" : "no-answer",
+      name: input.displayName?.trim() || (options.httpErrorLabel === "upstream" ? "The model's provider" : options.httpErrorLabel),
+      stepsRan,
+    }, `${error.message}${code ? `, ${code}` : ""}`);
   };
 
   const seesImages = (turn: SendTurnInput) =>
@@ -710,9 +750,10 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
           if (typeof messages[0]?.content === "string" && messages[0].role === "system") messages[0].content += words;
           else messages.unshift({ role: "system", content: words.trim() });
         }
-        // The person reads it once in a conversation, and again after it worked.
-        const missing = new Set(tools.missing.map(({ name }) => name));
-        const news = tools.missing.filter(({ name }) => !missingApps.get(turn.threadId)?.has(name));
+        // The person reads it once in a conversation, and again after it
+        // worked. Hattera's own tools are said each time: they are expected.
+        const missing = new Set(tools.missing.filter(({ own }) => !own).map(({ name }) => name));
+        const news = tools.missing.filter(({ name, own }) => own || !missingApps.get(turn.threadId)?.has(name));
         missingApps.delete(turn.threadId);
         if (missing.size) missingApps.set(turn.threadId, missing);
         if (missingApps.size > MAX_DELIVERED_THREADS) missingApps.delete(missingApps.keys().next().value!);
@@ -806,12 +847,18 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
                 tools.definitions.length = 0;
                 continue;
               }
-              // Once a call has been handled, never replay it through a turn retry.
-              if (options.retryScale === undefined || abort.signal.aborted || streamed || seenCalls.size ||
-                  error instanceof ChatProtocolError || !verdict.transient || attempt >= RETRY_MAX_ATTEMPTS - 1) throw error;
+              // Once a call has been handled, never replay it through a turn
+              // retry. A silent provider was waited for in full, so it gets
+              // one more try, not two.
+              const cut = error instanceof AnswerCutError;
+              if (abort.signal.aborted || streamed || seenCalls.size || error instanceof ChatProtocolError || !(cut || verdict.transient) ||
+                  attempt >= (error.message === SILENT ? 1 : RETRY_MAX_ATTEMPTS - 1)) {
+                const lost = lostText(error, streamed, seenCalls.size > 0);
+                throw lost ? new Error(lost, { cause: error }) : error;
+              }
               const delayMs = computeBackoff(attempt++);
-              emit({ ...base(turn.threadId, turnId), type: "turn.retrying", attempt, delayMs, reason: verdict.reason });
-              await interruptibleDelay(delayMs * options.retryScale, abort.signal).promise;
+              emit({ ...base(turn.threadId, turnId), type: "turn.retrying", attempt, delayMs, reason: cut ? "connection_reset" : verdict.reason });
+              await interruptibleDelay(delayMs * retryScale, abort.signal).promise;
               abort.signal.throwIfAborted();
             }
           }
@@ -1083,7 +1130,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     },
     generateText: async (prompt, { signal, onUsage, model: named } = {}) => {
       const model = named ?? options.generateModel?.() ?? options.models().default;
-      const { text, reasoning, toolCalls } = await complete([{ role: "user", content: prompt }], model, false, signal, undefined, [], onUsage);
+      const { text, reasoning, toolCalls } = await completeText(prompt, model, signal, onUsage);
       if (toolCalls.length) throw new ChatProtocolError("provider returned tool calls to a text-only helper");
       return text.trim() ? text : reasoning;
     },
@@ -1096,7 +1143,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const stop = AbortSignal.any([AbortSignal.timeout(REVIEW_TIMEOUT_MS), ...(signal ? [signal] : [])]);
       let reply: Completion;
       try {
-        reply = await complete([{ role: "user", content: prompt }], reviewModel(options.models()), false, stop, undefined, []);
+        reply = await completeText(prompt, reviewModel(options.models()), stop);
       } catch (error) {
         if (signal?.aborted) throw reviewAborted(options.httpErrorLabel);
         throw error;

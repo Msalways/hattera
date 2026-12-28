@@ -2139,6 +2139,70 @@ describe("ACP turns (fake CLI)", () => {
     expect(argv.indexOf("--permission-mode")).toBeLessThan(agent);
   });
 
+  describe("a start that could not reach its service", () => {
+    const failing = async (message: string) => {
+      const failureFile = join(scratch, "start-failure.json");
+      const rpc = join(scratch, "start-rpc.jsonl");
+      process.env.FAKE_ACP_RPC_FAILURE_FILE = failureFile;
+      process.env.FAKE_ACP_RPC_FAILURE_METHOD = "session/new";
+      process.env.FAKE_ACP_RPC_APPEND_FILE = rpc;
+      writeFileSync(failureFile, JSON.stringify({ code: -32603, message }));
+      await create();
+      const calls = (method: string) => readFileSync(rpc, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((entry) => entry.method === method);
+      return { calls, back: () => unlinkSync(failureFile) };
+    };
+    const ends = () => recorder.events.filter((event) => event.type === "turn.completed");
+    beforeEach(() => { vi.stubEnv("FAKE_ACP_RETRY_SCALE", "0.2"); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it("is tried again on a fresh process, which gets the message once", async () => {
+      const f = await failing("fetch failed");
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "start-again", text: "Will it rain tomorrow?" });
+      await recorder.until((event) => event.type === "turn.retrying");
+      f.back();
+      expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true, turnId });
+      expect(f.calls("session/prompt")).toHaveLength(1);
+      expect(recorder.events.filter((event) => event.type === "turn.started")).toHaveLength(1);
+      expect(recorder.events.some((event) => event.type === "runtime.error")).toBe(false);
+      expect(ends()).toHaveLength(1);
+      // The conversation goes on as usual afterwards.
+      const next = await instance.adapter.sendTurn({ threadId: "start-again", text: "And on Sunday?" });
+      expect(await recorder.until((event) => event.type === "turn.completed" && event.turnId === next.turnId)).toMatchObject({ ok: true });
+    });
+
+    it("ends with its reason after three tries", async () => {
+      const f = await failing("503 Service Unavailable");
+      await instance.adapter.sendTurn({ threadId: "start-gone", text: "Fix the failing date test." });
+      expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: false, stopReason: "rpc_error" });
+      expect(recorder.events.filter((event) => event.type === "turn.retrying")).toHaveLength(2);
+      expect(recorder.events.filter((event) => event.type === "runtime.error")).toMatchObject([{ message: expect.stringContaining("503") }]);
+      expect(f.calls("session/prompt")).toHaveLength(0);
+      expect(ends()).toHaveLength(1);
+      expect(instance.adapter.hasSession("start-gone")).toBe(false);
+    });
+
+    it("ends at once on Stop while it waits", async () => {
+      vi.stubEnv("FAKE_ACP_RETRY_SCALE", "1000");
+      const f = await failing("fetch failed");
+      await instance.adapter.sendTurn({ threadId: "start-stop", text: "go" });
+      await recorder.until((event) => event.type === "turn.retrying");
+      await expect(instance.adapter.sendTurn({ threadId: "start-stop", text: "again" })).rejects.toThrow("already running");
+      await instance.adapter.interruptTurn("start-stop");
+      expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ stopReason: "cancelled" });
+      expect(f.calls("session/prompt")).toHaveLength(0);
+      expect(ends()).toHaveLength(1);
+    });
+
+    it("never sends a message again that the agent was given", async () => {
+      const f = await failing("fetch failed");
+      process.env.FAKE_ACP_RPC_FAILURE_METHOD = "session/prompt";
+      await instance.adapter.sendTurn({ threadId: "start-given", text: "Send the invoice." });
+      expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: false });
+      expect(recorder.events.some((event) => event.type === "turn.retrying")).toBe(false);
+      expect(f.calls("session/prompt")).toHaveLength(1);
+    });
+  });
+
   describe("opt-in startup recovery", () => {
     const failStartup = async (message = "503 Service Unavailable") => {
       const failureFile = join(scratch, "startup-failure.json");

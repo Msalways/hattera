@@ -1802,5 +1802,15 @@
   "team.retryHint": "Comprueba tu conexión y vuelve a intentarlo.",
   "chat.usage.details.titleSimple": "Uso",
   "chat.usage.details.subtitleSimple": "Asignación y horas de restablecimiento informadas por el proveedor para la cuenta actual.",
-  "chat.usage.details.openAriaSimple": "Abrir detalles de uso"
+  "chat.usage.details.openAriaSimple": "Abrir detalles de uso",
+  "toolRow.unknown": "Resultado desconocido",
+  "toolRow.outcomeUnknown": "Hattera se detuvo antes de que llegara la respuesta. Puede que esto se haya hecho o puede que no.",
+  "needsYou.kind.cutOff": "Interrumpido",
+  "needsYou.line.cutOff": "Un reinicio interrumpió a {bot} antes de que terminara.",
+  "needsYou.line.cutOffUnknown": "Un reinicio interrumpió a {bot}. Puede que esto se haya hecho o puede que no:",
+  "error.plain.serviceUnreachable": "Un servicio que Hattera necesita no respondió. Revisa la conexión a internet e inténtalo de nuevo.",
+  "error.plain.modelNoAnswer": "{name} no respondió. Revisa la conexión a internet e inténtalo de nuevo.",
+  "error.plain.modelCut": "La conexión con {name} se perdió en mitad de la respuesta. Inténtalo de nuevo.",
+  "error.plain.modelSilent": "{name} no envió nada durante demasiado tiempo. Inténtalo de nuevo.",
+  "error.plain.stepsRan": "Los pasos anteriores ya se ejecutaron, así que pide solo lo que falta."
 }

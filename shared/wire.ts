@@ -525,6 +525,10 @@ export interface WireMessage {
     settingsLink?: string;
     /** Provider item identity, scoped to the owning turn. */
     itemId?: string;
+    /** A restart came before the answer (server/cut-turns.ts): the call may
+     * or may not have been carried out. `ok` is false beside it, so a client
+     * that does not know this never shows it as running. */
+    outcomeUnknown?: boolean;
     /** Whether the harness captured the full redacted result. Private
      * server-local spill paths are not exposed to clients. */
     fullResult?: boolean;
@@ -702,6 +706,8 @@ export interface OptionCardData {
   undonePartly?: boolean;
   /** Names of the bots that go on with work an undone new bot gave them. */
   undoneGoOn?: string[];
+  /** Names of the routines and webhooks that were switched off with it. */
+  undoneSwitchedOff?: string[];
   /** Saved, but not in use: the check before it did not pass it, or it is
    * one the person makes. Nobody is waited for (`dismissed` is set too), and
    * the person can still take it up, by answering the card. */

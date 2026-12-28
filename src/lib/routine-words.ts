@@ -27,7 +27,7 @@ export function routineState(routine: Routine): RoutineState {
   if (routine.missing?.length) return "missing";
   if (!routine.enabled) return "off";
   // Its app cannot be watched: that must never look like nothing happening.
-  return routine.hold ? "hold" : routine.notWatching ? "blind" : "on";
+  return routine.hold || routine.botArchived ? "hold" : routine.notWatching ? "blind" : "on";
 }
 export const STATE_NAMES: Record<RoutineState, LocaleKey> = {
   on: "routines.state.on", off: "routines.state.off", missing: "routines.state.missing", hold: "routines.state.hold", blind: "routines.state.blind", finished: "routines.state.finished",
@@ -44,6 +44,7 @@ const STORE_WORDS: Record<StoreTrouble, LocaleKey> = { full: "routines.watch.sto
 export function routineTrouble(routine: Routine): string {
   const state = routineState(routine);
   if (state === "missing") return t(routine.missing?.includes("who.groupId") ? "routines.missing.room" : "routines.missing.bot");
+  if (state === "hold" && routine.botArchived) return t("routines.hold.archived");
   if (state === "blind") {
     const { since, why, app, file } = routine.notWatching!;
     return t("routines.notWatching", { time: routineDateTime(since), why: t(why === "no-store" && file ? STORE_WORDS[file] : WATCH_WORDS[why], { app }) });

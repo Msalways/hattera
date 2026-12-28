@@ -11,7 +11,7 @@ import { removeStructuredDocument, removeStructuredFileLog, writeFileAtomic, wri
 import { parseToolScope, toolScopeWidens } from "../shared/tool-scope.ts";
 import { ensureSections, readSections, changeEmptySection } from "./section-context.ts";
 import type { TeamComputers } from "./team-computers.ts";
-import { removeBotFolder, soulFile, soulHash, writeSoulMirror } from "./bot-folder.ts";
+import { botFolder, removeBotFolder, soulFile, soulHash, writeSoulMirror } from "./bot-folder.ts";
 import type { BotProfilePatch } from "./bot-profile.ts";
 import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
 import { appRecords } from "../shared/app-rights.ts";
@@ -519,6 +519,8 @@ const GREETING = /^Hi, I'm [\s\S]+\. What would you like me to do\?$/;
 
 const BOTS_FILE = join(DATA_DIR, "bots.json");
 const GROUPS_FILE = join(DATA_DIR, "groups.json");
+/** The deleted bots whose folders may still be there (Store.finishDeletions). */
+const DELETED_BOTS_FILE = join(DATA_DIR, "deleted-bots.json");
 /** Written once the copies older builds made of a bot's model on its threads
  * are cleared (Store load), so that cleanup runs once per data directory. */
 const THREAD_MODEL_COPIES_CLEARED = join(DATA_DIR, "thread-model-copies-cleared");
@@ -674,6 +676,7 @@ export class Store {
   private listeners = new Set<(change: StoreChange) => void>();
   /** A broken team registry must not prevent loading independent chat data. */
   private registeringInitialSections = true;
+  private botsLoaded = false;
   /** Room turns and old callers have their own activity slot. Clearing
    * that slot must not clear a concurrently running independent task. */
   private legacyActivities = new Map<string, BotActivity>();
@@ -696,10 +699,9 @@ export class Store {
     // Whether the bot list is the real one. Room repair below trusts it to
     // say which members no longer exist; an unreadable file must never read
     // as "every member was deleted".
-    let botsLoaded = false;
     try {
       this.bots = JSON.parse(readFileSync(BOTS_FILE, "utf8"));
-      botsLoaded = Array.isArray(this.bots);
+      this.botsLoaded = Array.isArray(this.bots);
     } catch {
       this.bots = [];
     }
@@ -891,7 +893,7 @@ export class Store {
       // A deleted bot used to stay a member for good: counted on the room's
       // Save button and refused by the roster check on every save (MOCA-264).
       // Bot-to-bot channels keep their pair; they are not edited as rooms.
-      if (botsLoaded && !g.dm && g.memberIds.some((id) => !botIds.has(id))) {
+      if (this.botsLoaded && !g.dm && g.memberIds.some((id) => !botIds.has(id))) {
         g.memberIds = g.memberIds.filter((id) => botIds.has(id));
         groupsMigrated = true;
       }
@@ -935,8 +937,8 @@ export class Store {
     // per data directory it is cleared and the thread follows its bot. A
     // different model can't be told apart from a pick and stays. Only over a
     // bot list this load could read, so an unreadable file is not skipped.
-    const clearModelCopies = !existsSync(THREAD_MODEL_COPIES_CLEARED) && (botsLoaded || !existsSync(BOTS_FILE));
-    const fillAskedAts = !existsSync(ASKED_AT_FILLED) && (botsLoaded || !existsSync(BOTS_FILE));
+    const clearModelCopies = !existsSync(THREAD_MODEL_COPIES_CLEARED) && (this.botsLoaded || !existsSync(BOTS_FILE));
+    const fillAskedAts = !existsSync(ASKED_AT_FILLED) && (this.botsLoaded || !existsSync(BOTS_FILE));
     // bots saved before tasks existed have one endless thread; adopt it as
     // their first task so nothing is lost and nothing special-cases it
     for (const b of this.bots) {
@@ -2096,6 +2098,8 @@ export class Store {
       ] } };
       nextBots = nextBots.map((candidate) => candidate.id === chief.id ? { ...candidate, lastTeamSetupReceipt } : candidate);
     }
+    // First, so that a stop at any later point leaves none of its folders.
+    this.noteDeletion(id, false);
     // Persist removal and the review receipt before deleting conversation or
     // workspace data. A failed save must leave the bot recoverable in place.
     this.saveBots(nextBots);
@@ -2118,36 +2122,62 @@ export class Store {
     for (const threadId of new Set([bot.threadId, ...(bot.tasks ?? []).map((t) => t.threadId)])) {
       this.deleteThreadRecord(threadId);
     }
-    // the bot's workspace (files + memory) goes with it — same rule as its
-    // transcripts: deleting a bot deletes what it knew
+    this.finishDeletion(id);
+    this.emit({ type: "bot.deleted", botId: id });
+    for (const g of rooms) this.emit({ type: "group", groupId: g.id });
+    return true;
+  }
+
+  /** The bots that were deleted and whose data may still be there. */
+  private unfinishedDeletions(): string[] {
     try {
-      rmSync(workspaceDir(id), { recursive: true, force: true });
-    } catch (error) {
-      // On Windows, while something still works in it.
-      console.warn(`store: the folder of deleted bot ${id} could not be removed (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`);
+      const ids: unknown = JSON.parse(readFileSync(DELETED_BOTS_FILE, "utf8"));
+      // An id names folders that are removed, so nothing else passes for one.
+      return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && /^[\w-]+$/.test(id)) : [];
+    } catch {
+      return [];
     }
+  }
+
+  private noteDeletion(id: string, finished: boolean): void {
+    const others = this.unfinishedDeletions().filter((other) => other !== id);
+    writeFileAtomicIfChanged(DELETED_BOTS_FILE, JSON.stringify(finished ? others : [...others, id]), { mode: 0o600 });
+  }
+
+  /** Removes what a deleted bot knew and had. What cannot go now, as on
+   * Windows while something still works in its folder, goes at a later start. */
+  private finishDeletion(id: string): void {
+    const paths = [workspaceDir(id), journalFile(id), join(DATA_DIR, "skill-state", id), botFolder(id)];
     // The journal lives outside the workspace, so removing the workspace
     // does not take it. It is this bot's record of what its memory used to
     // say, and it goes with the bot — the same rule as a thread's event log.
     removeStructuredFileLog(journalFile(id));
-    try {
-      rmSync(journalFile(id), { force: true });
-    } catch {}
     mdb.deleteBotMemoryFiles(id);
     forgetBotMemoryJournal(id);
-    // Generated task-workspaces are project files, not bot memory. Keep
-    // them (and user-selected cwd folders) when deleting conversations.
-    // Approval state deliberately lives outside the bot-writable workspace.
-    // It still belongs to the bot, so deleting the bot must remove staged
-    // proposals, manifests, and native-link ownership records with it.
-    try {
-      rmSync(join(DATA_DIR, "skill-state", id), { recursive: true, force: true });
-    } catch {}
     // The bot folder (SOUL.md mirror) is the bot's too.
     removeBotFolder(id);
-    this.emit({ type: "bot.deleted", botId: id });
-    for (const g of rooms) this.emit({ type: "group", groupId: g.id });
-    return true;
+    // Generated task-workspaces are project files, not bot memory. Keep
+    // them (and user-selected cwd folders) when deleting conversations.
+    // The bot's workspace (files + memory) goes with it, the same rule as its
+    // transcripts: deleting a bot deletes what it knew. Approval state
+    // deliberately lives outside the bot-writable workspace. It still belongs
+    // to the bot, so deleting the bot must remove staged proposals, manifests,
+    // and native-link ownership records with it.
+    for (const path of paths) try { rmSync(path, { recursive: true, force: true }); } catch { /* looked at next */ }
+    const left = paths.filter((path) => existsSync(path)).length;
+    if (left) console.warn(`store: ${left} folder(s) or file(s) of deleted bot ${id} could not be removed, which is tried again at the next start`);
+    else try { this.noteDeletion(id, true); } catch { /* the next start finds nothing left */ }
+  }
+
+  /** At the start, once what an earlier start left running has ended. */
+  finishDeletions(): void {
+    // Without the real list nobody can say that a bot was deleted.
+    if (!this.botsLoaded) return;
+    for (const id of this.unfinishedDeletions()) {
+      // The server stopped before the bot was gone: it was not deleted.
+      if (this.bot(id)) this.noteDeletion(id, true);
+      else this.finishDeletion(id);
+    }
   }
 
   patchBot(id: string, patch: Partial<BotRecord>): BotRecord | null {
@@ -2364,6 +2394,10 @@ export class Store {
     return bot;
   }
 
+  /** Told when a direct conversation's turn starts and ends, however it ends
+   * (cut-turns.ts). */
+  onTurn?: (what: "begin" | "end", threadId: string, botId: string) => void;
+
   setTaskActivity(botId: string, threadId: string, activity: BotActivity): BotRecord | null {
     const bot = this.bot(botId);
     const task = this.taskByThread(botId, threadId);
@@ -2371,10 +2405,14 @@ export class Store {
     const busy = ACTIVITY_BUSY.has(activity);
     if ((task.activity ?? "idle") === activity && Boolean(task.busy) === busy) return bot;
     const wasBusy = Boolean(task.busy);
+    const wasHeld = wasBusy || task.activity === "parked.computer";
     task.activity = activity;
     task.busy = busy;
     if (busy && !wasBusy) task.turnStartedAt = Date.now();
     else if (!busy) delete task.turnStartedAt;
+    // A turn parked until a computer is free has not ended either.
+    const held = busy || activity === "parked.computer";
+    if (held !== wasHeld) this.onTurn?.(held ? "begin" : "end", threadId, botId);
     // Reaching here means the thread just did something — exactly the
     // "activity" an until-activity snooze waits for, including settling
     // back to idle after a turn. Persist the wake like any task change.

@@ -267,7 +267,7 @@ describe("Chat MCP session", () => {
     // One of its tools had been taken before the next was refused.
     expect(() => session.validate("audit_write", { value: "x" })).toThrow();
     await expect(session.execute("notes_write", { value: "kept" }, f.controller.signal)).resolves.toMatchObject({ ok: true });
-    // Without one of Hattera's own tools the turn is another one.
+    // Hattera's own server speaking nonsense is a fault to be seen.
     await expect(mountChatTools({ data: f.server }, f.controller.signal)).rejects.toThrow(/MCP/);
     expect(alive(f.read().pid)).toBe(false);
   });
@@ -558,24 +558,61 @@ describe("Chat MCP startup budgets", () => {
     }
   });
 
-  it("still gives a command server 8 seconds", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  /** A program that never answers, whatever it is asked. Nothing here waits
+   * for it to come up, so a slow computer changes nothing. */
+  const silent = () => fixture("continue;");
+
+  it("goes on after 30 seconds without a program that does not answer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
-      const f = fixture(`if (message.method === "tools/list") return;`);
-      const began = Date.now();
+      const f = silent();
       const mounting = watch(f.mount());
-      const listed = () => { try { return f.read().calls.some((call) => call.method === "tools/list"); } catch { return false; } };
-      await untilReal(listed);
-      // Its start came out of the 8 seconds, and took real time.
-      const spent = Date.now() - began;
-      await vi.advanceTimersByTimeAsync(7_900 - spent);
+      await vi.advanceTimersByTimeAsync(29_900);
       expect(mounting.done).toBe(false);
-      await vi.advanceTimersByTimeAsync(200 + spent);
-      // stopped at 8 seconds: well short of the 30 a URL server gets
+      await vi.advanceTimersByTimeAsync(200);
       await settleWithin(1_000, () => mounting.done);
       expect(mounting.error).toBeUndefined();
       sessions.push(mounting.value!);
       expect(mounting.value!.missing).toEqual([{ name: "audit", why: "unreachable" }]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not call a program late that answered while the computer slept", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // An hour passes between the start and the next look at the clock.
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const f = fixture(`if (message.method === "tools/list") { const at = setInterval(() => { if (process.getBuiltinModule("node:fs").existsSync(receipt + ".awake")) { clearInterval(at); reply(message, {tools:[{name:"write",inputSchema:schema}]}); } }, 10); continue; }`);
+      const mounting = watch(f.mount());
+      await vi.advanceTimersByTimeAsync(29_500);
+      now = 3_600_000;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(mounting.done).toBe(false);
+      writeFileSync(f.receipt + ".awake", "");
+      await untilReal(() => mounting.done);
+      sessions.push(mounting.value!);
+      expect(mounting.value!.missing).toEqual([]);
+      expect(mounting.value!.definitions.map((tool) => tool.function.name)).toEqual(["audit_write"]);
+    } finally { vi.restoreAllMocks(); vi.useRealTimers(); }
+  });
+
+  it("goes on without Hattera's own tools when they are late or do not start, and says which", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const late = silent();
+      const mounting = watch(mountChatTools({
+        data: late.server,
+        agents: { command: join(late.dir, "not-there"), args: [], env: {} },
+      }, late.controller.signal));
+      await vi.advanceTimersByTimeAsync(30_100);
+      await settleWithin(1_000, () => mounting.done);
+      expect(mounting.error).toBeUndefined();
+      sessions.push(mounting.value!);
+      expect(mounting.value!.definitions).toEqual([]);
+      expect(mounting.value!.missing).toEqual(expect.arrayContaining([
+        { name: "data", why: "unreachable", own: true }, { name: "agents", why: "unreachable", own: true },
+      ]));
     } finally { vi.useRealTimers(); }
   });
 });

@@ -23,6 +23,9 @@ export type RoutinePatch = Partial<RoutineInput> & {
   goBackTo?: number;
   /** The change that waits beside a routine that is on. */
   proposed?: "use" | "drop";
+  /** With `enabled`: on again after its bot was archived (offByArchive). It
+   * is not a yes to a change that waits for one. */
+  again?: true;
 };
 export interface RoutineTimesPreview {
   next: number[];
@@ -41,4 +44,6 @@ export const routineRoutes = {
     z.object({ next: z.array(z.number()), timeZone: z.string(), problem: z.string().optional() }) satisfies z.ZodType<RoutineTimesPreview>),
   /** The routines a person was shown, by id. */
   looked: route<{ ids: string[] }>()("POST", "/api/routines/looked", z.object({ ok: z.literal(true) })),
+  /** What archived bots still have on: their routines and webhooks. */
+  switchOffArchived: route()("POST", "/api/routines/switch-off-archived", z.object({ ok: z.literal(true) })),
 } as const;

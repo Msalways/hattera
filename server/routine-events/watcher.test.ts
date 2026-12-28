@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppStart, OfferedStart, WatchTrouble } from "../../shared/routine-starts.ts";
 import type { RoutineInput } from "../../shared/routines.ts";
 import { HdbOpenError, openHdb } from "../hdb/open.ts";
-import { RoutineManager } from "../routines.ts";
+import { changeRoutineFromScreen, ROUTINE_RESTARTED, RoutineManager } from "../routines.ts";
 import { WatchProblem, type EventSource, type FoundEvent, type Look, type SourceListener, type Watch } from "./source.ts";
 import { RoutineEventStore } from "./store.ts";
 import { RoutineWatcher } from "./watcher.ts";
@@ -85,7 +85,7 @@ function harness() {
   undo.push(() => rmSync(dir, { recursive: true, force: true }));
   const post = postbox(), code = codehost();
   const h = {
-    now: start, post, code, told: [] as string[], toldOf: [] as string[][], refused: [] as string[], prompts: [] as string[], confined: [] as (boolean | undefined)[],
+    now: start, post, code, told: [] as string[], toldOf: [] as string[][], refused: [] as string[], failed: [] as string[], prompts: [] as string[], confined: [] as (boolean | undefined)[],
     db: undefined as unknown as DatabaseSync, file: join(dir, "routines.json"), noStore: false, whyNoStore: undefined as unknown, used: [] as string[], busy: false,
     manager: undefined as unknown as RoutineManager, store: undefined as unknown as RoutineEventStore, watcher: undefined as unknown as RoutineWatcher,
     /** Another process on the same files. */
@@ -106,6 +106,7 @@ function harness() {
         startTurn: async (_bot, _thread, prompt, _on, _source, _error, confined) => { h.prompts.push(prompt); h.confined.push(confined); },
         appProblem: (version) => watcher.problem(version), notWatching: (id) => watcher.notWatching(id),
         onWatchRefused: (routine) => h.refused.push(`${routine.wentOff!.app}: ${routine.wentOff!.why}`),
+        onRunFailed: (run) => h.failed.push(`${run.id}: ${run.error}`),
         onRemoved: (id) => watcher.removed(id), stillStarts: (run, now) => watcher.stillStarts(run, now),
         confinedPrompt: (run, prompt) => {
           const events = (run.events ?? []).map((id) => h.store.event(id));
@@ -205,6 +206,31 @@ describe("an event in an app", () => {
   });
 });
 
+describe("its bot is archived", () => {
+  it.each([["an app alone", mailStart, undefined], ["an app and a time that is behind it", mailStart, { type: "once", at: start + 2 * HOUR }], ["an app that tells by itself", requestStart, undefined]] as const)("goes off with it, is offered again, and catches up on nothing: %s", async (_name, from, schedule) => {
+    const h = await ready();
+    const app = from === mailStart ? h.post : h.code;
+    const id = await h.on({ starts: [from], ...(schedule ? { schedule } : {}) });
+    h.now = start + HOUR;
+    expect(h.manager.disableForBot("bot-a", "archived")).toEqual(["Mail"]);
+    expect(h.one(id)).toMatchObject({ enabled: false, offByArchive: true });
+    await h.at(start + HOUR + MINUTE);
+    expect([app.stopped, h.store.watches()]).toEqual([[id], []]);
+
+    app.items.push(mail("meanwhile", start + 2 * HOUR));
+    await h.at(start + 3 * HOUR);
+    expect(h.one(id)).toHaveProperty("offByArchive", true);
+    expect(changeRoutineFromScreen(h.manager, id, { enabled: true, again: true })).toMatchObject({ enabled: true });
+    await h.watcher.tick();
+    app.items.push(mail("after", start + 3 * HOUR + MINUTE));
+    app.listener!.interrupted();
+    await h.at(start + 3 * HOUR + 5 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started"]);
+    expect(h.runs().filter((run) => run.triggerSource === "app")).toHaveLength(1);
+    expect(h.one(id)).not.toHaveProperty("offByArchive");
+  });
+});
+
 describe("a stop in between", () => {
   it("does not lose an event that was saved and had not started", async () => {
     const h = await ready();
@@ -233,6 +259,33 @@ describe("a stop in between", () => {
     await h.at(start + 14 * HOUR);
     expect(h.runs().map((run) => run.id)).toEqual([made.runId]);
     expect(h.store.list(id, 10)).toMatchObject([{ outcome: "started", runId: made.runId }]);
+  });
+
+  it.each([["noted", true], ["not yet noted", false]] as const)("ends a run it cut off once, tells it once and does not start it again: %s", async (_name, noted) => {
+    const h = await ready();
+    const id = await h.on();
+    if (noted) {
+      h.post.items.push(mail("cut", start + MINUTE));
+      await h.at(start + 5 * MINUTE);
+    } else {
+      const [watch] = h.store.watches();
+      h.store.save(watch!, watch!.since, { events: [mail("cut", start + MINUTE)] }, start + MINUTE);
+      h.manager.startFromEvent(id, h.store.waiting(id, start + MINUTE)[0]!.id);
+    }
+    await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "running" }]));
+    const [{ id: runId }] = h.runs() as [{ id: string }];
+    for (let restart = 1; restart <= 2; restart++) {
+      h.close();
+      const close = h.open();
+      await h.watcher.readOffers();
+      // The app tells it again too.
+      await h.at(start + restart * HOUR);
+      expect(h.runs()).toMatchObject([{ id: runId, status: "failed", error: ROUTINE_RESTARTED }]);
+      expect(h.store.list(id, 10)).toMatchObject([{ outcome: "started", runId }]);
+      expect([h.failed, h.prompts.length]).toEqual([[`${runId}: ${ROUTINE_RESTARTED}`], 1]);
+      h.close = close;
+    }
+    expect(h.one(id).enabled).toBe(true);
   });
 
   it("notes the run before an old run can leave the file", async () => {

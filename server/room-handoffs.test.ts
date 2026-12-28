@@ -668,6 +668,25 @@ describe("room handoffs across a restart", () => {
     expect(next.engine.nodes.get(child.id)).toMatchObject({ status: "running", restart: "rerun" });
     expect(next.engine.continuesAfterRestart("mira")).toBe(false);
   }));
+  it("says after a restart whose cut turn goes on, and which work was ended for good", () => fixture(async (engine, hooks, file) => {
+    hooks.run = vi.fn(never);
+    engine.enqueue(chief, "turn", undefined, mira, "a", "Build");
+    expect(engine.worksForAnother("mira", "mira")).toBe(false);
+    engine.tick();
+    expect(engine.worksForAnother("mira", "mira")).toBe(true);
+    // Before a restart nothing was cut.
+    expect(engine.goesOnAfterRestart("mira", "mira")).toBe(false);
+    const next = reboot(file);
+    expect(next.engine.goesOnAfterRestart("mira", "mira")).toBe(true);
+    expect(next.engine.goesOnAfterRestart("chief", "chief")).toBe(true);
+    expect(next.engine.goesOnAfterRestart("mira", "someone-else")).toBe(false);
+    next.hooks.run = vi.fn(never);
+    next.engine.tick();
+    // The rerun was cut too: its requester is told, and it does not go on.
+    const third = reboot(file);
+    expect(third.engine.goesOnAfterRestart("mira", "mira")).toBe(false);
+    expect(third.engine.endedByRestart("mira", "mira")).toBe(false);
+  }));
   it("names a restart, not a never-started wait, when a rerun waits out its queue window, and times the cap from boot", () => {
     let nowMs = 1_000;
     return fixture(async (engine, hooks, file) => {

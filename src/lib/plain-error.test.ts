@@ -5,6 +5,11 @@ describe("plainErrorLine", () => {
   it.each([
     ["Failed to fetch", "Couldn't reach Hattera. Check that it's running, then try again."],
     ["NetworkError when attempting to fetch resource.", "Couldn't reach Hattera. Check that it's running, then try again."],
+    ["fetch failed", "A service that Hattera needs didn't answer. Check the internet connection, then try again."],
+    ["Mistral did not answer: the connection failed. (fetch failed, ENOTFOUND)", "Mistral didn't answer. Check the internet connection, then try again."],
+    ["My gateway stopped in the middle of its answer: the connection was lost. The steps before it already ran, so ask only for what's left. (terminated, UND_ERR_SOCKET)",
+      "The connection to My gateway was lost in the middle of the answer. Try again. The steps before it already ran, so ask only for what's left."],
+    ["Groq sent nothing for too long, so Hattera stopped waiting. (Streaming idle timeout elapsed)", "Groq sent nothing for too long. Try again."],
     ["The operation was aborted due to timeout", "That took too long. Try again."],
     ["502 Bad Gateway", "Something went wrong on the other end. Try again."],
     ["500 Internal Server Error", "Something went wrong on the other end. Try again."],
@@ -48,4 +53,9 @@ describe("plainErrorLine", () => {
     expect(isTechnicalError(raw)).toBe(false);
     expect(plainErrorLine(raw)).toBeUndefined();
   });
+});
+
+it("names the engine whose turn failed for a bare lost connection, and never Hattera", () => {
+  expect(plainErrorLine("TypeError: fetch failed", "Pi")).toBe("Pi didn't answer. Check the internet connection, then try again.");
+  expect(plainErrorLine("Failed to fetch", "Pi")).toBe("Couldn't reach Hattera. Check that it's running, then try again.");
 });
