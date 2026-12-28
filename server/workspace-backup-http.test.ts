@@ -115,6 +115,13 @@ it("copies a backup export offsite before offering its download", async () => {
   expect(uploadArchive).toHaveBeenCalledWith(result.id, join(dataDir, ".backups", result.id, "workspace.ombbackup"));
 });
 
+it("tells who made a backup what it was made without", async () => {
+  archive.create.mockResolvedValueOnce({ ...fakeArchive(), missing: "made without it" });
+  const result = await (await post("/api/workspace-backup/export", { password: PASSWORD })).json() as { id: string; missing?: string };
+  expect(result.id).toEqual(expect.any(String));
+  expect(result.missing).toBe("made without it");
+});
+
 it("rejects an export when its offsite copy fails and removes the temporary archive", async () => {
   uploadArchive.mockRejectedValueOnce(new Error("provider unavailable"));
   const response = await post("/api/workspace-backup/export", { password: PASSWORD });

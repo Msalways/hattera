@@ -72,7 +72,7 @@ describe("register a folder's repository as a project", () => {
       expect(offer()).toBeNull();
     }
     fetchMock.mockReset();
-    fetchMock.mockImplementation(() => answer(409, { error: "Projects live in hattera.db, which opens with the routing spine." }));
+    fetchMock.mockImplementation(() => answer(409, { error: "Projects belong to the routing spine, which is off." }));
     await render("/work/other");
     expect(offer()).toBeNull();
     expect(document.querySelector('[role="alert"]')).toBeNull();

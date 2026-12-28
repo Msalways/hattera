@@ -27,7 +27,8 @@ export interface ConnectionCallLog {
 }
 
 export interface ConnectionCallLogDeps {
-  /** hattera.db now, or null where there is none: then nothing is logged. */
+  /** hattera.db now (hdb/store.ts currentStore), or null when it did not open:
+   * then nothing is logged. */
   db(): DatabaseSync | null;
   /** How many days a row is kept: the decision log's window (boundRetentionDays). */
   keepDays(): number;

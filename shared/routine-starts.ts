@@ -35,6 +35,9 @@ export const EVENT_MAX_AGE_MS = 12 * 60 * 60_000;
  * `no-store`: Hattera cannot use the file in which it keeps what it saw. */
 export const WATCH_TROUBLES = ["signed-out", "refused", "busy", "unreachable", "changed", "gone", "unavailable", "no-store"] as const;
 export type WatchTrouble = typeof WATCH_TROUBLES[number];
+/** What is wrong with that file, when it is one of these: the disk is `full`,
+ * the file is `damaged`, or a `newer` Hattera made it. */
+export type StoreTrouble = "full" | "damaged" | "newer";
 
 /** One start an app offers, as its source describes it. */
 export interface OfferedStart {

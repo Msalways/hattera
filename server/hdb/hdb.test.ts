@@ -141,10 +141,11 @@ describe("hattera.db open and migrate (P1-01)", () => {
     const now = () => new Date("2026-12-07T10:00:00.000Z");
     openHdb({ dataDir, appVersion: "1.0.0", migrations: [fakeOne], now }).close();
     openHdb({ dataDir, appVersion: "1.0.0", migrations: [fakeOne, fakeTwo], now }).close();
-    // Roll the file back to version 1 by restoring the first backup, then
-    // migrate again at the same instant: the second backup needs its own name.
+    // Roll the file back to version 1 by restoring the first backup, use it,
+    // and migrate again at the same instant: the second needs its own name.
     const [first] = readdirSync(join(dataDir, "backups"));
     copyFileSync(join(dataDir, "backups", first), join(dataDir, "hattera.db"));
+    openHdb({ dataDir, appVersion: "1.0.0", migrations: [fakeOne], now }).close();
     openHdb({ dataDir, appVersion: "1.0.0", migrations: [fakeOne, fakeTwo], now }).close();
     expect(readdirSync(join(dataDir, "backups"))).toHaveLength(2);
   });
