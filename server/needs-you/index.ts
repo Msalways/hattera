@@ -14,7 +14,7 @@
 // the one last announced. One frame goes out per item that opened, changed
 // or closed, however many changes led there; an item that opened and closed
 // inside the window sends nothing.
-import { isNeedsYouCheckKind, isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSeenOnce, isNeedsYouSetupKind, isNeedsYouWorkspaceKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
+import { isNeedsYouArchiveKind, isNeedsYouCheckKind, isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSeenOnce, isNeedsYouSetupKind, isNeedsYouWorkspaceKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
 import type { V2Frame } from "../../shared/wire.ts";
 import type { NeedsYouReadState } from "./read-state.ts";
 
@@ -101,9 +101,11 @@ export function createNeedsYou(deps: NeedsYouDeps) {
         const workspace = isNeedsYouWorkspaceKind(item.kind);
         const checks = isNeedsYouCheckKind(item.kind);
         const review = isNeedsYouReviewKind(item.kind);
-        if ((setup || memory || health || workspace || checks || review) !== (item.botId === undefined) || setup !== (item.subject !== undefined)
+        const archived = isNeedsYouArchiveKind(item.kind);
+        if ((setup || memory || health || workspace || checks || review || archived) !== (item.botId === undefined) || setup !== (item.subject !== undefined)
           || memory !== ("memory" in item && item.memory !== undefined) || health !== ("health" in item && item.health !== undefined)
-          || workspace !== ("workspace" in item && item.workspace !== undefined) || checks !== ("checks" in item && item.checks !== undefined) || review !== ("review" in item && item.review !== undefined)) {
+          || workspace !== ("workspace" in item && item.workspace !== undefined) || checks !== ("checks" in item && item.checks !== undefined) || review !== ("review" in item && item.review !== undefined)
+          || archived !== ("archived" in item && item.archived !== undefined)) {
           throw new Error(`needs-you source ${source.name} made ${item.kind} item ${item.id} with the wrong shape for its kind`);
         }
       }

@@ -4,6 +4,7 @@ import { Archive, BellDot, CheckCheck, ClipboardCopy, Copy, Crown, FolderOpen, F
 import { api, useStore, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { useHeldMenuMotion } from "../MenuMotion";
+import { shortNames } from "@/lib/archived-bots";
 import { t } from "@/lib/i18n";
 import { copyText } from "@/lib/copy-text";
 import { navigateThreadMenu } from "../BotProjects";
@@ -248,12 +249,12 @@ export function currentArchivableBot(bots: readonly Bot[], id: string): Bot | un
  * everything and is reversible from Archived bots; deleting is not — the
  * server drops every task transcript, the workspace (files + memory), staged
  * skill state, and any private computer the bot owns. Shared team computers
- * remain. */
-export function botConfirmCopy(kind: BotConfirmKind, name: string) {
+ * remain. `on`: what of the bot archiving switches off. */
+export function botConfirmCopy(kind: BotConfirmKind, name: string, on: readonly string[] = []) {
   return kind === "archive"
     ? {
         title: t("sidebar.confirm.archiveTitle", { name }),
-        body: t("sidebar.confirm.archiveBody", { name }),
+        body: [t("sidebar.confirm.archiveBody", { name }), ...(on.length ? [t("sidebar.confirm.archiveSwitchesOff", { names: shortNames(on) })] : [])].join(" "),
         confirmLabel: t("sidebar.bot.archive"),
         tone: "neutral" as const,
       }

@@ -57,6 +57,8 @@ export interface StoredRoutine {
   switchedOn?: { by: SwitchedOnCaller | "before"; at: number; fields: RoutineFingerprint };
   hold?: RoutineHold;
   look?: true;
+  /** Archiving its bot switched it off, and nobody has decided since. */
+  offByArchive?: true;
   /** Where Hattera sends the results in place of the version's own choice:
    * a conversation it opened for them, or null when the chosen one is gone. */
   results?: { threadId: string | null };
@@ -191,6 +193,8 @@ export interface RoutineManagerOptions {
    * is what lets the server number and replay them. */
   emit?: (payload: Record<string, unknown>) => void;
   botState: (botId: string) => "ready" | "busy" | "missing";
+  /** An archived bot: nothing is switched on for it. */
+  botArchived?: (botId: string) => boolean;
   goalState?: (groupId: string, coordinatorBotId: string) => "ready" | "busy" | "missing";
   /** A task for one run (it may name who the run is for). */
   createTask: (botId: string, title: string, activate?: boolean, run?: RoutineRun) => { threadId: string } | null;
@@ -446,6 +450,7 @@ function loadRoutine(raw: unknown, now: number): { routine: StoredRoutine; old: 
       : row.switchedOn && typeof row.switchedOn === "object" ? row.switchedOn : undefined,
     hold: enabled && row.hold && typeof row.hold === "object" ? row.hold : undefined,
     look: row.look === true ? true : undefined,
+    offByArchive: !enabled && row.offByArchive === true ? true : undefined,
     results: row.results && typeof row.results === "object" ? { threadId: text(row.results.threadId) ?? null } : undefined,
     sourceThreadId: text(row.sourceThreadId),
     installedPackage: loadInstalledPackage(row.installedPackage),
@@ -458,6 +463,8 @@ function loadRoutine(raw: unknown, now: number): { routine: StoredRoutine; old: 
   for (const key of Object.keys(routine) as (keyof StoredRoutine)[]) if (routine[key] === undefined) delete routine[key];
   return { routine, old, unreadProposed: proposed === null };
 }
+
+const BOT_ARCHIVED = "This bot is archived. Restore it first.";
 
 export class RoutineManager {
   private readonly file: string;
@@ -659,7 +666,7 @@ export class RoutineManager {
     const { resultsThreadId: _chosen, attachments, ...flat } = flatRoutine(version);
     const resultsThreadId = resultsThreadOf(routine);
     const target = { target: flat.target, botId: flat.botId, groupId: flat.groupId };
-    const missing: RoutineField[] = this.targetState(target) === "missing" ? [flat.groupId ? "who.groupId" : "who.botId"] : [];
+    const missing: RoutineField[] = this.targetState(target) === "missing" && !this.options.botArchived?.(flat.botId) ? [flat.groupId ? "who.groupId" : "who.botId"] : [];
     return {
       id: routine.id,
       ...flat,
@@ -670,10 +677,13 @@ export class RoutineManager {
       ...(routine.switchedOn && routine.enabled ? { switchedOn: { by: routine.switchedOn.by, at: routine.switchedOn.at } } : {}),
       ...(routine.hold ? { hold: structuredClone(routine.hold) } : {}),
       ...(missing.length ? { missing } : {}),
+      // A run of its own on this computer still starts.
+      ...(routine.enabled && (flat.groupId || flat.runOn === "cloud") && this.options.botArchived?.(flat.botId) ? { botArchived: true as const } : {}),
       ...(routine.proposed ? { proposed: structuredClone(routine.proposed) } : {}),
       ...(version.madeFrom ? { madeFrom: { ...version.madeFrom } } : {}),
       ...(routine.active ? {} : { neverOn: true as const }),
       ...(routine.look ? { look: true as const } : {}),
+      ...(routine.offByArchive && this.canStillRun(version) ? { offByArchive: true as const } : {}),
       ...(routine.history?.length ? { pastVersions: routine.history.length } : {}),
       ...(routine.skippedRuns ? { skippedRuns: routine.skippedRuns } : {}),
       ...(routine.lastSkippedAt === undefined ? {} : { lastSkippedAt: routine.lastSkippedAt }),
@@ -685,9 +695,9 @@ export class RoutineManager {
   }
 
   /** Routines added from the organization's library, with their stamps. */
-  packageStamps(): Array<{ routineId: string; botId: string; enabled: boolean; stamp: RoutinePackageStamp }> {
+  packageStamps(): Array<{ routineId: string; botId: string; enabled: boolean; offByArchive?: true; stamp: RoutinePackageStamp }> {
     return this.routines.flatMap((routine) => routine.installedPackage
-      ? [{ routineId: routine.id, botId: shownVersion(routine).who.botId, enabled: routine.enabled, stamp: structuredClone(routine.installedPackage) }]
+      ? [{ routineId: routine.id, botId: shownVersion(routine).who.botId, enabled: routine.enabled, ...(routine.offByArchive ? { offByArchive: true as const } : {}), stamp: structuredClone(routine.installedPackage) }]
       : []);
   }
 
@@ -859,6 +869,7 @@ export class RoutineManager {
     if (by !== "person" && by !== "bot") throw Object.assign(new Error("Only you, or a bot you ask, can turn a routine on"), { status: 403 });
     const before = routine.active;
     const wasOn = routine.enabled;
+    if (!wasOn || before?.who.botId !== version.who.botId) this.assertNotArchived(version.who.botId);
     const rewritten = before ? changedFields(before, version) : [];
     const fields = routineFingerprint(version);
     const unapproved = sawAll ? [] : unapprovedFields(routine).filter((field) => !rewritten.includes(field));
@@ -883,6 +894,7 @@ export class RoutineManager {
     }
     delete routine.draft;
     this.dropTaken(routine, version);
+    delete routine.offByArchive;
     routine.active = version;
     routine.enabled = true;
     routine.switchedOn = { by, at: now, fields };
@@ -894,6 +906,12 @@ export class RoutineManager {
   /** A change that waited keeps waiting, unless it is the one taken now. */
   private dropTaken(routine: StoredRoutine, version: RoutineVersion): void {
     if (routine.proposed && changedFields(routine.proposed, version).length === 0) delete routine.proposed;
+  }
+
+  /** Whether a time of it is still to come. */
+  private canStillRun(version: RoutineVersion): boolean {
+    const { schedule } = version.when[0]!;
+    return schedule.type === "once" ? schedule.at > this.now() : this.initialOccurrence(schedule, this.now()) !== null;
   }
 
   private switchOff(routine: StoredRoutine): void {
@@ -908,10 +926,17 @@ export class RoutineManager {
     return write.by === "person" ? { by: "person" } : undefined;
   }
 
+  private assertNotArchived(botId: string): void {
+    if (this.options.botArchived?.(botId)) throw Object.assign(new Error(BOT_ARCHIVED), { status: 409 });
+  }
+
   private assertTarget(version: RoutineVersion): void {
     const { botId, groupId } = version.who;
     const target = groupId ? "room-goal" : "bot";
-    if (this.targetState({ target, botId, groupId }) === "missing") throw new Error(this.missingTargetMessage(target));
+    if (this.targetState({ target, botId, groupId }) === "missing") {
+      this.assertNotArchived(botId);
+      throw new Error(this.missingTargetMessage(target, botId));
+    }
   }
 
   /** Changes a routine. A change by the person or their bot is in use at once
@@ -940,7 +965,8 @@ export class RoutineManager {
     if (merged.target !== flat.target && merged.target === "bot") delete merged.groupId;
     if (merged.botId !== flat.botId || merged.target !== flat.target) delete merged.resultsThreadId;
     const read = versionFrom(merged, now, this.madeFrom(write) ?? current.madeFrom);
-    this.assertTarget(read);
+    // Just switching off needs nobody to run it.
+    if (enabled !== false || changedFields(current, read).length) this.assertTarget(read);
     return this.changeTo(routine, read, { enabled, resultsThreadId, by, ...(request ? { request } : {}), ...(write.undo ? { undo: true } : {}) }, now);
   }
 
@@ -980,6 +1006,8 @@ export class RoutineManager {
         this.dropTaken(next, version);
       }
     });
+    // Somebody decided about it, or it is another bot's now.
+    if (typeof change.enabled === "boolean" || version.who.botId !== current.who.botId) delete next.offByArchive;
     const cancelledRuns: RoutineRun[] = [];
     this.commitMutation(() => {
       // `updatedAt` doubles as the optimistic revision on durable routine
@@ -1139,22 +1167,41 @@ export class RoutineManager {
     return true;
   }
 
-  disableForBot(botId: string) {
-    let changed = false;
-    for (const routine of this.routines) {
-      if (shownVersion(routine).who.botId !== botId || !routine.enabled) continue;
-      this.switchOff(routine);
-      routine.updatedAt = Math.max(this.now(), routine.updatedAt + 1);
-      this.emitRoutine(routine);
-      changed = true;
+  /** Its bot was archived or restored, which its routines show. */
+  showAgain(botId: string): void {
+    for (const routine of this.routines) if (shownVersion(routine).who.botId === botId) this.emitRoutine(routine);
+  }
+
+  /** Its bot was deleted, or archived: what was on is marked then. Returns
+   * the names of what this switched off. */
+  disableForBot(botId: string, why: "deleted" | "archived" = "deleted"): string[] {
+    const on = this.routines.filter((routine) => routine.enabled && shownVersion(routine).who.botId === botId);
+    const open = this.runs.filter((run) => run.botId === botId && ["queued", "running", "waiting"].includes(run.status));
+    if (!on.length && !open.length) return [];
+    const switchOffAll = () => {
+      for (const routine of on) {
+        this.switchOff(routine);
+        if (why === "archived") routine.offByArchive = true;
+        routine.updatedAt = Math.max(this.now(), routine.updatedAt + 1);
+      }
+      for (const run of open) {
+        run.status = "cancelled";
+        if (run.target === "room-goal") run.goalStatus = "stopped";
+        run.attention = undefined;
+        run.finishedAt = this.now();
+        if (why === "deleted") run.error = "The assigned bot was deleted";
+      }
+    };
+    // Not saved, nothing is switched off, and archiving can be done again. A
+    // deleted bot is gone already, so what it had goes off all the same.
+    let failed: unknown;
+    if (why === "archived") this.commitMutation(switchOffAll);
+    else {
+      switchOffAll();
+      try { this.save(); } catch (error) { failed = error; }
     }
-    for (const run of this.runs) {
-      if (run.botId !== botId || !["queued", "running", "waiting"].includes(run.status)) continue;
-      run.status = "cancelled";
-      if (run.target === "room-goal") run.goalStatus = "stopped";
-      run.attention = undefined;
-      run.finishedAt = this.now();
-      run.error = "The assigned bot was deleted";
+    for (const routine of on) this.emitRoutine(routine);
+    for (const run of open) {
       this.emitRun(run);
       if (run.threadId) {
         if (run.target === "room-goal" && run.groupId) {
@@ -1163,9 +1210,9 @@ export class RoutineManager {
           void this.options.interruptTurn?.(run.botId, run.threadId).catch(() => {});
         }
       }
-      changed = true;
     }
-    if (changed) this.save();
+    if (failed) throw failed;
+    return on.map((routine) => shownVersion(routine).name);
   }
 
   disableForGroup(groupId: string) {
@@ -1207,6 +1254,7 @@ export class RoutineManager {
     }
     const routine = this.routines.find((r) => r.id === id);
     if (!routine) return null;
+    this.assertNotArchived(shownVersion(routine).who.botId);
     const fields = unapprovedFields(routine);
     if (fields.length) throw Object.assign(new Error(holdWords({ reason: "changed", fields })), { status: 409 });
     let run!: RoutineRun;
@@ -1590,7 +1638,7 @@ export class RoutineManager {
           continue;
         }
         if (state === "missing") {
-          this.failRun(run, this.missingTargetMessage(run.target));
+          this.failRun(run, this.missingTargetMessage(run.target, run.botId));
           continue;
         }
         // It waited, perhaps through a restart: looked at once more before it
@@ -1813,7 +1861,9 @@ export class RoutineManager {
     return this.options.botState(target.botId);
   }
 
-  private missingTargetMessage(target: RoutineTarget): string {
+  private missingTargetMessage(target: RoutineTarget, botId: string): string {
+    // A room whose lead is archived counts as missing too.
+    if (this.options.botArchived?.(botId)) return BOT_ARCHIVED;
     return target === "room-goal"
       ? "The assigned room or coordinator no longer exists"
       : "The assigned bot no longer exists";
@@ -2066,12 +2116,16 @@ export function routineChangeAsked(routines: RoutineManager, id: string, body: R
 /** One change from a screen: a field, on or off, back to an earlier version, or
  * what to do with the change that waits. Whoever sits there is the person. */
 export function changeRoutineFromScreen(routines: RoutineManager, id: string, body: RoutinePatch): Routine | null {
-  const { seen, ...change } = body ?? {};
+  const { seen, again, ...change } = body ?? {};
   const now = seen === undefined ? undefined : routines.listRoutines().find((routine) => routine.id === id);
   if (now && now.updatedAt !== seen) throw Object.assign(new Error("This routine changed meanwhile. Look at the change before you save."), { status: 409 });
   if (typeof body?.goBackTo === "number") return routines.goBack(id, body.goBackTo, "person");
   if (body?.proposed === "use" || body?.proposed === "drop") return routines.settleProposed(id, body.proposed === "use", "person");
-  return routines.update(id, change, { by: "person" });
+  if (again && !routines.listRoutines().find((routine) => routine.id === id)?.offByArchive) {
+    throw Object.assign(new Error("This routine changed meanwhile. Look at it before you turn it on."), { status: 409 });
+  }
+  // Not the yes of somebody who looked at it: what waits for one still does.
+  return routines.update(id, change, { by: "person", ...(again ? { undo: true } : {}) });
 }
 
 /** The next times of a schedule that is not saved yet, or what is wrong with it. */

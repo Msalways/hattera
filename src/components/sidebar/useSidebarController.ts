@@ -2,6 +2,7 @@ import { track } from "@/lib/analytics";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useStore, visibleMessages, type Bot, type Group } from "@/state/store";
 import { useHeldMenuMotion, useMenuMotion } from "../MenuMotion";
+import { shortNames, withStillOff } from "@/lib/archived-bots";
 import { t } from "@/lib/i18n";
 import { useDesktopCapabilities } from "../DesktopCapabilities";
 import { FOLDER_DRAG_TYPE } from "@/lib/folder-order";
@@ -223,7 +224,7 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
       }
       setTeamFeedback({
         error: false,
-        text: t("sidebar.bot.archived", { name: bot.name }),
+        text: response.switchedOff?.length ? t("sidebar.bot.archivedOff", { name: bot.name, names: shortNames(response.switchedOff) }) : t("sidebar.bot.archived", { name: bot.name }),
         restoreBot: { id: bot.id, name: bot.name },
       });
     } catch (cause) {
@@ -240,7 +241,7 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
       });
       dispatch({ type: "botPatched", bot: response.bot });
       dispatch({ type: "select", id: bot.id });
-      setTeamFeedback({ error: false, text: t("sidebar.archived.restored", { name: bot.name }) });
+      setTeamFeedback({ error: false, text: withStillOff(t("sidebar.archived.restored", { name: bot.name }), state, [bot.id]) });
     } catch (cause) {
       setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
     }

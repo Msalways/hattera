@@ -30,6 +30,8 @@ import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
 import { createWorkspaceNoticeSource, WORKSPACES_SOURCE } from "./workspace-notices.ts";
 import { createReviewWaitingSource, REVIEWS_SOURCE, type ReviewWaitingFacts } from "./review-waiting.ts";
 import { CHECK_SETUP_SOURCE, createCheckSetupSource, type CheckSetupFacts } from "./check-setup.ts";
+import { ARCHIVED_SOURCE, createArchivedSource } from "./archived-bots.ts";
+import type { ArchivedStillOn } from "../archived-bots.ts";
 import type { DeliveredNotice } from "../workspaces/notices.ts";
 
 export { createNeedsYouRoutes } from "../routes/needs-you.ts";
@@ -83,6 +85,9 @@ export interface ServerNeedsYouDeps {
   /** Reviews waiting on the owner, per reason, or null while the routing
    * spine is off (review-waiting.ts). */
   reviewWaiting?(): readonly ReviewWaitingFacts[] | null;
+  /** Archived bots that still have routines or webhooks on
+   * (archived-bots.ts). */
+  archivedStillOn?(): readonly ArchivedStillOn[] | null;
   broadcast(frame: V2Frame): void;
   intervalMs?: number;
   /** The clock of the dated sources; tests pass a test clock. */
@@ -112,6 +117,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
       createCheckSetupSource({ facts: deps.checkSetup ?? (() => null) }),
       createReviewWaitingSource({ facts: deps.reviewWaiting ?? (() => null) }),
+      createArchivedSource({ stillOn: deps.archivedStillOn ?? (() => null), startedAt: (deps.now ?? Date.now)() }),
     ],
     readState: createNeedsYouReadState(deps.file),
     emit: deps.broadcast,
@@ -139,6 +145,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
         botTags.set(change.botId, tag);
         // A bot hidden, shown or given other peers changes who could review.
         needsYou.changed(REVIEWS_SOURCE);
+        needsYou.changed(ARCHIVED_SOURCE);
         break;
       }
       // A bot or room that went, or moved, takes its items' places with it
@@ -184,6 +191,8 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     checkSetupChanged: () => needsYou.changed(CHECK_SETUP_SOURCE),
     /** A review chain or the roles changed (review-waiting.ts). */
     reviewsChanged: () => needsYou.changed(REVIEWS_SOURCE),
+    /** A routine or webhook went on, off or away. */
+    archivedChanged: () => needsYou.changed(ARCHIVED_SOURCE),
   };
 }
 
