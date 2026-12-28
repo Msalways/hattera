@@ -143,8 +143,7 @@ export class ProgramClient implements AppClient {
       const result = await this.request("initialize", handshake(clientName), signal);
       this.write(frameText({ method: "notifications/initialized" }, undefined));
       this.ready = true;
-      // By now a wrapper such as npx has started the app itself.
-      void this.tree?.look();
+      this.tree?.lookLater();
       return result;
     } catch (error) {
       if (this.startFailure) throw this.startFailure;

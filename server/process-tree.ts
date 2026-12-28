@@ -28,6 +28,7 @@ const WHOLE = "whole";
 const LIST = "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)|$($_.ParentProcessId)|$(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') })\" }; "
   + `'${WHOLE}'`;
 const LIST_MS = 5_000;
+const FIRST_LOOK_MS = 2_000;
 
 const run = (file: string, args: string[]) => new Promise<string>((resolve) => {
   execFile(file, args, { windowsHide: true, timeout: LIST_MS, maxBuffer: 16 * 1024 * 1024, encoding: "utf8", env: childEnv({ pass: DIRECT }) }, (_error, stdout) => resolve(stdout));
@@ -47,8 +48,23 @@ export function parseProcessList(text: string): ListedProcess[] | undefined {
   return found.length ? found : undefined;
 }
 
+/** One list at a time, however many programs start or end at once. One that is
+ * being read may be older than the question, so who asks meanwhile gets the
+ * next, together with all others who do. */
+export function oneAtATime<T>(read: () => Promise<T>): () => Promise<T> {
+  let now: Promise<T> | undefined;
+  let next: Promise<T> | undefined;
+  const start = () => {
+    next = undefined;
+    const mine = read().finally(() => { if (now === mine) now = undefined; });
+    return (now = mine);
+  };
+  return () => next ?? (now ? (next = now.then(start, start)) : start());
+}
+
 const windows: ProcessTreeSystem = {
-  list: async () => parseProcessList(await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", LIST])),
+  // A PowerShell, which costs as much as a small program.
+  list: oneAtATime(async () => parseProcessList(await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", LIST]))),
   // Not taskkill with its tree: that goes by the parent's id alone, and so
   // would end what is left alone here.
   kill: (pid) => { try { process.kill(pid, "SIGKILL"); } catch { /* it has ended, or the next look finds it */ } },
@@ -66,6 +82,12 @@ export class ProcessTree {
     this.root = root;
     this.rootRuns = rootRuns;
     this.system = system;
+  }
+
+  /** Looks once after a while, by when a wrapper such as npx has started the
+   * app itself, and only if the program still runs then. */
+  lookLater(ms = FIRST_LOOK_MS): void {
+    setTimeout(() => { if (this.rootRuns()) void this.look(); }, ms).unref();
   }
 
   /** Notes what belongs to it now. Answers which of that runs, and whether

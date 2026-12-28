@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { describe, expect, it } from "vitest";
 
-import { type ListedProcess, parseProcessList, ProcessTree } from "./process-tree.ts";
+import { type ListedProcess, oneAtATime, parseProcessList, ProcessTree } from "./process-tree.ts";
 
 const at = (second: number) => `2026-12-28T10:00:${String(second).padStart(2, "0")}.0000000Z`;
 
@@ -87,6 +87,38 @@ describe("what a program started", () => {
     windows.state.all = [OTHER, { ...APP, started: "" }];
     expect(await tree.end(1_000)).toBe(false);
     expect(windows.state.killed).toEqual([]);
+  });
+
+  it("is looked at once after a while, and not when it has ended by then", async () => {
+    const windows = system([WRAPPER, APP]);
+    let [asked, runs] = [0, true];
+    const counted = { ...windows, list: () => { asked += 1; return windows.list(); } };
+    new ProcessTree(10, () => runs, counted).lookLater(20);
+    expect(asked).toBe(0);
+    await expect.poll(() => asked).toBe(1);
+    new ProcessTree(10, () => runs, counted).lookLater(20);
+    runs = false;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(asked).toBe(1);
+  });
+
+  it("is read from one list at a time, and never from one older than the question", async () => {
+    const answers: ((value: number) => void)[] = [];
+    const list = oneAtATime(() => new Promise<number>((resolve) => { answers.push(resolve); }));
+    const first = list();
+    const later = [list(), list(), list()];
+    expect(answers).toHaveLength(1);
+    answers[0]!(1);
+    expect(await first).toBe(1);
+    await expect.poll(() => answers.length).toBe(2);
+    const last = list();
+    answers[1]!(2);
+    expect(await Promise.all(later)).toEqual([2, 2, 2]);
+    await expect.poll(() => answers.length).toBe(3);
+    answers[2]!(3);
+    expect(await last).toBe(3);
+    void list();
+    expect(answers).toHaveLength(4);
   });
 
   const WHOLE = `0|0|\r\n4|0|${at(0)}\r\n10|4|${at(1)}\r\nwhole\r\n`;
