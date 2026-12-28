@@ -46,7 +46,7 @@ async function forEach({ routines, webhooks }: BotAutomations, dispatch: (action
   if (failed.length) throw new Error(failed.join("\n"));
 }
 
-export const switchOnAgain = (off: BotAutomations, dispatch: (action: Action) => void) => forEach(off, dispatch, { again: true }, true);
+export const switchOnAgain = (off: BotAutomations, dispatch: (action: Action) => void) => forEach(off, dispatch, { enabled: true, again: true }, true);
 
 /** The person leaves them off: they are not offered again. */
 export const keepOff = (off: BotAutomations, dispatch: (action: Action) => void) => forEach(off, dispatch, { enabled: false }, false);

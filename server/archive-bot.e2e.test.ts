@@ -60,14 +60,14 @@ describe.skipIf(process.platform === "win32")("archiving a bot", () => {
     for (const id of [review, pushed]) expect(await one(id)).toMatchObject({ enabled: false, offByArchive: true });
     expect(await one(old)).not.toHaveProperty("offByArchive");
     expect(await one(family)).toMatchObject({ enabled: true });
-    expect(await api("PATCH", `/api/routines/${review}`, { again: true }, 409)).toMatchObject({ error: "This bot is archived. Restore it first." });
+    expect(await api("PATCH", `/api/routines/${review}`, { enabled: true, again: true }, 409)).toMatchObject({ error: "This bot is archived. Restore it first." });
     // A change to an archived bot archives nothing again.
     expect(await api("PATCH", `/api/bots/${mira}`, { hidden: true })).not.toHaveProperty("switchedOff");
     await stop();
     await start();
     expect(await api("PATCH", `/api/bots/${mira}`, { hidden: false })).not.toHaveProperty("switchedOff");
     for (const id of [review, pushed]) expect(await one(id)).toMatchObject({ enabled: false, offByArchive: true });
-    await api("PATCH", `/api/routines/${review}`, { again: true });
+    await api("PATCH", `/api/routines/${review}`, { enabled: true, again: true });
     await api("PATCH", `/api/webhooks/${pushed}`, { enabled: true });
     for (const id of [review, pushed]) { expect(await one(id)).toMatchObject({ enabled: true }); expect(await one(id)).not.toHaveProperty("offByArchive"); }
     expect(await one(old)).toMatchObject({ enabled: false });

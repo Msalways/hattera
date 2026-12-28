@@ -3,18 +3,17 @@
 import { useState } from "react";
 import { automationNames, keepOff, offByArchive, shortNames, switchOnAgain, type BotAutomations } from "@/lib/archived-bots";
 import { t } from "@/lib/i18n";
-import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store";
+import type { Action, Bot } from "@/state/store";
+import type { Routine } from "@/lib/routines";
+import type { WebhookTrigger } from "@/lib/webhooks";
 
 const button = "rounded-lg px-2.5 py-1.5 text-[12px] font-medium hover:bg-raised disabled:opacity-40";
 
-/** For one bot, or for all of them. */
-export function SwitchedOffByArchive({ botId }: { botId?: string }) {
-  const state = useAppSelector((store) => ({ bots: store.bots, routines: store.routines, webhooks: store.webhooks }), shallowEqual);
-  const { dispatch } = useStoreActions();
+export function SwitchedOffByArchive({ bots, routines, webhooks = [], dispatch }: { bots: Bot[]; routines: Routine[]; webhooks?: WebhookTrigger[]; dispatch: (action: Action) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const restored = state.bots.filter((bot) => !bot.hidden && (!botId || bot.id === botId)).flatMap(({ id, name }) => {
-    const off = offByArchive(state, [id]);
+  const restored = bots.filter((bot) => !bot.hidden).flatMap(({ id, name }) => {
+    const off = offByArchive({ routines, webhooks }, [id]);
     return automationNames(off).length ? [{ id, name, off }] : [];
   });
   const act = async (work: typeof switchOnAgain, off: BotAutomations) => {

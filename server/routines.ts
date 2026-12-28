@@ -2095,17 +2095,16 @@ export function routineChangeAsked(routines: RoutineManager, id: string, body: R
 /** One change from a screen: a field, on or off, back to an earlier version, or
  * what to do with the change that waits. Whoever sits there is the person. */
 export function changeRoutineFromScreen(routines: RoutineManager, id: string, body: RoutinePatch): Routine | null {
-  const { seen, ...change } = body ?? {};
+  const { seen, again, ...change } = body ?? {};
   const now = seen === undefined ? undefined : routines.listRoutines().find((routine) => routine.id === id);
   if (now && now.updatedAt !== seen) throw Object.assign(new Error("This routine changed meanwhile. Look at the change before you save."), { status: 409 });
   if (typeof body?.goBackTo === "number") return routines.goBack(id, body.goBackTo, "person");
   if (body?.proposed === "use" || body?.proposed === "drop") return routines.settleProposed(id, body.proposed === "use", "person");
-  if (body?.again === true) {
-    if (!routines.listRoutines().find((routine) => routine.id === id)?.offByArchive) throw Object.assign(new Error("This routine changed meanwhile. Look at it before you turn it on."), { status: 409 });
-    // As it was: nothing is approved with it that was not before.
-    return routines.update(id, { enabled: true }, { by: "person", undo: true });
+  if (again && !routines.listRoutines().find((routine) => routine.id === id)?.offByArchive) {
+    throw Object.assign(new Error("This routine changed meanwhile. Look at it before you turn it on."), { status: 409 });
   }
-  return routines.update(id, change, { by: "person" });
+  // On again as it was: nothing is approved with it that was not before.
+  return routines.update(id, change, { by: "person", ...(again ? { undo: true } : {}) });
 }
 
 /** The next times of a schedule that is not saved yet, or what is wrong with it. */

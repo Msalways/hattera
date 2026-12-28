@@ -62,12 +62,12 @@ it("keeps them off after restoring and a restart, and switches on again just the
   webhooks = new WebhookManager({ file: join(dir, "webhooks.json"), now: () => now, emit: () => {}, botState: () => "ready", botArchived: isArchived, enqueue: () => ({ id: "run-1" }) });
   for (const { id } of [review, pushed]) expect(seen(id)).toMatchObject({ enabled: false, offByArchive: true });
   now += 3 * DAY;
-  expect(changeRoutineFromScreen(routines, review.id, { again: true })).toMatchObject({ enabled: true });
+  expect(changeRoutineFromScreen(routines, review.id, { enabled: true, again: true })).toMatchObject({ enabled: true });
   // What fell in between is not caught up on.
   expect((seen(review.id) as { nextRunAt: number }).nextRunAt).toBeGreaterThan(now);
   expect(routines.listRuns()).toEqual([]);
   expect(seen(review.id)).not.toHaveProperty("offByArchive");
-  expect(() => changeRoutineFromScreen(routines, old.id, { again: true })).toThrow("changed meanwhile");
+  expect(() => changeRoutineFromScreen(routines, old.id, { enabled: true, again: true })).toThrow("changed meanwhile");
   expect(webhooks.update(pushed.id, { enabled: true })).toMatchObject({ enabled: true });
   expect(seen(pushed.id)).not.toHaveProperty("offByArchive");
 });
@@ -93,7 +93,7 @@ it("approves nothing with it that was not approved before", () => {
   routines.update(id, { prompt: "Something else" }, {});
   archive("mira");
   hide("mira", false);
-  const again = changeRoutineFromScreen(routines, id, { again: true })!;
+  const again = changeRoutineFromScreen(routines, id, { enabled: true, again: true })!;
   expect(again).toMatchObject({ enabled: true, prompt: "Do: Daily code review", proposed: { do: [{ text: "Something else" }] } });
 });
 
@@ -103,7 +103,7 @@ it("switches nothing on for a bot that is archived", () => {
   archive("juno");
   const refused = "This bot is archived. Restore it first.";
   expect(() => routines.update(family.id, { enabled: true }, { by: "person" })).toThrow(refused);
-  expect(() => changeRoutineFromScreen(routines, family.id, { again: true })).toThrow(refused);
+  expect(() => changeRoutineFromScreen(routines, family.id, { enabled: true, again: true })).toThrow(refused);
   expect(() => routine("One more", "juno")).toThrow(refused);
   expect(() => routines.update(other.id, { botId: "juno" }, { by: "person" })).toThrow(refused);
   expect(() => routines.runNow(family.id)).toThrow(refused);

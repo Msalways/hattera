@@ -274,7 +274,7 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
         </div>}
       </header>
       <RoutineWakeBar />
-      {shownSection !== "logs" && <div className="shrink-0 px-4 pt-3 empty:hidden sm:px-6"><SwitchedOffByArchive /></div>}
+      {shownSection !== "logs" && <div className="shrink-0 px-4 pt-3 empty:hidden sm:px-6"><SwitchedOffByArchive bots={state.bots} routines={state.routines} webhooks={state.webhooks} dispatch={dispatch} /></div>}
 
       <div className="@container/routines relative flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">

@@ -4,25 +4,18 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SwitchedOffByArchive } from "./SwitchedOffByArchive";
 
-const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), state: {} as Record<string, unknown> }));
-vi.mock("@/state/app-store", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/state/app-store")>(),
-  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => ({ state: fixture.state, dispatch: fixture.dispatch }) as never),
-}));
-const { SwitchedOffByArchive } = await import("./SwitchedOffByArchive");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const one = (id: string, name: string, botId: string, more = {}) => ({ id, name, botId, enabled: false, offByArchive: true, schedule: { type: "daily", time: "08:00", weekdays: [1] }, ...more });
+const bots = [{ id: "mira", name: "Mira" }, { id: "juno", name: "Juno", hidden: true }, { id: "rosa", name: "Rosa" }];
+const routines = [one("review", "Daily code review", "mira"), one("old", "Old report", "mira", { offByArchive: undefined }), one("family", "Family reminder", "juno"), one("birthday", "Birthday reminder", "rosa")];
+const webhooks = [one("pull", "New pull request", "mira")];
 let host: HTMLDivElement, root: Root, sent: { path: string; body: unknown }[], refuse: string | null;
 beforeEach(() => {
   sent = [];
   refuse = null;
-  fixture.state = {
-    bots: [{ id: "mira", name: "Mira" }, { id: "juno", name: "Juno", hidden: true }, { id: "rosa", name: "Rosa" }],
-    routines: [one("review", "Daily code review", "mira"), one("old", "Old report", "mira", { offByArchive: undefined }), one("family", "Family reminder", "juno"), one("birthday", "Birthday reminder", "rosa")],
-    webhooks: [one("pull", "New pull request", "mira")],
-  };
   vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
     const path = String(input), id = path.split("/").at(-1)!;
     sent.push({ path, body: JSON.parse(String(init.body)) });
@@ -35,7 +28,7 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
-const show = (botId?: string) => act(async () => root.render(createElement(SwitchedOffByArchive, { botId })));
+const show = (botId?: string) => act(async () => root.render(createElement(SwitchedOffByArchive, { bots: bots.filter((bot) => !botId || bot.id === botId), routines, webhooks, dispatch: vi.fn() } as never)));
 const press = (name: string) => act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === name)!.click());
 
 it("names it per bot that is back, and switches on just that", async () => {
@@ -44,7 +37,7 @@ it("names it per bot that is back, and switches on just that", async () => {
   expect(host.textContent).toContain("Switched off when Rosa was archived: Birthday reminder.");
   expect(host.textContent).not.toMatch(/Family reminder|Old report/);
   await press("Switch on again");
-  expect(sent).toEqual([{ path: "/api/routines/review", body: { again: true } }, { path: "/api/webhooks/pull", body: { enabled: true } }]);
+  expect(sent).toEqual([{ path: "/api/routines/review", body: { enabled: true, again: true } }, { path: "/api/webhooks/pull", body: { enabled: true } }]);
 });
 
 it("goes on with the others when one cannot be, and says which", async () => {
