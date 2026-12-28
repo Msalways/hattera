@@ -12867,9 +12867,9 @@ function reportCancelledRuns(spine: RoutingSpine, leadId: string, wake: { runId:
  * while it slept are decided once by the cut-turn rule; their watches are
  * dropped first so the dead turn's failure is not handled a second time,
  * and their turns are stopped. */
-function handleWake(gap: SleepGap): void {
+async function handleWake(gap: SleepGap): Promise<void> {
   console.log(`[awake-clock] this machine slept about ${Math.round(gap.ms / 60_000)} minute(s); checking the runs`);
-  const decided = spineAfterWake();
+  const decided = await spineAfterWake();
   const spine = currentRoutingSpine();
   for (const run of [...decided.rerun, ...decided.interrupted]) {
     if (!run.threadId || !run.botId) continue;
@@ -12885,9 +12885,10 @@ function handleWake(gap: SleepGap): void {
   }
   keepAwake.sync();
 }
-awakeClock.onWake(handleWake);
-// On every install, and after the runs were looked at.
-awakeClock.onWake(() => void currentStore()?.timers.catchUp());
+// The timers on every install, and after the runs were looked at.
+awakeClock.onWake((gap) => void handleWake(gap)
+  .catch((error: unknown) => console.error(`[awake-clock] the runs could not be checked: ${error instanceof Error ? error.message : String(error)}`))
+  .then(() => currentStore()?.timers.catchUp()));
 
 /** The owner's keep-awake while runs are active (features.keepAwakeWhileRunning):
  * the desktop shell holds it when it runs Hattera (it reads `runs` from

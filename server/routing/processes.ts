@@ -28,7 +28,7 @@
 //
 // Nothing waits for the look but what would start beside an orphan: a start
 // goes on meanwhile.
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { uptime } from "node:os";
 import { resolve } from "node:path";
@@ -94,10 +94,10 @@ export interface SweepReport {
 
 /** How the sweep reads and signals processes; tests replace it. */
 export interface ProcessControl {
-  /** The facts of each pid that exists, read now. */
-  facts(pids: readonly number[]): Map<number, ProcessFacts>;
-  /** The same for the sweep, with who has it, without blocking. Rejects when
+  /** The facts of each pid that exists, read without blocking. Rejects when
    * the system does not answer. */
+  facts(pids: readonly number[]): Promise<Map<number, ProcessFacts>>;
+  /** The same for the sweep, with who has it. */
   look(pids: readonly number[]): Promise<Map<number, SeenProcess>>;
   /** Who is in the group of each of these leaders, also when the leader is
    * gone: each member's number with its start time, for comparing only.
@@ -132,11 +132,13 @@ export interface ProcessStore {
   /** Asks again about those, or about all of them, ends what is known to come
    * from them, and settles each of which nothing runs. Never rejects. */
   settleTrees(folder?: string): Promise<void>;
-  /** Whether the process of a live row is still there (P2-14's probe after
-   * a sleep): its pid exists and, when its start time and executable were
-   * read, they still match. A row whose facts were never read counts as
-   * there while its pid exists: a pid alone never decides it is gone. */
-  isAlive(row: ProcessRow): boolean;
+  /** The ids of those rows whose process is known to be gone (P2-14's probe
+   * after a sleep), asked in one look that does not block: no process has its
+   * pid, or one with another start time or executable. A row whose facts were
+   * never read counts as there while its pid exists: a pid alone never decides
+   * it is gone. When the system does not answer, all may still run. Never
+   * rejects. */
+  goneOf(rows: readonly ProcessRow[]): Promise<Set<string>>;
   /** Stops a cancelled run's processes (P2-13): each live process this boot
    * spawned for the run gets SIGTERM (its group; Windows ends its tree),
    * then SIGKILL after the grace for what is left of its group. Answers at
@@ -277,10 +279,18 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
         console.error(`[processes] whether what ended programs had started still runs could not be asked: ${error instanceof Error ? error.message : String(error)}`);
       }
     },
-    isAlive(row) {
-      const seen = control.facts([row.pid]).get(row.pid);
-      if (!seen) return false;
-      return !row.osStartTime || !row.exe || (seen.startTime === row.osStartTime && seen.exe === row.exe);
+    async goneOf(rows) {
+      if (!rows.length) return new Set();
+      try {
+        const seen = await control.facts(rows.map((row) => row.pid));
+        return new Set(rows.filter((row) => {
+          const now = seen.get(row.pid);
+          return !now || Boolean(row.osStartTime && row.exe && (now.startTime !== row.osStartTime || now.exe !== row.exe));
+        }).map((row) => row.id));
+      } catch (error) {
+        console.error(`[processes] whether the engines still run could not be asked, so they count as running: ${error instanceof Error ? error.message : String(error)}`);
+        return new Set();
+      }
     },
     stopRun(runId, { graceMs = ORPHAN_GRACE_MS } = {}) {
       // Only this boot's children: an earlier boot's are the sweep's, which
@@ -376,7 +386,7 @@ function signalable(row: ProcessRow): boolean {
 /** Reads and signals real processes. */
 export function osProcessControl(platform: NodeJS.Platform = process.platform): ProcessControl {
   return {
-    facts: (pids) => readProcessFactsSync(pids, platform),
+    facts: (pids) => readProcessFacts(pids, platform),
     look: (pids) => readProcessesNow(pids, platform),
     members: (leaders) => readGroups(leaders, platform),
     ...(platform === "win32" ? { trees: windowsProcesses } : {}),
@@ -415,10 +425,13 @@ function ask(pids: readonly number[], platform: NodeJS.Platform, parent = false)
   });
 }
 
-/** The facts of each pid that exists, read without blocking: for the
- * programs just started. */
+/** The facts of each pid that exists, read without blocking. */
 export async function readProcessFacts(pids: readonly number[], platform: NodeJS.Platform = process.platform): Promise<Map<number, ProcessFacts>> {
-  return platform === "linux" ? readProcessFactsSync(pids, platform) : parseFacts(await ask(pids, platform), platform);
+  if (platform !== "linux") return parseFacts(await ask(pids, platform), platform);
+  return new Map(pids.flatMap((pid) => {
+    const facts = linuxFacts(pid);
+    return facts ? [[pid, facts] as const] : [];
+  }));
 }
 
 /** Every pid that exists, with its facts and whether what started it is gone,
@@ -471,29 +484,6 @@ export function parseLook(stdout: string, platform: NodeJS.Platform): Map<number
     if (facts) out.set(Number(pid), { ...facts, orphan: Number(parent) <= 1 || Number(parent) === process.pid });
   }
   return out;
-}
-
-/** The facts of every pid that exists, read now. */
-export function readProcessFactsSync(pids: readonly number[], platform: NodeJS.Platform = process.platform): Map<number, ProcessFacts> {
-  const wanted = [...new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0))];
-  if (!wanted.length) return new Map();
-  if (platform === "linux") {
-    const out = new Map<number, ProcessFacts>();
-    for (const pid of wanted) {
-      const facts = linuxFacts(pid);
-      if (facts) out.set(pid, facts);
-    }
-    return out;
-  }
-  const command = factsCommand(wanted, platform);
-  let stdout = "";
-  try {
-    stdout = execFileSync(command.file, command.args, { windowsHide: true, env: command.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch (error) {
-    // ps exits 1 when some pid is gone and still prints the others.
-    stdout = String((error as { stdout?: unknown }).stdout ?? "");
-  }
-  return parseFacts(stdout, platform);
 }
 
 /** With `parent`, each line says the parent as well (parseLook). */

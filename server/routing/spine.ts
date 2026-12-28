@@ -575,11 +575,11 @@ export function cancelSpineUnstartedOf(botId: string, by: string, reason: string
  * died while it slept are decided once by the cut-turn rule (rerun once, or
  * interrupted with the requester woken). The runtime then fires the durable
  * timers that came due. May: a store error leaves those turns to fail on
- * their own, as before; it is recorded. Returns the runs decided. */
-export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
-  const decided = guarded("may", "after-wake", "could not check the runs after a sleep", { rerun: [], interrupted: [] },
+ * their own, as before; it is recorded. Returns the runs decided, once the
+ * system has said what still runs. */
+export function spineAfterWake(): Promise<{ rerun: Run[]; interrupted: Run[] }> {
+  return guardedLater("may", "after-wake", "could not check the runs after a sleep", { rerun: [], interrupted: [] },
     (spine) => reconcileAfterWake({ db: spine.hdb.db, runs: spine.runs, timers: spine.timers, outbox: spine.outbox, now: Date.now, bootId: spine.hdb.bootId, processes: spine.processes }));
-  return decided;
 }
 
 /** Ends the programs in a folder that is to go, and counts as left those that
@@ -632,18 +632,35 @@ function guarded<T>(kind: SpineFailureKind, operation: SpineOperation, what: str
   try {
     value = work(current);
   } catch (error) {
-    if (error instanceof RouteRefusedError || error instanceof LeadWaitError) {
-      recordSpineSuccess(operation);
-      throw error;
-    }
-    const failure = new SpineStoreError(operation, what, error);
-    recordSpineFailure(operation, kind, failure.message);
-    console.error(`[routing-spine] ${failure.message}${kind === "may" ? " (went on without it)" : ""}`);
-    if (kind === "must") throw failure;
-    return whileOff;
+    return failed(kind, operation, what, whileOff, error);
   }
   recordSpineSuccess(operation);
   return value;
+}
+
+/** The same for work that waits. */
+async function guardedLater<T>(kind: SpineFailureKind, operation: SpineOperation, what: string, whileOff: T, work: (spine: RoutingSpine) => Promise<T>): Promise<T> {
+  if (!current) return whileOff;
+  let value: T;
+  try {
+    value = await work(current);
+  } catch (error) {
+    return failed(kind, operation, what, whileOff, error);
+  }
+  recordSpineSuccess(operation);
+  return value;
+}
+
+function failed<T>(kind: SpineFailureKind, operation: SpineOperation, what: string, whileOff: T, error: unknown): T {
+  if (error instanceof RouteRefusedError || error instanceof LeadWaitError) {
+    recordSpineSuccess(operation);
+    throw error;
+  }
+  const failure = new SpineStoreError(operation, what, error);
+  recordSpineFailure(operation, kind, failure.message);
+  console.error(`[routing-spine] ${failure.message}${kind === "may" ? " (went on without it)" : ""}`);
+  if (kind === "must") throw failure;
+  return whileOff;
 }
 
 /** Runtime hook for session.started. May: the record only names the model

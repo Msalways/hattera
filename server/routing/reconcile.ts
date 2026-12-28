@@ -158,13 +158,22 @@ export function endOrphanQueued(deps: Pick<ReconcileDeps, "db" | "runs" | "outbo
  * Its processes are marked ended and the run is decided once by the
  * cut-turn rule (decideCutRun): rerun once if the turn made no tool call,
  * else interrupted (`crash`) with its requester woken. A run with no
- * recorded process, or one still there, is left to its turn. */
-export function reconcileAfterWake(deps: ReconcileDeps & { bootId: string; processes: Pick<ProcessStore, "liveForRun" | "isAlive" | "exited"> }): { rerun: Run[]; interrupted: Run[] } {
+ * recorded process, or one that may still be there, is left to its turn, and
+ * so is one whose turn ended while the system was asked. */
+export async function reconcileAfterWake(deps: ReconcileDeps & { bootId: string; processes: Pick<ProcessStore, "liveForRun" | "goneOf" | "exited"> }): Promise<{ rerun: Run[]; interrupted: Run[] }> {
   const decided: { rerun: Run[]; interrupted: Run[] } = { rerun: [], interrupted: [] };
-  for (const run of deps.runs.list({ status: "running" })) {
-    if (run.bootId !== deps.bootId) continue;
-    const rows = deps.processes.liveForRun(run.id).filter((row) => row.bootId === deps.bootId);
-    if (!rows.length || rows.some((row) => deps.processes.isAlive(row))) continue;
+  const liveRows = (runId: string) => deps.processes.liveForRun(runId).filter((row) => row.bootId === deps.bootId);
+  const running = deps.runs.list({ status: "running" }).filter((run) => run.bootId === deps.bootId)
+    .map((run) => ({ id: run.id, rows: liveRows(run.id) })).filter(({ rows }) => rows.length);
+  const gone = await deps.processes.goneOf(running.flatMap(({ rows }) => rows));
+  // Stopped meanwhile: the next start decides.
+  if (!deps.db.isOpen) return decided;
+  for (const { id, rows: before } of running) {
+    const run = deps.runs.get(id);
+    if (run?.status !== "running") continue;
+    // One started meanwhile was not asked about, so it counts as there.
+    const rows = liveRows(id);
+    if ([...before, ...rows].some((row) => !gone.has(row.id))) continue;
     for (const row of rows) deps.processes.exited(row.id, null);
     const outcome = decideCutRun(deps, run, "crash", CUT_BY_SLEEP);
     decided[outcome.rerun ? "rerun" : "interrupted"].push(outcome.run);

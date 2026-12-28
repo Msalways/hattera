@@ -2,7 +2,7 @@
 // process signalled here is one this test started; every database is a
 // fixture in its own temporary folder.
 import { spawn, type ChildProcess } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { closeStore, currentStore, openStore, type Store } from "../hdb/store.ts";
 import type { ListedProcess, ProcessTreeSystem } from "../process-tree.ts";
 import { recordStartedElsewhere, spawnCli } from "../procs.ts";
-import { createProcessRecorder, createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, readProcessFactsSync, type FactsReader, type ProcessControl, type ProcessFacts, type ProcessRow, type ProcessStore, type SeenProcess } from "./processes.ts";
+import { createProcessRecorder, createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, type FactsReader, type ProcessControl, type ProcessFacts, type ProcessRow, type ProcessStore, type SeenProcess } from "./processes.ts";
 import { endProgramsAnd, stopRoutingSpine as stopSpine } from "./spine.ts";
 import { spineHealth } from "./spine-health.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
@@ -87,7 +87,7 @@ async function sleeper(): Promise<{ child: ChildProcess; facts: ProcessFacts }> 
 function watched(look: (pid: number) => SeenProcess | undefined, members = (pid: number) => { const seen = look(pid); return seen ? [`${pid} ${seen.startTime}`] : []; }): { control: ProcessControl; signals: string[] } {
   const signals: string[] = [];
   return { signals, control: {
-    facts: () => new Map(),
+    facts: async () => new Map(),
     members: async (pids) => new Map(pids.map((pid) => [pid, members(pid)])),
     look: async (pids) => new Map(pids.flatMap((pid) => { const seen = look(pid); return seen ? [[pid, seen] as const] : []; })),
     signal: (row, signal) => signals.push(`${signal} ${row.pid}`),
@@ -458,7 +458,7 @@ describe("process table and orphan sweep (P2-09)", () => {
     const { hdb, leftLive } = twoBoots();
     const id = leftLive(9001, { startTime: "t1", exe: "/bin/engine" });
     const signals: string[] = [];
-    const store = createProcessStore(hdb, Date.now, { facts: () => new Map(), members: async () => new Map(), look: () => Promise.reject(new Error("no answer in time")), signal: (row) => signals.push(String(row.pid)) });
+    const store = createProcessStore(hdb, Date.now, { facts: async () => new Map(), members: async () => new Map(), look: () => Promise.reject(new Error("no answer in time")), signal: (row) => signals.push(String(row.pid)) });
     const report = store.sweep({ graceMs: 10 });
     await report.done;
     expect(report.left).toMatchObject([{ row: { id }, why: expect.stringContaining("no answer in time") }]);
@@ -478,7 +478,7 @@ describe("process table and orphan sweep (P2-09)", () => {
 
   it("does not look at all when no earlier start left a process", () => {
     const { hdb } = twoBoots();
-    const report = createProcessStore(hdb, Date.now, { facts: () => new Map(), members: async () => new Map(), look: () => { throw new Error("looked"); }, signal: () => undefined }).sweep();
+    const report = createProcessStore(hdb, Date.now, { facts: async () => new Map(), members: async () => new Map(), look: () => { throw new Error("looked"); }, signal: () => undefined }).sweep();
     expect(report.looked).toBeNull();
   });
 
@@ -520,14 +520,31 @@ describe("process table and orphan sweep (P2-09)", () => {
     expect(spine.boot.order).toEqual(["orphan-sweep", "cut-turns", "waiting-runs", "reconcile"]);
   });
 
-  it("reads this process's own start time and executable, the same way twice", () => {
-    const first = readProcessFactsSync([process.pid]).get(process.pid);
-    const second = readProcessFactsSync([process.pid]).get(process.pid);
+  it("reads this process's own start time and executable, the same way twice", async () => {
+    const first = (await readProcessFacts([process.pid])).get(process.pid);
+    const second = (await readProcessFacts([process.pid])).get(process.pid);
     expect(first).toBeDefined();
     expect(first).toEqual(second);
     expect(first!.exe.length).toBeGreaterThan(0);
-    expect(readProcessFactsSync([2 ** 22 + 12_345]).size).toBe(0);
   });
+
+  it("knows a real process that runs from one that ended or whose number another one has", async () => {
+    const { hdb } = twoBoots();
+    const processes = createProcessStore(hdb);
+    const { child, facts } = await sleeper();
+    const row = (startTime: string) => {
+      const { id } = processes.register({ pid: child.pid!, pgid: child.pid! });
+      processes.noteFacts(id, { ...facts, startTime });
+      return processes.get(id)!;
+    };
+    const own = row(facts.startTime), other = row("another start time");
+    expect([...await processes.goneOf([own, other])]).toEqual([other.id]);
+    const ended = once(child, "exit");
+    child.kill("SIGKILL");
+    await ended;
+    expect((await readProcessFacts([child.pid!])).size).toBe(0);
+    expect((await processes.goneOf([own, other])).size).toBe(2);
+  }, 30_000);
 
   it("parses ps and PowerShell output", () => {
     expect(parseFacts("  123 Wed Dec 16 21:43:01 2026 /usr/local/bin/node\n 45 Thu Jan  1 00:00:05 2026 /Applications/My App/engine\n", "darwin")).toEqual(new Map([
@@ -690,7 +707,7 @@ describe("programs of an install without model routing", () => {
     const crashed = openHdb({ dataDir, appVersion: "9.9.9" });
     crashed.db.prepare("INSERT INTO run_processes (id, pid, pgid, os_start_time, exe, boot_id, state, started_at) VALUES ('p-1', 9001, 9001, 't', '/bin/engine', ?, 'live', 1)").run(crashed.bootId);
     crashed.close();
-    const store = openStore({ dataDir, appVersion: "9.9.9", processControl: { facts: () => new Map(), members: async () => new Map(), look: () => new Promise(() => {}), signal: () => undefined } });
+    const store = openStore({ dataDir, appVersion: "9.9.9", processControl: { facts: async () => new Map(), members: async () => new Map(), look: () => new Promise(() => {}), signal: () => undefined } });
     await store.start();
     expect(currentStore()).toBe(store);
   });
@@ -699,7 +716,7 @@ describe("programs of an install without model routing", () => {
     const dataDir = tempDir();
     writeFileSync(join(dataDir, HDB_FILE_NAME), "no database");
     const signal = vi.fn();
-    expect(() => openStore({ dataDir, appVersion: "9.9.9", processControl: { facts: () => new Map(), members: async () => new Map(), look: async () => new Map(), signal } })).toThrow(/damaged/);
+    expect(() => openStore({ dataDir, appVersion: "9.9.9", processControl: { facts: async () => new Map(), members: async () => new Map(), look: async () => new Map(), signal } })).toThrow(/damaged/);
     const child = engine(["-e", "process.exit(7)"]);
     await until(() => child.exitCode !== null);
     expect(child.exitCode).toBe(7);

@@ -11,7 +11,7 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createKeepAwake, keepAwakeHelperFor, type KeepAwakeHelper } from "../keep-awake.ts";
 import { TurnWatchdog, type WatchedTurn } from "../turn-watchdog.ts";
@@ -106,7 +106,7 @@ async function spineWithProcesses() {
   await startSpineTimers();
   const alive = new Set<number>();
   const control: ProcessControl = {
-    facts: (pids) => new Map(pids.filter((pid) => alive.has(pid)).map((pid) => [pid, { startTime: `start-${pid}`, exe: "/engine" }])),
+    facts: async (pids) => new Map(pids.filter((pid) => alive.has(pid)).map((pid) => [pid, { startTime: `start-${pid}`, exe: "/engine" }])),
     members: async () => new Map(),
     look: async () => new Map(),
     signal: () => {},
@@ -122,7 +122,7 @@ async function spineWithProcesses() {
     alive.add(pid);
     return run;
   };
-  return { spine, deps, alive, wakes, handedBack, running };
+  return { spine, deps, alive, control, processes, wakes, handedBack, running };
 }
 
 const runningSegments = (spine: RoutingSpine, runId: string) => spine.runs.segments.list(runId).filter((segment) => segment.status === "running");
@@ -134,7 +134,7 @@ describe("runs after a sleep (P2-14)", () => {
     const living = running("t-living", 51_002);
     alive.delete(51_001);
 
-    const first = reconcileAfterWake(deps);
+    const first = await reconcileAfterWake(deps);
     expect(first.rerun.map((run) => run.id)).toEqual([quiet.id]);
     expect(first.interrupted).toEqual([]);
     // The cut turn ended before anything else may start; the living one is untouched.
@@ -142,7 +142,7 @@ describe("runs after a sleep (P2-14)", () => {
     expect(runningSegments(spine, quiet.id)).toEqual([]);
     expect(runningSegments(spine, living.id)).toHaveLength(1);
     // A second wake check decides nothing again.
-    expect(reconcileAfterWake(deps)).toEqual({ rerun: [], interrupted: [] });
+    expect(await reconcileAfterWake(deps)).toEqual({ rerun: [], interrupted: [] });
     await spine.timers.fireDue();
     expect(handedBack).toEqual([quiet.id]);
     // The handed-back turn opens the run's only running turn.
@@ -156,11 +156,42 @@ describe("runs after a sleep (P2-14)", () => {
     const busy = running("t-busy", 52_001);
     spine.runs.segments.noteToolCall(busy.id);
     alive.delete(52_001);
-    expect(reconcileAfterWake(deps).interrupted.map((run) => run.id)).toEqual([busy.id]);
+    expect((await reconcileAfterWake(deps)).interrupted.map((run) => run.id)).toEqual([busy.id]);
     expect(spine.runs.get(busy.id)).toMatchObject({ status: "interrupted", interruptReason: "crash" });
-    expect(reconcileAfterWake(deps)).toEqual({ rerun: [], interrupted: [] });
+    expect(await reconcileAfterWake(deps)).toEqual({ rerun: [], interrupted: [] });
     spine.outbox.deliverAll();
     expect(wakes.map((row) => row.payload)).toEqual([{ kind: "interrupted", runId: busy.id, threadId: "t-busy", reason: "crash" }]);
+  });
+});
+
+describe("asking what still runs after a sleep", () => {
+  it("lets every run go on when the system does not answer", async () => {
+    const { spine, deps, alive, control, running } = await spineWithProcesses();
+    const run = running("t-unknown", 53_001);
+    alive.clear();
+    control.facts = () => Promise.reject(new Error("no answer in time"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await reconcileAfterWake(deps)).toEqual({ rerun: [], interrupted: [] });
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining("no answer in time"));
+    logged.mockRestore();
+    expect(runningSegments(spine, run.id)).toHaveLength(1);
+  });
+
+  it("asks once for all runs, and leaves alone what changed while it waited", async () => {
+    const { spine, deps, alive, control, processes, running } = await spineWithProcesses();
+    const cut = running("t-cut", 54_001), ended = running("t-ended", 54_002), again = running("t-again", 54_003);
+    alive.clear();
+    const looks: number[][] = [];
+    let answer = () => {};
+    control.facts = (pids) => { looks.push([...pids]); return new Promise((resolve) => { answer = () => resolve(new Map()); }); };
+    const deciding = reconcileAfterWake(deps);
+    // Its turn ended by itself, and another one already works in a new engine.
+    spine.runs.transition(ended.id, "interrupted", { reason: "stopped", interruptReason: "crash" });
+    processes.register({ pid: 54_004, pgid: 54_004, sessionKey: "t-again" });
+    answer();
+    expect((await deciding).rerun.map((run) => run.id)).toEqual([cut.id]);
+    expect(looks).toEqual([[54_001, 54_002, 54_003]]);
+    expect(runningSegments(spine, again.id)).toHaveLength(1);
   });
 });
 
