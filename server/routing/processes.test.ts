@@ -12,9 +12,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { childEnv, DIRECT } from "../child-env.ts";
 import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { closeStore, currentStore, openStore, type Store } from "../hdb/store.ts";
-import { spawnCli } from "../procs.ts";
-import { createProcessRecorder, createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, readProcessFactsSync, type FactsReader, type ProcessControl, type ProcessFacts, type ProcessRow, type SeenProcess } from "./processes.ts";
-import { stopRoutingSpine as stopSpine } from "./spine.ts";
+import { recordStartedElsewhere, spawnCli } from "../procs.ts";
+import { createProcessRecorder, createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, readProcessFactsSync, type FactsReader, type ProcessControl, type ProcessFacts, type ProcessRow, type ProcessStore, type SeenProcess } from "./processes.ts";
+import { endProgramsAnd, stopRoutingSpine as stopSpine } from "./spine.ts";
 import { spineHealth } from "./spine-health.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 
@@ -128,6 +128,25 @@ describe("process table and orphan sweep (P2-09)", () => {
     expect(row.ended_at).not.toBeNull();
   }, 60_000);
 
+  it("stops an app's program that outlived both Hattera and its helper, and leaves one that ended", async () => {
+    const dataDir = tempDir();
+    const spine = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
+    const [left, ended] = [0, 1].map(() => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }));
+    started.push(left!, ended!);
+    recordStartedElsewhere(left!.pid!, "/somewhere");
+    recordStartedElsewhere(ended!.pid!, "/somewhere")(true);
+    // What tells it from a later process of the same id is read beside it.
+    await until(() => spine.hdb.db.prepare("SELECT exe FROM run_processes WHERE pid = ?").get(left!.pid!)!.exe !== null);
+    expect(spine.processes.liveUnder("/somewhere")).toMatchObject([{ pid: left!.pid, pgid: process.platform === "win32" ? null : left!.pid, runId: null, sessionKey: null }]);
+    stopRoutingSpine();
+    const next = startRoutingSpine({ dataDir, appVersion: "9.9.9", orphanGraceMs: 500 });
+    await next.boot.sweep.looked;
+    expect(next.boot.sweep.reaped.map((row) => row.pid)).toEqual([left!.pid]);
+    await next.boot.sweep.done;
+    await until(() => left!.exitCode !== null || left!.signalCode !== null);
+    expect(alive(ended!.pid!)).toBe(true);
+  }, 60_000);
+
   it.each(["", "stubborn"])("stops an engine that did outlive its server, with the %s helper it started, on every system", async (helperKind) => {
     const orphan = spawn(process.execPath, [ENGINE, helperKind], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
     started.push(orphan);
@@ -178,6 +197,29 @@ describe("process table and orphan sweep (P2-09)", () => {
     await report.done;
     expect(report.gone.map((row) => row.id)).toEqual([id]);
     expect(report.left).toEqual([]);
+  });
+
+  it("does not say that what a process started is gone where nobody can see it, and a folder it ran in counts as in use until the next start", async () => {
+    const dataDir = tempDir();
+    const spine = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
+    recordStartedElsewhere(990_001, "/somewhere/inner")(false);
+    recordStartedElsewhere(990_002, "/somewhere")(true);
+    expect(spine.processes.treeUnknownUnder("/somewhere")).toMatchObject([{ pid: 990_001, state: "exited", treeUnknown: true }]);
+    expect(spine.processes.treeUnknownUnder("/elsewhere")).toEqual([]);
+    // However long Hattera runs.
+    spine.processes.prune(Date.now() + 60_000);
+    expect(spine.processes.treeUnknownUnder("/somewhere")).toHaveLength(1);
+    const endProgramsIn = endProgramsAnd({ endProgramsIn: async () => ({ ended: 1, left: 0 }) }, spine.processes);
+    expect([await endProgramsIn("/somewhere"), await endProgramsIn("/elsewhere")]).toEqual([{ ended: 1, left: 1 }, { ended: 1, left: 0 }]);
+    // Hattera was gone before them: only a group can still be asked about.
+    const [grouped, alone] = [spine.processes.register({ pid: 990_003, pgid: 990_003, cwd: "/somewhere" }), spine.processes.register({ pid: 990_004, pgid: null, cwd: "/somewhere" })];
+    stopRoutingSpine();
+    const next = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
+    await next.boot.sweep.looked;
+    expect([grouped, alone].map(({ id }) => next.processes.get(id))).toMatchObject([{ state: "gone", treeUnknown: false }, { state: "gone", treeUnknown: true }]);
+    expect(next.processes.treeUnknownUnder("/somewhere")).toEqual([]);
+    next.processes.prune(Date.now() + 60_000);
+    expect(next.processes.get(alone.id)).toBeNull();
   });
 
   it("sets exited with its time and code when a spawned child exits cleanly, and attributes it to the live run on its thread", async () => {
@@ -236,6 +278,70 @@ describe("process table and orphan sweep (P2-09)", () => {
     await report.done;
     expect(signals.filter((line) => line.startsWith("SIGKILL"))).toEqual(["SIGKILL 9001"]);
     expect(said.mock.calls.flat().filter((line) => /left alone/.test(String(line)))).toEqual([expect.stringContaining("process 9002")]);
+  });
+
+  /** A run that runs, for stopRun. */
+  function running() {
+    const spine = startRoutingSpine({ dataDir: tempDir(), appVersion: "9.9.9" });
+    const run = spine.delegations.open({ botId: "worker", threadId: "thread-stop", requested: { instanceId: "engine-a", model: "model-1" }, audience: ["owner"] });
+    spine.runs.transition(run.id, "running");
+    const engine = (processes: ProcessStore, pid: number) => processes.register({ pid, pgid: process.platform === "win32" ? null : pid, sessionKey: "thread-stop" });
+    return { spine, run, engine };
+  }
+
+  it("a cancelled run: ends a helper that does not end at a SIGTERM and stays after its engine ended", async () => {
+    const { spine, run, engine: register } = running();
+    const child = spawn(process.execPath, [ENGINE, "stubborn"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    started.push(child);
+    let out = "";
+    child.stdout!.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    await until(() => out.includes("\n"));
+    const { engine, helper } = JSON.parse(out.trim()) as { engine: number; helper: number };
+    pidsToEnd.push(engine, helper);
+    const row = register(spine.processes, engine);
+    child.once("exit", (code) => spine.processes.exited(row.id, code));
+    const { stopped, done } = spine.processes.stopRun(run.id, { graceMs: 1_000 });
+    expect(stopped.map(({ pid }) => pid)).toEqual([engine]);
+    await until(() => spine.processes.get(row.id)!.state === "exited");
+    // Windows ends both at once, in an order of its own.
+    if (process.platform !== "win32") expect(alive(helper)).toBe(true);
+    await done;
+    await until(() => !alive(helper));
+  }, 60_000);
+
+  it.skipIf(process.platform === "win32")("a cancelled run: leaves a group alone that is another program's by then", async () => {
+    const said = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { spine, run, engine } = running();
+    const groups = new Map([[9001, ["9001 t1", "9011 t1"]], [9002, ["9002 t1", "9012 t1"]], [9003, ["9003 t1"]]]);
+    const { control, signals } = watched(() => undefined, (pid) => groups.get(pid)!);
+    const store = createProcessStore(spine.hdb, Date.now, control);
+    for (const pid of groups.keys()) engine(store, pid);
+    const { done } = store.stopRun(run.id, { graceMs: 100 });
+    await until(() => signals.length === 3);
+    groups.set(9001, ["9011 t1"]);
+    groups.set(9002, ["9002 t2", "9012 t2"]);
+    groups.set(9003, []);
+    await done;
+    expect(signals.sort()).toEqual(["SIGKILL 9001", "SIGTERM 9001", "SIGTERM 9002", "SIGTERM 9003"]);
+    expect(said.mock.calls.flat().filter((line) => /left alone/.test(String(line)))).toEqual([expect.stringContaining("process 9002")]);
+  });
+
+  it.skipIf(process.platform === "win32").each(["ever", "in time", "after the SIGTERM"])("a cancelled run: is stopped by its engines alone when the system does not answer %s", async (when) => {
+    const { spine, run, engine } = running();
+    const { control, signals } = watched(() => undefined, (pid) => [`${pid} t1`]);
+    if (when === "ever") control.members = () => Promise.reject(new Error("no answer"));
+    if (when === "in time") control.members = () => new Promise(() => {});
+    const store = createProcessStore(spine.hdb, Date.now, control);
+    const [stays, ends] = [engine(store, 9001), engine(store, 9002)];
+    const at = Date.now();
+    const { done } = store.stopRun(run.id, { graceMs: 100 });
+    await until(() => signals.length === 2);
+    expect(Date.now() - at).toBeLessThan(3_000);
+    control.members = () => Promise.reject(new Error("no answer"));
+    store.exited(ends.id, 0);
+    await done;
+    expect(signals.sort()).toEqual(["SIGKILL 9001", "SIGTERM 9001", "SIGTERM 9002"]);
+    expect(store.get(stays.id)!.state).toBe("live");
   });
 
   it("sends no SIGKILL when the system does not say who is left", async () => {

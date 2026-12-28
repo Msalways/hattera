@@ -11,12 +11,36 @@ import type { McpServerSpec } from "../contracts.ts";
  * one that is there now. */
 export const EDITION_HEADER = "Hattera-Connection-Edition";
 
+/** Goes with that address too, from an engine that takes only so many characters
+ * of an answer and has nothing between it and the app that cuts one
+ * (mcp-gate-config.ts, withResultBudget). It counts for an app that is a
+ * program: what comes from one reached by address was never cut. */
+export const BUDGET_HEADER = "Hattera-Result-Budget";
+
 /** Hattera's own answer to a call with an edition that is not current, and its
  * code. The code is the gateway's alone: an app's error that has it gets another
  * (routes/connections.ts), so whoever is answered by the gateway can tell that
  * these are Hattera's words. */
 export const CHANGED = "This app was changed, so nothing was performed. It can be used again in the next turn.";
 export const CHANGED_CODE = -32050;
+
+/** The code of Hattera's answer to any other call that nothing came of: the
+ * app cannot be used now, or the bot does not have it. The gateway's alone too. */
+export const NOT_PERFORMED_CODE = -32052;
+
+/** Goes with each HTTP status by which Hattera itself refuses a request to that
+ * address, and holds the words for the bot (encodeURIComponent). The status
+ * alone does not say that nothing was performed. The gateway's alone as well: it
+ * passes no header of an app's on. */
+export const NOT_PERFORMED_HEADER = "Hattera-Not-Performed";
+
+/** Said when an app was taken from the bot during its turn, switched off or
+ * removed. */
+export const TAKEN = "This bot does not have this app any more, so nothing was performed. Go on without it, and say so if the request needs it.";
+
+/** The code of Hattera's answer to a call that went out and has no answer: the
+ * gateway's alone as well, so that its warning is told from an app's words. */
+export const OUTCOME_UNKNOWN_CODE = -32051;
 
 /** What a connection is, as an engine was given it, without what it holds: for
  * one reached through Hattera its address and edition, whoever's bearer goes
@@ -51,8 +75,9 @@ export class ConnectionCallError extends Error {
 export interface ConnectionSession {
   /** The JSON text of the answer's `result`. `initialize` is a method like any other. */
   /** `allowed` is asked at the moment the message would leave for the app, and
-   * again before it is sent a second time. False: it does not go. */
-  request(method: string, paramsJson: string | undefined, signal: AbortSignal, allowed?: () => boolean): Promise<string>;
+   * again before it is sent a second time. False: it does not go. `budget`: how
+   * many characters of a program's answer to a tool call the caller takes. */
+  request(method: string, paramsJson: string | undefined, signal: AbortSignal, allowed?: () => boolean, budget?: number): Promise<string>;
   notify(method: string, paramsJson: string | undefined, allowed?: () => boolean): Promise<void>;
   /** Each notification from the app (progress, a changed list) as one JSON-RPC line. Returns the way to stop listening. */
   onNotification(listener: (line: string) => void): () => void;

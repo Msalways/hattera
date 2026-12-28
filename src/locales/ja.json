@@ -3284,6 +3284,7 @@
   "mcp.probe.toolsOne": "· ツール 1 個: {names}",
   "mcp.probe.toolsMany": "· ツール {count} 個: {names}",
   "mcp.probe.noTools": "· 提供されたツールはありません",
+  "mcp.probe.limits": "ボットはこのアプリをツールを通じて使います。アプリ自体があなたに質問したり、ボットの作業フォルダーを問い合わせたり、ボットのモデルに文章を書かせたりすることはできません。",
   "mcp.transport.stdio": "コマンドを実行",
   "mcp.transport.remote": "URL に接続",
   "mcp.field.url": "サーバー URL",

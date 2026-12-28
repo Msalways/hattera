@@ -20,8 +20,10 @@
 //   to export in the login profile, or to keep in the tool's own settings.
 // - Hattera's own program: what that one needs to do its work, named where it
 //   is started.
-// - a configured MCP server: what finds the program, and what its own entry
-//   sets.
+// - a configured MCP server: what finds the program and what it reaches the
+//   network by (CONFIGURED_SERVER), the desktop session unless the turn is
+//   confined, as if the person had started it in a terminal; never a token of
+//   the shell. What its own entry sets comes first.
 //
 // Names are compared whole, never by prefix: shared/product-compat.mjs
 // renames HATTERA_* to OMB_* when a process loads, so a rule about a prefix
@@ -54,8 +56,9 @@ export const CONTAINER_CLIENT = [
 /** How a program reaches the internet from behind the owner's proxy, with its
  * certificates. For programs whose work is to reach the network (an install,
  * a download, Caddy, an image pull, Tailscale) and for a project's commands,
- * which install packages. A proxy's address can hold a password, so nothing
- * else gets it; a configured MCP server's own entry sets its. */
+ * which install packages, and for a configured MCP server. A proxy's address
+ * can hold a password, so nothing else gets it, and what such a server says is
+ * cleaned of it (mcp-remote-errors.ts, proxyCleaner). */
 export const NETWORK = [
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
   "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
@@ -90,6 +93,10 @@ export const TOOL_SETTINGS = [
  * its own keeps the owner's .npmrc, .gitconfig and caches there. PATH is the
  * login shell's to build (workspaces/checks.ts). */
 export const PROJECT_COMMAND = ["HOME", ...NETWORK, ...TOOL_HOMES, ...TOOL_SETTINGS] as const;
+
+/** What a configured MCP server gets besides the allow-list and its own entry.
+ * PATH is the one configured programs are found on (env-path.ts). */
+export const CONFIGURED_SERVER = [...DIRECT, ...NETWORK, ...TOOL_HOMES, ...TOOL_SETTINGS] as const;
 
 /** How npm reaches its registry when the owner says so by variable: which one,
  * through which proxy, with which certificates, and which settings files.

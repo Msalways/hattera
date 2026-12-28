@@ -55,6 +55,12 @@ export interface SpineHarness {
   /** Calls the server made to the fake macOS `security` first on its PATH
    * (always empty off macOS). A test copy never reads the keychain. */
   securityCalls(): string[];
+  /** Ends the server with `signal`, as a crash (SIGKILL) or an update would,
+   * and starts it again on the same data and port. `between` runs while it is
+   * down. */
+  restart(signal: NodeJS.Signals, between?: () => void): Promise<void>;
+  /** The last lines of the server's log, for a test that fails. */
+  output(): string;
   /** Stops the server; throws if it ever ran `security`. `left` looks at the
    * data folder the stopped server leaves, before it is removed. */
   stop(left?: (data: string) => void): Promise<void>;
@@ -165,21 +171,25 @@ export async function startSpineHarness(options: {
   const port = await freePortBlock([0, 1]);
   const base = `http://127.0.0.1:${port}`;
   let stderr = "";
-  const child: ChildProcess = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
-    cwd: ROOT,
-    env: {
-      ...(path ? { PATH: path } : {}),
-      HOME: home,
-      USERPROFILE: home,
-      OMB_PORT: String(port),
-      OMB_WEBHOOK_PORT: String(port + 1),
-      OMB_LOOPBACK_TRUST: "owner",
-      OMB_TEST_HARNESS: "1",
-      ...options.env,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  child.stderr!.on("data", (chunk) => (stderr += chunk));
+  const start = (): ChildProcess => {
+    const started = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+      cwd: ROOT,
+      env: {
+        ...(path ? { PATH: path } : {}),
+        HOME: home,
+        USERPROFILE: home,
+        OMB_PORT: String(port),
+        OMB_WEBHOOK_PORT: String(port + 1),
+        OMB_LOOPBACK_TRUST: "owner",
+        OMB_TEST_HARNESS: "1",
+        ...options.env,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    started.stderr!.on("data", (chunk) => (stderr += chunk));
+    return started;
+  };
+  let child = start();
 
   const api: SpineHarness["api"] = async (method, path, body, headers = {}) => {
     const response = await fetch(`${base}${path}`, body
@@ -282,7 +292,14 @@ export async function startSpineHarness(options: {
         db.close();
       }
     },
+    output: () => stderr.split("\n").slice(-30).join("\n"),
     securityCalls: () => fakeSecurity?.calls() ?? [],
+    async restart(signal, between) {
+      await waitForExit(child, { signal });
+      between?.();
+      child = start();
+      await waitForServerReady(child, base, { output: () => stderr });
+    },
     async stop(left) {
       await waitForExit(child, { signal: "SIGTERM" });
       try {
