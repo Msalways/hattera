@@ -12,7 +12,7 @@ import { childEnv, DIRECT } from "../child-env.ts";
 import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { closeStore, currentStore, openStore, type Store } from "../hdb/store.ts";
 import { recordStartedElsewhere, spawnCli } from "../procs.ts";
-import { createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts, type ProcessRow, type SeenProcess } from "./processes.ts";
+import { createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, readProcessFactsSync, type ProcessControl, type ProcessFacts, type ProcessRow, type ProcessStore, type SeenProcess } from "./processes.ts";
 import { endProgramsAnd, stopRoutingSpine as stopSpine } from "./spine.ts";
 import { spineHealth } from "./spine-health.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
@@ -277,6 +277,69 @@ describe("process table and orphan sweep (P2-09)", () => {
     await report.done;
     expect(signals.filter((line) => line.startsWith("SIGKILL"))).toEqual(["SIGKILL 9001"]);
     expect(said.mock.calls.flat().filter((line) => /left alone/.test(String(line)))).toEqual([expect.stringContaining("process 9002")]);
+  });
+
+  /** A run that runs, for stopRun. */
+  function running() {
+    const spine = startRoutingSpine({ dataDir: tempDir(), appVersion: "9.9.9" });
+    const run = spine.delegations.open({ botId: "worker", threadId: "thread-stop", requested: { instanceId: "engine-a", model: "model-1" }, audience: ["owner"] });
+    spine.runs.transition(run.id, "running");
+    const engine = (processes: ProcessStore, pid: number) => processes.register({ pid, pgid: process.platform === "win32" ? null : pid, sessionKey: "thread-stop" });
+    return { spine, run, engine };
+  }
+
+  it("a cancelled run: ends a helper that does not end at a SIGTERM and stays after its engine ended", async () => {
+    const { spine, run, engine: register } = running();
+    const child = spawn(process.execPath, [ENGINE, "stubborn"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    started.push(child);
+    let out = "";
+    child.stdout!.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    await until(() => out.includes("\n"));
+    const { engine, helper } = JSON.parse(out.trim()) as { engine: number; helper: number };
+    pidsToEnd.push(engine, helper);
+    const row = register(spine.processes, engine);
+    child.once("exit", (code) => spine.processes.exited(row.id, code));
+    const { stopped, done } = spine.processes.stopRun(run.id, { graceMs: 1_000 });
+    expect(stopped.map(({ pid }) => pid)).toEqual([engine]);
+    await until(() => spine.processes.get(row.id)!.state === "exited");
+    expect(alive(helper)).toBe(process.platform !== "win32");
+    await done;
+    await until(() => !alive(helper));
+  }, 60_000);
+
+  it.skipIf(process.platform === "win32")("a cancelled run: leaves a group alone that is another program's by then", async () => {
+    const said = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { spine, run, engine } = running();
+    const groups = new Map([[9001, ["9001 t1", "9011 t1"]], [9002, ["9002 t1", "9012 t1"]], [9003, ["9003 t1"]]]);
+    const { control, signals } = watched(() => undefined, (pid) => groups.get(pid)!);
+    const store = createProcessStore(spine.hdb, Date.now, control);
+    for (const pid of groups.keys()) engine(store, pid);
+    const { done } = store.stopRun(run.id, { graceMs: 100 });
+    await until(() => signals.length === 3);
+    groups.set(9001, ["9011 t1"]);
+    groups.set(9002, ["9002 t2", "9012 t2"]);
+    groups.set(9003, []);
+    await done;
+    expect(signals.sort()).toEqual(["SIGKILL 9001", "SIGTERM 9001", "SIGTERM 9002", "SIGTERM 9003"]);
+    expect(said.mock.calls.flat().filter((line) => /left alone/.test(String(line)))).toEqual([expect.stringContaining("process 9002")]);
+  });
+
+  it.skipIf(process.platform === "win32").each(["ever", "in time", "after the SIGTERM"])("a cancelled run: is stopped by its engines alone when the system does not answer %s", async (when) => {
+    const { spine, run, engine } = running();
+    const { control, signals } = watched(() => undefined, (pid) => [`${pid} t1`]);
+    if (when === "ever") control.members = () => Promise.reject(new Error("no answer"));
+    if (when === "in time") control.members = () => new Promise(() => {});
+    const store = createProcessStore(spine.hdb, Date.now, control);
+    const [stays, ends] = [engine(store, 9001), engine(store, 9002)];
+    const at = Date.now();
+    const { done } = store.stopRun(run.id, { graceMs: 100 });
+    await until(() => signals.length === 2);
+    expect(Date.now() - at).toBeLessThan(3_000);
+    control.members = () => Promise.reject(new Error("no answer"));
+    store.exited(ends.id, 0);
+    await done;
+    expect(signals.sort()).toEqual(["SIGKILL 9001", "SIGTERM 9001", "SIGTERM 9002"]);
+    expect(store.get(stays.id)!.state).toBe("live");
   });
 
   it("sends no SIGKILL when the system does not say who is left", async () => {

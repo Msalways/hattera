@@ -35,7 +35,7 @@ async function world(): Promise<World> {
   spine.timers.handle("run_resume", () => {});
   await startSpineTimers();
   const signals: { pid: number; signal: string }[] = [];
-  const control: ProcessControl = { facts: () => new Map(), members: async () => new Map(), look: async () => new Map(), signal: (row, signal) => void signals.push({ pid: row.pid, signal }) };
+  const control: ProcessControl = { facts: () => new Map(), members: async (pids) => new Map(pids.map((pid) => [pid, [`${pid} t1`]])), look: async () => new Map(), signal: (row, signal) => void signals.push({ pid: row.pid, signal }) };
   const processes = createProcessStore(spine.hdb, Date.now, control);
   const stoppedLive: string[] = [];
   const deps: CancelDeps = { runs: spine.runs, outbox: spine.outbox, timers: spine.timers, processes, stopLive: (run) => void stoppedLive.push(run.id), graceMs: 0 };
@@ -78,9 +78,8 @@ describe("the cancel cascade (P2-13)", () => {
       expect(spine.runs.transitions(id).at(-1)?.reason).toBe(PARENT_CANCELLED);
     }
     expect(spine.runs.get(elsewhere.id)?.status).toBe("queued");
-    // Processes: SIGTERM now, SIGKILL after the grace while still live.
-    expect(signals).toEqual([{ pid: 424_242, signal: "SIGTERM" }]);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Processes: SIGTERM, then SIGKILL after the grace while still there.
+    await expect.poll(() => signals.length).toBe(2);
     expect(signals).toEqual([{ pid: 424_242, signal: "SIGTERM" }, { pid: 424_242, signal: "SIGKILL" }]);
     // Timers and queue entries are gone; the running turn's segment ended.
     expect(spine.timers.pending({ ref: waiting.id })).toEqual([]);
