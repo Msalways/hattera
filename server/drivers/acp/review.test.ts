@@ -15,7 +15,8 @@ import type { ProviderDriver, ProviderInstance } from "../../contracts.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 import { useTempDir } from "../../testing/temp-env.ts";
 import type { spawnCli } from "../../procs.ts";
-import { REVIEW_FOLDER_PREFIX, reviewModel } from "../review-call.ts";
+import { draftSummary } from "../../compaction-summary.ts";
+import { REVIEW_FOLDER_PREFIX, reviewModel, toolFreeText } from "../review-call.ts";
 import { runAcpOneShot } from "./background-text.ts";
 import type { AcpConfig } from "./core.ts";
 import { GeminiAgentDriver } from "./gemini.ts";
@@ -64,6 +65,10 @@ describe("ACP permission review (reviewPermission)", () => {
     process.env.FAKE_ACP_TEXT_REPLY = VERDICT;
     process.env.FAKE_ACP_DUMP = join(scratch, "dump.json");
     const engine = await create(driver);
+    // The summary of a long conversation is written by the same call.
+    const summary = await draftSummary([{ id: "1", role: "user", text: "Use port 9001" }], { signal: new AbortController().signal, generateText: toolFreeText(engine) });
+    expect(summary).toContain("Model-written");
+    expect(summary).toContain(VERDICT);
     await expect(engine.reviewPermission!(SECRET_PROMPT)).resolves.toBe(VERDICT);
     const session = JSON.parse(readFileSync(`${process.env.FAKE_ACP_DUMP}.session.json`, "utf8"));
     expect(session.mcpServers).toEqual([]);

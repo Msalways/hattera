@@ -13,7 +13,8 @@ import { ensureDirs } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { PiDriver, splitPiModel } from "./pi.ts";
-import { REVIEW_FOLDER_PREFIX, reviewModel } from "./review-call.ts";
+import { draftSummary } from "../compaction-summary.ts";
+import { REVIEW_FOLDER_PREFIX, reviewModel, toolFreeText } from "./review-call.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-pi-cli.ts");
 const PROMPT = "Decide: rm -rf /secret/path with token sk-review-secret";
@@ -64,6 +65,13 @@ describe("PiDriver reviewPermission (fake CLI)", () => {
     else process.env.TMPDIR = savedTmp;
     await instance?.dispose();
     instance = undefined;
+  });
+
+  it("writes the summary of a long conversation by the same call", async () => {
+    const pi = await create({ FAKE_PI_ANSWER: "They settled on port 9001." });
+    const summary = await draftSummary([{ id: "1", role: "user", text: "Use port 9001" }], { signal: new AbortController().signal, generateText: toolFreeText(pi) });
+    expect(summary).toContain("Model-written");
+    expect(summary).toContain("They settled on port 9001.");
   });
 
   it("answers from a fresh tool-free process, prompt on stdin, in a temp folder removed after", async () => {

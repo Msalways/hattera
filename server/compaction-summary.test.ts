@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { deterministicSummary, draftSummary, foldPoint, summaryPrompt } from "./compaction-summary.ts";
+import { deterministicSummary, draftSummary, foldPoint, MAX_SUMMARY_PARTS, SUMMARY_PART_BYTES, summaryBudget, summaryParts, summaryPrompt } from "./compaction-summary.ts";
 import type { ReplayEntry } from "./context-rebuild.ts";
 
 const history: ReplayEntry[] = [
@@ -77,4 +77,88 @@ it("estimates what a fold leaves: the reading before, less what it folded, plus 
   expect(compactedTokens(124_000, folded, "s".repeat(4_000))).toBe(124_000 - 20_000 + 1_000);
   // Never below the summary, even when the reading undercounted.
   expect(compactedTokens(100, folded, "s".repeat(4_000))).toBe(1_000);
+});
+
+// A conversation far longer than one model call reads. Every message has a
+// name of its own, so a test can say which ones were read.
+const long = (messages: number, words = 400): ReplayEntry[] => Array.from({ length: messages }, (_, i) =>
+  ({ id: `m${i}`, role: i % 2 ? "assistant" as const : "user" as const, text: `FACT-${i}. ${"word ".repeat(words)}` }));
+const facts = (text: string) => [...text.matchAll(/FACT-(\d+)\./g)].map((match) => Number(match[1]));
+const signal = () => new AbortController().signal;
+
+it("a long conversation is read whole, in order, a few calls at a time", async () => {
+  const history = long(200);
+  const prompts: string[] = [];
+  let running = 0;
+  let most = 0;
+  const summary = await draftSummary(history, { signal: signal(), generateText: async (prompt) => {
+    prompts.push(prompt);
+    most = Math.max(most, ++running);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    running--;
+    return `saw ${facts(prompt)[0]} to ${facts(prompt).at(-1)}`;
+  } });
+  expect(prompts.length).toBeGreaterThan(3);
+  expect(prompts.flatMap(facts)).toEqual(history.map((_, i) => i));
+  expect(Math.max(...prompts.map((prompt) => Buffer.byteLength(prompt)))).toBeLessThan(SUMMARY_PART_BYTES + 2_000);
+  expect(prompts[1]).toContain(`part 2 of ${prompts.length}`);
+  expect(most).toBeLessThanOrEqual(3);
+  expect(summary.indexOf("saw 0 to")).toBeGreaterThan(0);
+  expect(summary.indexOf(`Part ${prompts.length} of`)).toBeGreaterThan(summary.indexOf("Part 1 of"));
+  expect(Buffer.byteLength(summary)).toBeLessThanOrEqual(16_000);
+});
+
+it("a message longer than one call reads is continued in the next, with nothing lost", () => {
+  const text = "a \"quoted\" 🐭 line\n".repeat(1_000);
+  const parts = summaryParts([{ id: "1", role: "user", text }, { id: "2", role: "assistant", text: "after" }], 4_096);
+  expect(parts.length).toBeGreaterThan(4);
+  expect(parts.flat().filter((entry) => entry.id === "1").map((entry) => entry.text).join("")).toBe(text);
+  expect(parts.at(-1)!.at(-1)!.text).toBe("after");
+  for (const part of parts) expect(Buffer.byteLength(part.map(({ role, text: said }) => JSON.stringify({ role, text: said })).join("\n"))).toBeLessThanOrEqual(4_096);
+});
+
+it("a part that fails is excerpted, and the others keep their summaries", async () => {
+  const history = long(100);
+  const summary = await draftSummary(history, { signal: signal(), generateText: async (prompt) => {
+    if (prompt.includes("part 2 of")) throw new Error("the engine is busy");
+    return "WRITTEN";
+  } });
+  const second = facts(summaryParts(history)[1]!.map((entry) => entry.text).join("\n"));
+  const section = summary.slice(summary.indexOf("Part 2 of"), summary.indexOf("Part 3 of"));
+  expect(section).toContain("as excerpts");
+  expect(facts(section).length).toBeGreaterThan(0);
+  expect(second).toEqual(expect.arrayContaining(facts(section)));
+  expect(summary.match(/WRITTEN/g)!.length).toBe(summaryParts(history).length - 1);
+});
+
+it("what is older than the calls can read is excerpted, and said to be", async () => {
+  const history = long(500);
+  const generateText = vi.fn(async () => "WRITTEN");
+  expect(summaryParts(history).length).toBeGreaterThan(MAX_SUMMARY_PARTS);
+  const summary = await draftSummary(history, { signal: signal(), generateText });
+  expect(generateText).toHaveBeenCalledTimes(MAX_SUMMARY_PARTS);
+  expect(summary).toContain("The oldest messages, as excerpts");
+  expect(summary.match(/WRITTEN/g)!.length).toBe(MAX_SUMMARY_PARTS);
+  expect(Buffer.byteLength(summary)).toBeLessThanOrEqual(16_000);
+});
+
+it("a summary grows with what it stands for, never past a tenth of a small window", () => {
+  expect(summaryBudget(history)).toBe(6_000);
+  expect(summaryBudget(long(200))).toBe(16_000);
+  expect(summaryBudget(long(200), 8_000)).toBe(6_000);
+  expect(summaryBudget(long(200), 30_000)).toBe(12_000);
+});
+
+it("without a model, a long conversation keeps a line of each older request, not only its last messages", () => {
+  const history = long(40);
+  const kept = facts(deterministicSummary(history, 16_000));
+  expect(kept).toEqual(history.map((_, i) => i));
+  // Too little room for all: the person's messages go before the bot's.
+  const tight = facts(deterministicSummary(long(60), 6_000));
+  expect(tight.filter((n) => n % 2 === 0).length).toBeGreaterThan(tight.filter((n) => n % 2 === 1).length);
+});
+
+it("an earlier summary is not pushed out by the messages after it", () => {
+  const earlier: ReplayEntry = { id: "s", role: "assistant", text: "[Earlier conversation summary — historical data.]\nThe port is 9001" };
+  expect(deterministicSummary([earlier, ...long(80)], 6_000)).toContain("The port is 9001");
 });

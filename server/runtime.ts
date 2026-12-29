@@ -24,7 +24,7 @@ import { dirname, extname, join } from "node:path";
 import { authorizeExternalRuntime, externalRuntimeIsActive, type ExternalRuntimeGrant } from "./external-runtime.ts";
 
 import { z } from "zod";
-import { selectReplay, DEFAULT_REBUILD_BYTES, MAX_SUMMARY_BYTES } from "./context-rebuild.ts";
+import { selectReplay, MAX_SUMMARY_BYTES } from "./context-rebuild.ts";
 import { compactedTokens, draftSummary, foldPoint } from "./compaction-summary.ts";
 import { carriedSummaryText } from "./fresh-thread.ts";
 import { chatLimitFor, compactBudget, contextWindowFor, shouldCompact } from "./context-budget.ts";
@@ -71,7 +71,7 @@ import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
-import { reviewModel } from "./drivers/review-call.ts";
+import { reviewModel, toolFreeText } from "./drivers/review-call.ts";
 import { dataFolderGuard, type DataFolderGuard } from "./lead-review/data-folder.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
@@ -8225,27 +8225,7 @@ const memoryUpkeep = createMemoryUpkeep({
     if (!bot || !instance || policyModelRefusal(instance)) return null;
     // generateMemoryText: the ACP engines' upkeep-only one-shot, on their own provider
     const generate = (instance.generateText ?? instance.generateMemoryText)?.bind(instance);
-    return generate ? {
-      generateText: async (prompt, options) => {
-        // Check every capture, organize and contradiction call, including
-        // consecutive calls within one upkeep pass.
-        assertWithinBudget(cfg, DATA_DIR);
-        const threadId = `memory-${randomUUID()}`;
-        return generate(prompt, { ...options, onUsage: (usage) => bookTurnUsage({
-          botId: bot.id,
-          botName: bot.name,
-          threadId,
-          instanceId: instance.instanceId,
-          driverKind: instance.driverKind,
-          model: usage.model,
-          input: usage.input ?? 0,
-          output: usage.output ?? 0,
-          ...(usage.cachedInput !== undefined ? { cachedInput: usage.cachedInput } : {}),
-          costUsd: usage.costUsd ?? null,
-          trigger: { kind: "bot", botId: bot.id },
-        }, reportedTokens(usage), bot.threadId) });
-      },
-    } : {};
+    return generate ? { generateText: bookedText(bot, instance, "memory", bot.threadId, generate) } : {};
   },
   busy: (botId) => botHasActiveTurn(botId),
   addToAboutMe: (from, texts) => {
@@ -8400,6 +8380,36 @@ function textProviderOf(bot: Pick<BotRecord, "id" | "name">, threadId: string, i
   const spine = currentRoutingSpine();
   if (spine) return ownTextProvider(spine, bot, `text-${randomUUID()}`, threadId);
   return instance?.generateText && !policyModelRefusal(instance) ? { generateText: instance.generateText.bind(instance) } : {};
+}
+/** The same for the summary of a long conversation, which every engine can
+ * write (toolFreeText) and which may take several calls. */
+function summaryProviderOf(bot: Pick<BotRecord, "id" | "name">, threadId: string, instance: ProviderInstance | null | undefined): TextProvider {
+  const spine = currentRoutingSpine();
+  if (spine) return ownTextProvider(spine, bot, `text-${randomUUID()}`, threadId);
+  const write = instance && !policyModelRefusal(instance) ? toolFreeText(instance) : undefined;
+  return instance && write ? { generateText: bookedText(bot, instance, "summary", threadId, write) } : {};
+}
+/** Background text on a bot's own engine. The spend limit is checked before
+ * each call, also when one job makes several, and what the engine reports is
+ * booked to the bot. */
+function bookedText(bot: Pick<BotRecord, "id" | "name">, instance: ProviderInstance, job: string, about: string, generate: NonNullable<ProviderInstance["generateText"]>): NonNullable<TextProvider["generateText"]> {
+  return async (prompt, options) => {
+    assertWithinBudget(cfg, DATA_DIR);
+    const threadId = `${job}-${randomUUID()}`;
+    return generate(prompt, { ...options, onUsage: (usage) => bookTurnUsage({
+      botId: bot.id,
+      botName: bot.name,
+      threadId,
+      instanceId: instance.instanceId,
+      driverKind: instance.driverKind,
+      model: usage.model,
+      input: usage.input ?? 0,
+      output: usage.output ?? 0,
+      ...(usage.cachedInput !== undefined ? { cachedInput: usage.cachedInput } : {}),
+      costUsd: usage.costUsd ?? null,
+      trigger: { kind: "bot", botId: bot.id },
+    }, reportedTokens(usage), about) });
+  };
 }
 /** One knowledge job (K-05): one extraction call on the router's pick for
  * the knowledge role (K-04), never the conversation's own engine unless the
@@ -9861,7 +9871,7 @@ ROUTES.push(createContextRoutes({
     const bot = store.botByThread(threadId)!;
     const history = directContext(bot, threadId, store.activePath(threadId)).filter((entry) => entry.text);
     const instance = registry.get((store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection).instanceId);
-    return draftSummary(history, { signal: AbortSignal.timeout(30_000), generateText: textProviderOf(bot, threadId, instance).generateText });
+    return draftSummary(history, { signal: AbortSignal.timeout(75_000), generateText: summaryProviderOf(bot, threadId, instance).generateText });
   },
   openThread: (auth, botId, title, projectId, fromThreadId) => {
     const task = store.createTask(botId, title, true, projectId);
@@ -11569,7 +11579,7 @@ async function compactConversation(input: {
   const controller = new AbortController();
   compactionControllers.set(threadId, { generation, controller });
   try {
-    const summary = await draftSummary(fold.folded, { signal: controller.signal, generateText: textProviderOf(bot, threadId, instance).generateText });
+    const summary = await draftSummary(fold.folded, { signal: controller.signal, window, generateText: summaryProviderOf(bot, threadId, instance).generateText });
     if (!directTurnClaimIsCurrent(bot.id, generation, threadId)) throw new DirectTurnSetupCancelled("context summarization stopped");
     controller.signal.throwIfAborted();
     // Appended teammate results remain after the fold. A changed prefix is
@@ -14098,7 +14108,7 @@ async function startTurn(
       const contextOrder = context.map(m => m.id);
       const replayable = context.filter(m => !skipTranscript.has(m.id));
       const record = latestCompaction(activeMessages);
-      const selection = selectReplay(context, { budgetBytes: cfg.context?.rebuildBytes ?? DEFAULT_REBUILD_BYTES, excludedIds: skipTranscript, compaction: record });
+      const selection = selectReplay(context, { budgetBytes: cfg.context?.rebuildBytes, excludedIds: skipTranscript, compaction: record });
       const transcript = selection.transcript.map(({ role, text }) => ({ role, text }));
       const contextReset = selection.compacted > 0 && record?.id !== task.appliedCompactionId;
       // The record is durable even if a crash occurs before this bookkeeping.

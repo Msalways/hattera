@@ -13,13 +13,16 @@
 //   answer cap; an engine process works in an empty temp folder that is
 //   removed after.
 //
+// The same call writes the summary of a long conversation on an engine that
+// has no lighter text call (toolFreeText), so every engine can write one.
+//
 // The model is the engine's own cheapest listed model (reviewModel): a
 // review is one short JSON answer, so a small fast model is the right one.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { ModelCatalog } from "../contracts.ts";
+import type { ModelCatalog, ProviderInstance, TextGenerationOptions } from "../contracts.ts";
 import { listPriceFor } from "../model-prices.ts";
 
 /** An engine's own cap on one review call; the lead review's own clock
@@ -82,6 +85,16 @@ export function reviewAnswer(text: string, engine: string): string {
   if (!answer) throw new Error(`${engine} review returned no answer`);
   if (answer.length > REVIEW_MAX_CHARS) throw new Error(`${engine} review answer exceeded its limit`);
   return answer;
+}
+
+/** A tool-free text call on any engine: its own (generateText), else the
+ * isolated call above, which is stricter. That one starts a process on most
+ * engines, so this is for rare work such as a summary, not for titles. It
+ * reports no usage. */
+export function toolFreeText(instance: Pick<ProviderInstance, "generateText" | "reviewPermission">): ((prompt: string, options?: TextGenerationOptions) => Promise<string>) | undefined {
+  if (instance.generateText) return instance.generateText.bind(instance);
+  const isolated = instance.reviewPermission?.bind(instance);
+  return isolated && ((prompt, options) => isolated(prompt, options?.signal));
 }
 
 /** The error a review rejects with when its caller gave up. */

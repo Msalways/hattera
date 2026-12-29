@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { ensureDirs } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { BUILT_IN_DRIVERS } from "./builtIn.ts";
+import { toolFreeText } from "./review-call.ts";
 
 /** Engines that cannot meet the review's properties (isolated, tool-free,
  * prompt never in argv, never able to act), each with why. Empty: every
@@ -35,5 +36,7 @@ it("every registered engine can run a lead's review, or says why it cannot", asy
     created.push(instance);
     if (driver.driverKind in CANNOT_REVIEW) expect(instance.reviewPermission, driver.driverKind).toBeUndefined();
     else expect(typeof instance.reviewPermission, driver.driverKind).toBe("function");
+    // The summary of a long conversation (summaryProviderOf in runtime.ts).
+    expect(typeof toolFreeText(instance), `${driver.driverKind} cannot write a summary`).toBe("function");
   }
 });
