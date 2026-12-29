@@ -55,6 +55,21 @@ fixes in [prompt-cache.md](../../../docs/verification/prompt-cache.md).
 | Sonnet 5.6 (normal, and the Chief) | 46 | 325,284 | 2,736,067 | 91,244 |
 | Opus 5.6 (hard) | 28 | 279,749 | 1,502,059 | 74,279 |
 
+D's ten jobs, in order, with the model Hattera picked. The Chief ran on Sonnet.
+
+| Job | Model | Outcome |
+|---|---|---|
+| Build the app | Sonnet | done, 51 tests |
+| Review | Opus | passed, three small findings |
+| Fix those | Haiku | done |
+| Review | Sonnet | passed |
+| Build the change | Sonnet | done, 63 tests |
+| Review | Opus | **two defects**, one duplicates a line in a merge |
+| Fix | Opus | done, 67 tests |
+| Review | Haiku | **the duplicate still happens** with repeated lines |
+| Fix | Opus | done, 70 tests |
+| Review | Haiku | passed |
+
 - D processed 18% more new text and read 43% less again. Its chats are shorter:
   each piece of work starts in a new one, and Hattera passes reviews on itself.
 - **By list price D comes to 11 to 16% more than C.** Per token Opus 5.6 costs

@@ -215,7 +215,7 @@ Hattera counts a result as good only when a check or an independent review passe
 
 ### Measured: the same team, with and without routing
 
-A team of three bots (Chief, Builder, Verifier) built a web app of seven modules and a server from a spec, then changed it on request. Hidden checks scored both results. Without routing, every bot ran on Sonnet 5.6. With routing, Haiku 5.5 took easy work, Sonnet 5.6 normal work and Opus 5.6 hard work.
+A team of three bots (Chief, Builder, Verifier) built a web app of seven modules and a server from a spec, then changed it on request. Hidden checks scored both results. Without routing, every bot ran on Sonnet 5.6. With routing, Hattera picked the model for each of ten jobs: Sonnet 5.6 built the app and the change and did one review, Opus 5.6 did two reviews and two rounds of fixes, and Haiku 5.5 did one fix and two reviews.
 
 | | Routing off | Routing on |
 | --- | --- | --- |
@@ -227,9 +227,11 @@ A team of three bots (Chief, Builder, Verifier) built a web app of seven modules
 
 The saving is in text read again: a routed piece of work starts in a fresh chat, so each step carries about 37% less.
 
-**Fewer tokens is not a lower price here.** Opus did the hard work, and its tokens cost twice as much as Sonnet's. At Anthropic's list prices of that day the routed run comes to 11 to 16% more, not less.
+**What the reviews caught.** In the routed run the Builder reported the change as done, with all 63 of its tests passing. The Verifier then found two defects. One silently duplicated a line when two people had edited the same page. After the fix, the next review found a case where it still happened and sent it back again. The third review passed.
 
-**What this does not show:** it is one run of each, on 29 December 2026, with Claude models only. It does not separate the effect of fresh chats from that of the models chosen. And it compares the team with itself: on a smaller app, one Claude Code chat used far fewer tokens than the routed team. [The method, all figures, and how to run it yourself](evals/live/token-bench/README.md#results)
+**Fewer tokens is not a lower price here.** Opus used 28% of the routed run's tokens, and they cost twice as much as Sonnet's. At Anthropic's list prices of that day the routed run comes to 11 to 16% more, not less.
+
+**What this does not show:** it is one run of each, on 29 December 2026, with Claude models only. It does not separate the effect of fresh chats from that of the models chosen. This compares the team with itself, not with Claude Code alone. [The method, all figures, and how to run it yourself](evals/live/token-bench/README.md#results)
 
 <details>
 <summary>How a delegated result moves through checks and review</summary>
