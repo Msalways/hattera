@@ -53,7 +53,10 @@ export interface CatalogProfile {
   externalRuntime: boolean;
   /** A room turn or an ordinary direct chat: one bounded teamwork path. */
   coordinating: boolean;
-  /** In a coordinating turn, may the bot open separate jobs on itself. */
+  /** In a coordinating turn, is start_thread shown. In a direct chat it
+   * always is, also in a turn that may not use it: the list is the start of
+   * the engine's cached prefix, so a tool that comes and goes makes it store
+   * the whole conversation again. The server refuses the call. */
   ownThreadCreation: boolean;
   skillAuthoring: boolean;
   /** Opt-in computer sharing (server features.sharedComputers). */
@@ -68,7 +71,6 @@ export interface CatalogProfile {
    * are the Chief-only tools and parameters shown; the server refuses them
    * to every other bot. */
   chief: boolean;
-  /** Written into start_thread's schema in a coordinating turn. */
   botId: string;
   /** The routing spine is on (server features.routingSpine): `delegate` is
    * offered. Off by default, so the catalog stays as it was. */
@@ -1445,9 +1447,10 @@ function catalogTools(profile: CatalogProfile) {
     ? ROLE_TOOLS.filter(tool => !ROOM_REPLACED_TOOLS.has(tool.name) || (tool.name === "start_thread" && profile.ownThreadCreation))
       .map(tool => tool.name === "start_thread" ? {
         ...tool,
-        description: "Open a separate job on yourself with its own history and run, without switching the person's selected conversation. Use only when the user requests independent jobs (for example one review per pull request). Give a short specific title and complete instructions; you can open at most five per turn. This is not a teammate handoff: use coordinate_bots for teammates and their automatic replies. Self-opened jobs cannot recursively open more jobs. If refused, do not retry; explain what remains.",
+        description: "Open a separate job on yourself with its own history and run, without switching the person's selected conversation. Use only when the user requests independent jobs (for example one review per pull request). Give a short specific title and complete instructions; you can open at most five per turn. This is not a teammate handoff: use coordinate_bots for teammates and their automatic replies. Works only in a turn the person started. If refused, do not retry; explain what remains.",
         inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties,
-          bot_id: { type: "string", enum: [profile.botId], description: "Leave out, or use your own bot ID. For teammates use coordinate_bots." },
+          // No bot id in here: two bots with the same tools share one cache.
+          bot_id: { type: "string", description: "Leave out, or use your own bot ID. For teammates use coordinate_bots." },
         } },
       } : tool)
     : ROLE_TOOLS.filter(tool => !ROOM_ONLY_TOOLS.has(tool.name));

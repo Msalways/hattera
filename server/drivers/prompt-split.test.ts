@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   deletePromptSplitReceipt,
+  LAUNCH_PROMPT_REUSE_MS,
+  LaunchPrompts,
   promptHalves,
   promptSplitFingerprints,
   readPromptSplitReceipt,
@@ -21,6 +23,53 @@ describe("promptHalves", () => {
     expect(promptHalves({ system: "all" })).toEqual({ stable: null, volatile: "" });
     expect(promptHalves({ system: "all", systemStable: "keep" })).toEqual({ stable: null, volatile: "" });
     expect(promptHalves({ system: "all", systemVolatile: "swap" })).toEqual({ stable: null, volatile: "" });
+  });
+});
+
+describe("LaunchPrompts", () => {
+  const turn = (volatile: string, stable = "Rules.") => ({ system: `${stable} ${volatile}`, systemStable: stable, systemVolatile: volatile });
+  const session = { id: "s1", resumed: true, sameFor: "sonnet" };
+  /** One launch the engine took, at time 0. */
+  const launched = () => {
+    const launches = new LaunchPrompts();
+    const { launch, again } = launches.next("t1", turn("Busy: Ana"), { ...session, resumed: false }, 0);
+    expect(again).toBe(false);
+    launches.used("t1", launch, "s1", 0);
+    return { launches, launch };
+  };
+
+  it("starts the next process on a conversation from the same bytes, whatever its notes say now", () => {
+    const { launches, launch } = launched();
+    const next = launches.next("t1", turn("Busy: Ben"), session, LAUNCH_PROMPT_REUSE_MS - 1);
+    expect(next).toEqual({ launch, again: true });
+    expect(next.launch).toMatchObject({ system: "Rules. Busy: Ana", volatile: "Busy: Ana", told: "Busy: Ana" });
+  });
+
+  it.each([
+    ["lasting instructions changed", turn("Busy: Ana", "New rules."), session, 1],
+    ["another model or account", turn("Busy: Ana"), { ...session, sameFor: "opus" }, 1],
+    ["another conversation", turn("Busy: Ana"), { ...session, id: "s2" }, 1],
+    ["a conversation that starts over", turn("Busy: Ana"), { ...session, resumed: false }, 1],
+    ["the provider's cache has expired", turn("Busy: Ana"), session, LAUNCH_PROMPT_REUSE_MS],
+    ["a turn without the split", { system: "Rules. Busy: Ana" }, session, 1],
+  ])("makes them fresh for: %s", (_why, next, on, now) => {
+    const { launches } = launched();
+    const fresh = launches.next("t1", next, on, now);
+    expect(fresh.again).toBe(false);
+    expect(fresh.launch.system).toBe(next.system);
+  });
+
+  it("remembers a turn that ran longer than the limit from its end, though others came and went", () => {
+    const { launches, launch } = launched();
+    const later = LAUNCH_PROMPT_REUSE_MS + 1;
+    launches.next("t2", turn("Busy: Ana"), session, later);
+    launches.used("t1", launch, "s1", later);
+    expect(launches.next("t1", turn("Busy: Ben"), session, later + 1).again).toBe(true);
+  });
+
+  it("keeps conversations apart", () => {
+    const { launches } = launched();
+    expect(launches.next("t2", turn("Busy: Ana"), session, 1).again).toBe(false);
   });
 });
 

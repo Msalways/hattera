@@ -62,6 +62,8 @@ import { askInputSummary, commandSummary, toolDetailPreview, toolInputPaths } fr
 import { claudeToolFacts, createCommandCalls } from "./tool-facts.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS, USAGE_LIMIT } from "./retry.ts";
 import { sessionIdlePolicy } from "./session-idle.ts";
+import { LaunchPrompts, type LaunchPrompt } from "./prompt-split.ts";
+import { chatLimitSetting } from "../context-budget.ts";
 import { parseVersionTriple, versionAtLeast } from "./acp/core.ts";
 import {
   applyClaudeInject,
@@ -428,18 +430,9 @@ function projectMcpServers(cwd: string): Record<string, unknown> {
  * outside 100k-1M as a hard argument error, so a configured value is clamped
  * rather than passed through: a mistyped setting must not fail every turn. */
 export function autoCompactWindow(env: NodeJS.ProcessEnv): string | null {
-  const raw = (env.OMB_CLAUDE_AUTOCOMPACT ?? "").trim().toLowerCase();
-  if (raw === "off") return null;
-  if (raw === "auto") return "auto";
-  const parsed = raw ? Number(raw) : DEFAULT_AUTOCOMPACT_TOKENS;
-  if (!Number.isFinite(parsed) || parsed <= 0) return String(DEFAULT_AUTOCOMPACT_TOKENS);
-  return String(Math.min(1_000_000, Math.max(100_000, Math.floor(parsed))));
+  const limit = chatLimitSetting(env.OMB_CLAUDE_AUTOCOMPACT);
+  return limit === "off" ? null : String(limit);
 }
-
-/** Generous for real work, and still a third of where a 1M-window session
- * would otherwise get to. With bot tool results gated (mcp-gate.ts) most
- * threads never reach it; this is the backstop for the ones that do. */
-const DEFAULT_AUTOCOMPACT_TOKENS = 200_000;
 
 /** The Claude CLI version that first accepted each flag the harness passes
  * for context control. An unknown flag is a hard argument error, so passing
@@ -1729,10 +1722,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       /** the engine changed while this process ran a turn: it closes when
        * that turn ends instead of staying warm (retireSessions) */
       retireAfterTurn?: boolean;
-      /** the volatile half of the system prompt this process was launched
-       * with (see SendTurnInput.systemVolatile). A later turn whose volatile
-       * text differs delivers the difference in-turn rather than relaunching. */
-      volatile: string;
+      /** the instructions this process was launched with. A later turn whose
+       * volatile text differs from what the conversation was told delivers it
+       * in-turn rather than relaunching. */
+      launch: LaunchPrompt;
       /** the CLI's session id from `init`, what --resume takes later */
       sessionId: string | null;
       /** the CLI emitted its `init` frame — it accepted the session and
@@ -1762,6 +1755,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
          * not announced this turn with its `init` yet. A process that ends
          * before that never took the prompt (see the close handler). */
         awaitingInit?: boolean;
+        /** the volatile half this turn's message carries as a note; the
+         * conversation was told once the CLI takes the turn */
+        tells?: string;
         authFailed?: boolean;
         updateRequired?: boolean;
         /** the window the latest `rate_limit_event` says refuses this
@@ -1810,6 +1806,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       closed: Promise<void>;
     }
     const sessions = new Map<string, Session>();
+    /** by session key, and past the process that made it */
+    const launches = new LaunchPrompts();
     const { idleMs: SESSION_IDLE_MS } = sessionIdlePolicy("CLAUDE");
 
     const stopSession = (session: Session) => {
@@ -2200,6 +2198,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
       const cwd = turn.cwd ?? homedir();
       const commandCwd = permissionLaunchCwd(cwd);
+      const authKey = createHash("sha256").update(JSON.stringify({
+        settings: authSettings,
+        env: Object.fromEntries(CLAUDE_ACCOUNT_ENV_KEYS.map((name) => [name, env[name]])),
+      })).digest("hex");
       // Everything that shapes the process, minus session/turn-specific temp
       // paths. Their contents are represented directly in the key instead.
       const privateFileFlags = new Set(["--mcp-config", "--settings"]);
@@ -2207,7 +2209,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const argsKey = JSON.stringify({
         args: keyArgs,
         // the volatile half is deliberately absent: it must not respawn a
-        // healthy session (see Session.volatile)
+        // healthy session (see Session.launch)
         system: turn.systemStable ?? turn.system ?? null,
         mcpServers,
         cwd,
@@ -2222,11 +2224,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // process running the old binary: its identity is part of the key.
         binary: binaryIdentity(config.cli),
         // Rotating an account's key/helper must not reuse the old process.
-        auth: createHash("sha256").update(JSON.stringify({
-          settings: authSettings,
-          env: Object.fromEntries(CLAUDE_ACCOUNT_ENV_KEYS.map((key) => [key, env[key]])),
-        })).digest("hex"),
+        auth: authKey,
       });
+
+      const volatile = turn.systemVolatile ?? "";
+      /** The turn's message to a conversation launched with `launch`: with a
+       * note when that conversation was last told something else. An engine's
+       * own command must stay the first thing in its message, so it goes as it
+       * is and the next turn brings the note. */
+      const messageAfter = ({ told }: LaunchPrompt) =>
+        (volatile === told && !turn.mentionTurn) || turn.text.trimStart().startsWith("/")
+          ? promptMsg
+          : claudeUserMessage(withVolatileNote(turn.text, volatile), turn.images);
 
       // Reuse the live process when it is idle, unchanged, and is the session
       // the harness wants resumed. Clearing a cursor alone does not opt out
@@ -2243,11 +2252,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           stopSession(live);
         }, turnId, broker: live.broker });
         emit({ ...base(threadId, turnId), type: "turn.started" });
-        const volatile = turn.systemVolatile ?? "";
-        const message = volatile === live.volatile && !turn.mentionTurn
-          ? promptMsg
-          : claudeUserMessage(withVolatileNote(turn.text, volatile), turn.images);
-        live.volatile = volatile;
+        const message = messageAfter(live.launch);
+        if (message !== promptMsg) live.turn.tells = volatile;
         const running = live.turn;
         // A warm process can end between turns just as the next one is
         // written: this driver learns of an exit only when the event loop
@@ -2264,6 +2270,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         return { turnId };
       }
       if (live) closeSession(key, turn.sessionReset ? "context reset" : "spawn contract changed");
+
+      const { launch, again } = launches.next(key, turn, {
+        id: (sessionId ?? newSessionId)!, resumed: sessionId !== null,
+        sameFor: JSON.stringify([injected.model ?? null, env.ANTHROPIC_BASE_URL ?? null, env.CLAUDE_CONFIG_DIR ?? null, authKey, binaryIdentity(config.cli), cwd, Object.keys(mcpServers)]),
+      });
+      // Instructions made for this turn already hold its notes.
+      const firstMessage = again ? messageAfter(launch) : promptMsg;
 
       // Until sessions.set() below, this turn owns every launch resource.
       // Any bind, private-config or synchronous spawn failure must release
@@ -2287,9 +2300,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       try {
         // Create the prompt file only for a new process. A compatible live
         // session has already consumed the same system prompt at launch.
-        if (turn.system) {
+        if (launch.system) {
           systemPromptPath = privateTempFile("omb-system-", "prompt.txt");
-          writeFileSync(systemPromptPath, turn.system, { mode: 0o600 });
+          writeFileSync(systemPromptPath, launch.system, { mode: 0o600 });
           args.push("--append-system-prompt-file", systemPromptPath);
         }
         // Only create a broker for a new process. A compatible retained
@@ -2414,13 +2427,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         mcpConfigPath,
         systemPromptPath,
         argsKey,
-        volatile: turn.systemVolatile ?? "",
+        launch,
         sessionId: sessionId ?? newSessionId,
         sawInit: false,
         nativePermissionMode: null,
         modeRequests: new Map(),
         replaysUserMessages,
-        turn: { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null },
+        turn: { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null,
+          ...(firstMessage !== promptMsg ? { tells: volatile } : {}) },
         idleTimer: null,
         closing: false,
         stderr: "",
@@ -2440,6 +2454,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const t = session.turn;
         if (!t || t.settled) return;
         t.settled = true;
+        // The provider's cache was last used now, not when the turn began. A
+        // process already replaced has no say.
+        if (session.sawInit && session.sessionId && (sessions.get(key) ?? session) === session) launches.used(key, session.launch, session.sessionId);
         if (t.continuationGrace) {
           clearTimeout(t.continuationGrace);
           t.continuationGrace = null;
@@ -2556,6 +2573,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               if (session.turn) session.turn.awaitingInit = false;
               session.nativePermissionMode = typeof o.permissionMode === "string" ? o.permissionMode : null;
               if (typeof o.session_id === "string") session.sessionId = o.session_id;
+              // Now, and not when it was written: a message the CLI never
+              // took told the conversation nothing.
+              if (session.turn?.tells !== undefined) {
+                session.launch.told = session.turn.tells;
+                session.turn.tells = undefined;
+              }
+              if (session.sessionId) launches.used(key, session.launch, session.sessionId);
               // The turn the CLI starts for a steered message it could not
               // fold (see `result`): the held result now waits for this one's
               // — bounded, so a continuation that announces itself and then
@@ -2588,6 +2612,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // which is no new rebuild
               if (retry.rebuilt) emit({ ...base(threadId, currentTurnId()), type: "runtime.notice", message: rebuiltSessionNotice("Claude Code") });
               retry.rebuilt = false;
+            } else if (o.subtype === "compact_boundary") {
+              // The notes told since the launch were in the messages the CLI
+              // just summarised: the model has the launch's copy again, and
+              // the next turn tells it what changed.
+              session.launch.told = session.launch.volatile;
             } else if (o.subtype === "thinking_tokens") {
               emit({ ...base(threadId, currentTurnId()), type: "item.updated", itemType: "reasoning", tokens: o.estimated_tokens });
             }
@@ -3087,7 +3116,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // prompt over stdin as a stream-json message — never argv (ARG_MAX).
       // stdin stays OPEN: that is what keeps the session alive for a
       // mid-turn steer or the next turn; closeSession() ends it.
-      if (!(await writeUser(session, threadId, promptMsg))) {
+      if (!(await writeUser(session, threadId, firstMessage))) {
         if (!session.turn?.stopRequested) settle(false, "stdin_write_failed");
         closeSession(key, "stdin write failed");
       }

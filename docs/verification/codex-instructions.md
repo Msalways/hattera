@@ -22,6 +22,8 @@ after that acknowledgement. Unchanged rules need no injected update. Missing
 receipts (including sessions created before this change) cause one adoption
 update. Current thread configuration restores the latest rules after compaction.
 Removed rules get an explicit developer update and empty native configuration.
+The receipt also says which memory and roster notes the thread was told last;
+a `contextCompaction` item clears that part, so the next turn tells them again.
 
 A rejected native resume fails the turn instead of starting an empty thread.
 The existing history and cursor remain available; automatic canonical replay is

@@ -49,6 +49,7 @@
 //                     reports. Like codex-cli 0.160, every field is present and null
 //                     unless set (an object fills in its fields, `filters` table
 //                     included); a non-object (null, false, []) is reported as-is.
+//   FAKE_CODEX_COMPACT  "1": Codex shortens the conversation in every turn
 //   FAKE_CODEX_APPROVAL_REQUEST JSON {method, params} override in approval mode
 //   FAKE_CODEX_ACCOUNT_EMAIL  synthetic ChatGPT identity (default ada@example.test)
 //   FAKE_CODEX_ACCOUNT_MODE   chatgpt (default) | api-key | none | unsupported | error | hang
@@ -375,6 +376,7 @@ const finishTurn = () => {
       },
     });
   }
+  if (process.env.FAKE_CODEX_COMPACT === "1") notify("item/completed", { item: { id: "c1", type: "contextCompaction" } });
   notify("item/completed", { item: { id: "m1", type: "agentMessage", text: "done from fake codex" } });
   // `total` is the process so far, `last` the final model call. With
   // FAKE_CODEX_RESTORED_USAGE the process already carried 100/50/10 before

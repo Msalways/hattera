@@ -47,8 +47,8 @@ const flag = (on: boolean) => (on ? "1" : "0");
 
 /** Every combination server/index.ts agentsIntegration() can produce, plus the
  * standing external runtime (docs/self-hosting.md), which sets only its own
- * switch. The bot id is fixed because a room turn writes it into the
- * start_thread schema. A name without "+non-chief" is a Chief of Staff's
+ * switch. "room+own-thread" is an ordinary direct chat, on every turn of it;
+ * "room" is a group room's turn. A name without "+non-chief" is a Chief of Staff's
  * turn, which mounts the most. */
 function profiles(): Record<string, Profile> {
   const all: Record<string, Profile> = {};
@@ -271,6 +271,11 @@ describe("agents proxy tools/list golden", () => {
 
   it("every profile matches its pinned tool names, byte count and sha256", () => {
     expect(manifestOf(wires)).toEqual(readJson(manifestPath));
+  });
+
+  it("two bots with the same tools send the same bytes, so an engine's cache serves both", async () => {
+    const name = "room+own-thread";
+    expect(await toolsListWire(PROXY_SOURCE, { ...PROFILES[name]!.env, OMB_BOT_ID: "bot-other", OMB_THREAD_ID: "thread-other" })).toBe(wires[name]);
   });
 
   it("every profile is a by-name subset of its family's full golden, tool bytes included", () => {

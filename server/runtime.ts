@@ -27,7 +27,7 @@ import { z } from "zod";
 import { selectReplay, DEFAULT_REBUILD_BYTES, MAX_SUMMARY_BYTES } from "./context-rebuild.ts";
 import { compactedTokens, draftSummary, foldPoint } from "./compaction-summary.ts";
 import { carriedSummaryText } from "./fresh-thread.ts";
-import { compactBudget, contextWindowFor, shouldCompact } from "./context-budget.ts";
+import { chatLimitFor, compactBudget, contextWindowFor, shouldCompact } from "./context-budget.ts";
 import { autoCompactWindow } from "./drivers/claude.ts";
 import { provenRequestPerson, SharedComputers, sharedComputerOperation, sharedComputerRegistration } from "./shared-computers.ts";
 import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversation, pastVersionIsOwners, routineFingerprint as cloudRoutineFingerprint, type CloudLendingTurn } from "./cloud-lending.ts";
@@ -3081,7 +3081,9 @@ function agentsIntegration(
   generation: string,
   roomHandoffId?: string,
   roomCoordination = false,
-  ownThreadCreation = false,
+  // Whether start_thread is shown, and whether this turn may use it: shown
+  // and refused keeps the tool list of a direct chat the same on every turn.
+  ownThreads: "hidden" | "refused" | "allowed" = "hidden",
   hostFiles = false,
 ) {
   const outsideText = holdsOutsideText(threadId);
@@ -3096,7 +3098,7 @@ function agentsIntegration(
     openedThreads: 0,
     roomHandoffId,
     roomCoordination,
-    ownThreadCreation,
+    ownThreadCreation: ownThreads === "allowed",
     // Only an engine whose own tools read and write host files; a Cloud home
     // or hosted workspace keeps attach_file to the conversation's folders.
     ...(hostFiles && !CLOUD_HOME && !HOSTED_WORKSPACE && !outsideText ? { deliversSavedFiles: true } : {}),
@@ -3113,7 +3115,7 @@ function agentsIntegration(
       OMB_COMMS_TOKEN: token,
       OMB_TURN_DEPTH: String(depth),
       OMB_ROOM_TURN: roomCoordination ? "1" : "0",
-      OMB_OWN_THREAD_CREATION: ownThreadCreation ? "1" : "0",
+      OMB_OWN_THREAD_CREATION: ownThreads === "hidden" ? "0" : "1",
       OMB_SKILL_AUTHORING_ENABLED: skillAuthoring ? "1" : "0",
       OMB_MEMORY_ENABLED: store.bot(botId)?.memoryEnabled === false ? "0" : "1",
       // The shared-computer tools are advertised only while the workspace
@@ -11556,7 +11558,7 @@ async function compactConversation(input: {
   const nativeCompactAt = instance.driverKind === "claudeAgent"
     ? Number(autoCompactWindow({ ...process.env, ...cfg.instances?.[instance.instanceId]?.environment })) : undefined;
   if (!manual && !shouldCompact({ contextTokens: measurement?.tokens, estimatedBytes: bytes,
-    budget: compactBudget(window, cfg.context?.compactAt, nativeCompactAt), floor, window, nativeCompactAt })) return;
+    budget: compactBudget(window, cfg.context?.compactAt, nativeCompactAt, chatLimitFor(instance.driverKind)), floor, window, nativeCompactAt })) return;
   const fold = manual ? { folded: history, firstKeptId: "" } : foldPoint(history);
   if (!fold) return;
   const foldedThroughId = manual
@@ -14824,8 +14826,8 @@ async function startTurn(
         const origin = opts?.cardContinuation
           ? store.activePath(threadId).findLast(message => message.role === "user" && message.kind === "text")
           : userMessage;
-        const ownThreadCreation = boundedCoordination && !opts?.coordination && Boolean(origin && !origin.peerAsk);
-        integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, skillAuthoring, dispatchClaimId, opts?.coordination?.id, boundedCoordination, ownThreadCreation, worksInWorkspace);
+        const ownThreads = !boundedCoordination ? "hidden" : !opts?.coordination && origin && !origin.peerAsk ? "allowed" : "refused";
+        integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, skillAuthoring, dispatchClaimId, opts?.coordination?.id, boundedCoordination, ownThreads, worksInWorkspace);
       }
       if (instance.adapter.capabilities.hooks === true && hooksEnabled()) {
         integrations.hooks = hooksIntegration(bot.id, threadId, dispatchClaimId);
@@ -17525,7 +17527,7 @@ async function runGroupMemberTurn(
     !cardContinuation &&
     instance.adapter.capabilities.agentsMcp === true;
   if ((hop < MAX_COMMS_DEPTH || orchestration?.roomHandoffId) && instance.adapter.capabilities.agentsMcp === true) {
-    integrations.agents = agentsIntegration(bot.id, threadId, hop, skillAuthoring, internalGeneration, orchestration?.roomHandoffId, !orchestration || Boolean(orchestration.roomHandoffId), false, supportsWorkspaceFiles(instance.driverKind));
+    integrations.agents = agentsIntegration(bot.id, threadId, hop, skillAuthoring, internalGeneration, orchestration?.roomHandoffId, !orchestration || Boolean(orchestration.roomHandoffId), "hidden", supportsWorkspaceFiles(instance.driverKind));
   }
   if (instance.adapter.capabilities.hooks === true && hooksEnabled()) {
     integrations.hooks = hooksIntegration(bot.id, threadId, internalGeneration);

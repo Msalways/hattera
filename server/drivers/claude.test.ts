@@ -1447,6 +1447,91 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(JSON.parse(readFileSync(dump, "utf8")).pid).not.toBe(firstPid);
   });
 
+  describe("a process that resumes a conversation", () => {
+    /** Turns on one conversation, each in a process of its own, as after ten
+     * quiet minutes. Answers what each was launched with and sent. */
+    const conversation = async (env: Record<string, string> = {}) => {
+      await create(undefined, { FAKE_CLAUDE_EXIT_AFTER_TURN: "1", ...env });
+      const threadId = `t-resumed-${Math.random().toString(36).slice(2)}`;
+      const dump = join(scratch, `${threadId}.json`);
+      process.env.FAKE_CLAUDE_DUMP = dump;
+      let resumeCursor: string | undefined;
+      let ended: number | undefined;
+      return async (text: string, volatile: string, extra: { stable?: string; mentionTurn?: boolean } = {}) => {
+        const stable = extra.stable ?? "You are Testy.";
+        if (ended !== undefined) await vi.waitFor(() => expect(() => process.kill(ended!, 0)).toThrow(), { timeout: 10_000 });
+        recorder.events.length = 0;
+        await instance.adapter.sendTurn({ threadId, text, resumeCursor, system: `${stable}\n\n${volatile}\n\nBe brief.`, systemStable: `${stable}\n\n\n\nBe brief.`, systemVolatile: volatile, ...(extra.mentionTurn ? { mentionTurn: true } : {}) });
+        const started: any = await recorder.until((e) => e.type === "session.started");
+        await recorder.until((e) => e.type === "turn.completed");
+        resumeCursor = started.sessionId;
+        const seen = JSON.parse(readFileSync(dump, "utf8"));
+        expect(seen.pid).not.toBe(ended);
+        ended = seen.pid;
+        return { system: seen.systemPrompt as string, sent: seen.prompt.message.content as string, resumed: seen.argv.includes("--resume") };
+      };
+    };
+
+    it("starts from the same instructions, and hears in its message what changed", async () => {
+      const send = await conversation();
+      const first = await send("one", "Busy: Ana");
+      expect(first).toMatchObject({ sent: "one", resumed: false });
+      const second = await send("two", "Busy: Ben");
+      expect(second).toMatchObject({ system: first.system, resumed: true });
+      expect(second.sent).toContain("Busy: Ben");
+      expect(second.sent.endsWith("two")).toBe(true);
+      // told once is enough, and a cleared note is said too
+      expect(await send("three", "Busy: Ben")).toEqual({ system: first.system, sent: "three", resumed: true });
+      const cleared = await send("four", "");
+      expect(cleared.system).toBe(first.system);
+      expect(cleared.sent).toContain("have been cleared");
+      // back to what the instructions say, the conversation last heard otherwise
+      expect((await send("five", "Busy: Ana")).sent).toContain("Busy: Ana");
+    });
+
+    it("gets fresh instructions when the lasting ones changed, or the provider's cache is gone", async () => {
+      const send = await conversation();
+      await send("one", "Busy: Ana");
+      const grumpy = await send("two", "Busy: Ben", { stable: "You are Grumpy." });
+      expect(grumpy).toMatchObject({ system: "You are Grumpy.\n\nBusy: Ben\n\nBe brief.", sent: "two" });
+      const later = Date.now() + 56 * 60_000;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
+      try {
+        expect(await send("three", "Busy: Cy", { stable: "You are Grumpy." })).toMatchObject({ system: "You are Grumpy.\n\nBusy: Cy\n\nBe brief.", sent: "three", resumed: true });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("leaves an engine's own command alone, and tells the next message", async () => {
+      const send = await conversation();
+      const first = await send("one", "Busy: Ana");
+      expect(await send("/compact", "Busy: Ben")).toMatchObject({ system: first.system, sent: "/compact" });
+      expect((await send("three", "Busy: Ben")).sent).toContain("Busy: Ben");
+    });
+
+    it("repeats a tag's context, which is about that message", async () => {
+      const send = await conversation();
+      await send("one", "Tagged: @Ana");
+      expect((await send("two", "Tagged: @Ana", { mentionTurn: true })).sent).toContain("Tagged: @Ana");
+    });
+  });
+
+  it("tells a kept process its notes again after the CLI summarised the conversation", async () => {
+    await create(undefined, { FAKE_CLAUDE_COMPACT: "1" });
+    const prompts = join(scratch, "compacted-prompts.jsonl");
+    process.env.FAKE_CLAUDE_PROMPTS = prompts;
+    for (const [text, volatile] of [["one", "Busy: Ana"], ["two", "Busy: Ben"], ["three", "Busy: Ben"], ["four", "Busy: Ana"]]) {
+      recorder.events.length = 0;
+      await instance.adapter.sendTurn({ threadId: "t-compacted", text: text!, system: `You are Testy. ${volatile}`, systemStable: "You are Testy. ", systemVolatile: volatile! });
+      await recorder.until((e) => e.type === "turn.completed");
+    }
+    const sent = readFileSync(prompts, "utf8").trim().split("\n").map((line) => JSON.parse(line).message.content as string);
+    // From the second turn on, the fake summarises in every turn. The third
+    // hears the same note again; the fourth is back to the launch's own copy.
+    expect(sent.map((text) => /Busy: \w+/.exec(text)?.[0] ?? null)).toEqual([null, "Busy: Ben", "Busy: Ben", null]);
+  });
+
   it("launches a new session with the volatile half already in the system prompt", async () => {
     await create();
     const dump = join(scratch, "volatile-spawn.json");

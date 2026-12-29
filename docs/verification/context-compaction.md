@@ -45,12 +45,25 @@ automatic folding, `compactAt` is a fraction below 1 or a token count, and
 `rebuildBytes` controls replay size (default 24,000 bytes). Context-only settings
 do not reload provider processes. The default threshold is 80% of the known
 model window; a real latest-prompt measurement wins over a transcript estimate.
+Every step reads the whole conversation again, so 200,000 tokens is the limit
+however large the window is (`CHAT_LIMIT_TOKENS` in `server/context-budget.ts`):
+
+| Engine | What shortens the conversation | To change it |
+|---|---|---|
+| Claude | Claude Code, given the limit at launch | `OMB_CLAUDE_AUTOCOMPACT` on the account |
+| Codex | Codex, given the limit with each thread | `model_auto_compact_token_limit` in Codex's own configuration, which always wins, or `OMB_CODEX_AUTOCOMPACT` on the account |
+| Every other engine | Hattera, between turns; the engine may do so itself first | `context.compactAt`, which may be above the limit |
+
+Both account settings take a token count from 100,000 to 1,000,000, `auto` to
+leave it to the engine, or `off`. When Codex has shortened a conversation, the
+next turn brings the current memory and roster notes again, as on every engine.
 Summed input tokens across tool rounds are never treated as context size.
 For Claude, the threshold and post-compaction regrowth floor also leave 10%
 headroom below the selected account's numeric native-compaction setting.
 That account's setting takes precedence over the inherited launch environment.
 Native `auto`/`off` settings supply no known numeric bound; other engines keep
-their own model-window threshold. The native CLI setting itself is unchanged.
+their own model-window threshold, up to the limit above. The native CLI setting
+itself is unchanged.
 
 The selected account's tool-free helper can produce a historical summary, with
 a 20-second timeout and source-labelled fallback when unavailable. Summaries

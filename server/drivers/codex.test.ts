@@ -963,6 +963,51 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(turnText(fourth)).toContain("fourth");
   });
 
+  describe("the size of a conversation", () => {
+    const configOf = async (dumpName: string, resumeCursor?: string) => {
+      const dump = join(scratch, dumpName);
+      process.env.FAKE_CODEX_DUMP = dump;
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-limit", text: "hi", ...(resumeCursor ? { resumeCursor } : {}) });
+      await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+      const call = JSON.parse(readFileSync(dump, "utf8")).calls.find((c: { method: string }) => c.method === (resumeCursor ? "thread/resume" : "thread/start"));
+      return call.params.config?.model_auto_compact_token_limit;
+    };
+
+    it("has a limit on a new and on a resumed thread", async () => {
+      await create({ mode: "resume" });
+      expect(await configOf("limit-new.json")).toBe(200_000);
+      expect(await configOf("limit-resumed.json", "codex-thread-1")).toBe(200_000);
+    });
+
+    it("follows the account's own limit, and passes none when it is off", async () => {
+      await create({ environment: { OMB_CODEX_AUTOCOMPACT: "150000" } });
+      expect(await configOf("limit-set.json")).toBe(150_000);
+      await instance.adapter.stopAll();
+      await create({ environment: { OMB_CODEX_AUTOCOMPACT: "off" } });
+      expect(await configOf("limit-off.json")).toBeUndefined();
+    });
+
+    it("leaves a limit in the person's Codex configuration alone", async () => {
+      process.env.FAKE_CODEX_PERSON_CONFIG = JSON.stringify({ model_auto_compact_token_limit: 320_000 });
+      await create();
+      expect(await configOf("limit-person.json")).toBeUndefined();
+    });
+
+    it("brings the current notes again after Codex shortened the conversation", async () => {
+      process.env.FAKE_CODEX_COMPACT = "1";
+      await create({ mode: "resume" });
+      const sent: string[] = [];
+      for (const [index, resumeCursor] of [undefined, "codex-thread-1", "codex-thread-1"].entries()) {
+        if (index === 1) delete process.env.FAKE_CODEX_COMPACT;
+        process.env.FAKE_CODEX_DUMP = join(scratch, `compact-${index}.json`);
+        const { turnId } = await instance.adapter.sendTurn({ threadId: "t-compact", text: `turn ${index}`, system: "Rules.", systemStable: "Rules.", systemVolatile: "Memory: likes quiet hours.", ...(resumeCursor ? { resumeCursor } : {}) });
+        await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+        sent.push(JSON.parse(readFileSync(process.env.FAKE_CODEX_DUMP, "utf8")).calls.find((c: { method: string }) => c.method === "turn/start").params.input[0].text);
+      }
+      expect(sent.map((text) => text.includes("likes quiet hours"))).toEqual([true, true, false]);
+    });
+  });
+
   it("ignores requests received after turn completion", async () => {
     await create({ mode: "late-request" });
     await instance.adapter.sendTurn({ threadId: "t-late-request", text: "finish" });

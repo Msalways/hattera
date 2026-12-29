@@ -56,6 +56,23 @@ export function codexDeveloperInstructions(config: unknown, botInstructions: str
     : botInstructions;
 }
 
+const receiptFile = (key: string, nativeThreadId: string) =>
+  join(DATA_DIR, "codex-instructions", `${digest(JSON.stringify([key, nativeThreadId]))}.sha256`);
+
+/** Codex shortened the conversation, and the note that carried the volatile
+ * half may be gone with the messages it summarised: the next turn brings the
+ * current one again. The instructions are not in the messages and stay. */
+export function forgetCodexVolatile(key: string, nativeThreadId: string): void {
+  const path = receiptFile(key, nativeThreadId);
+  let previous: CodexInstructionReceipt | null = null;
+  try {
+    previous = parseReceipt(readFileSync(path, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (previous?.volatile) writeFileAtomic(path, JSON.stringify({ instructions: previous.instructions }), { mode: 0o600 });
+}
+
 export async function syncCodexInstructions(
   key: string,
   nativeThreadId: string,
@@ -66,7 +83,7 @@ export async function syncCodexInstructions(
   mentionTurn = false,
 ): Promise<{ deliverVolatile: boolean; hadVolatile: boolean; commitVolatile: (() => void) | null }> {
   const directory = join(DATA_DIR, "codex-instructions");
-  const path = join(directory, `${digest(JSON.stringify([key, nativeThreadId]))}.sha256`);
+  const path = receiptFile(key, nativeThreadId);
   const fingerprint = digest(instructions);
   const volatileFingerprint = digest(volatile);
   let previous: CodexInstructionReceipt | null;
