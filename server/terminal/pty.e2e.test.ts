@@ -102,12 +102,49 @@ describe("the Terminal tab's shell", () => {
     await until(() => (alive(pid) ? null : true), 15_000);
   }, 60_000);
 
+  // Each background job has a process group of its own, and only the shell
+  // passes the hang-up on to those. This shell does not, as one that is slow
+  // and gets the SIGKILL first does not. The trap is not handed on to the job.
+  it.skipIf(windows)("ends a background job when the shell does not pass the hang-up on", async () => {
+    const shell = open(process.env);
+    shell.session.input(`trap : HUP; sleep 300 & printf 'PID|%s|END\\n' $!\r`);
+    const pid = Number((await until(() => /PID\|(\d+)\|END/.exec(shell.output()), 20_000, shell.output))[1]);
+    try {
+      expect(alive(pid)).toBe(true);
+      shell.session.close("closed");
+      await until(() => (alive(pid) ? null : true), 15_000);
+    } finally {
+      stop(pid);
+    }
+  }, 60_000);
+
+  it.skipIf(windows)("kills a job that ignores the hang-up, and leaves one alone that left the session", async () => {
+    const shell = open(process.env);
+    const leave = `const c = require("node:child_process").spawn("sleep", ["300"], { detached: true, stdio: "ignore" }); console.log("LEFT|" + c.pid + "|END"); c.unref()`;
+    shell.session.input(`'${process.execPath}' -e '${leave}'; (trap "" HUP; exec sleep 300) & printf 'PID|%s|END\\n' $!\r`);
+    const left = Number((await until(() => /LEFT\|(\d+)\|END/.exec(shell.output()), 20_000, shell.output))[1]);
+    const pid = Number((await until(() => /PID\|(\d+)\|END/.exec(shell.output()), 20_000, shell.output))[1]);
+    try {
+      shell.session.close("closed");
+      await until(() => (alive(pid) ? null : true), 15_000);
+      expect(alive(left)).toBe(true);
+    } finally {
+      stop(pid);
+      stop(left);
+    }
+  }, 60_000);
+
   it("reports the shell's own exit", async () => {
     const shell = open(process.env);
     shell.session.input("exit 7\r");
     expect(await until(() => shell.ended())).toBe("exit");
   }, 60_000);
 });
+
+/** Ends what a failed case, or the job that left the session, would leave. */
+function stop(pid: number): void {
+  try { process.kill(pid, "SIGKILL"); } catch { /* it has ended */ }
+}
 
 function alive(pid: number): boolean {
   try {

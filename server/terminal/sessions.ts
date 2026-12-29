@@ -1,5 +1,5 @@
 // The Terminal tab's live shells: at most a few at once, one per thread for
-// each owner, each ended with its whole process group.
+// each owner, each ended with every process group of its session.
 //
 // A session ends when its socket closes. The app keeps the socket while the
 // chat stays open (src/lib/terminal-shells.ts), so that is when the chat
@@ -15,6 +15,7 @@
 import type { TerminalEndReason } from "../../shared/api/terminal.ts";
 import { releaseExitedPty } from "../../shared/exited-pty.mjs";
 import { describeFailure } from "../../shared/request-listener.mjs";
+import { readSessions, type SessionProcess } from "../routing/processes.ts";
 import type { TerminalShell } from "./env.ts";
 import type { Pty } from "./pty.ts";
 
@@ -73,6 +74,8 @@ export interface TerminalSessionsDeps<Actor> {
   audit(event: TerminalAudit, actor: Actor): void;
   /** Signal a whole process group (POSIX). Default: process.kill(-pid). */
   killGroup?: (pid: number, signal: NodeJS.Signals) => void;
+  /** Every process with its group and session (POSIX). Default: the system's. */
+  processes?: () => Promise<SessionProcess[]>;
   platform?: NodeJS.Platform;
   maxSessions?: number;
   idleMs?: number;
@@ -102,6 +105,7 @@ export function createTerminalSessions<Actor>(deps: TerminalSessionsDeps<Actor>)
   const grace = deps.killGraceMs ?? KILL_GRACE_MS;
   const now = deps.now ?? Date.now;
   const killGroup = deps.killGroup ?? ((pid, signal) => process.kill(-pid, signal));
+  const processes = deps.processes ?? (() => readSessions(platform));
   let counter = 0;
   const newId = deps.newId ?? (() => `term-${now().toString(36)}-${(++counter).toString(36)}`);
   const live = new Map<string, TerminalSession & { lastActive: () => number }>();
@@ -117,23 +121,50 @@ export function createTerminalSessions<Actor>(deps: TerminalSessionsDeps<Actor>)
     idleTimer.unref?.();
   }
 
-  /** End the shell and everything in its process group. node-pty starts the
-   * shell as a session leader, so its pid is its group id: SIGHUP to the
-   * group (what closing a terminal window sends), then SIGKILL to whatever
-   * is left after a grace period. Jobs the shell moved to their own groups
-   * get SIGHUP from the shell itself and from the kernel when the pty's
-   * master side closes. On Windows, closing the pseudoconsole ends the
-   * processes attached to it. */
-  function terminate(pty: Pty): void {
+  /** Every process now; none when the system does not answer. */
+  const look = () => processes().catch((error: unknown) => {
+    console.error(`terminal: what a shell left running could not be looked at: ${describeFailure(error)}`);
+    return [];
+  });
+
+  /** End the shell and every job in its session: SIGHUP to each process group
+   * (what closing a terminal window sends), then SIGKILL to what is left
+   * after a grace period. An interactive shell gives each background job a
+   * group of its own, and nobody but the shell passes the hang-up on to
+   * those: the kernel tells the shell and the foreground group alone. So the
+   * groups are looked up while the shell is still there. When that fails,
+   * only the shell's own group is ended. What left the session (setsid, a
+   * daemon) is not ours to end. On Windows, closing the pseudoconsole ends
+   * the processes attached to it. */
+  async function terminate(pty: Pty): Promise<void> {
     if (platform === "win32") {
       try { pty.kill(); } catch { /* already gone */ }
       return;
     }
     const pid = pty.pid;
-    try { killGroup(pid, "SIGHUP"); } catch { /* already gone */ }
-    try { pty.kill("SIGHUP"); } catch { /* already gone */ }
-    const timer = setTimeout(() => {
-      try { killGroup(pid, "SIGKILL"); } catch { /* already gone */ }
+    let exited = false;
+    pty.onExit(() => { exited = true; });
+    // The shell's number is its own only until its exit is reported.
+    const signal = (groups: Iterable<number>, name: "SIGHUP" | "SIGKILL") => {
+      for (const group of new Set([...(exited ? [] : [pid]), ...groups])) {
+        try { killGroup(group, name); } catch { /* already gone */ }
+      }
+    };
+    const key = (one: SessionProcess) => `${one.pid} ${one.startTime}`;
+    const before = await look();
+    // A shell just started may still be in this server's own session, until
+    // it leads its group.
+    const session = before.find((one) => one.pid === pid && one.group === pid)?.session ?? undefined;
+    const seen = new Map(before.filter((one) => one.session === session).map((one) => [key(one), one.group]));
+    signal(seen.values(), "SIGHUP");
+    if (!exited) { try { pty.kill("SIGHUP"); } catch { /* already gone */ } }
+    const timer = setTimeout(async () => {
+      const after = await look();
+      // A session's number or terminal may be another's by now: it is still
+      // this one while somebody seen in it is. On a Mac the link is gone with
+      // the shell; a job seen before is then known by its unchanged group.
+      const same = after.some((one) => one.session === session && seen.has(key(one)));
+      signal(after.filter((one) => one.session === session ? same : one.session === null && seen.get(key(one)) === one.group).map((one) => one.group), "SIGKILL");
     }, grace);
     timer.unref?.();
   }
@@ -161,7 +192,7 @@ export function createTerminalSessions<Actor>(deps: TerminalSessionsDeps<Actor>)
       // A shell that has reported its exit is not killed: its process id may
       // already be another process's. Only the reader node-pty left running
       // for it ends.
-      if (reason !== "exit") terminate(pty);
+      if (reason !== "exit") void terminate(pty);
       else releaseExitedPty(pty);
       // This runs from the shell's own events and the idle timer, where a throw
       // ends the server. An end nobody could record is still an end.
