@@ -213,6 +213,22 @@ There are five levels: very easy, easy, normal, hard and extra hard. Each is an 
 
 Hattera counts a result as good only when a check or an independent review passed. Work that nobody checked is marked that way.
 
+### Measured: the same team, with and without routing
+
+A team of three bots (Chief, Builder, Verifier) built a web app of seven modules and a server from a spec, then changed it on request. Hidden checks scored both results. Without routing, every bot ran on Sonnet 5.6. With routing, Haiku 5.5 took easy work, Sonnet 5.6 normal work and Opus 5.6 hard work.
+
+| | Routing off | Routing on |
+| --- | --- | --- |
+| Hidden checks passed, build and change | 27 of 27, 37 of 37 | 27 of 27, 37 of 37 |
+| **All tokens** | **10.75M** | **6.64M (38% fewer)** |
+| Read again from the engine's cache | 9.90M | 5.69M |
+| New to the engine | 0.64M | 0.75M |
+| Written by the models | 0.21M | 0.20M |
+
+The saving is in text read again: a routed piece of work starts in a fresh chat, so each step carries about 37% less.
+
+**What this does not show:** it is one run of each, on 29 December 2026, with Claude models only. It does not separate the effect of fresh chats from that of the models chosen. A token of a larger model can also count for more of a plan. And it compares the team with itself: on a smaller app, one Claude Code chat used far fewer tokens than the routed team. [The method, all figures, and how to run it yourself](evals/live/token-bench/README.md#results)
+
 <details>
 <summary>How a delegated result moves through checks and review</summary>
 
