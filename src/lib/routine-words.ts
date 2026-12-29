@@ -3,7 +3,8 @@
 import { LEVEL_NAMES } from "@/components/model-groups/level-names";
 import type { LocaleKey } from "@/locales";
 import type { Bot, Group } from "@/state/store";
-import { appStarts, changedFields, isConfined, ROUTINE_FIELDS, timeOf, type RoutineLine, type RoutineVersion } from "../../shared/routine-version";
+import type { ExtraRead, OfferedRead, ReadCut } from "../../shared/routine-reads";
+import { appStarts, changedFields, isConfined, readsOf, ROUTINE_FIELDS, timeOf, type RoutineLine, type RoutineVersion } from "../../shared/routine-version";
 import type { Comparison, ConditionValue, EventFieldKind, RoutineCondition } from "../../shared/routine-conditions";
 import { START_LIMITS, type AppStart, type OfferedStart, type StoreTrouble, type WatchTrouble } from "../../shared/routine-starts";
 import type { Level } from "../../shared/routing";
@@ -111,6 +112,19 @@ export function startWords(start: AppStart, offers: readonly OfferedStart[]): st
   return offer ? t("routines.start.words", { app: offer.appName, what: offer.words }) : start.app ? t("routines.when.app", { app: start.app }) : t("routines.start.choose");
 }
 
+/** Something Hattera gets from an app, in the app's own words where they are known. */
+export function readWords({ app, connection, read }: Pick<ExtraRead, "app" | "connection" | "read">, offers: readonly OfferedRead[] = []): string {
+  const offer = offers.find((one) => one.app === app && one.connection === connection && one.read === read);
+  return offer ? t("routines.start.words", { app: offer.appName, what: offer.words }) : app ? t("routines.start.words", { app, what: read }) : t("routines.get.choose");
+}
+/** What it does, and what it gets for that. */
+export const doWords = ({ text, reads }: { text: string; reads: readonly ExtraRead[] }, offers: readonly OfferedRead[] = []): string =>
+  [text.trim(), ...reads.map((read) => t("routines.get.also", { what: readWords(read, offers) }))].filter(Boolean).join("\n");
+
+/** What a run did not get whole. */
+export const cutLine = ({ what, items, read, of, more, notAsked }: ReadCut): string => notAsked ? t("routines.get.notAsked", { what })
+  : t(more ? "routines.get.cutMore" : "routines.get.cut", { what, items, read, of });
+
 /** In the order the form offers them. */
 export const COMPARISON_NAMES: Record<Comparison, LocaleKey> = {
   is: "routines.if.is", "is-not": "routines.if.isNot", contains: "routines.if.contains", "does-not-contain": "routines.if.containsNot", "starts-with": "routines.if.startsWith",
@@ -135,10 +149,10 @@ export function conditionWords({ field, kind, compare, values = [], start }: Rou
     : t("routines.if.wordsAlone", { field: name, compare: compareName(kind, compare) })).trim();
 }
 
-export function thenWords(after: Omit<RoutineVersion["after"], "resultsThreadId"> & { resultsThreadId?: string | null }, who: { botId: string; groupId?: string | null }, names: Names, fromApp = false): string {
+export function thenWords(after: Omit<RoutineVersion["after"], "resultsThreadId"> & { resultsThreadId?: string | null }, who: { botId: string; groupId?: string | null }, names: Names, own = false, fromApp = own): string {
   const bot = names.bots.find((candidate) => candidate.id === who.botId);
   const thread = after.resultsThreadId ? bot?.tasks?.find((task) => task.threadId === after.resultsThreadId)?.title : undefined;
-  const where = fromApp ? t("routines.then.own") : who.groupId != null ? t("routines.then.room", { room: names.groups.find((group) => group.id === who.groupId)?.name ?? "" })
+  const where = own ? t("routines.then.own") : who.groupId != null ? t("routines.then.room", { room: names.groups.find((group) => group.id === who.groupId)?.name ?? "" })
     : !after.resultsThreadId ? bot?.name ? t("routines.then.main", { name: bot.name }) : t("routines.then.mainOption")
       : thread ? t("routines.then.thread", { thread }) : t("routines.then.gone");
   return [where,
@@ -162,8 +176,8 @@ export function lineWords(version: RoutineVersion, line: RoutineLine, names: Nam
     case "when": return whenWords({ schedule: timeOf(version), starts: appStarts(version) });
     case "onlyIf": return version.onlyIf?.map((condition) => conditionWords(condition)).join("; ") ?? "";
     case "who": return whoWords(version.who, names);
-    case "do": return version.do[0]!.text;
-    case "after": return thenWords(version.after, version.who, names, isConfined(version));
+    case "do": return doWords({ text: version.do[0]!.text, reads: readsOf(version) });
+    case "after": return thenWords(version.after, version.who, names, isConfined(version), appStarts(version).length > 0);
     case "more": return moreWords(version.more);
   }
 }

@@ -1,7 +1,7 @@
 import { newId, type ModelSelection } from "./contracts.ts";
 import { botMascotBody } from "../shared/mascot-bodies.ts";
 import { narrowedShowsIn } from "../shared/shows-in.ts";
-import { travellingRoutine } from "../shared/routine-version.ts";
+import { holdsOutside, travellingRoutine } from "../shared/routine-version.ts";
 import { takeImportName } from "../shared/import-name.ts";
 import { MAX_TEAM_BACKUP_BYTES, parseTeamBackup, type BackupTask, type TeamBackup } from "../shared/team-backup.ts";
 import type { BotVisibility } from "../shared/wire.ts";
@@ -116,7 +116,7 @@ export function createTeamBackup(store: Store, routines: Routine[], name: string
     return valid;
   });
   const document = parseTeamBackup({
-    format: "openmaus.backup", version: validRoutines.some(({ starts }) => starts?.length) ? 2 : 1, name, exportedAt: Date.now(),
+    format: "openmaus.backup", version: validRoutines.some(holdsOutside) ? 2 : 1, name, exportedAt: Date.now(),
     warnings,
     bots: store.bots.map((bot) => ({
       key: bot.id, name: bot.name, title: bot.title, description: bot.description, soul: bot.soul,

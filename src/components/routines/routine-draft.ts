@@ -3,7 +3,8 @@
 // its answer only gets the person's language.
 import { MAX_CONDITIONS, needsValues, type RoutineCondition } from "../../../shared/routine-conditions";
 import type { AppStart } from "../../../shared/routine-starts";
-import { ROUTINE_FIELDS, ROUTINE_TEXT_MAX, readRoutineVersion, type RoutineLine, type RoutineProblem, type RoutineVersion } from "../../../shared/routine-version";
+import type { ExtraRead } from "../../../shared/routine-reads";
+import { holdsOutside, ROUTINE_FIELDS, ROUTINE_TEXT_MAX, readRoutineVersion, type RoutineLine, type RoutineProblem, type RoutineVersion } from "../../../shared/routine-version";
 import type { Level } from "../../../shared/routing";
 import { t } from "@/lib/i18n";
 import type { Routine, RoutineContextAttachment, RoutineInput, RoutineRunOn } from "@/lib/routines";
@@ -12,6 +13,8 @@ import { readWhen, whenDraftFor, type WhenDraft, type WhenRead } from "./when-dr
 export interface RoutineDraft {
   name: string;
   text: string;
+  /** What Hattera gets from an app before it runs. */
+  reads: ExtraRead[];
   /** Its time, while `timed`. */
   when: WhenDraft;
   timed: boolean;
@@ -37,26 +40,26 @@ export interface RoutineDraft {
 
 export function draftOf(routine: Routine, at: number): RoutineDraft {
   return {
-    name: routine.name, text: routine.prompt, when: whenDraftFor(routine.schedule, at),
+    name: routine.name, text: routine.prompt, reads: routine.reads ?? [], when: whenDraftFor(routine.schedule, at),
     groupId: routine.target === "room-goal" ? routine.groupId ?? "" : null, botId: routine.botId, level: routine.level ?? null,
     timed: Boolean(routine.schedule) || !routine.starts?.length, starts: routine.starts ?? [], onlyIf: routine.onlyIf ?? [],
     perHour: routine.perHour ?? null, perDay: routine.perDay ?? null,
-    // One that text from outside starts has a conversation of Hattera's for them.
-    resultsThreadId: routine.starts?.length ? null : routine.resultsThreadId ?? null, continuity: routine.continuity === true, overlap: routine.overlap ?? "skip",
+    // One that text from outside reaches has a conversation of Hattera's for them.
+    resultsThreadId: holdsOutside(routine) ? null : routine.resultsThreadId ?? null, continuity: routine.continuity === true, overlap: routine.overlap ?? "skip",
     timeoutMinutes: routine.timeoutMinutes ?? null, runOn: routine.runOn, attachments: routine.attachments ?? [],
   };
 }
 
 export function newDraft({ at, botId, runOn = "maus" }: { at: number; botId: string; runOn?: RoutineRunOn }): RoutineDraft {
   return {
-    name: "", text: "", when: whenDraftFor(undefined, at), timed: true, starts: [], onlyIf: [], perHour: null, perDay: null, groupId: null, botId, level: null,
+    name: "", text: "", reads: [], when: whenDraftFor(undefined, at), timed: true, starts: [], onlyIf: [], perHour: null, perDay: null, groupId: null, botId, level: null,
     resultsThreadId: null, continuity: false, overlap: "skip", timeoutMinutes: null, runOn, attachments: [],
   };
 }
 
 /** What belongs together when two people change one routine. */
 const TOGETHER: readonly (readonly (keyof RoutineDraft)[])[] = [
-  ["name"], ["text"], ["when", "timed", "starts", "onlyIf"], ["perHour"], ["perDay"], ["groupId", "botId", "resultsThreadId"], ["level"], ["continuity"], ["overlap"], ["timeoutMinutes"], ["runOn", "attachments"],
+  ["name"], ["text"], ["when", "timed", "starts", "onlyIf", "reads"], ["perHour"], ["perDay"], ["groupId", "botId", "resultsThreadId"], ["level"], ["continuity"], ["overlap"], ["timeoutMinutes"], ["runOn", "attachments"],
 ];
 /** The draft on top of a newer version: what the person changed since `was`
  * stays theirs, everything else is as it is `now`. */
@@ -94,13 +97,15 @@ export const withTime = (draft: RoutineDraft): Partial<RoutineDraft> => ({ timed
 /** Without its last start in an app a routine has its time. */
 export const withoutStart = (draft: RoutineDraft, id: string): Partial<RoutineDraft> => {
   const starts = draft.starts.filter((start) => start.id !== id);
-  return { starts, onlyIf: starts.length ? draft.onlyIf.filter(({ start }) => start !== id) : [], timed: draft.timed || !starts.length };
+  return { starts, onlyIf: starts.length ? draft.onlyIf.filter(({ start }) => start !== id) : [], timed: draft.timed || !starts.length,
+    // Nothing happens any more that a read could be about.
+    ...(starts.length ? {} : { reads: draft.reads.map((read) => read.args ? { ...read, args: Object.fromEntries(Object.entries(read.args).filter(([, arg]) => "value" in arg)) } : read) }) };
 };
 
-/** Something a routine that starts from an app does not have, so that it is
- * not saved with it. */
-export const leavesBehind = ({ starts, attachments, resultsThreadId, continuity, runOn }: RoutineDraft): boolean =>
-  starts.length > 0 && Boolean(attachments.length || resultsThreadId || continuity || runOn === "cloud");
+/** Something that does not go with text from outside, so that it is not saved
+ * with a routine such text reaches. */
+export const leavesBehind = ({ starts, reads, attachments, resultsThreadId, continuity, runOn }: RoutineDraft): boolean =>
+  holdsOutside({ starts, reads }) && Boolean(attachments.length || resultsThreadId || continuity || runOn === "cloud");
 
 /** The time the form holds, if it has one. */
 export function readFormWhen(draft: RoutineDraft, now: number, saved?: { routine: Routine; draft: RoutineDraft }): WhenRead | { schedule: undefined } {
@@ -113,21 +118,22 @@ export type DraftRead = { input: RoutineInput; version: RoutineVersion } | { pro
 
 /** What is still open about its starts and conditions, in the person's
  * language. Of each line the first thing only. */
-function gaps({ starts, onlyIf, timed }: RoutineDraft): LineProblem[] {
+function gaps({ starts, reads, onlyIf, timed }: RoutineDraft): LineProblem[] {
   const field = onlyIf.find(({ compare, values }) => needsValues(compare) && !values?.length)?.field;
   return [
     ...(starts.some(({ app, start }) => !app || !start) ? [{ line: "when" as const, words: t("routines.start.choose") }] : []),
+    ...(reads.some(({ app, read }) => !app || !read) ? [{ line: "do" as const, words: t("routines.get.choose") }] : []),
     ...(field !== undefined ? [{ line: "onlyIf" as const, words: t("routines.if.noValue") }]
       : timed && onlyIf.some(({ start }) => start === undefined) ? [{ line: "onlyIf" as const, words: t("routines.if.noStart") }] : []),
   ];
 }
 
 /** What the form would save, or what is still wrong, by line. A room keeps
- * its results and files itself, and a routine that starts from an app has none
- * of them, so what does not go with either is left behind. */
+ * its results and files itself, and a routine that text from outside reaches has
+ * none of them, so what does not go with either is left behind. */
 export function readDraft(draft: RoutineDraft, now: number, saved?: { routine: Routine; draft: RoutineDraft }): DraftRead {
   const when = readFormWhen(draft, now, saved);
-  const room = draft.groupId !== null, fromApp = draft.starts.length > 0, plain = !room && !fromApp;
+  const room = draft.groupId !== null, fromApp = draft.starts.length > 0, plain = !room && !holdsOutside(draft);
   const input = {
     name: draft.name, prompt: draft.text, target: room ? "room-goal" as const : "bot" as const,
     botId: draft.botId, groupId: room ? draft.groupId : null, level: draft.level,
@@ -138,6 +144,7 @@ export function readDraft(draft: RoutineDraft, now: number, saved?: { routine: R
     ...(fromApp || saved?.routine.starts?.length ? {
       starts: fromApp ? draft.starts : null, onlyIf: draft.onlyIf.length ? draft.onlyIf : null, perHour: fromApp ? draft.perHour : null, perDay: fromApp ? draft.perDay : null,
     } : {}),
+    ...(draft.reads.length || saved?.routine.reads?.length ? { reads: draft.reads.length ? draft.reads : null } : {}),
     ...(!draft.timed && saved?.routine.schedule ? { schedule: null } : {}),
   };
   const open = gaps(draft);

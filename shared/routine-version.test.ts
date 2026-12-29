@@ -132,6 +132,30 @@ describe("a routine that starts from an app", () => {
     expect(problems({ ...read(app), onlyIf: "all of it" }, true)).toEqual(["onlyIf:invalid"]);
   });
 
+  it("is confined by what Hattera gets for it, also when it starts only by its time", () => {
+    const today = { app: "calendar", connection: "cal:mine", read: "today", args: { days: { value: 1 } } };
+    const about = { app: "codehost", connection: "code:team", read: "files", args: { request: { field: "number" } } };
+    const version = read({ ...small, reads: [today] });
+    expect(version.do).toEqual([{ text: small.prompt, reads: [today] }]);
+    expect(isConfined(version)).toBe(true);
+    expect(read(version)).toEqual(version);
+    expect(read(flatRoutine(version))).toEqual(version);
+    expect(changedFields(read(small), version)).toEqual(["do"]);
+    expect(travellingRoutine(flatRoutine(version)).reads).toEqual([{ app: "calendar", read: "today", args: { days: { value: 1 } } }]);
+    expect(problems({ ...small, reads: [today], runOn: "cloud", continuity: true, resultsThreadId: "thread-a" })).toEqual([
+      "more.runOn:not-from-app", "after.continuity:not-from-app", "after.resultsThreadId:not-from-app",
+    ]);
+    expect(problems({ ...small, reads: [today], target: "room-goal", groupId: "room-a" })).toEqual(["do:not-for-room"]);
+    expect(problems({ ...small, reads: [about] })).toEqual(["do:invalid"]);
+    expect(problems({ ...app, reads: [about, today] })).toEqual([]);
+    expect(problems({ ...app, reads: Array(4).fill(today) })).toEqual(["do:too-many"]);
+    for (const wrong of [{ ...today, read: "" }, { ...today, more: 1 }, { ...today, args: { days: 1 } }, { ...today, args: { days: { field: "a", value: 1 } } }, { ...today, args: { days: { value: { a: 1 } } } }]) {
+      expect(problems({ ...app, reads: [wrong] })).toEqual(["do:invalid"]);
+      // A saved one is not run without what it once had.
+      expect(problems({ ...version, do: [{ text: "x", reads: [wrong] }] }, true)).toEqual(["do:invalid"]);
+    }
+  });
+
   it("travels without the connection, which is only known here", () => {
     const sent = travellingRoutine(flatRoutine(read({ ...app, onlyIf: [titled] })));
     expect(sent).toMatchObject({ starts: [{ kind: "app", id: "mail", app: "postbox", start: "mail-arrived" }], onlyIf: [titled] });

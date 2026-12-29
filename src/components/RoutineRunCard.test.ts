@@ -48,6 +48,14 @@ describe("RoutineRunCard", () => {
     expect(markup).toContain('aria-label="Morning brief routine run: Completed"');
   });
 
+  it("says above the report what the run did not get whole", () => {
+    const cuts = [{ what: "the changed files", items: "files", read: 12, of: 40 }, { what: "the meetings of today", items: "meetings", read: 0, of: 0, notAsked: true as const }];
+    const markup = renderToStaticMarkup(createElement(RoutineRunCard, { message: message("completed", { summary: "All good.", cuts }) }));
+    expect(markup).toContain("Cut: 12 of 40 files (the changed files)");
+    expect(markup).toContain("Not asked for: the meetings of today.");
+    expect(markup.indexOf("Cut: 12")).toBeLessThan(markup.indexOf("All good."));
+  });
+
   it("keeps a long dated report available behind a collapsed disclosure", () => {
     const summary = `The brief is ready. ${"Detailed result. ".repeat(25)}\nFinal follow-up.`;
     const markup = renderToStaticMarkup(createElement(RoutineRunCard, {

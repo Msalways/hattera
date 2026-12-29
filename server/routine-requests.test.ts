@@ -1940,6 +1940,13 @@ describe("a bot's own routine changes", () => {
     expect(isOn(app.id)).toBe(true);
   });
 
+  it("says on the card that Hattera gets something from an app for the routine", async () => {
+    const { service, routines } = own();
+    const { id } = routines.create({ botId: "bot-a", name: "Day", prompt: "Plan it.", enabled: false, schedule: { type: "daily", time: "09:00", weekdays: [1] }, reads: [{ app: "calendar", connection: "cal:mine", read: "today" }] });
+    const card = await service.propose({ botId: "bot-a", threadId: "ask-thread", proposal: { action: "update", routineId: id, changes: { instructions: "Plan my day." } } });
+    expect(JSON.stringify(card)).toContain("Hattera also gets for it: something from calendar");
+  });
+
   it("keeps the card for another bot's routine at Ask, and in a guest-driven turn", async () => {
     const { service, routines, store } = own();
     const proposal = createProposal();

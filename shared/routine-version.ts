@@ -11,12 +11,17 @@
 import { isLevel, type Level } from "./routing.ts";
 import { MAX_CONDITIONS, readCondition, type RoutineCondition } from "./routine-conditions.ts";
 import { readAppStart, START_LIMITS, type AppStart } from "./routine-starts.ts";
+import { MAX_READS, readExtraRead, usesFields, type ExtraRead } from "./routine-reads.ts";
 import { parseSchedule } from "./routine-when.ts";
 import type { RoutineContextAttachment, RoutineRunOn, RoutineSchedule, RoutineScheduleInput } from "./routines.ts";
 
 /** What starts a routine. The list of kinds is open. */
 export type RoutineStart = { kind: "time"; schedule: RoutineSchedule } | AppStart;
-export interface RoutineStep { text: string }
+export interface RoutineStep {
+  text: string;
+  /** "Also get": what Hattera reads from an app before it. At most MAX_READS. */
+  reads?: ExtraRead[];
+}
 
 /** Who prepared a version. Hattera sets it. */
 export interface RoutineMadeFrom {
@@ -175,7 +180,12 @@ export const ROUTINE_FIELDS: { [F in RoutineField]: FieldLine<FieldValue<F>> } =
       const text = typeof given === "string" ? given.trim() : "";
       if (!text) return wrong("missing", "Tell the bot what to do");
       if (text.length > ROUTINE_TEXT_MAX) return wrong("too-long", `Use at most ${ROUTINE_TEXT_MAX.toLocaleString("en-US")} characters for what to do`);
-      return [{ text }];
+      const { reads } = steps[0] as Partial<RoutineStep>;
+      if (reads == null) return [{ text }];
+      if (!Array.isArray(reads)) return wrong("invalid", "What to get for this routine cannot be read");
+      if (reads.length > MAX_READS) return wrong("too-many", `A routine gets at most ${MAX_READS} things from an app`);
+      try { return [{ text, ...(reads.length ? { reads: reads.map(readExtraRead) } : {}) }]; }
+      catch (error) { return wrong("invalid", (error as Error).message); }
     },
     line: "do", flat: "prompt", tool: "instructions", covered: true, setBy: "person", travels: true, leftOut: "refused", empty: "refused", unknown: "refused",
   },
@@ -285,10 +295,16 @@ export const appStarts = (version: Pick<RoutineVersion, "when">): AppStart[] =>
 export const timeOf = (version: Pick<RoutineVersion, "when">): RoutineSchedule | undefined =>
   version.when.find((start) => start.kind === "time")?.schedule;
 
-/** Text from outside reaches its runs, so every one of them is confined
- * (server/outside-text.ts), those by the clock too. Worked out from what the
- * routine is, so that no form, tool or file can say otherwise. */
-export const isConfined = (version: Pick<RoutineVersion, "when">): boolean => appStarts(version).length > 0;
+export const readsOf = (version: Pick<RoutineVersion, "do">): ExtraRead[] => version.do.flatMap(({ reads }) => reads ?? []);
+
+/** Text from outside reaches its runs, by what starts them or by what Hattera
+ * reads for them, so every one of them is confined (server/outside-text.ts),
+ * those by the clock too. Worked out from what the routine is, so that no
+ * form, tool or file can say otherwise. */
+export const isConfined = (version: Pick<RoutineVersion, "when" | "do">): boolean => appStarts(version).length > 0 || readsOf(version).length > 0;
+/** The same of a routine in the flat shape. */
+export const holdsOutside = (flat: { starts?: readonly unknown[] | null; reads?: readonly unknown[] | null }): boolean =>
+  Boolean(flat.starts?.length || flat.reads?.length);
 
 export const ROUTINE_FIELD_NAMES = Object.keys(ROUTINE_FIELDS) as RoutineField[];
 
@@ -320,7 +336,7 @@ function given(raw: unknown): { fields: Given; room: boolean | null; unknown: st
     return { fields, room: null, unknown };
   }
   const fields = Object.fromEntries(ROUTINE_FIELD_NAMES.map((field) => [field, value[ROUTINE_FIELDS[field].flat]])) as Given;
-  fields.do = value.prompt == null ? undefined : [{ text: value.prompt }];
+  fields.do = value.prompt == null ? undefined : [{ text: value.prompt, ...(value.reads == null ? {} : { reads: value.reads }) }];
   const starts = value.starts == null ? [] : Array.isArray(value.starts) ? value.starts : [value.starts];
   fields.when = value.schedule == null && !starts.length ? undefined
     : [...(value.schedule == null ? [] : [{ kind: "time", schedule: value.schedule }]), ...starts];
@@ -329,7 +345,9 @@ function given(raw: unknown): { fields: Given; room: boolean | null; unknown: st
   return { fields, room: target === "bot" ? false : target === "room-goal" ? true : null, unknown: [] };
 }
 
-const fromApp = (version: Given): boolean => version.when !== undefined && isConfined(version as Pick<RoutineVersion, "when">);
+const fromApp = (version: Given): boolean => version.when !== undefined && appStarts(version as Pick<RoutineVersion, "when">).length > 0;
+const reads = (version: Given): ExtraRead[] => version.do === undefined ? [] : readsOf(version as Pick<RoutineVersion, "do">);
+const confined = (version: Given): boolean => fromApp(version) || reads(version).length > 0;
 
 /** What cannot go together, told at the field that has to give way. */
 const conditionsOf = (version: Given): RoutineCondition[] => (version.onlyIf as RoutineCondition[] | undefined) ?? [];
@@ -342,10 +360,12 @@ const TOGETHER: readonly { field: RoutineField; code: RoutineProblemCode; messag
   // A run that text from outside reaches is confined, on this computer, and
   // so is what it leaves behind.
   { field: "when", code: "not-for-room", message: "Only a bot's routine can start from an app, not yet a room's", clash: (v) => Boolean(v["who.groupId"]) && fromApp(v) },
-  { field: "more.runOn", code: "not-from-app", message: "A routine that starts from an app runs on this computer", clash: (v) => fromApp(v) && v["more.runOn"] === "cloud" },
-  { field: "more.attachments", code: "not-from-app", message: "A routine that starts from an app cannot open files, so it takes no attachments", clash: (v) => fromApp(v) && Boolean(v["more.attachments"]) },
-  { field: "after.continuity", code: "not-from-app", message: "A routine that starts from an app does not get its last report", clash: (v) => fromApp(v) && Boolean(v["after.continuity"]) },
-  { field: "after.resultsThreadId", code: "not-from-app", message: "The reports of a routine that starts from an app have a conversation of their own", clash: (v) => fromApp(v) && Boolean(v["after.resultsThreadId"]) },
+  { field: "do", code: "not-for-room", message: "Only a bot's routine can get something from an app, not yet a room's", clash: (v) => Boolean(v["who.groupId"]) && reads(v).length > 0 },
+  { field: "do", code: "invalid", message: "This routine starts only at a time, so there is nothing that happened to take a value from", clash: (v) => v.when !== undefined && !fromApp(v) && reads(v).some(usesFields) },
+  { field: "more.runOn", code: "not-from-app", message: "A routine that starts from an app, or gets something from one, runs on this computer", clash: (v) => confined(v) && v["more.runOn"] === "cloud" },
+  { field: "more.attachments", code: "not-from-app", message: "A routine that starts from an app, or gets something from one, cannot open files, so it takes no attachments", clash: (v) => confined(v) && Boolean(v["more.attachments"]) },
+  { field: "after.continuity", code: "not-from-app", message: "A routine that starts from an app, or gets something from one, does not get its last report", clash: (v) => confined(v) && Boolean(v["after.continuity"]) },
+  { field: "after.resultsThreadId", code: "not-from-app", message: "The reports of a routine that starts from an app, or gets something from one, have a conversation of their own", clash: (v) => confined(v) && Boolean(v["after.resultsThreadId"]) },
   { field: "onlyIf", code: "invalid", message: "A condition is about what happened in an app, and this routine starts only at a time", clash: (v) => Boolean(v.onlyIf) && v.when !== undefined && !fromApp(v) },
   { field: "onlyIf", code: "invalid", message: "Say for each condition which start it is for, since a time has no fields",
     clash: (v) => fromApp(v) && timeOf(v as Pick<RoutineVersion, "when">) !== undefined && conditionsOf(v).some(({ start }) => start === undefined) },
@@ -411,6 +431,8 @@ export interface FlatRoutine {
   /** Its time, if it has one. */
   schedule?: RoutineSchedule;
   starts?: AppStart[];
+  /** What Hattera reads from an app before a run. */
+  reads?: ExtraRead[];
   onlyIf?: RoutineCondition[];
   perHour?: number;
   perDay?: number;
@@ -428,7 +450,8 @@ export function flatRoutine(version: RoutineVersion): FlatRoutine {
     const value = field === "do" ? version.do[0]!.text : field === "when" ? timeOf(version) : fieldOf(version, field);
     if (value !== undefined) flat[ROUTINE_FIELDS[field].flat] = structuredClone(value);
   }
-  if (isConfined(version)) flat.starts = structuredClone(appStarts(version));
+  if (appStarts(version).length) flat.starts = structuredClone(appStarts(version));
+  if (readsOf(version).length) flat.reads = structuredClone(readsOf(version));
   return flat as unknown as FlatRoutine;
 }
 
@@ -440,11 +463,12 @@ export type TravellingRoutine = Omit<FlatRoutine, "resultsThreadId" | "attachmen
  * template: every one of them takes its fields from here. */
 export function travellingRoutine(routine: Omit<FlatRoutine, "continuity" | "overlap"> & { continuity?: boolean; overlap?: "skip" | "queue" }): TravellingRoutine {
   const source = routine as unknown as Record<string, unknown>;
-  const { starts } = routine;
+  const { starts, reads } = routine;
   return Object.fromEntries([...ROUTINE_FIELD_NAMES
     .filter((field) => ROUTINE_FIELDS[field].travels && field !== "who.botId" && field !== "who.groupId")
     .map((field) => [ROUTINE_FIELDS[field].flat, source[ROUTINE_FIELDS[field].flat]] as const),
-    ["starts", starts?.map(({ connection: _here, ...start }) => start)] as const]
+    ["starts", starts?.map(({ connection: _here, ...start }) => start)] as const,
+    ["reads", reads?.map(({ connection: _here, ...read }) => read)] as const]
     .filter(([, value]) => value !== undefined)
     .map(([key, value]) => [key, structuredClone(value)])) as unknown as TravellingRoutine;
 }

@@ -9,6 +9,7 @@ import type { AppState, Bot, Group } from "@/state/store";
 import type { Routine } from "../../../shared/routines";
 import type { PoolResponse } from "../../../shared/routing";
 import { ApiError } from "@/lib/api";
+import type { OfferedRead } from "../../../shared/routine-reads";
 import type { OfferedStart } from "../../../shared/routine-starts";
 import type { StartPast } from "../../../shared/routine-tryout";
 import type { RoutineFormProps } from "./RoutineForm";
@@ -50,6 +51,7 @@ let host: HTMLDivElement;
 let root: Root;
 let sent: { path: string; method: string; body: Record<string, unknown> }[];
 let offers: OfferedStart[] | "failed";
+let gets: OfferedRead[];
 let past: (start: { app: string }) => StartPast;
 let asked: unknown[];
 let answer: (path: string, body: Record<string, unknown>) => { status?: number; body: unknown };
@@ -64,6 +66,7 @@ beforeEach(() => {
   sent = [];
   offers = [];
   asked = [];
+  gets = [];
   past = () => ({ events: [] });
   answer = (_path, body) => ({ body: { routine: { ...routine, ...body } } });
   vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
@@ -72,6 +75,7 @@ beforeEach(() => {
     if (path.includes("preview")) return new Response(JSON.stringify({ next: [1, 2, 3, 4, 5].map((day) => Date.UTC(2027, 0, day, 8)), timeZone: "UTC" }), { headers: { "content-type": "application/json" } });
     const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
     if (path === "/api/routines/starts") return offers === "failed" ? new Response(JSON.stringify({ error: "off" }), { status: 500 }) : json({ starts: offers });
+    if (path === "/api/routines/reads") return json({ reads: gets });
     if (path === "/api/routines/past") { asked.push(body.start); return json(past(body.start as { app: string })); }
     sent.push({ path, method: init.method ?? "GET", body });
     const { status = 200, body: reply } = answer(path, body);
@@ -689,5 +693,71 @@ describe("a routine that starts from an app", () => {
     await show({ routine: mailRoutine({ perHour: 1 }) });
     await settle();
     expect(lately().textContent).toContain("At most 1 start it in an hour, and 50 in a day.");
+  });
+});
+
+describe("something Hattera gets from an app", () => {
+  const files: OfferedRead = { app: "codehost", appName: "Code Host", connection: "code:team", read: "files", words: "the changed files", items: "files",
+    settings: [{ key: "project", words: "Project", kind: "text", required: true }, { key: "request", words: "Request", kind: "number", required: true }] };
+  const today: OfferedRead = { app: "calendar", appName: "Calendar", connection: "cal:mine", read: "today", words: "the meetings of today", items: "meetings", settings: [] };
+  const opened: OfferedStart = { app: "codehost", appName: "Code Host", connection: "code:team", start: "opened", words: "a request is opened", looks: true, settings: [],
+    fields: [{ key: "number", words: "Number", kind: "number", identifier: true }, { key: "title", words: "Title", kind: "text" }] };
+  const pick = (label: string, value: string) => type(`select[aria-label="${label}"]`, value);
+  const last = () => sent.at(-1)!.body;
+
+  it("is not spoken of while nothing can be read", async () => {
+    await show({ routine });
+    await open("Do");
+    expect(host.textContent).not.toMatch(/also get/i);
+    await type(name, "Other");
+    await press("Save");
+    expect(last()).not.toHaveProperty("reads");
+  });
+
+  it("goes with a routine that has only its time, and says what does not go along", async () => {
+    gets = [files, today];
+    await show({ routine: { ...routine, continuity: true } as Routine });
+    await open("Do");
+    await press("Also get something from an app");
+    await press("Save");
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe("Choose what to get.");
+    await pick("Also get", JSON.stringify(["cal:mine", "today"]));
+    expect(host.textContent).toContain("are left out when you save");
+    expect(host.textContent).toContain("Anyone may have written what comes from an app.");
+    await press("Save");
+    expect(last()).toMatchObject({ reads: [{ app: "calendar", connection: "cal:mine", read: "today" }], continuity: false });
+    expect(last()).not.toHaveProperty("starts");
+  });
+
+  it("takes from what happened only what names one thing, and asks for the rest", async () => {
+    gets = [files];
+    offers = [opened];
+    await show({ routine: { ...routine, enabled: false, schedule: undefined, starts: [{ kind: "app", id: "r", app: "codehost", connection: "code:team", start: "opened" }] } as unknown as Routine });
+    await open("Do");
+    await press("Also get something from an app");
+    await pick("Also get", JSON.stringify(["code:team", "files"]));
+    const from = host.querySelector<HTMLSelectElement>('select[aria-label="Request, from"]')!;
+    expect([...from.options].map(({ textContent }) => textContent)).toEqual(["What I fill in here", "Number"]);
+    // Anyone can write a title, so it is not among them, not even for a text.
+    expect([...host.querySelector<HTMLSelectElement>('select[aria-label="Project, from"]')!.options].map(({ textContent }) => textContent)).toEqual(["What I fill in here", "Number"]);
+    await pick("Request, from", "number");
+    await press("Save and turn on");
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe('Fill in "Project".');
+    await type('input[aria-label="Project"]', "web");
+    await press("Save and turn on");
+    expect(last()).toMatchObject({ enabled: true, reads: [{ app: "codehost", connection: "code:team", read: "files", args: { project: { value: "web" }, request: { field: "number" } } }] });
+  });
+
+  it("keeps and shows one that cannot be read now, and can take it out", async () => {
+    const reads = [{ app: "calendar", connection: "cal:old", read: "today" }];
+    await show({ routine: { ...routine, reads } as unknown as Routine });
+    expect(line("Do").textContent).toContain("Also gets calendar: today");
+    await type(name, "Other");
+    await press("Save");
+    expect(last()).toMatchObject({ reads });
+    await open("Do");
+    await press("Do not get this");
+    await press("Save");
+    expect(last()).toMatchObject({ reads: null });
   });
 });

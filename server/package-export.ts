@@ -3,7 +3,7 @@ import type { DefaultsPreset, PublishedLibrary } from "./presets.ts";
 import type { PublishedTeam } from "./published-teams.ts";
 import { nextPatchRelease } from "./published-teams.ts";
 import type { Routine } from "./routines.ts";
-import { travellingRoutine } from "../shared/routine-version.ts";
+import { holdsOutside, travellingRoutine } from "../shared/routine-version.ts";
 import type { BotRecord, GroupRecord, InstalledPlaybook } from "./store.ts";
 import {
   AGENT_MAX_SKILLS,
@@ -184,7 +184,7 @@ export function createBotPackageExport(input: {
     // room goal as a bot task would change what it does after import, so keep
     // it out until the portable format can name a package-local room.
     // The same holds for a start in an app, which no package can hold yet.
-    if (routine.target === "room-goal" || routine.starts?.length || !routine.schedule) return [];
+    if (routine.target === "room-goal" || holdsOutside(routine) || !routine.schedule) return [];
     const agent = idToKey.get(routine.botId);
     if (!agent) return [];
     return [{
@@ -689,7 +689,7 @@ export function createTeamPackageExport(input: TeamExportInput): TeamExportResul
     }
     // A package has no place yet for a start in an app or its conditions, and
     // without them the routine would run at other times and on other things.
-    if (routine.starts?.length || !routine.schedule) {
+    if (holdsOutside(routine) || !routine.schedule) {
       skipped.push({ part: `routines[${key}]`, reason: "starts_from_app" });
       return [];
     }

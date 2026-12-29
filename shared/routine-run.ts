@@ -1,3 +1,5 @@
+import type { ReadCut } from "./routine-reads.ts";
+
 /** Durable, non-actionable projection of one background routine run.
  *
  * The provider still runs in its isolated execution task. This small card is
@@ -18,5 +20,7 @@ export interface RoutineRunCardData {
   goalStatus?: "completed" | "needs-input" | "blocked" | "limit-reached" | "paused" | "stopped" | "failed";
   executionThreadId?: string;
   summary?: string;
+  /** What Hattera could not get whole for it, for the line above the report. */
+  cuts?: ReadCut[];
   error?: string;
 }

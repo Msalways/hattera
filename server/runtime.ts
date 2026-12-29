@@ -810,7 +810,10 @@ import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { outsideRunPrompt } from "./routine-events/prompt.ts";
 import { routineEventStore } from "./routine-events/store.ts";
-import { RoutineWatcher, watchTroubleWords } from "./routine-events/watcher.ts";
+import { watchTroubleWords } from "./routine-events/trouble.ts";
+import { RoutineWatcher } from "./routine-events/watcher.ts";
+import { RoutineReader } from "./routine-reads/reader.ts";
+import { cutWords } from "../shared/routine-reads.ts";
 import { createRoutineRoutes } from "./routes/routines.ts";
 import { createBotArchiving } from "./archived-bots.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
@@ -10142,7 +10145,7 @@ ROUTES.push(createBrowserSignInRoutes({
 /** What archiving a bot does to its routines and webhooks. */
 const botArchiving = createBotArchiving({ bots: () => store.bots, routines: () => routines, webhooks: () => webhooks });
 ROUTES.push(createRoutineRoutes({ routines: () => routines!, switchOffArchived: botArchiving.switchOffAll, events: (id) => ({ events: routineEventStore()?.list(id, 100) ?? [], missedAt: routineEventStore()?.missedAt(id) }),
-  starts: () => routineWatcher.readOffers(), past: (start) => routineWatcher.past(start), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
+  starts: () => routineWatcher.readOffers(), reads: () => routineReader.readOffers(), past: (start) => routineWatcher.past(start), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 /** The last restart after an internal error, until the owner has seen it. */
 const errorRestarts = createErrorRestartReport(DATA_DIR);
@@ -11007,7 +11010,7 @@ bus.subscribe((received: RuntimeEvent) => {
           // the frame carries the bot's avatar so every desktop client can
           // show the notification under that bot's own face
           const completionDetail = routineRun
-            ? reply || routineRun.output || routineRun.routineName
+            ? [...(routineRun.cuts ?? []).map(cutWords), reply || routineRun.output || routineRun.routineName].join("\n")
             : outsideStopped ?? reply;
           const notificationBot = (routineRun && routineSourceOwner(routineRun)?.bot) || bot;
           notify(buildNotification("done", notificationBot, routineReportThread ?? event.threadId, completionDetail, { avatarUrl: notificationBot.avatarUrl }));
@@ -15411,6 +15414,7 @@ function routineRunCard(run: RoutineRun): NonNullable<Message["routineRun"]> {
   if (run.deferredAt != null && run.status === "queued") card.deferredAt = run.deferredAt;
   if (run.threadId) card.executionThreadId = run.threadId;
   if (summary) card.summary = summary;
+  if (run.cuts?.length) card.cuts = structuredClone(run.cuts);
   if (error) card.error = error;
   return card;
 }
@@ -15444,7 +15448,7 @@ function routineRunFallbackText(card: NonNullable<Message["routineRun"]>): strin
   );
   // Clients without the card (older phones) draw only this line, so it
   // carries what the run said, not just that it finished.
-  const detail = card.summary ?? card.error;
+  const detail = [...(card.cuts ?? []).map(cutWords), card.summary ?? card.error].filter(Boolean).join("\n");
   return `Routine “${card.routineName}” ${state}${detail ? `\n\n${detail}` : ""}`;
 }
 
@@ -15602,6 +15606,9 @@ const routineWatcher = new RoutineWatcher({
     if (named[0]) tellRoutineTrouble({ ...named[0], name: named.map(({ name }) => name).join(", ") }, `not watching since ${new Date(trouble.since).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false })}, ${watchTroubleWords(trouble)}`);
   },
 });
+/** What Hattera reads from an app for a run. Nothing can yet: such a source
+ * has to call an app the way every other call to one goes. */
+const routineReader = new RoutineReader({ sources: [], offerOf: (start) => routineWatcher.offerOf(start), askStarts: () => routineWatcher.readOffers() });
 routines = new RoutineManager({
   emit: (event) => { broadcast(event); if (event.kind !== "routine.run") needsYou.archivedChanged(); },
   hasPendingDelegations: (threadId) => pendingThreads().includes(threadId) ||
@@ -15712,16 +15719,23 @@ routines = new RoutineManager({
   },
   ownersMark: (routine) => cloudRoutineIsOwners(routine.id) ? cloudRoutineFingerprint(routine) : undefined,
   onRoutineHeld: tellRoutineTrouble,
-  appProblem: (version) => routineWatcher.problem(version),
+  appProblem: (version) => routineWatcher.problem(version) ?? routineReader.problem(version),
   notWatching: (routineId) => routineWatcher.notWatching(routineId),
   onRemoved: (routineId) => routineWatcher.removed(routineId),
   onWatchRefused: (routine) => tellRoutineTrouble(routine, `it is off again, since ${watchTroubleWords(routine.wentOff!)}`),
   stillStarts: (run, now) => routineWatcher.stillStarts(run, now),
-  confinedPrompt: (run, prompt) => {
-    const events = routineWatcher.whatStarted(run);
-    return events && outsideRunPrompt(prompt, events);
+  getReads: async (run) => {
+    const [event] = routineWatcher.whatStarted(run) ?? [], { start } = run;
+    if (run.events?.length && !(event && start)) throw new Error("What started this run is not kept, or can no longer be read");
+    return routineReader.get(run.reads ?? [], event && start ? { start, fields: event.fields } : null);
   },
-  startTurn: async (botId, threadId, prompt, runOn, triggerSource, onDispatchError, confined) => {
+  confinedPrompt: (run, prompt, got) => {
+    const events = routineWatcher.whatStarted(run);
+    return events && outsideRunPrompt(prompt, events, got);
+  },
+  startTurn: async (botId, threadId, prompt, runOn, triggerSource, onDispatchError, confined, cuts) => {
+    // Said by Hattera, above whatever the bot reports there.
+    for (const cut of cuts ?? []) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: cutWords(cut), ok: false } });
     await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError, ...(confined ? { confined } : {}) });
   },
   startGoal: async (groupId, threadId, prompt, coordinatorBotId, runId, _onDispatchError) => {
@@ -16730,6 +16744,7 @@ const agentRoutine = (
     durationMinutes: routine.durationMinutes,
     ...(routine.timeoutMinutes === undefined ? {} : { timeoutMinutes: routine.timeoutMinutes }),
     ...(routine.starts?.length ? { startsFrom: routine.starts.map(({ app, start }) => ({ app, start })), onlyIf: routine.onlyIf ?? [] } : {}),
+    ...(routine.reads?.length ? { alsoGets: routine.reads.map(({ app, read }) => ({ app, read })) } : {}),
     schedule: !routine.schedule ? null : routine.schedule.type === "once"
       ? { type: "once" as const, at: new Date(routine.schedule.at).toISOString() }
       : routine.schedule.type === "interval"

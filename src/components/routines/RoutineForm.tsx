@@ -9,12 +9,12 @@ import { cn } from "@/lib/cn";
 import { appendComposerDraft } from "@/lib/drafts";
 import { t } from "@/lib/i18n";
 import { boatCapableEngine } from "@/lib/remote-desktop";
-import { changedLines, LINE_NAMES, conditionWords, madeWords, moreWords, routineTrouble, startWords, thenWords, turnedOnWords, whenWords, whoWords } from "@/lib/routine-words";
+import { doWords, changedLines, LINE_NAMES, conditionWords, madeWords, moreWords, routineTrouble, startWords, thenWords, turnedOnWords, whenWords, whoWords } from "@/lib/routine-words";
 import type { Routine, RoutineRunOn } from "@/lib/routines";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store";
 import { openBotThread, type Bot } from "@/state/store";
-import { MAX_STARTS, readRoutineVersion, type RoutineLine } from "../../../shared/routine-version";
+import { holdsOutside, MAX_STARTS, readRoutineVersion, type RoutineLine } from "../../../shared/routine-version";
 import { RoutineScheduleNote } from "../RoutineScheduleNote";
 import { AppStartFields } from "./AppStartFields";
 import { nextHour, roomCanRunGoal } from "./calendar-model";
@@ -27,7 +27,8 @@ import { PastVersions, VersionLines } from "./PastVersions";
 import { MAX_CONDITIONS } from "../../../shared/routine-conditions";
 import { canPin, draftOf, INTERVAL_LIMIT_MINUTES, leavesBehind, newDraft, readDraft, readFormWhen, rebase, withoutStart, withStart, withTime, type RoutineDraft } from "./routine-draft";
 import { ThenFields } from "./ThenFields";
-import { missingSettings, offerOf, useLately, useOfferedStarts } from "./use-app-starts";
+import { missingSettings, offerOf, useLately, useOfferedReads, useOfferedStarts } from "./use-app-starts";
+import { AlsoGet, missingArguments, readOfferOf } from "./AlsoGet";
 import { useFilePicker } from "./use-file-picker";
 import { WhenFields } from "./WhenFields";
 import { WhoFields } from "./WhoFields";
@@ -110,16 +111,19 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
   const read = readDraft(draft, now, started);
   const when = readFormWhen(draft, now, started);
   const schedule = "schedule" in when ? when.schedule ?? null : null;
-  const { starts, onlyIf } = draft, fromApp = starts.length > 0;
+  const { starts, onlyIf } = draft, fromApp = starts.length > 0, outside = holdsOutside(draft);
   // A bot that is being made gets its routines from apps once it is there.
   const offered = useOfferedStarts(!creatingBot), { offers } = offered;
+  const readOffers = useOfferedReads(!creatingBot);
   const { lately, lookAgain } = useLately(starts, offers);
   const needed = starts.flatMap((start) => { const offer = offerOf(offers, start); return offer ? missingSettings(offer, start).map(({ words }) => words) : []; })[0];
+  const neededRead = draft.reads.flatMap((one) => { const offer = readOfferOf(readOffers, one); return offer ? missingArguments(offer, one).map(({ words }) => words) : []; })[0];
   // On, it would run at once: its only time is behind it. One that starts
   // from an app goes on for that alone.
   const passed = !live?.enabled && !fromApp && schedule?.type === "once" && schedule.at <= now;
   const problems = [...(tried && "problems" in read ? read.problems : []), ...(tried === "on" && passed ? [{ line: "when" as const, words: t("routines.when.problem.past") }] : []),
-    ...(tried === "on" && needed !== undefined ? [{ line: "when" as const, words: t("routines.start.fillIn", { setting: needed }) }] : [])];
+    ...(tried === "on" && needed !== undefined ? [{ line: "when" as const, words: t("routines.start.fillIn", { setting: needed }) }] : []),
+    ...(tried === "on" && neededRead !== undefined ? [{ line: "do" as const, words: t("routines.start.fillIn", { setting: neededRead }) }] : [])];
   const problemOf = (line: RoutineLine) => problems.filter((problem) => problem.line === line).map((problem) => problem.words).join(" ") || undefined;
   const change = (patch: Partial<RoutineDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
@@ -184,6 +188,7 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
     setTried(on ? "on" : "save");
     if ("problems" in read) { const first = read.problems[0]!.line; if (first !== "name") setOpen(first); return; }
     if (on && (passed || needed !== undefined)) return setOpen("when");
+    if (on && neededRead !== undefined) return setOpen("do");
     void act({ ...read.input, ...(on === undefined ? {} : { enabled: on }) }, onClose);
   };
 
@@ -242,27 +247,28 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
               {fromApp && !draft.timed && starts.length < MAX_STARTS && <button type="button" className={add} disabled={!canPin(draft)} onClick={() => change(withTime(draft))}>{t("routines.start.addTime")}</button>}
               {fromApp && draft.timed && <button type="button" className={quiet} onClick={() => change({ timed: false })}>{t("routines.start.removeTime")}</button>}
               {fromApp && !canPin(draft) && <p className="w-full text-[12px] text-ink-secondary">{t("routines.start.noRoom", { count: MAX_CONDITIONS })}</p>}
-              {leavesBehind(draft) && <p className="w-full text-[12px] text-warning">{t("routines.start.leaves")}</p>}
               {draft.groupId !== null && <p className="text-[12px] text-ink-secondary">{t("routines.start.botsOnly")}</p>}
             </div>}
           </div>)}
           {fromApp && line("onlyIf", onlyIf.map((condition) => conditionWords(condition, { starts, offers })).join("; ") || t("routines.if.none"), <OnlyIfFields draft={draft} offers={offers} lately={lately} onChange={(next) => change({ onlyIf: next })} />)}
           {line("who", whoWords(draft, names), <WhoFields draft={draft} bots={bots} everyone={everyone} onNewBot={() => { dispatch({ type: "toggleNewBot", open: true }); onClose(); }} rooms={rooms} locked={Boolean(lockedBotId)} instances={store.instances} onChange={change} />)}
-          {line("do", draft.text.trim() || t("routines.form.doEmpty"), <div className="space-y-2"><textarea ref={doing} autoFocus={pointed} aria-label={t("routines.line.do")} value={draft.text} onChange={(event) => change({ text: event.target.value })} rows={6} placeholder={t("routines.form.doPlaceholder")} className={cn(fieldClass, "w-full resize-y leading-relaxed placeholder:text-ink-tertiary")} />
+          {line("do", doWords(draft, readOffers) || t("routines.form.doEmpty"), <div className="space-y-2"><textarea ref={doing} autoFocus={pointed} aria-label={t("routines.line.do")} value={draft.text} onChange={(event) => change({ text: event.target.value })} rows={6} placeholder={t("routines.form.doPlaceholder")} className={cn(fieldClass, "w-full resize-y leading-relaxed placeholder:text-ink-tertiary")} />
             {named.length > 0 && <div role="group" aria-label={t("routines.do.fields")} className="flex flex-wrap items-center gap-1.5"><span className="text-[12px] text-ink-secondary">{t("routines.do.fields")}</span>
-              {named.map((field) => <button key={field.key} type="button" onClick={() => putIn(field.key)} className="rounded-full bg-inset px-2.5 py-1 text-[11.5px] font-medium text-ink-secondary hover:text-ink">{field.words}</button>)}</div>}</div>)}
+              {named.map((field) => <button key={field.key} type="button" onClick={() => putIn(field.key)} className="rounded-full bg-inset px-2.5 py-1 text-[11.5px] font-medium text-ink-secondary hover:text-ink">{field.words}</button>)}</div>}
+            <AlsoGet draft={draft} offers={readOffers} starts={offers} onChange={(reads) => change({ reads })} /></div>)}
           {line("after", thenWords({
-            resultsThreadId: draft.resultsThreadId, ...(draft.continuity && draft.when.repeat !== "once" && draft.groupId === null && !fromApp ? { continuity: true as const } : {}),
+            resultsThreadId: draft.resultsThreadId, ...(draft.continuity && draft.when.repeat !== "once" && draft.groupId === null && !outside ? { continuity: true as const } : {}),
             ...(draft.overlap === "queue" && draft.timed && draft.when.repeat !== "once" ? { overlap: "queue" as const } : {}), ...(draft.timeoutMinutes ? { timeoutMinutes: draft.timeoutMinutes } : {}),
             ...(draft.perHour ? { perHour: draft.perHour } : {}), ...(draft.perDay ? { perDay: draft.perDay } : {}),
-          }, draft, names, fromApp), <ThenFields draft={draft} bot={bot} onChange={(patch) => { if ("timeoutMinutes" in patch) setLimitTouched(true); change(patch); }} />)}
-          {line("more", moreWords(draft.groupId === null && !fromApp ? draft : { runOn: "maus" }), <MoreFields draft={draft} cloudReady={cloudReady} files={files} onChange={change} />)}
+          }, draft, names, outside, fromApp), <ThenFields draft={draft} bot={bot} onChange={(patch) => { if ("timeoutMinutes" in patch) setLimitTouched(true); change(patch); }} />)}
+          {line("more", moreWords(draft.groupId === null && !outside ? draft : { runOn: "maus" }), <MoreFields draft={draft} cloudReady={cloudReady} files={files} onChange={change} />)}
         </div>
 
         <div className="space-y-3 rounded-xl bg-inset/60 px-4 py-3">
           <NextRuns schedule={schedule} off={!on} />
           {fromApp && <LatelyList starts={starts} onlyIf={onlyIf} offers={offers} lately={lately} perHour={draft.perHour} perDay={draft.perDay} onLookAgain={lookAgain} />}
-          <p className="text-[12px] leading-relaxed text-ink-secondary">{fromApp ? t("routines.form.fromApp", { name: bot?.name || t("routines.who.bot") }) : draft.groupId === null ? t("routines.form.rights", { name: bot?.name || t("routines.who.bot") }) : t("routines.form.rightsRoom")}</p>
+          <p className="text-[12px] leading-relaxed text-ink-secondary">{outside ? t("routines.form.fromApp", { name: bot?.name || t("routines.who.bot") }) : draft.groupId === null ? t("routines.form.rights", { name: bot?.name || t("routines.who.bot") }) : t("routines.form.rightsRoom")}</p>
+          {leavesBehind(draft) && <p className="text-[12px] leading-relaxed text-warning">{t("routines.start.leaves")}</p>}
           <RoutineScheduleNote />
         </div>
 

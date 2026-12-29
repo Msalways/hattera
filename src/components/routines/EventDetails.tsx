@@ -13,6 +13,7 @@ import { api, openBotThread, openNotificationTarget, useStore, type Bot } from "
 import { type CalendarEventItem, statusState } from "./calendar-model";
 import { AttachmentChips } from "./editor-pickers";
 import { NextRuns } from "./NextRuns";
+import { CutLines } from "./CutLines";
 
 export function EventDetails({
   item,
@@ -196,7 +197,7 @@ export function EventDetails({
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {trouble && <p className="rounded-xl bg-warning/10 px-3 py-2.5 text-[12px] leading-relaxed text-ink">{trouble}</p>}
         {routine?.proposed && <p className="rounded-xl bg-inset px-3 py-2.5 text-[12px] leading-relaxed text-ink">{t("routines.waitingChange")}</p>}
-        {run && <div role="status" aria-live="polite" className="rounded-xl border border-hairline/40 bg-inset p-3"><div className="flex items-center gap-2 text-[12px] font-medium text-ink">{run.status === "running" && <Loader2 size={13} className="animate-spin text-accent" />}{routineRunLabel(run)}</div>{run.output && <div className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap text-[11.5px] leading-relaxed text-ink-secondary">{run.output}</div>}{run.error && <div className="mt-2 text-[11.5px] text-danger">{run.error}</div>}</div>}
+        {run && <div role="status" aria-live="polite" className="rounded-xl border border-hairline/40 bg-inset p-3"><div className="flex items-center gap-2 text-[12px] font-medium text-ink">{run.status === "running" && <Loader2 size={13} className="animate-spin text-accent" />}{routineRunLabel(run)}</div><CutLines cuts={run.cuts} className="mt-2" />{run.output && <div className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap text-[11.5px] leading-relaxed text-ink-secondary">{run.output}</div>}{run.error && <div className="mt-2 text-[11.5px] text-danger">{run.error}</div>}</div>}
         {run?.attention && <div className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2.5 text-warning"><CircleAlert size={15} className="mt-0.5 shrink-0" /><div className="min-w-0 whitespace-pre-wrap text-[11.5px] leading-relaxed">{run.attention}</div></div>}
         {run?.status === "waiting" && !run.attention && <div className="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2.5 text-[11.5px] text-warning">This run is waiting. Open its execution thread for more context.</div>}
 

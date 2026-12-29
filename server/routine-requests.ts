@@ -31,6 +31,7 @@ import type {
   RoutineRequestSnapshot,
   RoutineRequestUndo,
 } from "../shared/routine-request.ts";
+import { holdsOutside } from "../shared/routine-version.ts";
 import { LEVELS } from "../shared/routing.ts";
 
 const WEEKDAY_NUMBER = {
@@ -836,7 +837,7 @@ export function consequenceLine(schedule: RoutineRequestSchedule, continuity = f
 }
 
 /** What a card tells about a routine. One that starts from an app may have no time. */
-type ToldDefinition = Omit<RoutineRequestDefinition, "schedule"> & { schedule?: RoutineRequestSchedule; apps?: string[] };
+type ToldDefinition = Omit<RoutineRequestDefinition, "schedule"> & { schedule?: RoutineRequestSchedule; apps?: string[]; gets?: string[] };
 
 function effectiveDefinition(operation: RoutineRequestOperation, manager: RoutineManager): ToldDefinition | null {
   if (operation.action === "create") return operation.routine;
@@ -847,6 +848,7 @@ function effectiveDefinition(operation: RoutineRequestOperation, manager: Routin
     instructions: existing.prompt,
     ...(existing.schedule ? { schedule: structuredClone(existing.schedule) } : {}),
     ...(existing.starts?.length ? { apps: existing.starts.map(({ app }) => app) } : {}),
+    ...(existing.reads?.length ? { gets: [...new Set(existing.reads.map(({ app }) => app))] } : {}),
     runOn: existing.runOn,
     durationMinutes: existing.durationMinutes,
     ...(existing.timeoutMinutes === undefined ? {} : { timeoutMinutes: existing.timeoutMinutes }),
@@ -930,6 +932,7 @@ function cardCopy(
     detail: [
       `Action: ${actionCopy.detail}`,
       `Name: ${name}`,
+      ...(definition.gets ? [`Hattera also gets for it: something from ${definition.gets.join(", ")}`] : []),
       ...(forBot ? [`For: @${redactSecretsInText(forBot.name)} — each run uses that bot's engine and permissions`] : []),
       `Schedule: ${when}`,
       `Next run: ${nextDescription}`,
@@ -1059,7 +1062,7 @@ function revalidateOperation(operation: RoutineRequestOperation, manager: Routin
     // One saved off is not saved off a second time either; the person's own
     // request may still make one like a routine that is off.
     const duplicate = manager.listRoutines().find((routine) => {
-      if (routine.starts?.length || (!routine.enabled && !operation.startsOff) || routine.target !== "bot" || routine.botId !== owner
+      if (holdsOutside(routine) || (!routine.enabled && !operation.startsOff) || routine.target !== "bot" || routine.botId !== owner
         || routine.runOn !== definition.runOn || routine.prompt !== definition.instructions
         || routine.durationMinutes !== definition.durationMinutes
         || routine.timeoutMinutes !== definition.timeoutMinutes
@@ -1134,10 +1137,10 @@ function revalidateOperation(operation: RoutineRequestOperation, manager: Routin
 }
 
 /** The routine as it stands, kept for Undo. None when it carries what a
- * card cannot hold exactly: attachments, starts in an app, or
+ * card cannot hold exactly: attachments, starts in an app or reads from one, or
  * credential-shaped text the transcript scrubs. */
 function routineSnapshot(routine: Routine): RoutineRequestSnapshot | undefined {
-  if (routine.attachments?.length || routine.starts?.length || !routine.schedule) return undefined;
+  if (routine.attachments?.length || holdsOutside(routine) || !routine.schedule) return undefined;
   if (redactSecretsInText(routine.name) !== routine.name || redactSecretsInText(routine.prompt) !== routine.prompt) return undefined;
   const snapshot: RoutineRequestSnapshot = {
     name: routine.name,

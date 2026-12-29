@@ -24,7 +24,7 @@ function WordsField({ words, label, value, onChange }: { words: string; label: s
   }} className={fieldClass} /></Field>;
 }
 
-function SettingField({ setting: { words, kind, required, choices }, value, onChange }: { setting: OfferedSetting; value: StartSetting | undefined; onChange: (value: StartSetting | undefined) => void }) {
+export function SettingField({ setting: { words, kind, required, choices }, value, onChange }: { setting: OfferedSetting; value: StartSetting | undefined; onChange: (value: StartSetting | undefined) => void }) {
   const label = required ? words : t("routines.start.optional", { setting: words });
   if (kind === "yes-no") return <Field label={label}><select aria-label={words} value={value === undefined ? "" : String(value)} onChange={(event) => onChange(event.target.value === "" ? undefined : event.target.value === "true")} className={fieldClass}>
     <option value="" /><option value="true">{t("routines.if.yes")}</option><option value="false">{t("routines.if.no")}</option>
