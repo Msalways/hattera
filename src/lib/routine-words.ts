@@ -3,10 +3,11 @@
 import { LEVEL_NAMES } from "@/components/model-groups/level-names";
 import type { LocaleKey } from "@/locales";
 import type { Bot, Group } from "@/state/store";
-import { appStarts, changedFields, ROUTINE_FIELDS, timeOf, type RoutineLine, type RoutineVersion } from "../../shared/routine-version";
-import type { StoreTrouble, WatchTrouble } from "../../shared/routine-starts";
+import { appStarts, changedFields, isConfined, ROUTINE_FIELDS, timeOf, type RoutineLine, type RoutineVersion } from "../../shared/routine-version";
+import type { Comparison, ConditionValue, EventFieldKind, RoutineCondition } from "../../shared/routine-conditions";
+import { START_LIMITS, type AppStart, type OfferedStart, type StoreTrouble, type WatchTrouble } from "../../shared/routine-starts";
 import type { Level } from "../../shared/routing";
-import { t } from "./i18n";
+import { activeLocale, t } from "./i18n";
 import { routineDateTime } from "./routine-display";
 import type { Routine } from "./routines";
 import { durationLabel, scheduleLabel } from "./schedule-label";
@@ -40,16 +41,18 @@ const WATCH_WORDS: Record<WatchTrouble, LocaleKey> = {
 
 const STORE_WORDS: Record<StoreTrouble, LocaleKey> = { full: "routines.watch.storeFull", damaged: "routines.watch.storeDamaged", newer: "routines.watch.storeNewer" };
 
+export const watchTrouble = ({ why, app, file }: { why: WatchTrouble; app: string; file?: StoreTrouble }): string =>
+  t(why === "no-store" && file ? STORE_WORDS[file] : WATCH_WORDS[why], { app });
+
 /** Why it does not run, and what ends that. Empty when nothing is wrong. */
 export function routineTrouble(routine: Routine): string {
   const state = routineState(routine);
   if (state === "missing") return t(routine.missing?.includes("who.groupId") ? "routines.missing.room" : "routines.missing.bot");
   if (state === "hold" && routine.botArchived) return t("routines.hold.archived");
   if (state === "blind") {
-    const { since, why, app, file } = routine.notWatching!;
-    return t("routines.notWatching", { time: routineDateTime(since), why: t(why === "no-store" && file ? STORE_WORDS[file] : WATCH_WORDS[why], { app }) });
+    return t("routines.notWatching", { time: routineDateTime(routine.notWatching!.since), why: watchTrouble(routine.notWatching!) });
   }
-  if (state === "off" && routine.wentOff) return t("routines.wentOff", { why: t(WATCH_WORDS[routine.wentOff.why], { app: routine.wentOff.app }) });
+  if (state === "off" && routine.wentOff) return t("routines.wentOff", { why: watchTrouble(routine.wentOff) });
   if (state !== "hold" || !routine.hold) return "";
   const level = routine.level ? t(LEVEL_NAMES[routine.level]) : "";
   switch (routine.hold.reason) {
@@ -102,13 +105,45 @@ export const whenWords = ({ schedule, starts = [] }: Pick<Routine, "schedule" | 
   ...starts.map(({ app }) => t("routines.when.app", { app })),
 ].join(", ");
 
-export function thenWords(after: Omit<RoutineVersion["after"], "resultsThreadId"> & { resultsThreadId?: string | null }, who: { botId: string; groupId?: string | null }, names: Names): string {
+/** One start in an app: what has to happen there, once the app has said it. */
+export function startWords(start: AppStart, offers: readonly OfferedStart[]): string {
+  const offer = offers.find(({ app, connection, start: what }) => app === start.app && connection === start.connection && what === start.start);
+  return offer ? t("routines.start.words", { app: offer.appName, what: offer.words }) : start.app ? t("routines.when.app", { app: start.app }) : t("routines.start.choose");
+}
+
+/** In the order the form offers them. */
+export const COMPARISON_NAMES: Record<Comparison, LocaleKey> = {
+  is: "routines.if.is", "is-not": "routines.if.isNot", contains: "routines.if.contains", "does-not-contain": "routines.if.containsNot", "starts-with": "routines.if.startsWith",
+  "more-than": "routines.if.moreThan", "less-than": "routines.if.lessThan", includes: "routines.if.includes", "does-not-include": "routines.if.includesNot",
+  "includes-outside": "routines.if.outside", "is-empty": "routines.if.empty", "is-not-empty": "routines.if.notEmpty",
+};
+export const compareName = (kind: EventFieldKind, compare: Comparison): string =>
+  t(kind === "time" && compare === "more-than" ? "routines.if.after" : kind === "time" && compare === "less-than" ? "routines.if.before" : COMPARISON_NAMES[compare]);
+export const valueWords = (kind: EventFieldKind, value: ConditionValue): string =>
+  typeof value === "boolean" ? t(value ? "routines.if.yes" : "routines.if.no") : kind === "time" ? routineDateTime(Number(value)) : String(value);
+
+/** Several values in one condition: any of them is enough. */
+const anyOf = (values: string[]): string => new Intl.ListFormat(activeLocale(), { type: "disjunction" }).format(values);
+
+/** A condition in a line. The field has the app's own word for it where that is known. */
+export function conditionWords({ field, kind, compare, values = [], start }: RoutineCondition, { starts, offers }: { starts: readonly AppStart[]; offers: readonly OfferedStart[] } = { starts: [], offers: [] }): string {
+  const offered = starts.filter(({ id }) => start === undefined || id === start)
+    .flatMap((one) => offers.find((offer) => offer.app === one.app && offer.connection === one.connection && offer.start === one.start)?.fields ?? []);
+  const name = offered.find((one) => one.key === field && one.kind === kind)?.words ?? field;
+  return (values.length
+    ? t("routines.if.words", { field: name, compare: compareName(kind, compare), values: anyOf(values.map((value) => valueWords(kind, value))) })
+    : t("routines.if.wordsAlone", { field: name, compare: compareName(kind, compare) })).trim();
+}
+
+export function thenWords(after: Omit<RoutineVersion["after"], "resultsThreadId"> & { resultsThreadId?: string | null }, who: { botId: string; groupId?: string | null }, names: Names, fromApp = false): string {
   const bot = names.bots.find((candidate) => candidate.id === who.botId);
   const thread = after.resultsThreadId ? bot?.tasks?.find((task) => task.threadId === after.resultsThreadId)?.title : undefined;
-  const where = who.groupId != null ? t("routines.then.room", { room: names.groups.find((group) => group.id === who.groupId)?.name ?? "" })
+  const where = fromApp ? t("routines.then.own") : who.groupId != null ? t("routines.then.room", { room: names.groups.find((group) => group.id === who.groupId)?.name ?? "" })
     : !after.resultsThreadId ? bot?.name ? t("routines.then.main", { name: bot.name }) : t("routines.then.mainOption")
       : thread ? t("routines.then.thread", { thread }) : t("routines.then.gone");
   return [where,
+    ...(fromApp ? [t("routines.then.anHour", { count: after.perHour ?? START_LIMITS.perHour })] : []),
+    ...(fromApp && after.perDay ? [t("routines.then.aDay", { count: after.perDay })] : []),
     ...(after.continuity ? [t("routines.then.remembers")] : []),
     ...(after.overlap === "queue" ? [t("routines.then.queues")] : []),
     ...(after.timeoutMinutes ? [t("routines.then.limit", { time: durationLabel(after.timeoutMinutes) })] : []),
@@ -125,10 +160,10 @@ export function lineWords(version: RoutineVersion, line: RoutineLine, names: Nam
   switch (line) {
     case "name": return version.name;
     case "when": return whenWords({ schedule: timeOf(version), starts: appStarts(version) });
-    case "onlyIf": return version.onlyIf?.map(({ field }) => field).join(", ") ?? "";
+    case "onlyIf": return version.onlyIf?.map((condition) => conditionWords(condition)).join("; ") ?? "";
     case "who": return whoWords(version.who, names);
     case "do": return version.do[0]!.text;
-    case "after": return thenWords(version.after, version.who, names);
+    case "after": return thenWords(version.after, version.who, names, isConfined(version));
     case "more": return moreWords(version.more);
   }
 }

@@ -66,6 +66,10 @@ class InventedApp implements EventSource {
     return this.items.find(({ key }) => key === event.key) ?? this.items.find(({ key }) => key.split("@")[0] === event.key.split("@")[0]) ?? null;
   }
   listen(listener: SourceListener) { this.listener = listener; }
+  async past(): Promise<Look> {
+    if (this.trouble) throw this.trouble;
+    return { events: this.items };
+  }
 }
 const postbox = () => new InventedApp("post", false, {
   app: "postbox", appName: "Postbox", connection: "post:mine", start: "mail-arrived", words: "a mail arrives", settings: [], looks: true,
@@ -1483,4 +1487,44 @@ it("does not run without the event it is about", async () => {
   await vi.waitFor(() => expect(h.runs()).toMatchObject([{ status: "failed", error: "What started this run is not kept, or can no longer be read" }]));
   expect(h.prompts).toEqual([]);
   expect(h.outcomes(id)).toEqual(["started"]);
+});
+
+describe("the free look at the past", () => {
+  it("gives what a start would have seen, newest first, and keeps and starts nothing", async () => {
+    const h = await ready();
+    h.post.items = [mail("first", start - 2 * HOUR), { ...mail("mine", start - HOUR), own: true }, mail("long", start, { subject: "x".repeat(200_000) })];
+    const past = await h.watcher.past(mailStart);
+    expect(past.events.map(({ key, own, cut }) => [key, own, cut])).toEqual([["long", undefined, ["subject"]], ["mine", true, undefined], ["first", undefined, undefined]]);
+    await h.watcher.tick();
+    expect([h.post.begun, h.runs(), h.store.watches()]).toEqual([[], [], []]);
+    // Nor for a routine that is on and watches the same start.
+    h.post.items = [];
+    const id = await h.on();
+    h.post.items = [mail("new", start + 1)];
+    await h.watcher.past(mailStart);
+    expect([h.runs(), h.store.list(id, 10)]).toEqual([[], []]);
+  });
+
+  it("counts one's own when it is ahead, as a watch does", async () => {
+    const h = await ready();
+    h.post.items = [{ ...mail("meeting", start + HOUR), dueAt: start + HOUR / 2, own: true }];
+    expect((await h.watcher.past(mailStart)).events[0]).not.toHaveProperty("own");
+  });
+
+  it("asks two apps the same way, and says when there was more", async () => {
+    const h = await ready();
+    h.code.items = Array.from({ length: 130 }, (_, at) => mail(`request ${at}`, start + at, { title: `Change ${at}`, draft: false }));
+    const past = await h.watcher.past(requestStart);
+    expect([past.events.length, past.events[0]!.key, past.more]).toEqual([100, "request 129", true]);
+  });
+
+  it("says what is wrong instead of showing no events", async () => {
+    const h = await ready();
+    await expect(h.watcher.past({ ...requestStart, settings: {} })).rejects.toMatchObject({ status: 400, message: expect.stringContaining("Project") });
+    await expect(h.watcher.past({ ...mailStart, connection: "other:one" })).rejects.toThrow("Nothing here can watch");
+    h.post.trouble = new WatchProblem("signed-out");
+    expect(await h.watcher.past(mailStart)).toEqual({ events: [], trouble: { why: "signed-out", app: "Postbox" } });
+    (h.post as { past?: unknown }).past = undefined;
+    expect(await h.watcher.past(mailStart)).toEqual({ events: [], unknown: true });
+  });
 });

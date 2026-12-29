@@ -49,7 +49,7 @@ const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}$/;
 const MINUTE = 60_000;
 
 const plain = (text: string) => text.normalize("NFKC").trim().toLowerCase();
-const needsValues = (compare: Comparison) => compare !== "is-empty" && compare !== "is-not-empty";
+export const needsValues = (compare: Comparison) => compare !== "is-empty" && compare !== "is-not-empty";
 
 function timeOf(value: unknown): number | undefined {
   const at = typeof value === "number" ? value : typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value.trim()) ? Date.parse(value) : NaN;

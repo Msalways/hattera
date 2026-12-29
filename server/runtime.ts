@@ -10141,7 +10141,8 @@ ROUTES.push(createBrowserSignInRoutes({
 }));
 /** What archiving a bot does to its routines and webhooks. */
 const botArchiving = createBotArchiving({ bots: () => store.bots, routines: () => routines, webhooks: () => webhooks });
-ROUTES.push(createRoutineRoutes({ routines: () => routines!, switchOffArchived: botArchiving.switchOffAll, events: (id) => ({ events: routineEventStore()?.list(id, 100) ?? [], missedAt: routineEventStore()?.missedAt(id) }), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
+ROUTES.push(createRoutineRoutes({ routines: () => routines!, switchOffArchived: botArchiving.switchOffAll, events: (id) => ({ events: routineEventStore()?.list(id, 100) ?? [], missedAt: routineEventStore()?.missedAt(id) }),
+  starts: () => routineWatcher.readOffers(), past: (start) => routineWatcher.past(start), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 /** The last restart after an internal error, until the owner has seen it. */
 const errorRestarts = createErrorRestartReport(DATA_DIR);

@@ -2,7 +2,8 @@
 // and PATCH /api/routines/:id.
 import { z } from "zod";
 import type { Routine, RoutineInput, RoutinePastVersion, RoutineRun, RoutineScheduleInput } from "../routines.ts";
-import type { RoutineEventRow } from "../routine-starts.ts";
+import { WATCH_TROUBLES, type AppStart, type OfferedStart, type RoutineEventRow } from "../routine-starts.ts";
+import type { PastEvent, StartPast } from "../routine-tryout.ts";
 import { recordWith, route } from "./contract.ts";
 
 export interface RoutinesResponse {
@@ -42,6 +43,12 @@ export const routineRoutes = {
   events: route()("GET", "/api/routines/:id/events", z.object({ events: z.array(recordWith<RoutineEventRow>("an event", ["id", "at", "outcome"])), missedAt: z.number().optional() })),
   preview: route<{ schedule: RoutineScheduleInput }>()("POST", "/api/routines/preview",
     z.object({ next: z.array(z.number()), timeZone: z.string(), problem: z.string().optional() }) satisfies z.ZodType<RoutineTimesPreview>),
+  /** What can start a routine in an app, and what such a start would have seen lately. */
+  starts: route()("GET", "/api/routines/starts", z.object({ starts: z.array(recordWith<OfferedStart>("a start in an app", ["app", "connection", "start"])) })),
+  past: route<{ start: AppStart }>()("POST", "/api/routines/past", z.object({
+    events: z.array(recordWith<PastEvent>("a past event", ["key", "at", "fields"])), more: z.literal(true).optional(), unknown: z.literal(true).optional(),
+    trouble: z.object({ why: z.enum(WATCH_TROUBLES), app: z.string() }).optional(),
+  }) satisfies z.ZodType<StartPast>),
   /** The routines a person was shown, by id. */
   looked: route<{ ids: string[] }>()("POST", "/api/routines/looked", z.object({ ok: z.literal(true) })),
   /** What archived bots still have on: their routines and webhooks. */
