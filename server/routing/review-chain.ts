@@ -1997,7 +1997,11 @@ const findingLine = (finding: Finding) => `- [${finding.id}] ${finding.severity}
 
 /** What the diff part of a bundle holds. */
 export interface BundleDiff {
+  /** What the diff is against: where the work began, or `since`. */
   mergeBase: string;
+  /** The commit an earlier review of this work judged, when the diff holds only
+   * what changed after it, and where the whole work began. */
+  since?: { judged: string; begin: string };
   totals: { files: number; added: number; removed: number };
   text: string;
   truncated: boolean;
@@ -2007,8 +2011,11 @@ export interface BundleDiff {
  * written by a model. The original brief and done check, the executor's
  * result and artifacts, the diff (cut at BUNDLE_DIFF_BYTES, and it says
  * so) and the checks Hattera ran, the risk and its reason, the earlier
- * rounds' findings with the rework's answers, and how to report. For work
- * with no workspace, the result text and artifacts are the bundle. */
+ * rounds' findings with the rework's answers, and how to report. When an
+ * earlier review judged part of the work, the diff is of what changed since:
+ * what that one read is not paid for twice, and a fault found in it still
+ * counts. For work with no workspace, the result text and artifacts are the
+ * bundle. */
 /** `group`: a review group's first round (0083), which reviews the
  * integration workspace's head, not one run's result: its slices' briefs
  * and results are the bundle's brief, and the checkout is that head. */
@@ -2040,8 +2047,14 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
   } else {
     lines.push("", "This work left no workspace change to check out: the result text and its artifacts above are what you review.");
   }
-  if (diff) {
-    lines.push(`The change against ${short(diff.mergeBase)}: ${diff.totals.files} file(s) +${diff.totals.added} -${diff.totals.removed}.`);
+  if (diff?.since) {
+    const { judged, begin } = diff.since;
+    lines.push(`The review before yours judged this work at ${short(judged)}. Judge what was done since: whether each finding below is gone, the rule behind it and not only its example, and whether the change broke anything. You need not read the rest again (git diff ${short(begin)} shows the whole work), but a fault you find in it still counts.`);
+  }
+  if (diff?.since && diff.totals.files === 0) {
+    lines.push(`Nothing changed since ${short(diff.since.judged)}.`);
+  } else if (diff) {
+    lines.push(`The change ${diff.since ? "since" : "against"} ${short(diff.mergeBase)}: ${diff.totals.files} file(s) +${diff.totals.added} -${diff.totals.removed}.`);
     if (diff.truncated) lines.push(`The diff below is cut at ${BUNDLE_DIFF_BYTES} bytes; read the rest with git diff ${short(diff.mergeBase)} in your checkout.`);
     lines.push("```diff", diff.text, "```");
   }
