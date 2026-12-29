@@ -17,7 +17,8 @@
 //   owner does not run (the routing spine is off), is left pending and not
 //   reported.
 // - A handler that throws gets its timer back as pending, later, a few
-//   times; then it stays fired and the failure is reported.
+//   times; then it stays fired and the failure is reported. While it is the
+//   disk that fails, no try counts as the last.
 // - A database that cannot be read or written (a full disk) is said once and
 //   tried again every few minutes. An alarm never throws: that would restart
 //   the server.
@@ -25,6 +26,7 @@
 // Due times are wall-clock times, which is right for vendor resets.
 import type { DatabaseSync } from "node:sqlite";
 
+import { mayPass } from "../hdb/damage.ts";
 import { ulid } from "../hdb/ulid.ts";
 import { inTransaction } from "./transaction.ts";
 
@@ -32,9 +34,10 @@ import { inTransaction } from "./transaction.ts";
 // table's CHECK by migration 0070. review_recheck: a review chain that waits
 // tries to start its review again (review-chain.ts, 0082).
 // review_wait_deadline: a sampled chain's wait for the owner reaches its
-// end (review-chain.ts SAMPLE_OWNER_WAIT_MS, 0086).
+// end (review-chain.ts SAMPLE_OWNER_WAIT_MS, 0086). old_records: the daily
+// clearing of what is too old to keep; the ref says which (old-records.ts, 0108).
 const OF_THE_SPINE = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "workspace_janitor", "evidence_prune", "review_recheck", "review_wait_deadline"] as const;
-export const TIMER_KINDS = [...OF_THE_SPINE, "outbox_retry", "backup"] as const;
+export const TIMER_KINDS = [...OF_THE_SPINE, "outbox_retry", "backup", "old_records"] as const;
 export type TimerKind = (typeof TIMER_KINDS)[number];
 /** The routing spine's kinds, by name. Every other kind belongs to the store
  * (hdb/store.ts) and fires on every install. */
@@ -153,7 +156,8 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
   let armed: unknown = null;
   let firing: Promise<Timer[]> | null = null;
   let again = false;
-  let databaseFailing = false;
+  /** Why the database cannot be read or written now, as it was last said. */
+  let failing: string | null = null;
 
   const get = (id: string): Timer | null => {
     const row = db.prepare("SELECT * FROM timers WHERE id = ?").get(id) as Row | undefined;
@@ -185,17 +189,18 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
     armed = null;
     try {
       await fireDue();
-      if (databaseFailing) options.database?.(null);
-      databaseFailing = false;
+      if (failing !== null) options.database?.(null);
+      failing = null;
     } catch (error) {
       // Stopped meanwhile: the database is closed.
       if (stopped) return;
-      if (!databaseFailing) {
-        const why = error instanceof Error ? error.message : String(error);
+      const why = error instanceof Error ? error.message : String(error);
+      // Said again when the reason is another one: full, and then damaged.
+      if (why !== failing) {
         report(`hattera.db cannot be read or written; its timers are tried again every ${DATABASE_RETRY_MS / 60_000} minutes: ${why}`);
         options.database?.(why);
       }
-      databaseFailing = true;
+      failing = why;
       if (armed !== null) alarm.clear(armed);
       armed = alarm.set(() => void ring(), DATABASE_RETRY_MS);
     }
@@ -232,7 +237,7 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
    * its tries or a newer timer of its kind and ref took its place. */
   function failed(timer: Timer, error: unknown): void {
     const why = error instanceof Error ? error.message : String(error);
-    if (timer.attempts >= MAX_ATTEMPTS || pendingOf(timer.kind, timer.ref)) {
+    if ((timer.attempts >= MAX_ATTEMPTS && !mayPass(error)) || pendingOf(timer.kind, timer.ref)) {
       report(`timer ${timer.id} (${timer.kind} for ${timer.ref}) failed on try ${timer.attempts} and is not tried again: ${why}`);
       return;
     }
@@ -240,8 +245,16 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
     report(`timer ${timer.id} (${timer.kind} for ${timer.ref}) failed on try ${timer.attempts}; tried again later: ${why}`);
   }
 
+  /** Kept until it is written: a disk that fills up meanwhile must not leave
+   * a timer fired that never did its work, with none after it. */
+  const owed: [Timer, unknown][] = [];
+  function settleOwed(): void {
+    for (; owed.length; owed.shift()) failed(...owed[0]!);
+  }
+
   async function fireLoop(): Promise<Timer[]> {
     const fired: Timer[] = [];
+    settleOwed();
     do {
       again = false;
       for (let timer = claimNext(); timer && !stopped; timer = claimNext()) {
@@ -249,7 +262,8 @@ export function createTimerService(hdb: { db: DatabaseSync }, options: TimerServ
         try {
           await handlers.get(timer.kind)!(timer);
         } catch (error) {
-          failed(timer, error);
+          owed.push([timer, error]);
+          settleOwed();
         }
       }
       reportUnhandled(now());

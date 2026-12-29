@@ -24,5 +24,5 @@ export function assertRoom(dir: string, needs: number, undone: string, way: stri
     return;
   }
   if (free >= needs + ROOM_LEFT) return;
-  throw new Error(`${undone}: ${inMb(free)} are free, and it needs ${inMb(needs + ROOM_LEFT)}. ${inMb(ROOM_LEFT)} of them stay free for bots and chats.${way}`);
+  throw Object.assign(new Error(`${undone}: ${inMb(free)} are free, and it needs ${inMb(needs + ROOM_LEFT)}. ${inMb(ROOM_LEFT)} of them stay free for bots and chats.${way}`), { code: "ENOSPC" });
 }

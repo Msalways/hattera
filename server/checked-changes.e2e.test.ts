@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { waitForServerReady } from "./testing/server-ready.ts";
+import { openSse } from "./testing/sse.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const fake = (name: string) => join(SERVER_DIR, "testing", name);
@@ -179,6 +180,8 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     // Undo archives it, stops what it is doing and switches its routines off.
     const { routine } = await api("POST", "/api/routines", { name: "Daily check", prompt: "Check.", target: "bot", botId: made.id, runOn: "maus", enabled: true,
       schedule: { type: "daily", time: "10:00", weekdays: [1, 2, 3, 4, 5] } }, 201);
+    const { routine: off } = await api("POST", "/api/routines", { name: "Weekly check", prompt: "Check.", target: "bot", botId: made.id, runOn: "maus", enabled: false,
+      schedule: { type: "daily", time: "10:00", weekdays: [0] } }, 201);
     const theo = await botNow(made.id);
     await api("POST", `/api/bots/${theo.id}/messages`, { text: "Start now.", threadId: theo.threadId }, 202);
     await expect.poll(async () => (await botNow(made.id)).busy, { timeout: 20_000 }).toBe(true);
@@ -189,7 +192,13 @@ await import(${JSON.stringify(pathToFileURL(fake("fake-claude-cli.ts")).href)});
     await api("POST", "/api/internal/coordinate-bots", { botIds: [helper.id], message: "Look at the footer." }, 200, token);
     await expect.poll(async () => (await botNow(helper.id)).busy, { timeout: 20_000 }).toBe(true);
     await api("POST", `/api/bots/${theo.id}/messages`, { text: "And the header.", threadId: theo.threadId }, 202);
-    await undo(room, made.requestId);
+    // An open screen gets all of its routines anew, as after archiving by hand.
+    const stream = await openSse(`${base}/api/events`, { origin: base });
+    try {
+      const told = stream.until((frame) => frame.kind === "routine" && frame.routine.id === off.id);
+      await undo(room, made.requestId);
+      await told;
+    } finally { stream.close(); }
     expect((await botNow(made.id)).hidden).toBe(true);
     expect(await card(room, made.requestId)).toMatchObject({ undone: true, undoneGoOn: ["Hedy"] });
     await expect.poll(async () => (await botNow(made.id)).busy, { timeout: 20_000 }).toBe(false);

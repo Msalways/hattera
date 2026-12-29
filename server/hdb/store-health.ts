@@ -19,21 +19,25 @@ export function storeFailure(): StoreFailure | null {
   return notOpened ?? failing.values().next().value ?? null;
 }
 
-/** Calls `listener` when a running store begins to fail, and when it works
- * again. */
+/** Calls `listener` when a running store begins to fail, when the reason
+ * changes, and when it works again. */
 export function onStoreFailureChanged(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
 /** `use` of the store failed for this reason, or worked (null). True when
- * that is new, so that a caller says it once. */
+ * that is new, so that a caller says it once. A use that goes on failing for
+ * another reason (full, then damaged) says the newer one. */
 export function recordStoreUse(use: string, why: string | null, at: number): boolean {
   const before = storeFailure();
   const known = failing.has(use);
   if (why === null) failing.delete(use);
-  else if (!known) failing.set(use, { status: "failing", error: new Error(why), at });
-  if ((storeFailure() === null) !== (before === null)) {
+  else {
+    const was = failing.get(use);
+    if ((was?.error as Error | undefined)?.message !== why) failing.set(use, { status: "failing", error: new Error(why), at: was?.at ?? at });
+  }
+  if (storeFailure() !== before) {
     for (const listener of listeners) {
       try {
         listener();

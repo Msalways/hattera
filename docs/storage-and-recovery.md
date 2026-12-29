@@ -31,7 +31,8 @@ a sound `hattera.db` to restore into. If the file is damaged, first move
 start Hattera once so that it makes a new one, and stop it. Do the same when
 the file was made by a newer version of Hattera. Without a copy,
 what only the damaged file held is lost: model routing's choices, runs,
-projects and knowledge memory. Bots and chats are not in it.
+projects, knowledge memory, and what routines saw in apps. Bots, chats and the
+routines themselves are not in it.
 
 It also records the engines Hattera starts. If Hattera crashes and one goes on
 without it, the next start ends that one with the helpers it started, and only

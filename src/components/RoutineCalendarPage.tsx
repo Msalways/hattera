@@ -114,18 +114,18 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
           run: selected.run ? state.routineRuns.find((run) => run.id === selected.run?.id) ?? selected.run : null,
         }
       : null;
-  const paused = state.routines.filter((routine) => !routine.enabled && (routine.schedule.type !== "once" || routine.schedule.at > Date.now()));
+  const paused = state.routines.filter((routine) => !routine.enabled && (routine.schedule?.type !== "once" || routine.schedule.at > Date.now()));
   const running = state.routineRuns.filter((run) => ["queued", "running", "waiting"].includes(run.status)).length;
   const unseenFailures = state.routineRuns.filter((run) => isRoutineProblemRun(run) && !run.seenAt).length;
   const filteredRoutines = state.routines.filter((routine) => botFilter === "all" || routine.botId === botFilter);
   const filteredRuns = state.routineRuns.filter((run) => botFilter === "all" || run.botId === botFilter);
-  const routineAt = (routine: Routine) => routine.schedule.type === "once"
-    ? routine.schedule.at
-    : routine.schedule.type === "interval"
-      ? routine.schedule.anchorAt
-      : routine.schedule.type === "cron"
-        ? routine.nextRunAt ?? nextHour()
-        : atLocalTime(Date.now(), routine.schedule.time);
+  const routineAt = ({ schedule, nextRunAt }: Routine) => schedule?.type === "once"
+    ? schedule.at
+    : schedule?.type === "interval"
+      ? schedule.anchorAt
+      : schedule?.type === "daily"
+        ? atLocalTime(Date.now(), schedule.time)
+        : nextRunAt ?? nextHour();
   const openRoutine = (routine: Routine) => setSelected({ kind: "routine", id: routine.id, at: routine.nextRunAt ?? routineAt(routine), durationMinutes: routine.durationMinutes, routine, run: null });
   const openLogs = (routine: Routine) => { setRoutineFilter(routine.id); setSection("logs"); };
   const openRun = (run: RoutineRun) => {
@@ -180,7 +180,7 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
     try {
       if (dragged.kind === "routine") {
         const routine = state.routines.find((candidate) => candidate.id === dragged.id);
-        if (!routine) return;
+        if (!routine?.schedule) return;
         if (routine.schedule.type === "cron") throw new Error("Open this routine to edit its repeating schedule and time zone.");
         if (routine.schedule.type !== "once" && !window.confirm("Move this entire recurring series?")) return;
         const response = await api(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ schedule: scheduleAt(routine.schedule, dragged.at, nextAt) }) });

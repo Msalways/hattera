@@ -3,6 +3,8 @@
  * from the client's hand-maintained mirrors (src/lib/routines.ts) so the
  * frame union and every client consumer share one home; the client file
  * re-exports these under the same names. */
+import type { RoutineCondition } from "./routine-conditions.ts";
+import type { AppStart, StoreTrouble, WatchTrouble } from "./routine-starts.ts";
 import type { Level } from "./routing.ts";
 import type { RoutineCronSchedule } from "./routine-schedule.ts";
 import type { RoutineField, RoutineMadeFrom, RoutineVersion } from "./routine-version.ts";
@@ -62,7 +64,7 @@ export interface RoutineContextAttachment {
   size: number;
 }
 
-export type RoutineRunTrigger = "schedule" | "manual" | "webhook";
+export type RoutineRunTrigger = "schedule" | "manual" | "webhook" | "app";
 
 export type RoutineRunStatus =
   | "queued"
@@ -126,7 +128,21 @@ export interface Routine {
   level?: Level;
   runOn: RoutineRunOn;
   enabled: boolean;
-  schedule: RoutineSchedule;
+  /** Its time. A routine without one starts from an app. */
+  schedule?: RoutineSchedule;
+  /** What starts it in an app. */
+  starts?: AppStart[];
+  /** What must be true of an event; all of them. */
+  onlyIf?: RoutineCondition[];
+  /** How many events may start it. Missing means START_LIMITS. */
+  perHour?: number;
+  perDay?: number;
+  /** Text from outside reaches its runs, so they are confined. */
+  confined?: true;
+  /** Its app cannot be watched now, since when and why. */
+  notWatching?: { since: number; why: WatchTrouble; app: string; file?: StoreTrouble };
+  /** It went off by itself, since watching its app could not begin. */
+  wentOff?: { at: number; why: WatchTrouble; app: string };
   durationMinutes: number;
   /** Optional wall-clock safety limit. Missing means the run is unlimited. */
   timeoutMinutes?: number;
@@ -190,6 +206,11 @@ export interface RoutineRun {
   triggerSource?: RoutineRunTrigger;
   webhookId?: string;
   deliveryId?: string;
+  /** The events it was started for, by id (server/routine-events/store.ts). */
+  events?: string[];
+  /** Text from outside reaches it: its conversations are marked, and what it
+   * may do is bounded (server/outside-text.ts). */
+  confined?: true;
   /** Room task created for a team-goal run. */
   executionThreadId?: string;
   sourceThreadId?: string;
@@ -217,7 +238,14 @@ export interface RoutineInput {
   level?: Level | null;
   runOn?: RoutineRunOn;
   enabled?: boolean;
-  schedule: RoutineScheduleInput;
+  /** Its time; `null` takes it away. A routine needs this or `starts`. */
+  schedule?: RoutineScheduleInput | null;
+  /** The whole list; `null` or none takes them away. */
+  starts?: AppStart[] | null;
+  onlyIf?: RoutineCondition[] | null;
+  /** `null` goes back to the usual limit. */
+  perHour?: number | null;
+  perDay?: number | null;
   durationMinutes?: number;
   /** `null` explicitly removes the limit; omission preserves it on updates. */
   timeoutMinutes?: number | null;

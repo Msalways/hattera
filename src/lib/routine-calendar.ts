@@ -217,15 +217,17 @@ export function projectedRoutineItems(
     runs.some((run) => run.routineId === routineId && Math.abs(run.scheduledFor - at) < 60_000);
 
   for (const routine of routines) {
-    if (!routine.enabled) continue;
-    if (routine.schedule.type === "cron") {
+    const { schedule } = routine;
+    // One that only starts from an app has no time to show.
+    if (!routine.enabled || !schedule) continue;
+    if (schedule.type === "cron") {
       // Never reconstruct skipped work before the scheduler's next occurrence.
       // Bound dense expressions per visible day, not per range: daily routines
       // must still appear throughout a month, not vanish after the 12th.
       if (routine.nextRunAt == null) continue;
       for (let day = startOfDay(Math.max(from, routine.nextRunAt)); day < to; day = addDays(day, 1)) {
         const after = Math.max(day, from, routine.createdAt, routine.nextRunAt) - 1;
-        const upcoming = nextCronRuns(routine.schedule, after, MAX_CRON_PROJECTIONS_PER_DAY);
+        const upcoming = nextCronRuns(schedule, after, MAX_CRON_PROJECTIONS_PER_DAY);
         if (!upcoming.length || upcoming[0]! >= to) break;
         // Jump over empty days for sparse monthly/yearly schedules.
         day = startOfDay(upcoming[0]!);
@@ -239,8 +241,8 @@ export function projectedRoutineItems(
       }
       continue;
     }
-    if (routine.schedule.type === "once") {
-      const at = routine.schedule.at;
+    if (schedule.type === "once") {
+      const at = schedule.at;
       if (at >= from && at < to && !hasReceipt(routine.id, at)) {
         items.push({
           id: `next-${routine.id}-${at}`,
@@ -252,7 +254,7 @@ export function projectedRoutineItems(
       }
       continue;
     }
-    if (routine.schedule.type === "interval") {
+    if (schedule.type === "interval") {
       // The scheduler deliberately skips overlapping and stale interval ticks.
       // Its persisted nextRunAt is the only future occurrence users can act on;
       // reconstructing an unreceipted tick would resurrect work it skipped.
@@ -269,8 +271,8 @@ export function projectedRoutineItems(
       continue;
     }
     for (let day = startOfDay(from); day < to; day = addDays(day, 1)) {
-      if (!routine.schedule.weekdays.includes(new Date(day).getDay())) continue;
-      const at = atLocalTime(day, routine.schedule.time);
+      if (!schedule.weekdays.includes(new Date(day).getDay())) continue;
+      const at = atLocalTime(day, schedule.time);
       if (at >= from && at < to && at >= routine.createdAt && !hasReceipt(routine.id, at)) {
         items.push({
           id: `next-${routine.id}-${at}`,

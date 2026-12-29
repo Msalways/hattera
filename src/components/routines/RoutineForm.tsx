@@ -9,9 +9,8 @@ import { cn } from "@/lib/cn";
 import { appendComposerDraft } from "@/lib/drafts";
 import { t } from "@/lib/i18n";
 import { boatCapableEngine } from "@/lib/remote-desktop";
-import { changedLines, LINE_NAMES, madeWords, moreWords, routineTrouble, thenWords, turnedOnWords, whoWords } from "@/lib/routine-words";
+import { changedLines, LINE_NAMES, madeWords, moreWords, routineTrouble, thenWords, turnedOnWords, whenWords, whoWords } from "@/lib/routine-words";
 import type { Routine, RoutineRunOn } from "@/lib/routines";
-import { scheduleLabel } from "@/lib/schedule-label";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store";
 import { openBotThread, type Bot } from "@/state/store";
@@ -22,10 +21,9 @@ import { fieldClass, KindChoice } from "./form-parts";
 import { MoreFields } from "./MoreFields";
 import { NextRuns } from "./NextRuns";
 import { PastVersions, VersionLines } from "./PastVersions";
-import { draftOf, INTERVAL_LIMIT_MINUTES, newDraft, readDraft, rebase, type RoutineDraft } from "./routine-draft";
+import { draftOf, INTERVAL_LIMIT_MINUTES, newDraft, readDraft, readFormWhen, rebase, type RoutineDraft } from "./routine-draft";
 import { ThenFields } from "./ThenFields";
 import { useFilePicker } from "./use-file-picker";
-import { readWhen } from "./when-draft";
 import { WhenFields } from "./WhenFields";
 import { WhoFields } from "./WhoFields";
 
@@ -101,8 +99,9 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
   const started = useMemo(() => base && { routine: base, draft: draftOf(base, at) }, [base, at]);
   const now = Date.now();
   const read = readDraft(draft, now, started);
-  const when = readWhen(draft.when, now, started && { schedule: started.routine.schedule, draft: started.draft.when });
-  const schedule = "schedule" in when ? when.schedule : null;
+  const when = readFormWhen(draft, now, started);
+  const schedule = "schedule" in when ? when.schedule ?? null : null;
+  const starts = base?.starts ?? [];
   // On, it would run at once: its only time is behind it.
   const passed = !live?.enabled && schedule?.type === "once" && schedule.at <= now;
   const problems = [...(tried && "problems" in read ? read.problems : []), ...(tried === "on" && passed ? [{ line: "when" as const, words: t("routines.when.problem.past") }] : [])];
@@ -195,7 +194,7 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
         </Notice>}
 
         <div>
-          {line("when", schedule ? scheduleLabel(schedule) : t("routines.when.choose"), <WhenFields value={draft.when} onChange={(next) => change({
+          {line("when", schedule || starts.length ? whenWords({ schedule: schedule ?? undefined, starts }) : t("routines.when.choose"), starts.length ? <p className="text-[12.5px] text-ink-secondary">{whenWords({ schedule: schedule ?? undefined, starts })}</p> : <WhenFields value={draft.when} onChange={(next) => change({
             when: next,
             ...(!live && !limitTouched && next.repeat !== draft.when.repeat ? { timeoutMinutes: next.repeat === "interval" ? INTERVAL_LIMIT_MINUTES : null } : {}),
           })} />)}

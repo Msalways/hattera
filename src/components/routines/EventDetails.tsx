@@ -3,7 +3,7 @@ import { CheckCircle2, CircleAlert, Cloud, ExternalLink, FileText, Laptop, Loade
 import { BotAvatar } from "@/components/Avatar";
 import { LEVEL_NAMES } from "@/components/model-groups/level-names";
 import { routineRunLabel, routineRunsOn, routineRunTime } from "@/lib/routine-display";
-import { routineState, routineTrouble, STATE_NAMES } from "@/lib/routine-words";
+import { routineState, routineTrouble, STATE_NAMES, whenWords } from "@/lib/routine-words";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
@@ -209,8 +209,8 @@ export function EventDetails({
         {isRoomGoal && <DrawerField label={t("routines.drawer.group")}><div className="text-[12.5px] text-ink">{goalGroup?.name ?? t("routines.drawer.groupUnavailable")}</div></DrawerField>}
         {(routine || call) && (
           <DrawerField label={t("routines.drawer.schedule")}>
-            <div className="text-[12.5px] text-ink">{scheduleLabel((routine ?? call)!.schedule)}</div>
-            {routine && <div className="mt-2"><NextRuns schedule={routine.schedule} off={!routine.enabled} /></div>}
+            <div className="text-[12.5px] text-ink">{routine ? whenWords(routine) : scheduleLabel(call!.schedule)}</div>
+            {routine?.schedule && <div className="mt-2"><NextRuns schedule={routine.schedule} off={!routine.enabled} /></div>}
           </DrawerField>
         )}
         {description && <DrawerField label={isCall ? t("routines.drawer.agenda") : t("routines.drawer.what")}><div className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-ink">{description}</div></DrawerField>}

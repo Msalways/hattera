@@ -8,8 +8,7 @@ import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { usePageVisible } from "@/lib/page-visible";
 import { isRemoteScreenshotContention, remoteScreenshotSource } from "@/lib/remote-desktop";
 import type { Routine } from "@/lib/routines";
-import { routineState, STATE_NAMES } from "@/lib/routine-words";
-import { scheduleLabel } from "@/lib/schedule-label";
+import { routineState, STATE_NAMES, whenWords } from "@/lib/routine-words";
 import { api, ApiError, useStore, type Bot } from "@/state/store";
 import { RoutineForm } from "./routines/RoutineForm";
 
@@ -264,7 +263,7 @@ export function RemoteDesktopPanel({ bot }: { bot: Bot }) {
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12.5px] font-medium text-ink">{routine.name}</span>
                     <span className="block truncate text-[10.5px] text-ink-secondary">
-                      {scheduleLabel(routine.schedule)}{routine.runOn === "cloud" ? " · runs on VM" : ""}
+                      {whenWords(routine)}{routine.runOn === "cloud" ? " · runs on VM" : ""}
                     </span>
                   </span>
                   <span className="shrink-0 text-[10px] text-ink-secondary">{nextRunLabel(routine)}</span>

@@ -27,7 +27,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 async function ask(method: string, path: string, body?: unknown, visible = seeing(() => true)) {
   let answer: { status: number; body: any } | undefined;
-  const handled = await dispatchRoutes([createRoutineRoutes({ routines: () => manager, visibleFor: () => visible, switchOffArchived: () => { switchedOff += 1; } })], {
+  const handled = await dispatchRoutes([createRoutineRoutes({ routines: () => manager, events: (id) => ({ events: [{ id: `event-of-${id}`, at: 1, savedAt: 2, outcome: "late" }], missedAt: 3 }), visibleFor: () => visible, switchOffArchived: () => { switchedOff += 1; } })], {
     path, method, auth: { kind: "loopback", scopes: ["client"] }, res: {}, req: {},
     json: (_res: unknown, status: number, value: unknown) => { answer = { status, body: value }; }, readBody: async () => body,
   } as unknown as RouteContext);
@@ -50,6 +50,10 @@ it("gives the earlier versions, without those for a bot the person cannot see", 
   expect(await ask("GET", "/api/routines/none/versions")).toMatchObject({ status: 404 });
 });
 
+it("gives what became of the events of a routine", async () => {
+  expect(await ask("GET", "/api/routines/r1/events")).toEqual({ status: 200, body: { events: [{ id: "event-of-r1", at: 1, savedAt: 2, outcome: "late" }], missedAt: 3 } });
+});
+
 it("marks as looked at what the person was shown and can see", async () => {
   const looked = vi.spyOn(manager, "markLooked");
   expect(await ask("POST", "/api/routines/looked", { ids: ["r1", 2] }, onlySees("atlas"))).toEqual({ status: 200, body: { ok: true } });
@@ -62,7 +66,7 @@ it("leaves every other path to the next handler, and is open to a person's own s
   for (const [method, path] of [["GET", "/api/routines"], ["PATCH", "/api/routines/r1"], ["POST", "/api/routines/r1/versions"], ["GET", "/api/routines/preview"]]) {
     expect(await ask(method!, path!)).toBe("passed on");
   }
-  for (const [method, path] of [["POST", "/api/routines/preview"], ["POST", "/api/routines/looked"], ["GET", "/api/routines/r1/versions"]]) expect(requiredScope(method!, path!)).toBe("client");
+  for (const [method, path] of [["POST", "/api/routines/preview"], ["POST", "/api/routines/looked"], ["GET", "/api/routines/r1/versions"], ["GET", "/api/routines/r1/events"]]) expect(requiredScope(method!, path!)).toBe("client");
 });
 
 it("switches off what archived bots still have on", async () => {

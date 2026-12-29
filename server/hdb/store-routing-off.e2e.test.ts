@@ -62,7 +62,7 @@ posixOnly("a server with routing off", () => {
     for (const table of ["runs", "pool_entries", "model_changes", "route_decisions", "quota_observations", "outbox"]) {
       expect(h.query(`SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
-    expect(h.query("SELECT DISTINCT kind FROM timers")).toEqual([{ kind: "backup" }]);
+    expect(h.query("SELECT DISTINCT kind FROM timers ORDER BY kind")).toEqual([{ kind: "backup" }, { kind: "old_records" }]);
     const { body } = await h.api("GET", "/api/needs-you");
     expect(body.items.filter((item: { kind: string }) => item.kind === "health")).toEqual([]);
 

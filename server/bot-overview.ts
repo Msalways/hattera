@@ -69,7 +69,8 @@ export interface OverviewFacts {
     id: string;
     name: string;
     enabled: boolean;
-    schedule: RoutineRequestSchedule | Routine["schedule"];
+    schedule?: RoutineRequestSchedule | Routine["schedule"];
+    starts?: Routine["starts"];
     nextRunAt: number | null;
   }>;
   runs: Array<{ routineId: string; status: string; finishedAt?: number; startedAt?: number; scheduledFor: number }>;
@@ -122,7 +123,7 @@ function clockTime(hhmm: string): string {
  * "Every weekday at 9:00 AM", "Once on September 5 at 12:00 PM". The
  * approval card's scheduleText() carries the anchor instant and timezone
  * name because a card must be exact; a plain-language overview must not. */
-function schedulePhrase(schedule: OverviewFacts["routines"][number]["schedule"], timeZone: string): string {
+function schedulePhrase(schedule: NonNullable<OverviewFacts["routines"][number]["schedule"]>, timeZone: string): string {
   if (schedule.type === "cron") return cronScheduleLabel(schedule);
   if (schedule.type === "once") {
     const date = new Date(schedule.at).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone });
@@ -171,7 +172,11 @@ function doesLines(facts: OverviewFacts): string[] {
     const latest = latestRunFor(facts.runs, routine.id);
     const at = latest ? latest.finishedAt ?? latest.startedAt ?? latest.scheduledFor : undefined;
     const lastRun = latest ? ` Last run ${latest.status} at ${time(at!, facts.timeZone)}.` : "";
-    lines.push(`${schedulePhrase(routine.schedule, facts.timeZone)}: ${routine.name}.${nextRun}${lastRun}`);
+    const when = [
+      ...(routine.schedule ? [schedulePhrase(routine.schedule, facts.timeZone)] : []),
+      ...(routine.starts ?? []).map(({ app }) => `When something new happens in ${app}`),
+    ].join(", ");
+    lines.push(`${when}: ${routine.name}.${nextRun}${lastRun}`);
   }
   for (const skill of facts.skills) {
     if (!skill.enabled) continue;

@@ -5,7 +5,7 @@ import { ROUTINE_FIELDS, ROUTINE_TEXT_MAX, readRoutineVersion, type RoutineLine,
 import type { Level } from "../../../shared/routing";
 import { t } from "@/lib/i18n";
 import type { Routine, RoutineContextAttachment, RoutineInput, RoutineRunOn } from "@/lib/routines";
-import { readWhen, whenDraftFor, type WhenDraft } from "./when-draft";
+import { readWhen, whenDraftFor, type WhenDraft, type WhenRead } from "./when-draft";
 
 export interface RoutineDraft {
   name: string;
@@ -29,7 +29,8 @@ export function draftOf(routine: Routine, at: number): RoutineDraft {
   return {
     name: routine.name, text: routine.prompt, when: whenDraftFor(routine.schedule, at),
     groupId: routine.target === "room-goal" ? routine.groupId ?? "" : null, botId: routine.botId, level: routine.level ?? null,
-    resultsThreadId: routine.resultsThreadId ?? null, continuity: routine.continuity === true, overlap: routine.overlap ?? "skip",
+    // One that text from outside starts has a conversation of Hattera's for them.
+    resultsThreadId: routine.starts?.length ? null : routine.resultsThreadId ?? null, continuity: routine.continuity === true, overlap: routine.overlap ?? "skip",
     timeoutMinutes: routine.timeoutMinutes ?? null, runOn: routine.runOn, attachments: routine.attachments ?? [],
   };
 }
@@ -66,12 +67,20 @@ export function problemWords({ field, code, message }: RoutineProblem): string {
 }
 const lineOf = ({ field }: RoutineProblem): RoutineLine => (field === "other" ? null : ROUTINE_FIELDS[field].line) ?? "more";
 
+/** The time the form holds. What starts a routine in an app has no lines here
+ * yet: it stays as it is, and so does the time beside it, or that there is none. */
+export function readFormWhen(draft: RoutineDraft, now: number, saved?: { routine: Routine; draft: RoutineDraft }): WhenRead | { schedule: undefined } {
+  const schedule = saved?.routine.schedule;
+  if (saved?.routine.starts?.length) return { schedule };
+  return readWhen(draft.when, now, saved && schedule && { schedule, draft: saved.draft.when });
+}
+
 export type DraftRead = { input: RoutineInput; version: RoutineVersion } | { problems: LineProblem[] };
 
 /** What the form would save, or what is still wrong, by line. A room keeps
  * its results and files itself, so what only a bot has is left behind. */
 export function readDraft(draft: RoutineDraft, now: number, saved?: { routine: Routine; draft: RoutineDraft }): DraftRead {
-  const when = readWhen(draft.when, now, saved && { schedule: saved.routine.schedule, draft: saved.draft.when });
+  const when = readFormWhen(draft, now, saved);
   const room = draft.groupId !== null;
   const input = {
     name: draft.name, prompt: draft.text, target: room ? "room-goal" as const : "bot" as const,
@@ -81,9 +90,11 @@ export function readDraft(draft: RoutineDraft, now: number, saved?: { routine: R
     continuity: !room && draft.when.repeat !== "once" && draft.continuity,
     attachments: room ? [] : draft.attachments, resultsThreadId: room ? null : draft.resultsThreadId,
   };
-  const read = readRoutineVersion({ ...input, schedule: "schedule" in when ? when.schedule : undefined }, { now });
+  const { starts, onlyIf } = saved?.routine ?? {};
+  const read = readRoutineVersion({ ...input, starts, onlyIf, schedule: "schedule" in when ? when.schedule : undefined }, { now });
   if (read.ok && "schedule" in when) {
     const { schedule } = when;
+    if (!schedule) return { input, version: read.version };
     // A change that leaves out a limit of an interval keeps it, so one that is gone is said.
     return { input: { ...input, schedule: schedule.type === "interval" ? { ...schedule, weekdays: schedule.weekdays ?? null, window: schedule.window ?? null, endsAt: schedule.endsAt ?? null } : schedule }, version: read.version };
   }

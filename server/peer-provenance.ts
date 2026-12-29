@@ -36,6 +36,7 @@
 // workspace" because the shape of the first few words is what a model keys
 // on, and what the renderer strips off a stored line (src/lib/peer-message.ts).
 
+import type { RoutineRunTrigger } from "../shared/routines.ts";
 import { z } from "zod";
 import { redactSecretsInText } from "../shared/redact.ts";
 import type { WireMessage as Message } from "../shared/wire.ts";
@@ -88,7 +89,7 @@ export function workOrigin(line: RequestLine | undefined): WorkOrigin {
  * passes no line: nothing on a stored line says a routine or a webhook
  * wrote it, so one whose request record moved on proves nothing. */
 export function requestWorkOrigin({ trigger, guest, handed, continued, line }: {
-  trigger?: "schedule" | "manual" | "webhook";
+  trigger?: RoutineRunTrigger;
   guest?: boolean;
   handed?: WorkOrigin;
   continued?: WorkOrigin;

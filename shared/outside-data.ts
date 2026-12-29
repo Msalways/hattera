@@ -10,6 +10,8 @@
 
 export const OWNER_INSTRUCTIONS = "USER-CONFIGURED WEBHOOK INSTRUCTIONS";
 export const DEFAULT_INSTRUCTIONS = "DEFAULT WEBHOOK INSTRUCTIONS";
+/** Above what a person wrote for a routine that starts from an app. */
+export const ROUTINE_INSTRUCTIONS = "USER-CONFIGURED ROUTINE INSTRUCTIONS";
 const OUTSIDE_DATA = "OUTSIDE DATA";
 
 /** What a delivery says about itself. The sender writes these too, so they
@@ -59,7 +61,8 @@ export interface OutsideMessage {
 
 const MARKED = (marker: string) => new RegExp(`\\[${marker}\\]\\n([\\s\\S]*?)\\n\\[\\/${marker}\\]`);
 /** Before 2026-12 a payload's own `task` could be the instruction. */
-const TASK_MARKERS = ["AUTHENTICATED WEBHOOK TASK", OWNER_INSTRUCTIONS, DEFAULT_INSTRUCTIONS];
+const TASK_MARKERS = ["AUTHENTICATED WEBHOOK TASK", OWNER_INSTRUCTIONS, DEFAULT_INSTRUCTIONS, ROUTINE_INSTRUCTIONS];
+const ROUTINE_ALONE = new RegExp(`^${MARKED(ROUTINE_INSTRUCTIONS).source}$`);
 const NEW_BLOCK = /\[OUTSIDE DATA ([0-9a-f]{32})\]\n([^\n]*)\n([\s\S]*)\n\[\/OUTSIDE DATA \1\]$/;
 const OLD_BLOCK = "[UNTRUSTED WEBHOOK EVENT DATA]\n";
 
@@ -79,8 +82,8 @@ function readablePayload(body: string): string {
   } catch { return body; }
 }
 
-/** The parts of a message a webhook wrote, in today's form or the one before
- * it; null for any other message. */
+/** The parts of a message a webhook or an event in an app wrote, in today's
+ * form or the one before it; null for any other message. */
 export function readOutsideMessage(text: string): OutsideMessage | null {
   const block = text.match(NEW_BLOCK);
   if (block) {
@@ -94,6 +97,9 @@ export function readOutsideMessage(text: string): OutsideMessage | null {
     const payload = readablePayload(block[3]!).trim();
     return { task, ...(eventName ? { eventName } : {}), ...(payload ? { payload } : {}) };
   }
+  // Started by its time, so nothing came with it.
+  const alone = text.match(ROUTINE_ALONE)?.[1]?.trim();
+  if (alone) return { task: alone };
   const start = text.indexOf(OLD_BLOCK);
   if (start < 0) return null;
   const task = taskIn(text.slice(0, start));

@@ -25,7 +25,8 @@ import { NEEDS_YOU_INTERVAL_MS } from "./index.ts";
 import { RUNS_WINDOW_MS } from "./runs.ts";
 import { createServerNeedsYou } from "./server.ts";
 import type { StoreFailure } from "../hdb/store.ts";
-import type { SpineHealthFacts } from "./health.ts";
+import { DAMAGED } from "../hdb/damage.ts";
+import { storeFailureItems, type SpineHealthFacts } from "./health.ts";
 
 // Pepper everyone sees; Scout only Ada. The cart room holds Scout.
 const bots = [
@@ -336,6 +337,16 @@ describe("spine health", () => {
     f.setSpine(null);
     f.setStoreFailure(null);
     expect(f.needsYou.list()).toEqual([]);
+  });
+
+  it("says the way out of a damaged file, whoever noticed it and in whatever words", () => {
+    for (const why of ["database disk image is malformed", "could not record a run: file is not a database"]) {
+      expect(storeFailureItems({ status: "failing", error: new Error(why), at: 1 })[0]!.text).toBe(DAMAGED);
+    }
+    expect(storeFailureItems({ status: "failing", error: new Error("database or disk is full"), at: 1 })[0]!.text).toBe("database or disk is full");
+    // An update that failed names its own way back, which must stay.
+    const update = "Migration 0108 failed: database disk image is malformed. The copy taken before migrating is /data/copies/hattera.db.";
+    expect(storeFailureItems({ status: "not_opened", error: new Error(update), at: 1 })[0]!.text).toBe(update);
   });
 
   it("a restart after an internal error informs once, spine or no spine, and the next one is new", () => {

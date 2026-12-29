@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 
 import { canonicalJson, decodeBase64 } from "../shared/package-format.ts";
+import type { AppStart } from "../shared/routine-starts.ts";
 import type {
   PackageAgent,
   PackageConnection,
@@ -90,10 +91,16 @@ export const roomReleaseValues = (room: PackageRoom): Record<RoomPart, unknown> 
 });
 
 /** One normal form for a routine's timing on both sides, so an untouched
- * routine compares equal: absent cap → null, absent overlap → "skip". */
+ * routine compares equal: absent cap → null, absent overlap → "skip". What
+ * only a start in an app brings is there only with one, so that the stamp of
+ * every other routine stays what it was. */
 export function scheduleValue(routine: {
   runOn: string;
-  schedule: unknown;
+  schedule?: unknown;
+  starts?: readonly AppStart[] | null;
+  onlyIf?: unknown;
+  perHour?: number | null;
+  perDay?: number | null;
   durationMinutes: number;
   timeoutMinutes?: number | null;
   overlap?: string | null;
@@ -106,6 +113,11 @@ export function scheduleValue(routine: {
     timeoutMinutes: routine.timeoutMinutes ?? null,
     overlap: routine.overlap ?? "skip",
     continuity: routine.continuity === true,
+    ...(routine.starts?.length ? {
+      // Which connection it uses is the person's own choice.
+      starts: routine.starts.map(({ connection: _own, ...start }) => start),
+      onlyIf: routine.onlyIf ?? null, perHour: routine.perHour ?? null, perDay: routine.perDay ?? null,
+    } : {}),
   };
 }
 

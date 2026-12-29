@@ -174,9 +174,27 @@ describe("durable timers (P2-10)", () => {
     expect(told).toEqual([expect.stringContaining("readonly"), null]);
   });
 
+  it("says the newer reason when the database fails for another one", async () => {
+    const clock = testClock();
+    const hdb = open();
+    const told: (string | null)[] = [];
+    const timers = createTimerService(hdb, { now: clock.now, alarm: clock.alarm, report: () => undefined, database: (failure) => told.push(failure) });
+    timers.handle("backup", () => undefined);
+    timers.schedule("backup", "daily", clock.now() + 1_000);
+    await timers.start();
+    hdb.db.exec("PRAGMA query_only = ON");
+    await clock.advance(1_000);
+    await timers.catchUp();
+    hdb.db.exec("PRAGMA query_only = OFF");
+    hdb.db.exec("ALTER TABLE timers RENAME TO away");
+    await timers.catchUp();
+    await timers.catchUp();
+    expect(told).toEqual([expect.stringContaining("readonly"), expect.stringContaining("no such table")]);
+  });
+
   it("knows routing's kinds by name; the rest are the store's", () => {
     expect([...SPINE_TIMER_KINDS].sort()).toEqual(["capacity_recheck", "evidence_prune", "lead_switch_back", "lease_expiry", "review_recheck", "review_wait_deadline", "run_resume", "workspace_janitor"]);
-    expect(TIMER_KINDS.filter((kind) => !SPINE_TIMER_KINDS.includes(kind))).toEqual(["outbox_retry", "backup"]);
+    expect(TIMER_KINDS.filter((kind) => !SPINE_TIMER_KINDS.includes(kind))).toEqual(["outbox_retry", "backup", "old_records"]);
   });
 
   it("tries a handler that throws again later, then stops and says so", async () => {
@@ -194,6 +212,39 @@ describe("durable timers (P2-10)", () => {
     expect(calls).toBe(MAX_ATTEMPTS);
     expect(timers.history("outbox_retry", "row-1")).toEqual([expect.objectContaining({ state: "fired", attempts: MAX_ATTEMPTS })]);
     expect(reports.at(-1)).toContain("is not tried again");
+  });
+
+  it("does not give up a timer whose work fails for a full disk alone", async () => {
+    const clock = testClock();
+    const timers = createTimerService(open(), { now: clock.now, alarm: clock.alarm, report: () => undefined });
+    let calls = 0;
+    timers.handle("backup", () => {
+      if (++calls <= MAX_ATTEMPTS + 2) throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 });
+    });
+    timers.schedule("backup", "daily", clock.now());
+    await timers.start();
+    await clock.advance(24 * 3_600_000);
+    expect(calls).toBe(MAX_ATTEMPTS + 3);
+  });
+
+  it("does a timer again whose failure could not be written down either", async () => {
+    const clock = testClock();
+    const hdb = open();
+    const timers = createTimerService(hdb, { now: clock.now, alarm: clock.alarm, report: () => undefined });
+    let calls = 0;
+    timers.handle("backup", () => {
+      if (++calls > 1) return;
+      // The disk fills up between the claim and the work.
+      hdb.db.exec("PRAGMA query_only = ON");
+      hdb.db.exec("DELETE FROM timers");
+    });
+    timers.schedule("backup", "daily", clock.now() + 1_000);
+    await timers.start();
+    await clock.advance(1_000);
+    expect(timers.pending({ kind: "backup", ref: "daily" })).toEqual([]);
+    hdb.db.exec("PRAGMA query_only = OFF");
+    await clock.advance(24 * 3_600_000);
+    expect(calls).toBe(2);
   });
 
   it("keeps the alarm to at most an hour, so a far timer is reached in steps", async () => {

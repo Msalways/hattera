@@ -183,13 +183,15 @@ export function createBotPackageExport(input: {
     // Package v1 only has a single-agent routine shape. Silently exporting a
     // room goal as a bot task would change what it does after import, so keep
     // it out until the portable format can name a package-local room.
-    if (routine.target === "room-goal") return [];
+    // The same holds for a start in an app, which no package can hold yet.
+    if (routine.target === "room-goal" || routine.starts?.length || !routine.schedule) return [];
     const agent = idToKey.get(routine.botId);
     if (!agent) return [];
     return [{
       key: portableKey(routine.name, `routine-${index + 1}`, routineKeys),
       agent,
       ...travellingRoutine(routine),
+      schedule: routine.schedule,
       enabledAfterInstall: false as const,
     }];
   });
@@ -256,6 +258,7 @@ export type TeamExportSkipReason =
   | "insecure_address"
   | "files_not_shared"
   | "lead_not_in_group_chat"
+  | "starts_from_app"
   | "notes_too_large"
   | "skill_changed"
   | "skill_conflict"
@@ -684,12 +687,19 @@ export function createTeamPackageExport(input: TeamExportInput): TeamExportResul
       skipped.push({ part: `routines[${key}]`, reason: "lead_not_in_group_chat" });
       return [];
     }
+    // A package has no place yet for a start in an app or its conditions, and
+    // without them the routine would run at other times and on other things.
+    if (routine.starts?.length || !routine.schedule) {
+      skipped.push({ part: `routines[${key}]`, reason: "starts_from_app" });
+      return [];
+    }
     if (routine.attachments?.length) skipped.push({ part: `routines[${key}].attachments`, reason: "files_not_shared" });
     return [{
       key,
       agent,
       ...(goal ? { room: roomKeys.get(routine.groupId!)! } : {}),
       ...travellingRoutine(routine),
+      schedule: routine.schedule,
       enabledAfterInstall: routine.enabled,
     }];
   });

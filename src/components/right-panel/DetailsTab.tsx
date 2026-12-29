@@ -14,8 +14,7 @@ import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { PHONE_SCREEN, useMediaQuery } from "@/lib/use-media-query";
 import { requestNotificationPermission } from "@/lib/notify";
 import { api, request } from "@/lib/api";
-import { routineState } from "@/lib/routine-words";
-import { scheduleLabel } from "@/lib/schedule-label";
+import { routineState, whenWords } from "@/lib/routine-words";
 import { botUsage, formatTokens, formatUsd, hasFiniteCost } from "@/lib/usage";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
@@ -348,7 +347,7 @@ export function DetailsTab({ bot: profile }: { bot: Bot }) {
                 <li key={routine.id} className="flex min-w-0 items-center gap-2 text-[12.5px]">
                   <span className={cn("size-1.5 shrink-0 rounded-full", routineState(routine) === "on" ? "bg-success" : "bg-hairline")} aria-hidden />
                   <span className="min-w-0 flex-1 truncate text-ink">{routine.name}</span>
-                  <span className="shrink-0 text-ink-tertiary">{scheduleLabel(routine.schedule)}</span>
+                  <span className="shrink-0 text-ink-tertiary">{whenWords(routine)}</span>
                 </li>
               ))}
             </ul>

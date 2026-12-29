@@ -442,6 +442,9 @@ export type BotVisibility = "everyone" | "admins" | { people: string[] };
 export interface ResolvedSender {
   name: string;
   id?: string;
+  /** Their session may only chat, so a bot they ask may do no more for them
+   * than they could themselves. */
+  chatOnly?: true;
 }
 
 /** Who answered a card: a signed-in person (named as their messages are), the

@@ -66,6 +66,7 @@ function harness(
     opensCard: boolean,
   ) => { ok: true } | { ok: false; status: number; error: string },
   autoApply?: DirectApplyCheck,
+  appProblem: () => string | null = () => null,
 ) {
   const clock = { now: start };
   const dir = mkdtempSync(join(tmpdir(), "omb-routine-request-"));
@@ -77,6 +78,7 @@ function harness(
     goalState: () => "busy",
     createTask: () => null,
     startTurn: async () => {},
+    appProblem,
   });
   const store = new MemoryStore();
   const service = new RoutineRequestService({
@@ -1528,7 +1530,7 @@ describe("RoutineRequestService", () => {
       requestId: proposal.requestId,
       behavior: "allow",
     })).toMatchObject({ claimed: true, state: "invalid", status: 409 });
-    expect(routines.listRoutines()[0]!.schedule.type).toBe("daily");
+    expect(routines.listRoutines()[0]!.schedule!.type).toBe("daily");
     expect(store.messagesFor("thread-a")[0]!.card).toMatchObject({ expired: true, held: expect.stringMatching(/now in the past/) });
   });
 
@@ -1563,7 +1565,7 @@ describe("RoutineRequestService", () => {
       .toEqual({ claimed: true, state: "invalid", error: expired, status: 409 });
     expect(service.resolve({ botId: "bot-a", threadId: "thread-a", requestId: proposal.requestId, behavior: "deny" }))
       .toEqual({ claimed: true, state: "invalid", error: expired, status: 409 });
-    expect(routines.listRoutines()[0]!.schedule.type).toBe("daily");
+    expect(routines.listRoutines()[0]!.schedule!.type).toBe("daily");
     const card = store.messagesFor("thread-a")[0]!.card!;
     expect(card).toMatchObject({ expired: true, options: [] });
     expect(card.answered).toBeUndefined();
@@ -1907,6 +1909,35 @@ describe("a bot's own routine changes", () => {
     expect(cards.every((card) => card.autoApplied && card.answered === "allow" && card.options.length === 0)).toBe(true);
     expect(cards[0]!.routineRequest?.undo).toMatchObject({ name: "Morning brief", schedule: { type: "daily" } });
     expect(cards[1]!.routineRequest?.undo).toMatchObject({ name: "Renamed brief", before: { name: "Morning brief" } });
+  });
+
+  it("turns on no routine that starts from an app for someone who may only chat, by itself, on a card or by Undo", async () => {
+    const { service, routines } = own();
+    const starts = [{ kind: "app" as const, id: "mail", app: "postbox", start: "mail-arrived", connection: "post:mine" }];
+    const app = routines.create({ botId: "bot-a", name: "Mail", prompt: "Read it.", starts, enabled: false });
+    const timed = routines.create({ botId: "bot-a", name: "Timed", prompt: "Digest.", enabled: false, schedule: { type: "daily", time: "09:00", weekdays: [1] } });
+    const isOn = (id: string) => routines.listRoutines().find((routine) => routine.id === id)!.enabled;
+    const ask = (proposal: RoutineProposalInput, chatOnly: boolean) =>
+      service.submit({ botId: "bot-a", threadId: "ask-thread", proposal, chatOnly: () => chatOnly });
+    await expect(ask({ action: "resume", routineId: app.id }, true)).rejects.toMatchObject({ message: expect.stringContaining("all rights") });
+    expect(isOn(app.id)).toBe(false);
+    // One with only a time is theirs to ask for, as before.
+    await ask({ action: "resume", routineId: timed.id }, true);
+    expect(isOn(timed.id)).toBe(true);
+    // What such a session asked for may still be confirmed by someone with all rights.
+    const card = await service.propose({ botId: "bot-a", threadId: "ask-thread", proposal: { action: "resume", routineId: app.id }, chatOnly: () => true });
+    const answer = (chatOnly: boolean) => service.resolve({ botId: "bot-a", threadId: "ask-thread", requestId: card.requestId, behavior: "allow", chatOnly });
+    expect(answer(true)).toMatchObject({ state: "invalid", error: expect.stringContaining("all rights") });
+    expect(isOn(app.id)).toBe(false);
+    expect(answer(false)).toMatchObject({ state: "applied" });
+    expect(isOn(app.id)).toBe(true);
+    // Undo of a pause would turn it on again.
+    const paused = await ask({ action: "pause", routineId: app.id }, true);
+    const putBack = (chatOnly: boolean) => service.undo({ botId: "bot-a", threadId: "ask-thread", requestId: paused.requestId, chatOnly });
+    putBack(true);
+    expect(isOn(app.id)).toBe(false);
+    putBack(false);
+    expect(isOn(app.id)).toBe(true);
   });
 
   it("keeps the card for another bot's routine at Ask, and in a guest-driven turn", async () => {
