@@ -91,8 +91,33 @@ D's ten jobs, in order, with the model Hattera picked. The Chief ran on Sonnet.
 | Requests to a model | 13 | 85 |
 | All tokens | 0.74M | 4.08M |
 
-A team costs far more than one chat on an app this small. A was not run on
-`notebook`, and B and E have not been run at all.
+**`notebook`, Claude Code alone (A), Sonnet 5.6, next to the teams:**
+
+| Build and change together | A | C | D |
+|---|---|---|---|
+| Hidden checks | 27/27, 37/37 | 27/27, 37/37 | 27/27, 37/37 |
+| Requests to a model | 11 | 108 | 104 |
+| Processed | 93,045 | 636,858 | 748,769 |
+| Read again | 717,208 | 9,901,513 | 5,687,753 |
+| Written | 55,675 | 213,290 | 200,045 |
+| All tokens | 865,928 | 10,751,661 | 6,636,567 |
+
+One chat uses far fewer tokens than a team on apps of this size: D used 7.7 times
+as many as A here, and 5.5 times as many on `trip`.
+
+The hidden checks do not cover the two defects D's first review of the change
+found. Tried afterwards on the three finished apps:
+
+| Case | A | C | D |
+|---|---|---|---|
+| Both sides add the same line, one also edits the line next to it: the line is in the merge once | **no, twice, and no conflict reported** | yes | yes |
+| The same with a blank or repeated line in the page (the second review's case) | **no** | yes | yes |
+| `ROUND(1.1*3, 15)` is 3.3 | **no** | yes | yes |
+
+These cases come from D's own reviews, so they favour D, and this is one run of
+each. They show what a review can catch, not how often it does.
+
+B and E have not been run at all.
 
 ## Reading the numbers
 
