@@ -181,7 +181,7 @@ Hattera's difference is where the notes belong. They are tied to the bot, so a c
 - Routines that are on stay on. Those a bot had turned on are listed once for you to look at.
 - If you use the opt-in features, the model tiers are replaced by five levels. Look at them once under **Settings, Model routing**.
 
-[Everything since 3.1.0](https://github.com/Msalways/hattera/compare/v3.1.0...main)
+[Everything since 3.1.0](https://github.com/Msalways/hattera/compare/v3.1.0...v3.2.0)
 
 **Next:** routines that start when something happens in an app, setting those up by asking a bot, and going through many files one by one without forgetting any.
 
