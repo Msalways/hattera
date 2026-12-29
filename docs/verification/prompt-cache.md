@@ -19,11 +19,11 @@ each engine follows it, also when its process has closed and starts again:
 
 | Engines | Lasting instructions | Changed notes | Test |
 |---|---|---|---|
-| Claude | At launch, with the notes of that moment. The next process on the conversation gets the same bytes (`LaunchPrompts`) | In the message | `claude.test.ts` |
-| Codex | Developer instructions, without notes | In the message | `codex.test.ts`, `codex-instructions.test.ts` |
-| ACP engines (OpenCode, Gemini, Grok, Kimi, Qwen, Cursor, Droid, Cline, Hermes, Antigravity, custom) | In the session's first message | In the message | `acp/acp.test.ts` |
-| pi | In the session's first message | In the message | `pi.test.ts` |
-| API engines (OpenAI-compatible, Grok, Mistral, Groq, Cerebras, MiniMax) | System message, without notes | In the message, and replayed as sent | `openai-compat.test.ts` |
+| Claude | At launch, with the notes of that moment. The next process on the conversation gets the same bytes (`LaunchPrompts`) | In the message | `server/drivers/claude.test.ts` |
+| Codex | Developer instructions, without notes | In the message | `server/drivers/codex.test.ts`, `server/drivers/codex-instructions.test.ts` |
+| ACP engines (OpenCode, Gemini, Grok, Kimi, Qwen, Cursor, Droid, Cline, Hermes, Antigravity, custom) | In the session's first message | In the message | `server/drivers/acp/acp.test.ts` |
+| pi | In the session's first message | In the message | `server/drivers/pi.test.ts` |
+| API engines (OpenAI-compatible, Grok, Mistral, Groq, Cerebras, MiniMax) | System message, without notes | In the message, and replayed as sent | `server/drivers/openai-compat.test.ts` |
 
 A new engine has to follow both rules, with a test of its own.
 

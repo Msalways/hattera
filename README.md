@@ -227,7 +227,9 @@ A team of three bots (Chief, Builder, Verifier) built a web app of seven modules
 
 The saving is in text read again: a routed piece of work starts in a fresh chat, so each step carries about 37% less.
 
-**What this does not show:** it is one run of each, on 29 December 2026, with Claude models only. It does not separate the effect of fresh chats from that of the models chosen. A token of a larger model can also count for more of a plan. And it compares the team with itself: on a smaller app, one Claude Code chat used far fewer tokens than the routed team. [The method, all figures, and how to run it yourself](evals/live/token-bench/README.md#results)
+**Fewer tokens is not a lower price here.** Opus did the hard work, and its tokens cost twice as much as Sonnet's. At Anthropic's list prices of that day the routed run comes to 11 to 16% more, not less.
+
+**What this does not show:** it is one run of each, on 29 December 2026, with Claude models only. It does not separate the effect of fresh chats from that of the models chosen. And it compares the team with itself: on a smaller app, one Claude Code chat used far fewer tokens than the routed team. [The method, all figures, and how to run it yourself](evals/live/token-bench/README.md#results)
 
 <details>
 <summary>How a delegated result moves through checks and review</summary>

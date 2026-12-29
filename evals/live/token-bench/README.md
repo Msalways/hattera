@@ -57,6 +57,10 @@ fixes in [prompt-cache.md](../../../docs/verification/prompt-cache.md).
 
 - D processed 18% more new text and read 43% less again. Its chats are shorter:
   each piece of work starts in a new one, and Hattera passes reviews on itself.
+- **By list price D comes to 11 to 16% more than C.** Per token Opus 5.6 costs
+  twice as much as Sonnet 5.6, and Haiku 5.5 a tenth or less. Opus is 28% of
+  D's tokens and about 61% of its price. The range is for text stored in the
+  cache for five minutes or for an hour. A plan's own limits may count otherwise.
 - Whether the choice of models saved anything is not known. That takes a run
   of D with Sonnet at every level.
 - About 2.45M of D's tokens went to doing the change again and reviewing it again.
