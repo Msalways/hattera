@@ -13,7 +13,7 @@
 //   `capacity_recheck` timer (P2-10) while anything waits, so a release no
 //   event announced is still seen. First in, first out per target: once an
 //   entry of a target cannot start, no later entry of that target starts in
-//   the same pass.
+//   the same pass. One held for a usage limit (hold.ts) is passed over.
 // - Rows live in hattera.db, so a queued run survives a restart.
 //
 // `plan` is pure: the runtime says which bots an entry may use and how many
@@ -53,6 +53,9 @@ export interface Candidates {
   why?: string;
   /** The kind of that why, when `bots` is empty. */
   cause?: UnservableCause;
+  /** It may not start yet, whatever slot is free (hold.ts): it is passed
+   * over and holds up nobody behind it. */
+  held?: boolean;
 }
 
 export interface PlanInput {
@@ -156,6 +159,7 @@ export function createRunQueue(hdb: { db: DatabaseSync }, now: () => number = Da
           plan.unservable.push({ entry, why: candidates.why ?? "nothing can take it any more", cause: candidates.cause ?? null });
           continue;
         }
+        if (candidates.held) continue;
         const open = [...new Set(candidates.bots)].filter((botId) => freeOf(botId) > 0)
           .sort((a, b) => freeOf(b) - freeOf(a) || input.runsToday(a) - input.runsToday(b) || (a < b ? -1 : a > b ? 1 : 0));
         const chosen = open[0];

@@ -34,8 +34,9 @@ import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { placeName } from "./levels.ts";
 import { asOwnerSaid, asSaidBefore, type WorkSoFar } from "./work-so-far.ts";
 import { GENERAL_ROLE } from "./roles.ts";
-import { decide, levelOf, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { decide, levelOf, type DecideRequest, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { deliveredWork } from "./assurance.ts";
+import { decideOnceReset, holdable } from "./hold.ts";
 import { SCRIPT_NOTE } from "../lead-review/script-note.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { parseRiskAsk, riskLine, type Risk, type RunRisk } from "./risk.ts";
@@ -429,6 +430,10 @@ export interface RoutedSelection {
   decision: RouteDecisionDraft | null;
 }
 
+/** A selection, or why there is none now. `held`: only usage limits stand in
+ * the way, and this is what may run at `until` (hold.ts). */
+export type RoutedOrHeld = { ok: true; value: RoutedSelection } | { ok: false; error: string; held?: RoutedSelection & { until: number } };
+
 /** The lead asking, and the selection it runs on itself (for vendor
  * neutrality). */
 export interface RouteRequesterInfo {
@@ -463,7 +468,7 @@ export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get">, so
  * `approvalMode` is the level the run will ask for (P2-23): the router keeps
  * it on engines that have it. */
 export function routeSelection(request: RouteRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun,
-  approvalMode?: ApprovalMode): Parsed<RoutedSelection> {
+  approvalMode?: ApprovalMode): RoutedOrHeld {
   const policy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   let pick: PoolKey | undefined;
@@ -489,7 +494,7 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
   }
   const { alongside } = requester;
   const { ownerLevel, said, ...checks } = redo?.soFar ?? {};
-  const decided = decide(world, {
+  const asked: DecideRequest = {
     role: role!,
     profile: asOwnerSaid(asSaidBefore(profileOf(request), said), ownerLevel),
     constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...checks,
@@ -499,15 +504,20 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     ...(pick ? { pick } : {}),
     ...(request.reason?.trim() ? { reason: request.reason.trim() } : named ? { reason: "the work names no role, so the lead named the model" } : {}),
     brandFree: leadLabel,
-  });
+  };
+  const selected = (decision: RouteDecisionDraft): Parsed<RoutedSelection> => {
+    if (named) return { ok: true, value: { selection: named, source: "lead", roleId: null, decision } };
+    const frozen = freeze(decision.chosen, request.effort, facts);
+    return frozen.ok ? { ok: true, value: { selection: frozen.value, source: selectionSourceOf(decision), roleId: role!.roleId, decision } } : frozen;
+  };
+  const decided = decide(world, asked);
   if (!decided.ok) {
     const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection), role!.roleId);
-    return { ok: false, error: redo && !redo.soFar.evidence && decided.code === "evidence-required" ? `Run ${redo.run.id} did not fail a check that has not moved its work yet, so the work stays at its level. Re-split the task or sharpen the brief first.\n${text}` : text };
+    const later = decided.code === "no-candidates" ? decideOnceReset(world, asked) : null;
+    const held = later ? selected(later.decision) : null;
+    return { ok: false, ...(held?.ok ? { held: { ...held.value, until: later!.until } } : {}), error: redo && !redo.soFar.evidence && decided.code === "evidence-required" ? `Run ${redo.run.id} did not fail a check that has not moved its work yet, so the work stays at its level. Re-split the task or sharpen the brief first.\n${text}` : text };
   }
-  if (named) return { ok: true, value: { selection: named, source: "lead", roleId: null, decision: decided.decision } };
-  const frozen = freeze(decided.decision.chosen, request.effort, facts);
-  if (!frozen.ok) return frozen;
-  return { ok: true, value: { selection: frozen.value, source: selectionSourceOf(decided.decision), roleId: role!.roleId, decision: decided.decision } };
+  return selected(decided.decision);
 }
 
 /** What the router is told of a request's work. */
@@ -892,8 +902,10 @@ export interface Delegations {
   /** A handoff ended without its turn running (dropped, expired, refused). */
   handoffEnded(handoffId: string, status: string, why: string | undefined): Run | null;
   /** The router's next candidate for a run settle sent to reroute, or the
-   * lead's report when there is none (the run is then failed). */
-  planReroute(runId: string, world: RouterWorld, roles: readonly RolePolicy[]): { ok: true; plan: ReroutePlan } | { ok: false; report: string };
+   * lead's report when there is none (the run is then failed). `wait`: there
+   * is none, but the run's own account resets soon enough (hold.ts): it is
+   * parked in its thread until then, and nobody is told it failed. */
+  planReroute(runId: string, world: RouterWorld, roles: readonly RolePolicy[]): { ok: true; plan: ReroutePlan } | { ok: false; report: string; wait?: Extract<Recovery, { kind: "wait" }> };
   /** The rerouted run's thread exists: end the failed run, open the new one
    * in that thread, record the decision and one `recovery` ModelChange of
    * scope run. Returns the new run and its worker's first message. */
@@ -960,6 +972,16 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     if (action.kind === "reroute" && recovery.chainReview?.(run.id)) return { kind: "report", reason: "review" };
     // Only a run that ran can park; one that never started moves on.
     return action.kind === "wait" && run.status !== "running" ? { kind: "reroute" } : action;
+  }
+
+  /** Parks a run until its account resets. Parked and its resume written
+   * together, so a restart finds a waiting run with its timer, never one
+   * without. */
+  function park(run: Run, until: number): void {
+    runs.atomic(() => {
+      runs.transition(run.id, "waiting", { waitKind: "quota", reason: `quota: resumes at ${new Date(until).toISOString()}` });
+      recovery!.resumeAt(run.id, until);
+    });
   }
 
   /** The result as it is kept: with the server's check state, and never
@@ -1120,12 +1142,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           const progress = Boolean(partial) || (tokens.get(run.id)?.output ?? 0) > 0;
           pending.set(run.id, { failureClass, failure, progress, lastText: partial?.summary ?? (outcome.lastText?.trim() || null) });
           if (action.kind === "wait") {
-            // Parked and its resume written together, so a restart finds
-            // a waiting run with its timer, never one without.
-            runs.atomic(() => {
-              runs.transition(run.id, "waiting", { waitKind: "quota", reason: `quota: resumes at ${new Date(action.until).toISOString()}` });
-              recovery!.resumeAt(run.id, action.until);
-            });
+            park(run, action.until);
             return { ok: false, reply: "", failure, recovery: { kind: "wait", runId: run.id, until: action.until } };
           }
           if (failureClass === "unknown_model") recovery?.markUnavailable(keyOf(run), `the engine did not know ${run.requested.model} (run ${run.id})`);
@@ -1202,6 +1219,13 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(decision?.level && ownerLevel === null && (constraints.evidence?.failed || constraints.reached) ? { reached: decision.level } : {}),
       }, avoid });
       if (!rerouted.ok) {
+        // Nothing else can take it: its own thread goes on at the reset,
+        // which costs less than the same work from the start.
+        const limit = failed.failureClass === "quota" && run.status === "running" ? recovery?.headroom(run.requested.instanceId) : null;
+        if (limit?.status === "limited" && holdable(limit.until, world.now)) {
+          park(run, limit.until);
+          return { ok: false, report: `run ${runId} waits until ${new Date(limit.until).toISOString()}`, wait: { kind: "wait", runId, until: limit.until } };
+        }
         const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submittedOf(run));
         forget(runId);
         return { ok: false, report };

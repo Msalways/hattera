@@ -654,6 +654,7 @@ import type { RouterWorld } from "./routing/router.ts";
 import type { LeadSelection, ModelMention, MoneyQuestion, RolePolicy } from "../shared/routing.ts";
 import { NEEDS_YES } from "./routing/usable.ts";
 import { levelsToEnv, offeredLevels } from "./routing/levels.ts";
+import { heldBack } from "./routing/hold.ts";
 import { setOwnerLevel } from "./routing/work-so-far.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
@@ -12281,7 +12282,7 @@ function continueDelegatedRun(threadId: string, watched: DelegationWatched, reco
   }
   void (async () => {
     const planned = spine.delegations.planReroute(recovery.runId, await spineRouterWorld(spine), spineRoles(spine));
-    if (!planned.ok) return report(planned.report);
+    if (!planned.ok) return planned.wait ? recoverDelegatedRun(threadId, watched, planned.wait) : report(planned.report);
     const { plan } = planned;
     const worker = store.bot(plan.botId);
     const task = worker && !peerHandoffRefusal(lead, worker)
@@ -12776,7 +12777,7 @@ function askHeldByQueue(node: RoomHandoff, bot: BotRecord): boolean {
     const roles = spineRoles(spine);
     // A run waiting on a role is ahead only when this bot is one of that
     // role's usable bots for its requester (queuedRunCandidates).
-    const ahead = spine.queue.entries().some((entry) => entry.target.kind === "bot" ? entry.target.id === bot.id
+    const ahead = spine.queue.entries().some((entry) => heldBack(spine, entry) !== null ? false : entry.target.kind === "bot" ? entry.target.id === bot.id
       : entry.kind === "run" && queuedRunCandidates(spine, entry, roles, runtimeQueueAccess).bots.includes(bot.id));
     if (!ahead && !roomMemberBusy(bot)) return false;
     spine.queue.enqueue({ kind: "room_ask", ref: node.id, target: { kind: "bot", id: bot.id } });

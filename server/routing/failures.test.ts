@@ -511,11 +511,11 @@ describe("delegated run failures (P1-16)", () => {
     });
   });
 
-  it("no candidate left: the run fails with no-candidate and the exclusion list, back to the lead", () => {
+  it("no candidate left, and no reset soon enough to wait for (hold.test.ts): the run fails with no-candidate and the exclusion list, back to the lead", () => {
     const spine = spineWithPool();
-    for (const instanceId of ["acct-b", "acct-c", "acct-p"]) spine.quota.recordLimitError(instanceId, { message: "usage limit reached", resetsAt: Date.now() + 3 * 3_600_000 });
+    for (const instanceId of ["acct-b", "acct-c", "acct-p"]) spine.quota.recordLimitError(instanceId, { message: "usage limit reached", resetsAt: Date.now() + 7 * 3_600_000 });
     const run = delegated(spine, "acct-a", "thread-1");
-    noteTurnError({ instanceId: "acct-a", threadId: "thread-1", message: "You've hit your usage limit for this session.", resetsAt: Date.now() + 3 * 3_600_000 });
+    noteTurnError({ instanceId: "acct-a", threadId: "thread-1", message: "You've hit your usage limit for this session.", resetsAt: Date.now() + 7 * 3_600_000 });
     expect(settleDelegatedRun("thread-1", failed)?.recovery?.kind).toBe("reroute");
     const planned = spine.delegations.planReroute(run.id, world(spine), roles(spine));
     expect(planned.ok).toBe(false);
