@@ -442,6 +442,9 @@ export interface RouteRequesterInfo {
   /** The accounts of the runs it handed out that have not ended, one for
    * each: the next one is shared over the others (router.ts). */
   alongside?: readonly string[];
+  /** The models kept free to review the work (keep-reviewer.ts): left out
+   * while another can do it. */
+  keep?: readonly PoolKey[];
 }
 
 /** A re-delegation of an ended run (P1-16), with what the checks of its work
@@ -492,13 +495,13 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     const { instanceId, model, variant } = entryOf(world.pool, { instanceId: pick.instanceId, model: pick.model })!;
     pick = { instanceId, model, variant };
   }
-  const { alongside } = requester;
+  const { alongside, keep } = requester;
   const { ownerLevel, said, ...checks } = redo?.soFar ?? {};
   const asked: DecideRequest = {
     role: role!,
     profile: asOwnerSaid(asSaidBefore(profileOf(request), said), ownerLevel),
     constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...checks,
-      ...(alongside?.length ? { alongside } : {}) },
+      ...(alongside?.length ? { alongside } : {}), ...(keep?.length ? { keep } : {}) },
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
     ...(pick ? { pick } : {}),

@@ -1228,11 +1228,20 @@ describe("rounds: rework, the next review, and the chain's end", () => {
       expect(await reasonOf(() => world(LEVELS_POOL.filter((found) => found.tier === "normal").map((found) => ({ ...found, identity: notKnown("maker-unknown") }))))).toContain("It stays on its model: nothing in normal is known to be another model, and nothing above it can run now.");
     });
 
-    it("at the top, to another provider's model there that is known to be another one", async () => {
-      const top = [{ ...entry("acct-a", "alpha-1", "vendor-a", "normal"), identity: known("alpha-1") }, { ...entry("acct-b", "beta-1", "vendor-b", "normal"), identity: known("beta-1") }];
+    it("at the top, to another provider's model there that is known to be another one, while a third can review it", async () => {
+      const top = [["acct-a", "alpha-1", "vendor-a"], ["acct-b", "beta-1", "vendor-b"], ["acct-c", "gamma-1", "vendor-c"]].map(([account, model, vendor]) => ({ ...entry(account!, model!, vendor!, "normal"), identity: known(model!) }));
       const { made, decisions } = await reworks(() => world(top));
       expect(made[0]!.requested).toMatchObject({ instanceId: "acct-b", model: "beta-1" });
       expect(decisions[0]).toMatchObject({ level: "normal", concerns: ["moved-up"], why: expect.stringContaining("Another model there takes it.") });
+    });
+
+    it("stays on its model when the only other one is needed to review it again", async () => {
+      const two = [["acct-a", "alpha-1", "vendor-a", "normal"], ["acct-b", "beta-2", "vendor-b", "hard"]].map(([account, model, vendor, level]) => ({ ...entry(account!, model!, vendor!, level!), identity: known(model!) }));
+      const { spine, run, made } = await reworks(() => world(two));
+      expect(made[0]!.requested).toMatchObject({ instanceId: "acct-a", model: "alpha-1" });
+      expect(spine.runs.transitions(made[0]!.id)[0]!.reason).toContain("the only other model that could do it is kept free to review it");
+      runQueued(spine, made[0]!.id, "builder-bot", result({ summary: "fixed" }));
+      expect(await ensureReview(spine, context(two), run.id)).toMatchObject({ kind: "queued" });
     });
   });
 

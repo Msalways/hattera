@@ -20,7 +20,7 @@
 // block, after the turn capability is checked, with that turn's capability
 // and its sender. Every runtime fact comes in through the deps.
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import type { RolePolicy } from "../../shared/routing.ts";
+import type { PoolKey, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
@@ -49,6 +49,7 @@ import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts"
 import { reviewPossible } from "./assurance.ts";
 import { willBeJudged } from "./judged.ts";
 import { heldBack } from "./hold.ts";
+import { keptForSlice } from "./keep-reviewer.ts";
 import { workSoFar } from "./work-so-far.ts";
 import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
@@ -482,8 +483,16 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const alongside = [...spine.runs.askedBy(from.id).filter((run) => run.requester?.threadId === fromThreadId && run.parentRunId === null && (run.status === "queued" || run.status === "running"))
       .map((run) => run.requested.instanceId), ...deps.askedAccounts?.(from.id, fromThreadId) ?? [], ...spine.inUse.taken(requesting)];
     const relatedRun = withMakers(spine, world, related?.value, checked);
-    const selected = routeSelection({ ...request, risk: risk.level, judged }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId), alongside }, deps.engineFacts, redo?.value, relatedRun,
+    const routeOn = (keep: readonly PoolKey[]) => routeSelection({ ...request, risk: risk.level, judged }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId), alongside, keep }, deps.engineFacts, redo?.value, relatedRun,
       deps.runApprovalMode(from, fromThreadId, target));
+    // The last model that could review high-risk work does not make a part of
+    // it, while another can and neither the lead nor the owner said which.
+    const servedBy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, deps.roles(spine));
+    const keep = request.selection || redo?.value.soFar.ownerLevel || !servedBy.ok || !servedBy.value ? [] : keptForSlice(spine.chains, world, deps.roles(spine), {
+      role: servedBy.value, risk: risk.level, grouped: Boolean(request.reviewGroup), redoes: redo?.value.run.id ?? null,
+      groupId: request.reviewGroup ? spine.chains.groupByLabel(requesting, request.reviewGroup)?.id ?? null : null });
+    const kept = keep.length ? routeOn(keep) : null;
+    const selected = kept?.ok ? kept : routeOn([]);
     // Only usage limits keep it from starting, and they end soon: the run is
     // kept and starts then, in place of a refusal the lead asks about again
     // and again (hold.ts).
