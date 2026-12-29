@@ -1,6 +1,7 @@
 // K4: the Terminal tab's sessions, against a fake pty. No shell is started
 // here; the real one is server/terminal/pty.e2e.test.ts, run in CI.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionProcess } from "../routing/processes.ts";
 import type { TerminalShell } from "./env.ts";
 import type { Pty } from "./pty.ts";
 import { createTerminalSessions, type TerminalAudit } from "./sessions.ts";
@@ -31,6 +32,8 @@ let clock: number;
 let ptys: FakePty[];
 let audits: { event: TerminalAudit; actor: string }[];
 let groupSignals: [number, string][];
+/** What the system says runs; an Error when it does not answer. */
+let running: SessionProcess[] | Error;
 
 function manager(options: { maxSessions?: number; idleMs?: number; platform?: NodeJS.Platform } = {}) {
   return createTerminalSessions<string>({
@@ -41,6 +44,7 @@ function manager(options: { maxSessions?: number; idleMs?: number; platform?: No
     },
     audit: (event, actor) => audits.push({ event, actor }),
     killGroup: (pid, signal) => { groupSignals.push([pid, signal]); },
+    processes: async () => { if (running instanceof Error) throw running; return running; },
     now: () => clock,
     killGraceMs: 2_000,
     // The POSIX path (process groups, SIGHUP) unless a test asks for Windows:
@@ -67,6 +71,7 @@ beforeEach(() => {
   ptys = [];
   audits = [];
   groupSignals = [];
+  running = [];
 });
 afterEach(() => vi.useRealTimers());
 
@@ -94,19 +99,93 @@ describe("terminal sessions", () => {
     expect(out.ends).toEqual([{ reason: "closed" }]);
   });
 
-  it("ends the shell's whole process group: SIGHUP, then SIGKILL after the grace period", () => {
+  it("ends the shell's whole process group: SIGHUP, then SIGKILL after the grace period", async () => {
     const sessions = manager();
     const opened = sessions.open(request("s1", "t1"));
     if (!opened.ok) throw new Error("not opened");
     const pid = ptys[0]!.pid;
     opened.session.close("closed");
+    await vi.advanceTimersByTimeAsync(0);
     expect(groupSignals).toEqual([[pid, "SIGHUP"]]);
     expect(ptys[0]!.killed).toEqual(["SIGHUP"]);
-    vi.advanceTimersByTime(2_000);
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(groupSignals).toEqual([[pid, "SIGHUP"], [pid, "SIGKILL"]]);
     // Closing twice does nothing more.
     opened.session.close("closed");
     expect(audits.filter(({ event }) => event.kind === "end")).toHaveLength(1);
+  });
+
+  describe("the jobs of the shell's session", () => {
+    const one = (pid: number, group: number, session: string | null, startTime = "then"): SessionProcess => ({ pid, group, session, startTime });
+    /** Closes a shell while `before` runs, and says what was signalled at once
+     * and, with `after` running, at the end of the grace period. */
+    async function closed(before: (shell: number) => SessionProcess[] | Error, after: (shell: number) => SessionProcess[] | Error, exits = true) {
+      groupSignals = [];
+      const opened = manager().open(request("s1", "t1"));
+      if (!opened.ok) throw new Error("not opened");
+      const pty = ptys.at(-1)!;
+      running = before(pty.pid);
+      opened.session.close("closed");
+      await vi.advanceTimersByTimeAsync(0);
+      const hungUp = groupSignals.splice(0);
+      if (exits) pty.quit(0);
+      running = after(pty.pid);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(groupSignals).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hungUp.every(([, signal]) => signal === "SIGHUP") && groupSignals.every(([, signal]) => signal === "SIGKILL")).toBe(true);
+      return { shell: pty.pid, hungUp: hungUp.map(([group]) => group), killed: groupSignals.map(([group]) => group) };
+    }
+
+    it("hangs up every group, and kills those that are left and those started meanwhile", async () => {
+      const { shell: pid, hungUp, killed } = await closed(
+        (sid) => [one(1, 1, "1"), one(sid, sid, `${sid}`), one(501, 501, `${sid}`), one(502, 501, `${sid}`), one(503, 503, `${sid}`), one(504, 504, "504")],
+        (sid) => [one(1, 1, "1"), one(503, 503, `${sid}`), one(505, 505, `${sid}`), one(504, 504, "504")],
+      );
+      expect(hungUp).toEqual([pid, 501, 503]);
+      expect(killed).toEqual([503, 505]);
+    });
+
+    it("kills the group a job was moved to, and a shell that is still there", async () => {
+      const { shell: pid, killed } = await closed(
+        (sid) => [one(sid, sid, "ttys003"), one(501, 501, "ttys003")],
+        (sid) => [one(sid, sid, "ttys003"), one(501, 777, "ttys003")],
+        false,
+      );
+      expect(killed).toEqual([pid, 777]);
+    });
+
+    it("leaves alone a process that got the number of one that ended, and a session or terminal that is another's now", async () => {
+      const reused = await closed((sid) => [one(sid, sid, `${sid}`), one(501, 501, `${sid}`)], (sid) => [one(sid, sid, `${sid}`, "later"), one(501, 501, `${sid}`, "later")]);
+      expect(reused.killed).toEqual([]);
+      const terminal = await closed((sid) => [one(sid, sid, "ttys003"), one(501, 501, "ttys003")], () => [one(900, 900, "ttys003", "later"), one(501, 501, null, "later")]);
+      expect(terminal.killed).toEqual([]);
+    });
+
+    it("knows a job on a Mac by its group once the shell is gone, and leaves one that left the session meanwhile", async () => {
+      const { killed } = await closed(
+        (sid) => [one(sid, sid, "ttys003"), one(501, 501, "ttys003"), one(502, sid, "ttys003"), one(600, 600, null)],
+        () => [one(501, 501, null), one(502, 502, null), one(600, 600, null)],
+      );
+      expect(killed).toEqual([501]);
+    });
+
+    it("never takes this server's session for the shell's while the shell is just starting", async () => {
+      const { shell: pid, hungUp, killed } = await closed((sid) => [one(40, 40, "40"), one(sid, 40, "40")], () => [one(40, 40, "40")]);
+      expect(hungUp).toEqual([pid]);
+      expect(killed).toEqual([]);
+    });
+
+    it("ends the shell's own group when the system does not say what runs, but not after its exit", async () => {
+      const said = vi.spyOn(console, "error").mockImplementation(() => {});
+      const silent = () => new Error("no answer");
+      const there = await closed(silent, silent, false);
+      expect([there.hungUp, there.killed]).toEqual([[there.shell], [there.shell]]);
+      const gone = await closed(silent, silent);
+      expect([gone.hungUp, gone.killed]).toEqual([[gone.shell], []]);
+      expect(said).toHaveBeenCalledTimes(4);
+      said.mockRestore();
+    });
   });
 
   it("closes the pseudoconsole on Windows", () => {

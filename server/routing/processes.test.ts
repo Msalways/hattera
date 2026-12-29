@@ -14,7 +14,7 @@ import { HDB_FILE_NAME, openHdb, type Hdb } from "../hdb/open.ts";
 import { closeStore, currentStore, openStore, type Store } from "../hdb/store.ts";
 import type { ListedProcess, ProcessTreeSystem } from "../process-tree.ts";
 import { recordStartedElsewhere, spawnCli } from "../procs.ts";
-import { createProcessRecorder, createProcessStore, parseFacts, parseLook, readProcessesNow, readProcessFacts, seenOnWindows, type FactsReader, type ProcessControl, type ProcessFacts, type ProcessRow, type ProcessStore, type SeenProcess } from "./processes.ts";
+import { createProcessRecorder, createProcessStore, parseFacts, parseLook, parseSessions, readProcessesNow, readProcessFacts, readSessions, seenOnWindows, type FactsReader, type ProcessControl, type ProcessFacts, type ProcessRow, type ProcessStore, type SeenProcess } from "./processes.ts";
 import { endProgramsAnd, stopRoutingSpine as stopSpine } from "./spine.ts";
 import { spineHealth } from "./spine-health.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
@@ -581,6 +581,15 @@ describe("process table and orphan sweep (P2-09)", () => {
       [45, { startTime: "ps:Thu Jan 1 00:00:05 2026", exe: "/Applications/My App/engine" }],
     ]));
     expect(parseFacts("garbage\n").size).toBe(0);
+  });
+
+  it("parses ps's groups and terminals, and reads this process with its group and session", async () => {
+    expect(parseSessions("  501   502 ttys003  Tue Dec 29 11:02:24 2026    \n    1     1 ??       Mon Nov 30 11:09:09 2026\ngarbage\n")).toEqual([
+      { pid: 502, group: 501, session: "ttys003", startTime: "Tue Dec 29 11:02:24 2026" },
+      { pid: 1, group: 1, session: null, startTime: "Mon Nov 30 11:09:09 2026" },
+    ]);
+    if (process.platform === "win32") return;
+    expect((await readSessions()).find((one) => one.pid === process.pid)).toMatchObject({ group: expect.any(Number), startTime: expect.stringMatching(/\S/) });
   });
 });
 

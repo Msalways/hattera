@@ -475,21 +475,41 @@ export async function readProcessesNow(pids: readonly number[], platform: NodeJS
 export async function readGroups(leaders: readonly number[], platform: NodeJS.Platform = process.platform): Promise<Map<number, string[]>> {
   if (platform === "win32") return new Map([...await readProcessesNow(leaders, platform)].map(([pid, seen]) => [pid, [`${pid} ${seen.startTime}`]]));
   const groups = new Map<number, string[]>(leaders.map((pid) => [pid, []]));
+  for (const { pid, group, startTime } of await readSessions(platform)) groups.get(group)?.push(`${pid} ${startTime}`);
+  return groups;
+}
+
+/** A process with its group and its session, for comparing only. */
+export interface SessionProcess {
+  pid: number;
+  group: number;
+  /** Linux: the session's number, which stays when its leader is gone. A Mac
+   * does not tell it: the terminal, null without one or once the leader is
+   * gone. */
+  session: string | null;
+  startTime: string;
+}
+
+/** Every process on Linux or a Mac. Rejects when the system does not answer. */
+export async function readSessions(platform: NodeJS.Platform = process.platform): Promise<SessionProcess[]> {
   if (platform === "linux") {
-    for (const name of readdirSync("/proc")) {
+    return readdirSync("/proc").flatMap((name) => {
       const fields = /^\d+$/.test(name) ? linuxStat(Number(name)) : null;
-      if (fields) groups.get(Number(fields[2]))?.push(`${name} ${fields[19]}`);
-    }
-    return groups;
+      return fields ? [{ pid: Number(name), group: Number(fields[2]), session: fields[3]!, startTime: fields[19]! }] : [];
+    });
   }
   const stdout = await new Promise<string>((resolve, reject) => {
-    execFile("ps", ["-ax", "-o", "pgid=,pid=,lstart="], { env: psEnv(), encoding: "utf8", timeout: LOOK_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 }, (error, out) => (error ? reject(error) : resolve(out)));
+    execFile("ps", ["-ax", "-o", "pgid=,pid=,tty=,lstart="], { env: psEnv(), encoding: "utf8", timeout: LOOK_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 }, (error, out) => (error ? reject(error) : resolve(out)));
   });
-  for (const line of stdout.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
-    if (match) groups.get(Number(match[1]))?.push(`${match[2]} ${match[3]}`);
-  }
-  return groups;
+  return parseSessions(stdout);
+}
+
+/** Parses what ps says of groups and terminals. */
+export function parseSessions(stdout: string): SessionProcess[] {
+  return stdout.split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
+    return match ? [{ pid: Number(match[2]), group: Number(match[1]), session: /^[?-]+$/.test(match[3]!) ? null : match[3]!, startTime: match[4]! }] : [];
+  });
 }
 
 /** Every process on Windows. Rejects when the system does not answer. */
@@ -540,7 +560,7 @@ export function parseFacts(stdout: string): Map<number, ProcessFacts> {
 }
 
 /** Linux: /proc/<pid>/stat after the command name, which may hold spaces and
- * parentheses: state, parent, group, and at 19 the start time. Null when
+ * parentheses: state, parent, group, session, and at 19 the start time. Null when
  * there is no such process. */
 function linuxStat(pid: number): string[] | null {
   try {
