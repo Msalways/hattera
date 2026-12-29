@@ -12,7 +12,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
 import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
@@ -204,7 +204,10 @@ it.each(ENGINES)("$id is given Hattera's address, and the app's address and key 
   // Noted on every install: this server has model routing off.
   const store = new DatabaseSync(join(fixture.info.dataDir, "hattera.db"), { readOnly: true });
   try {
-    expect(store.prepare("SELECT connection, name, outcome FROM connection_calls WHERE bot_id = ?").all(bot)).toEqual([{ connection: "mail", name: TOOL, outcome: "ok" }]);
+    // The bot gets its answer first; how the call ended is noted right after.
+    await vi.waitFor(() =>
+      expect(store.prepare("SELECT connection, name, outcome FROM connection_calls WHERE bot_id = ?").all(bot)).toEqual([{ connection: "mail", name: TOOL, outcome: "ok" }]),
+    { timeout: hostTimeout(5_000) });
   } finally {
     store.close();
   }

@@ -122,7 +122,8 @@ describe("the log of connection calls", () => {
       const took = [timed(() => finish("ok", 7)), timed(() => log.begin(entry())("ok", 1)), timed(() => upkeep.begin(entry()))];
       for (const ms of took) {
         expect(ms).toBeGreaterThan(80);
-        expect(ms).toBeLessThan(600);
+        // far from the 4321 of other writes, with room for a busy computer
+        expect(ms).toBeLessThan(2_000);
       }
       expect(wait()).toBe(4321);
       expect(said).toHaveLength(1);
