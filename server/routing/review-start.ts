@@ -54,7 +54,8 @@ import type { QueuedRunPayload } from "./delegate-internal.ts";
 import { BUNDLE_DIFF_BYTES, MODEL_WAIT_MS, noReviewerWhy, openBlocking, reviewBundle, reviewPick, reviewRoleOf, SAMPLE_OWNER_WAIT_MS, selectionOf, stampOfWork, type BundleDiff, type NothingIndependent, type ChainStepRow, type ReviewChain, type WaitingReason } from "./review-chain.ts";
 import { botsOf, factsOf, someoneUnknown } from "./independence.ts";
 import type { RouterWorld } from "./router.ts";
-import type { Run } from "./runs.ts";
+import { notesOfWork } from "./notes.ts";
+import { runsBefore, type Run } from "./runs.ts";
 import type { RoutingSpine } from "./spine.ts";
 import { usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 
@@ -242,7 +243,7 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   // follows (a redo, a group's later head): shown with their quotes (A1).
   const carried = chain!.round === 1 ? spine.chains.carried(chainId) : [];
   const bundle = reviewBundle({ chain: chain!, work, diff, checkout: checkout ? { workspaceId: checkout.id, sha: stamp!.headSha } : null, earlier, reviewRole: role.roleId,
-    ...(carried.length ? { carried } : {}), ...(group ? { group } : {}) });
+    ...(carried.length ? { carried } : {}), notes: notesOfWork(spine.chains.notesGiven([work, ...runsBefore(spine.runs, work), ...(group?.members ?? [])].map((run) => run.id))), ...(group ? { group } : {}) });
   const title = (group ? `Review: group ${group.label}` : `Review: ${work.brief?.title ?? `run ${work.id}`}`).slice(0, 80);
   const request: DelegateRequest = {
     title,
@@ -298,25 +299,13 @@ async function reviewedFrom(spine: RoutingSpine, chain: ReviewChain, stamp: Revi
   return base === stamp.headSha ? undefined : base;
 }
 
-/** The runs this one reworks or redoes, the last one first. */
-function runsBefore(spine: RoutingSpine, run: Run): Run[] {
-  const before: Run[] = [];
-  for (let next = run.previousRunId; next; ) {
-    const found = spine.runs.get(next);
-    if (!found || found.id === run.id || before.some((seen) => seen.id === found.id)) break;
-    before.push(found);
-    next = found.previousRunId;
-  }
-  return before;
-}
-
 /** The commit one job's work begins at, undefined when it is not known. In a
  * slice, the job's own work copy, its result says it (workspaceStamp, which
  * recorded its commits). An integration work copy holds the work of many jobs:
  * this one's begins where the first of its runs there did. */
 function beginningOf(spine: RoutingSpine, run: Run, stamp: Reviewed): string | undefined {
   if (stamp.purpose !== "integration") return stamp.baseSha;
-  const first = runsBefore(spine, run).filter((before) => before.workspaceId === stamp.workspaceId).at(-1);
+  const first = runsBefore(spine.runs, run).filter((before) => before.workspaceId === stamp.workspaceId).at(-1);
   return first ? spine.workspaces.runStarts(stamp.workspaceId).find((start) => start.runId === first.id)?.sha : stamp.baseSha;
 }
 
@@ -346,7 +335,7 @@ async function judgedBefore(spine: RoutingSpine, chain: ReviewChain, stamp: Revi
   } else if (chain.groupId === null) {
     const others = new Map(runs.list({ workspaceId: stamp.workspaceId }).flatMap((run) => chains.chainOfWork(run.id) ?? []).filter((other) => other.id !== chain.id).map((other) => [other.id, other]));
     const given = new Set(chains.carried(chain.id).map((finding) => finding.id));
-    const redone = new Set(runsBefore(spine, runs.get(chain.workRunId)!).map((run) => run.id));
+    const redone = new Set(runsBefore(runs, runs.get(chain.workRunId)!).map((run) => run.id));
     // The newest first (run ids sort by time): each took over what the ones
     // before it had left open.
     for (const step of [...others.keys()].flatMap(verdicts).sort((a, b) => (a.runId < b.runId ? 1 : -1))) {

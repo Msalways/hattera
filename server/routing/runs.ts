@@ -399,6 +399,21 @@ const MOVES: Record<RunStatus, readonly RunStatus[]> = {
 /** Not ended: such a run holds its session, and nothing redoes it. */
 export const UNFINISHED: readonly RunStatus[] = (Object.keys(MOVES) as RunStatus[]).filter((status) => MOVES[status].length > 0);
 
+/** Ended with nothing done. */
+export const NOT_DONE: readonly RunStatus[] = ["failed", "cancelled", "interrupted"];
+
+/** The runs this one reworks, redoes or tries again, the last one first. */
+export function runsBefore(runs: Pick<RunStore, "get">, run: Pick<Run, "id" | "previousRunId">): Run[] {
+  const before: Run[] = [];
+  for (let next = run.previousRunId; next; ) {
+    const found = runs.get(next);
+    if (!found || found.id === run.id || before.some((seen) => seen.id === found.id)) break;
+    before.push(found);
+    next = found.previousRunId;
+  }
+  return before;
+}
+
 /** Whether a run has ended: a final status, or no such run. The workspace
  * lease core asks this (P2-18). */
 export function runHasEnded(runs: Pick<RunStore, "get">): (runId: string) => boolean {

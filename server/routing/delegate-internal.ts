@@ -49,6 +49,7 @@ import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts"
 import { reviewPossible } from "./assurance.ts";
 import { willBeJudged } from "./judged.ts";
 import { heldBack } from "./hold.ts";
+import { notesFor, notesText } from "./notes.ts";
 import { keptForSlice } from "./keep-reviewer.ts";
 import { workSoFar } from "./work-so-far.ts";
 import { wakeKey } from "./reconcile.ts";
@@ -512,6 +513,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // P2-20: the workspace the run works in, found or made before anything
     // else is written (making a worktree can take a while).
     let workspace: Workspace | null = null;
+    let notes: string[] = [];
     if (request.workspace) {
       const roleId = routed.value.roleId ?? request.role;
       const writerClass = (roleId ? deps.roles(spine).find((role) => role.roleId === roleId)?.writerClass : undefined) ?? "writer";
@@ -519,6 +521,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       try {
         workspace = await resolveWorkspace({ projects: spine.projects, workspaces: spine.workspaces, gitKind: spine.gitKind }, request.workspace,
           { writerClass, relatedHeadSha, previousWorkspaceId: redo?.value.run.workspaceId ?? null });
+        if (writerClass === "writer") notes = await notesFor(spine, workspace, request.brief.files ?? []);
       } catch (error) {
         if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
         throw error;
@@ -569,6 +572,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         const run = spine.runs.atomic(() => {
           const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
           const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() });
+          spine.chains.giveNotes(waiting.id, notes);
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, waiting.id);
           const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}), ...(held ? { held: true as const } : {}) };
           spine.queue.enqueue({ kind: "run", ref: waiting.id, target: queueTarget, payload });
@@ -598,12 +602,13 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
           runRole = roleId;
           runId = spine.delegations.open({ ...runFields, botId: worker.id, threadId: task.threadId, ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() }).id;
+          spine.chains.giveNotes(runId, notes);
           // The worker's engine starts in the workspace, never its bot's folder.
           if (workspace) deps.pinWorkingFolder?.(worker.id, task.threadId, spine.gitKind.pathOf(workspace.id));
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
         },
         message: () => briefText(request, runId, canSubmit,
-          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksTestCommand(spine, workspace?.id)),
+          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksTestCommand(spine, workspace?.id), notesText(spine.chains.notesGiven([runId]))),
         ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
         onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
       });
@@ -677,7 +682,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       },
       message: () => briefText(request, run.id, canSubmit,
         deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) ?? "",
-        lacksTestCommand(spine, run.workspaceId)),
+        lacksTestCommand(spine, run.workspaceId), notesText(spine.chains.notesGiven([run.id]))),
       ...(payload.roomThreadId ? { roomThreadStart: () => startLine(target.name, run.id) } : {}),
     });
     if (!opened.ok) {

@@ -467,7 +467,7 @@ describe("starting the review", () => {
     const work = { id: "w", risk: highRisk, brief: { title: "T", brief: REQUEST.brief }, result: result({ workspace: STAMP }), workspaceId: "ws-1" } as unknown as Run;
     const text = reviewBundle({ chain, work, diff: { mergeBase: "b".repeat(40), totals: STAMP.diff, text: "+ a line", truncated: true }, checkout: { workspaceId: "ws-r", sha: STAMP.headSha }, reviewRole: "verifier",
       earlier: [{ id: "f1", chainId: "c", reviewRunId: "r", reviewedRunId: "w0", round: 1, severity: "blocking", reviewerSeverity: "blocking", text: "wrong", evidence: "x:1", repeats: null,
-        breaks: null, breaksVerified: false, fate: "open", fateReason: null, createdAt: 1, response: "disputed", responseEvidence: "test y passes", responseRunId: "w" }] });
+        breaks: null, breaksVerified: false, fate: "open", fateReason: null, createdAt: 1, response: "disputed", responseEvidence: "test y passes", responseRunId: "w", givenRunId: null }] });
     expect(text).toContain("cut at 40000 bytes; read the rest with git diff bbbbbbbbbbbb");
     // A4: the checkout is a clone of the reviewer's own to run tools in,
     // thrown away at the end, HEAD kept detached at the reviewed commit; it
@@ -580,6 +580,9 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", submitted("approve", [NOTE]));
     expect(spine.chains.get(run.id)).toMatchObject({ state: "passed" });
     expect(spine.chains.findings(run.id)).toEqual([expect.objectContaining({ severity: "minor", reviewerSeverity: "minor", breaks: null, breaksVerified: false })]);
+    // Work in no work copy: no later job can be known to hold it, and none is promised.
+    const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
+    expect(report).toContain(`findings: none\nnotes (they hold nothing up, and nothing has to be done about them):\n- [${spine.chains.findings(run.id)[0]!.id}] round 1: ${NOTE.text}`);
   });
 
   it("keeps the label of a finding whose quote is not in the brief, or is under 5 words, and marks it unverified; the submission is taken", async () => {
@@ -598,6 +601,9 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     ]);
     const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
     expect(report).toContain(`[breaks the brief: "${invented.breaks}" (quote unverified)]`);
+    // One said to break the brief is never called a note: the lead weighs it.
+    expect(report).toContain("round 1 minor, open: ");
+    expect(report).not.toContain("notes (");
   });
 
   it("verifies a quote written differently: case, line breaks, curly quotes, dashes, backticks and markdown", async () => {

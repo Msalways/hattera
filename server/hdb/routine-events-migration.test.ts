@@ -27,7 +27,7 @@ it.each([["both at once", upTo(106)], ["0107 first", upTo(107)], ["0108 first", 
   const { db } = openHdb({ dataDir, appVersion: "1.0.1" });
   try {
     expect(db.prepare("SELECT * FROM timers ORDER BY id").all()).toEqual(timers);
-    expect(db.prepare("SELECT number FROM migrations WHERE number >= 107 ORDER BY number").all()).toEqual([{ number: 107 }, { number: 108 }]);
+    expect(db.prepare("SELECT number FROM migrations WHERE number IN (107, 108) ORDER BY number").all()).toEqual([{ number: 107 }, { number: 108 }]);
     db.exec("INSERT INTO timers (id, kind, ref, due_at, state, created_at) VALUES ('t3', 'old_records', 'routine_events', 9, 'pending', 1)");
     // One that waits for the same thing is still refused.
     expect(() => db.exec("INSERT INTO timers (id, kind, ref, due_at, state, created_at) VALUES ('t4', 'outbox_retry', 'o1', 9, 'pending', 1)")).toThrow(/UNIQUE/);

@@ -1,7 +1,7 @@
 # Paid next steps, with model routing
 
 With model routing on, a step after a bot's work is a conversation of its own:
-a retry, a review, a rework. Three rules in the shared routing code decide when
+a retry, a review, a rework. Four rules in the shared routing code decide when
 one starts, on which model, and what it has to read. They hold for every
 engine. With routing off there are no such steps, and none of this applies.
 
@@ -58,10 +58,28 @@ unsaid:
 - the work does not go on from the commit it judged
 - others' work was merged in since
 
+## The notes of a review
+
+A review can pass with notes: minor findings that hold nothing up. The lead is
+told that nothing has to be done about them. Each is given to one later job
+that works on that code anyway (`server/routing/notes.ts`), so that none needs
+a job and a review of its own.
+
+- The job's work copy has to hold the commit the note is about, as git says.
+- When both the note and the job's brief name files, they have to share one. A
+  note about other files waits for another job.
+- A job is given five notes at most. It settles one only in code it changes
+  anyway, and its reviewer is told so.
+- Who got a note is written on it. It is free again when that job failed and no
+  other try of it is under way or done.
+
+Work merged in a way that leaves the reviewed commit out, such as a squash,
+no longer holds it, and its notes go to nobody. The lead can still read them.
+
 ## Run the checks
 
 ```sh
-pnpm exec vitest run server/routing/hold.test.ts server/routing/keep-reviewer.test.ts server/routing/second-review.test.ts
+pnpm exec vitest run server/routing/hold.test.ts server/routing/keep-reviewer.test.ts server/routing/second-review.test.ts server/routing/notes.test.ts
 pnpm exec vitest run server/routing/review-chain.test.ts server/routing/review-group.test.ts server/routing/failures.test.ts server/routing/queue.test.ts
 ```
 

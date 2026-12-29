@@ -132,8 +132,9 @@ describe("delegated run failures (P1-16)", () => {
     expect(plan.selection.instanceId).not.toBe("acct-a");
     // The other account of the same level, before any other level.
     expect(plan.selection.instanceId).toBe("acct-b");
-    const next = spine.delegations.commitReroute(plan, "thread-2", true, () => "");
+    const next = spine.delegations.commitReroute(plan, "thread-2", true, () => "", false, "the notes it was given");
 
+    expect(next.message).toContain("\n\nthe notes it was given\n");
     expect(spine.runs.get(run.id)).toMatchObject({ status: "failed", failureClass: "quota" });
     expect(next.run.requester).toEqual({ botId: "lead", threadId: "lead-thread" });
     expect(next.run).toMatchObject({ status: "queued", previousRunId: run.id, rootRunId: run.rootRunId, threadId: "thread-2", sessionKey: "thread-2", selectionSource: "recovery", roleId: "builder", botId: "worker" });

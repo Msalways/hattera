@@ -537,8 +537,9 @@ export type RunKnowledge = (run: Run, request: DelegateRequest | null) => string
  * it has one (knowledge K-12, frozen with this message), and how to report
  * back when the worker's engine can mount the tool. `noTestCommand`:
  * the run works in a project workspace whose component has no test command
- * saved. */
-export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = "", noTestCommand = false): string {
+ * saved. `notes`: what it is told of the review notes it was given
+ * (notes.ts notesText). */
+export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = "", noTestCommand = false, notes = ""): string {
   const { brief } = request;
   return [
     `[Delegated run ${runId}: ${request.title}]`,
@@ -561,6 +562,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
       ? ["This project has no test command. If you ran a command of the project's own that should run for any change, such as its tests, and it passed, propose it with propose_checks for the owner to approve; where running all of it takes long, use the argument {changed} in place of the files. Do not propose a command that names this task's files."]
       : []),
     ...(request.chain ? ["", request.chain.text] : []),
+    ...(notes ? ["", notes] : []),
     ...(knowledge ? ["", knowledge] : []),
     "",
     canSubmit
@@ -915,8 +917,8 @@ export interface Delegations {
   /** `knowledge`: the new run's knowledge envelope (its standing rules and
    * knowledge section, F2c and K-12), built for the new run as every routed
    * run's first message is; given the brief when one is kept.
-   * `noTestCommand` as in briefText. */
-  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean, knowledge: RunKnowledge, noTestCommand?: boolean): { run: Run; message: string };
+   * `noTestCommand` and `notes` as in briefText. */
+  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean, knowledge: RunKnowledge, noTestCommand?: boolean, notes?: string): { run: Run; message: string };
   /** A waiting run's account has reset: the line its worker reads. */
   resumeText(runId: string): string;
   /** A recovery could not be carried out: the run fails with its class and
@@ -1245,7 +1247,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         },
       };
     },
-    commitReroute(plan, threadId, canSubmit, knowledge, noTestCommand = false) {
+    commitReroute(plan, threadId, canSubmit, knowledge, noTestCommand = false, notes = "") {
       const run = runs.get(plan.runId);
       const failed = pending.get(plan.runId);
       if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
@@ -1273,7 +1275,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       if (request) requests.set(next.id, request);
       // A new thread: the run's first message carries its envelope again.
       const envelope = knowledge(next, request ?? null);
-      const brief = request ? briefText(request, next.id, canSubmit, envelope, noTestCommand)
+      const brief = request ? briefText(request, next.id, canSubmit, envelope, noTestCommand, notes)
         : [`[Delegated run ${next.id}: ${plan.title}] Carry on with the work of run ${run.id}; its thread holds the brief.`, ...(envelope ? ["", envelope] : [])].join("\n");
       const message = failed.progress ? `${brief}\n\n${continuationNote(run, failed.failureClass, failed.lastText)}` : brief;
       forget(run.id);

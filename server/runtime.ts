@@ -632,6 +632,7 @@ import { checkStatesLine } from "./workspaces/check-state.ts";
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { bringsTeammateReport, isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
+import { notesOfTries, notesText } from "./routing/notes.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, nameless, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
 import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
 import { modelMentions, routerWorld } from "./routing/lead-routing.ts";
@@ -12299,7 +12300,8 @@ function continueDelegatedRun(threadId: string, watched: DelegationWatched, reco
       return kept ? runKnowledgeEnvelope({ runId: run.id, botId: worker.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request: kept,
         fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) : "";
     };
-    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, knowledge, lacksTestCommand(spine, spine.runs.get(recovery.runId)?.workspaceId));
+    const stopped = spine.runs.get(recovery.runId);
+    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, knowledge, lacksTestCommand(spine, stopped?.workspaceId), stopped ? notesText(notesOfTries(spine, stopped)) : "");
     const handoff = handOff(worker, task.threadId, next.message, next.run.id);
     if (!handoff) {
       store.deleteTask(worker.id, task.threadId);

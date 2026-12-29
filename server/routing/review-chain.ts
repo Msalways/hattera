@@ -150,7 +150,7 @@ import { decide, type Exclusion, type ExclusionCode, type RelatedRun, type Route
 import { createRoomThreadRuns } from "./room-thread-runs.ts";
 import { REVIEW_ROLE } from "./roles.ts";
 import { rateText, readSampleRate, sampledAt } from "./sampling.ts";
-import type { Run, RunBrief, RunStore, StoredReviewState } from "./runs.ts";
+import { NOT_DONE, type Run, type RunBrief, type RunStore, type StoredReviewState } from "./runs.ts";
 import type { TimerService } from "./timers.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 import { withReview } from "../workspaces/check-gate.ts";
@@ -328,6 +328,8 @@ export interface Finding {
   response: "fixed" | "disputed" | null;
   responseEvidence: string | null;
   responseRunId: string | null;
+  /** The run a note was given to, to settle on its way (notes.ts). */
+  givenRunId: string | null;
   createdAt: number;
 }
 
@@ -527,6 +529,7 @@ interface FindingRow {
   response: "fixed" | "disputed" | null;
   response_evidence: string | null;
   response_run_id: string | null;
+  given_run_id?: string | null;
   created_at: number;
 }
 
@@ -592,11 +595,15 @@ const toFinding = (row: FindingRow): Finding => ({
   response: row.response,
   responseEvidence: row.response_evidence,
   responseRunId: row.response_run_id,
+  givenRunId: row.given_run_id ?? null,
   createdAt: Number(row.created_at),
 });
 
 const UNFINISHED: readonly Run["status"][] = ["queued", "running", "waiting", "suspended", "paused_by_human"];
 const live = (run: Pick<Run, "status"> | null) => run !== null && UNFINISHED.includes(run.status);
+const NOT_DONE_SQL = NOT_DONE.map((status) => `'${status}'`).join(", ");
+/** The ended chains whose notes are looked at for one job. */
+const NOTED_CHAINS = 20;
 const resultOf = (run: Pick<Run, "result">) => (run.result ?? null) as DelegatedResult | null;
 const short = (sha: string) => sha.slice(0, 12);
 
@@ -766,6 +773,15 @@ export interface ReviewChains {
    * chain (a redo's, a group's earlier head's, a sibling's), for its review
    * bundle (A1). */
   carried(chainId: string): Finding[];
+  /** The notes on work in that component no run was given yet (openNotes,
+   * notes.ts), the newest first, of its last NOTED_CHAINS ended chains that
+   * have any. One given to a run that failed is free again, unless another
+   * try of it is under way or done. */
+  freeNotes(projectId: string, componentId: string): Finding[];
+  /** Gives those of the notes that are still free to the run. */
+  giveNotes(runId: string, ids: readonly string[]): void;
+  /** The notes given to any of these runs. */
+  notesGiven(runIds: readonly string[]): Finding[];
   /** At a review run's submit_result (A1): the error that sends the
    * submission back because a `breaks` quote is not in the brief, counting
    * the refusal and keeping the submission; null to take it. After
@@ -1135,6 +1151,22 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     const target: QueueTarget = work.roleId ? { kind: "role", id: work.roleId } : { kind: "bot", id: work.botId ?? "" };
     deps.queue.enqueue({ kind: "run", ref: rework.id, target, payload });
     afterCommit(db, () => queued?.());
+  }
+
+  /** Nobody has the note: it was given to no run, or that one and each later
+   * try of it ended with nothing done. */
+  function noteFree(note: Finding): boolean {
+    const tries = db.prepare("SELECT id FROM runs WHERE previous_run_id = ?");
+    const seen = new Set<string>();
+    for (const todo = note.givenRunId ? [note.givenRunId] : []; todo.length; ) {
+      const id = todo.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const run = runs.get(id);
+      if (run && !NOT_DONE.includes(run.status)) return false;
+      todo.push(...(tries.all(id) as { id: string }[]).map((later) => later.id));
+    }
+    return true;
   }
 
   const findingById = (id: string): Finding | null => {
@@ -1705,6 +1737,23 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const chain = get(chainId);
       return chain ? dueAnswers(chain).filter((finding) => finding.chainId !== chain.id) : [];
     },
+    freeNotes(projectId, componentId) {
+      const ended = db.prepare(`SELECT c.id FROM review_chains c JOIN runs r ON r.id = c.work_run_id JOIN workspaces w ON w.id = r.workspace_id
+        WHERE c.state != 'pending' AND w.project_id = ? AND w.component_id = ?
+          AND EXISTS (SELECT 1 FROM review_findings f LEFT JOIN runs given ON given.id = f.given_run_id
+            WHERE f.chain_id = c.id AND f.severity = 'minor' AND f.breaks IS NULL AND f.fate = 'open' AND (f.given_run_id IS NULL OR given.id IS NULL OR given.status IN (${NOT_DONE_SQL})))
+        ORDER BY c.rowid DESC LIMIT ${NOTED_CHAINS}`).all(projectId, componentId) as { id: string }[];
+      return ended.flatMap(({ id }) => openNotes(findings(id)).filter(noteFree));
+    },
+    giveNotes(runId, ids) {
+      inTransaction(db, () => {
+        for (const id of ids) {
+          const note = findingById(id);
+          if (note && noteFree(note)) db.prepare("UPDATE review_findings SET given_run_id = ?, updated_at = ? WHERE id = ?").run(runId, now(), id);
+        }
+      });
+    },
+    notesGiven: (runIds) => (runIds.length ? db.prepare(`SELECT * FROM review_findings WHERE given_run_id IN (${marks(runIds)}) ORDER BY rowid DESC`).all(...runIds) as unknown as FindingRow[] : []).map(toFinding),
     quoteRefusal(reviewRunId, result) {
       const submitted = result.review?.findings ?? [];
       return inTransaction(db, () => {
@@ -1931,6 +1980,12 @@ function resultLines(run: Run, independentlyReviewed = false): string[] {
 export const openBlocking = (found: readonly Finding[]): Finding[] =>
   found.filter((finding) => finding.severity === "blocking" && finding.fate === "open" && !found.some((later) => later.repeats === finding.id));
 
+/** The notes: minor findings nobody answered, which hold nothing up. One the
+ * reviewer says breaks the brief is no note, also when its quote was not found
+ * there: the lead weighs it. What becomes of a note is notes.ts's. */
+export const openNotes = (found: readonly Finding[]): Finding[] =>
+  found.filter((finding) => finding.severity === "minor" && finding.breaks === null && finding.fate === "open" && finding.response === null && !found.some((later) => later.repeats === finding.id));
+
 /** Open findings whose `breaks` quote was found in the brief (A1): while
  * one is open, only the owner can accept the review (L6). */
 export const briefBreaking = (found: readonly Finding[]): Finding[] =>
@@ -2021,6 +2076,8 @@ export interface BundleDiff {
  * and results are the bundle's brief, and the checkout is that head. */
 export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: BundleDiff | null; checkout: { workspaceId: string; sha: string } | null; earlier: readonly Finding[]; reviewRole: string;
   carried?: readonly Finding[];
+  /** What the reviewer reads of the notes the work was given (notes.ts). */
+  notes?: readonly string[];
   group?: { label: string; members: readonly Run[] } }): string {
   const { chain, work, diff, checkout, group } = input;
   const lines = group
@@ -2040,6 +2097,7 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
       "",
       ...resultLines(work),
     ];
+  lines.push(...(input.notes ?? []));
   if (checkout && group) {
     lines.push("", `Your working folder is a checkout of ${short(checkout.sha)}, the integration's head (workspace ${chain.workspaceId}); judge the slices together there.`, checkoutRules(checkout.sha));
   } else if (checkout) {
@@ -2129,13 +2187,20 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "in
     ...(reworks.length ? [`rework runs: ${reworks.map((step) => `${step.runId} (round ${step.round})`).join(", ")}`] : []),
     ...(work ? resultLines(work, runs.independentlyReviewed(work)) : []),
   ];
-  if (found.length) {
+  const notes = openNotes(found);
+  const others = found.filter((finding) => !notes.includes(finding));
+  if (others.length) {
     lines.push("findings:");
-    for (const finding of found) {
+    for (const finding of others) {
       lines.push(`- [${finding.id}] round ${finding.round} ${finding.severity}, ${finding.fate}: ${finding.text.slice(0, 300)}${breaksText(finding)}${finding.response ? ` (rework: ${finding.response})` : ""}${answersText(answers, finding.id)}`);
     }
   } else {
     lines.push("findings: none");
+  }
+  if (notes.length) {
+    const goOn = reviews.some((step) => stampOfWork(runs.get(step.runId) ?? { result: null })?.headSha !== undefined);
+    lines.push(`notes (they hold nothing up, and nothing has to be done about them${goOn ? "; Hattera gives each to the next job that works on that code, so none needs a job and a review of its own" : ""}):`,
+      ...notes.map((note) => `- [${note.id}] round ${note.round}: ${note.text.slice(0, 300)}`));
   }
   const text = lines.join("\n");
   return text.length > RESULT_SUMMARY_LIMIT * 4 ? `${text.slice(0, RESULT_SUMMARY_LIMIT * 4 - 1)}…` : text;
@@ -2189,7 +2254,8 @@ export function chainLines(chains: Pick<ReviewChains, "chainOfWork" | "stepOf" |
   if (all.length) lines.push(`chain runs: ${all.map((item) => `${item.step} ${item.runId} (round ${item.round}${verdictText(item)}${item.step === "review" ? independenceText(item) : ""})`).join(", ")}`);
   const found = chains.findings(chain.id);
   const answers = chains.answersFor(found.map((finding) => finding.id));
-  if (found.length) lines.push(`findings: ${found.map((finding) => `${finding.id} ${finding.severity} ${finding.fate}${finding.breaks === null ? "" : finding.breaksVerified ? " (breaks the brief)" : " (brief quote unverified)"}${answersText(answers, finding.id)}`).join(", ")}`);
+  const notes = openNotes(found);
+  if (found.length) lines.push(`findings: ${found.map((finding) => `${finding.id} ${notes.includes(finding) ? `note${finding.givenRunId ? ` (given to run ${finding.givenRunId})` : ""}` : `${finding.severity} ${finding.fate}`}${finding.breaks === null ? "" : finding.breaksVerified ? " (breaks the brief)" : " (brief quote unverified)"}${answersText(answers, finding.id)}`).join(", ")}`);
   return lines;
 }
 
