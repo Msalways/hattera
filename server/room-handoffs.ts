@@ -34,6 +34,12 @@ const nodeSchema = z.object({
    * selection the ask froze (server/routing/room-asks.ts), never on the
    * bot's default. */
   ask: z.literal(true).optional(),
+  /** Work its requester took over itself, out of a room into a thread of its
+   * own (server/room-jobs.ts): its result is the requester's answer there. */
+  own: z.literal(true).optional(),
+  /** What this thread is told of the job it takes over from an earlier
+   * thread (server/job-threads.ts handoverText). */
+  handover: z.string().optional(),
 });
 export type RoomHandoff = z.infer<typeof nodeSchema>;
 export type RoomAddress = Pick<RoomHandoff, "groupId" | "threadId" | "botId">;
@@ -316,6 +322,16 @@ export class RoomHandoffs {
     this.emit(groups, threads);
   }
   children(id: string) { return [...this.nodes.values()].filter(n => n.parentId === id); }
+  /** What a node handed out in its latest turn. */
+  private latest(n: RoomHandoff) { return this.children(n.id).filter(c => n.startedAt === undefined || c.createdAt >= n.startedAt); }
+  /** This result is its requester's answer as it stands: work it took over
+   * itself, with nothing handed to anyone else beside it. */
+  isAnswer(child: RoomHandoff): boolean {
+    const parent = child.parentId ? this.nodes.get(child.parentId) : undefined;
+    if (!parent || !child.own || child.status !== "completed") return false;
+    const latest = this.latest(parent);
+    return latest.includes(child) && latest.every(c => c.own);
+  }
   root(n: RoomHandoff) { return this.nodes.get(n.rootId)!; }
   path(n: RoomHandoff): RoomHandoff[] {
     const path: RoomHandoff[] = [];
@@ -464,7 +480,7 @@ export class RoomHandoffs {
 
   enqueue(source: RoomAddress, generation: string, parentId: string | undefined,
     target: RoomAddress, key: string, text: string, approvalGranted = false,
-    rework = false, sourceText = "", requestBatchKey?: string, origin?: WorkOrigin, options: { ask?: boolean } = {}): { node: RoomHandoff; duplicate: boolean } {
+    rework = false, sourceText = "", requestBatchKey?: string, origin?: WorkOrigin, options: { ask?: boolean; handover?: string } = {}): { node: RoomHandoff; duplicate: boolean } {
     if (this.loadError) throw new Error(this.loadError);
     let parent = parentId ? this.nodes.get(parentId) : this.nodes.get(generation);
     if (parentId && (!parent || parent.status !== "running")) throw new Error("The originating room task is no longer running");
@@ -476,7 +492,9 @@ export class RoomHandoffs {
       ...(origin ? { origin } : {}) };
     const kind = target.groupId && target.groupId === source.groupId ? "assignment" : "work";
     const path = this.path(parent);
-    if (path.some(n => n.botId === target.botId && (!n.groupId || !target.groupId || n.groupId === target.groupId))) {
+    // A room's speaker may take work over itself, into a thread of its own.
+    const own = Boolean(parent.groupId) && !target.groupId && parent.botId === target.botId;
+    if (path.some(n => !(own && n === parent) && n.botId === target.botId && (!n.groupId || !target.groupId || n.groupId === target.groupId))) {
       throw new Error("Cannot assign work back to an ancestor; results return automatically");
     }
     // The same text to the same teammate and place under one parent is one
@@ -516,7 +534,8 @@ export class RoomHandoffs {
     }
     const node: RoomHandoff = { ...target, id: randomUUID(), rootId: parent.rootId, parentId: parent.id,
       key, text, createdAt: this.now(), status: "queued", result: "", reported: false, executions: 0, approvalGranted,
-      kind, restarts: 0, ...(target.groupId && requestBatchKey ? { requestBatchKey } : {}), ...(target.groupId && options.ask ? { ask: true as const } : {}) };
+      kind, restarts: 0, ...(target.groupId && requestBatchKey ? { requestBatchKey } : {}), ...(target.groupId && options.ask ? { ask: true as const } : {}),
+      ...(own ? { own: true as const } : {}), ...(options.handover ? { handover: options.handover } : {}) };
     const problem = this.hooks.validate(node, parent);
     if (problem) throw new Error(problem);
     if (fresh) this.nodes.set(parent.id, parent);
@@ -585,6 +604,32 @@ export class RoomHandoffs {
       if (!n.groupId && n.threadId === threadId && !terminal(n)) this.cancelTree(n, reason);
     }
   }
+  /** The person's Stop in a room thread. Its turns, and what they asked of
+   * other rooms, stop; a job already running in a thread of its own goes on,
+   * as after Stop in a chat (stopAwaitingDirect), and still reports here.
+   * Returns those left running. */
+  stopRoomTurns(groupId: string, threadId: string, reason = "Stopped by user"): RoomHandoff[] {
+    const left: RoomHandoff[] = [];
+    for (const node of this.nodes.values()) {
+      if (node.groupId !== groupId || node.threadId !== threadId || terminal(node)) continue;
+      for (const child of this.children(node.id)) {
+        // The turns of this same thread are stopped by this loop itself.
+        if (terminal(child) || (child.groupId === groupId && child.threadId === threadId)) continue;
+        if (child.groupId) this.cancelTree(child, reason);
+        else if (child.status === "queued") this.cancelTree(child, child.restart === "rerun" ? "Stopped before it resumed" : "Stopped before it started");
+        else left.push(child);
+      }
+      this.endAlone(node, reason);
+    }
+    return left;
+  }
+  /** Ends one node and stops its own turn, not the work it handed out. */
+  private endAlone(node: RoomHandoff, reason: string) {
+    node.status = "cancelled"; node.result = reason;
+    this.controllers.get(node.id)?.abort();
+    this.trackExecutionPauses();
+    this.publish(node);
+  }
   activeDirect(threadId: string) {
     return [...this.nodes.values()].some(n => !n.groupId && n.threadId === threadId && !terminal(n));
   }
@@ -638,10 +683,7 @@ export class RoomHandoffs {
         if (child.status === "queued") this.cancelTree(child, child.restart === "rerun" ? "Stopped before it resumed" : "Stopped before it started");
         else left.push(child);
       }
-      node.status = "cancelled"; node.result = reason;
-      this.controllers.get(node.id)?.abort();
-      this.trackExecutionPauses();
-      this.publish(node);
+      this.endAlone(node, reason);
     }
     return left;
   }
@@ -685,13 +727,20 @@ export class RoomHandoffs {
       }
       if (n.status === "waiting") {
         const children = this.children(n.id);
-        if (children.length && children.every(c => terminal(c) && c.reported)) { n.status = "resume"; this.publish(n); }
+        if (children.length && children.every(c => terminal(c) && c.reported)) {
+          // Work the requester did itself came back as its own answer
+          // (report): nothing is left for it to review or say.
+          const latest = this.latest(n);
+          if (latest.length && latest.every(c => c.own && c.status === "completed")) { n.status = "completed"; n.result = latest.at(-1)!.result; this.stampProgress(this.root(n)); }
+          else n.status = "resume";
+          this.publish(n);
+        }
       }
       if (n.status !== "queued" && n.status !== "resume") continue;
       // Independent conversations can start as soon as work is accepted.
       // Same-room speakers still serialize; never overlap their shared chat.
       if (parent && (parent.status === "source" || parent.status === "running") &&
-        (parent.threadId === n.threadId || (n.groupId && n.groupId === parent.groupId))) continue;
+        (parent.threadId === n.threadId || n.own || (n.groupId && n.groupId === parent.groupId))) continue;
       // A stopped source stops waiting; only work that never started is
       // dropped with it. A teammate mid-turn keeps its process and reports,
       // and so does one the person left working that a restart then cut.
