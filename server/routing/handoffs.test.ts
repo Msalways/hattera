@@ -15,7 +15,7 @@ import type { ModelSelection } from "../../shared/wire.ts";
 import type { BotRecord } from "../store.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
 import { createDelegateInternal, HANDOFF_NOT_ROUTABLE } from "./delegate-internal.ts";
-import { externalRoutedRefusal, HANDOFF_DONE_CHECK, handoffRequest, handoffRoleFor, liveDuplicateText, mentionNotFollowedText, splitMentionHandoffs, reworkNothingText, reworkTarget, routingRolesOf } from "./handoffs.ts";
+import { continuedRun, externalRoutedRefusal, HANDOFF_DONE_CHECK, handoffRequest, handoffRoleFor, liveDuplicateText, mentionNotFollowedText, splitMentionHandoffs, reworkNothingText, reworkTarget, routingRolesOf } from "./handoffs.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { RoutingSpine } from "./spine.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
@@ -90,6 +90,16 @@ describe("the routing role of a hand-off (F1)", () => {
       "Lead's mention of Multi was not followed: Asking Multi: Multi serves several routing roles (builder, verifier): give role, the one this hand-off serves. Hand it off with coordinate_bots (with role when a teammate serves several).");
   });
 
+  it("goes on from the run whose thread it names, only for the bot that handed that run over", () => {
+    const run = { id: "r", botId: "b", parentRunId: null, requester: { botId: "s", threadId: "other-chat" } };
+    expect(continuedRun(run, "s", "b")).toBe(run);
+    expect(continuedRun(run, "someone", "b")).toBeNull();
+    expect(continuedRun(run, "s", "c")).toBeNull();
+    // A step of a review chain is Hattera's, not the sender's.
+    expect(continuedRun({ ...run, parentRunId: "root" }, "s", "b")).toBeNull();
+    expect(continuedRun(null, "s", "b")).toBeNull();
+  });
+
   it("an external runtime's routed hand-off is refused with why and what to do instead", () => {
     expect(externalRoutedRefusal("Builder")).toBe("Nothing was sent. Builder serves a routing role, so Hattera hands it work only as a routed run, and a routed run cannot report back to an external runtime: ask the owner to hand it on from a Hattera conversation, or hand it to a teammate with no routing role.");
   });
@@ -134,6 +144,7 @@ function setUp(entries: FixtureEntry[], world: () => Promise<RouterWorld> = asyn
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-handoffs-")), appVersion: "9.9.9" });
   spine.roles.patchRoles([{ roleId: "builder", bots: ["worker"] }], { botExists: () => true });
   const opened: Array<{ threadId: string; modelSelection: ModelSelection }> = [];
+  const briefs: string[] = [];
   let threads = 0;
   const deps = {
     spine: () => spine, world, roles: (found: RoutingSpine) => found.roles.list({ chiefBotIds: [SENDER] }), owner: () => ({}), threadSenders: () => [],
@@ -145,16 +156,16 @@ function setUp(entries: FixtureEntry[], world: () => Promise<RouterWorld> = asyn
       options: { modelSelection: ModelSelection; onThreadCreated(task: { threadId: string }): void; message(task: { threadId: string }): string }) => {
       const task = { threadId: `worker-thread-${++threads}` };
       options.onThreadCreated(task);
-      options.message(task);
+      briefs.push(options.message(task));
       opened.push({ threadId: task.threadId, modelSelection: options.modelSelection });
       return { status: 201, body: { delegationId: `d-${threads}`, threadId: task.threadId, botName: target.name } };
     },
   };
   const internal = createDelegateInternal(deps as never);
   const sender = { id: SENDER, name: "Lead" } as BotRecord;
-  const handOff = (message: string, routing: Parameters<typeof handoffRequest>[0]["routing"] = null) =>
-    internal.handOff({ threadId: SENDER_THREAD, depth: 0, openedThreads: 0 }, sender, handoffRequest({ botId: "worker", roleId: "builder", title: "Hand-off", message, routing }));
-  return { spine, opened, handOff, internal };
+  const handOff = (message: string, routing: Parameters<typeof handoffRequest>[0]["routing"] = null, previousRun?: string) =>
+    internal.handOff({ threadId: SENDER_THREAD, depth: 0, openedThreads: 0 }, sender, handoffRequest({ botId: "worker", roleId: "builder", title: "Hand-off", message, routing, ...(previousRun ? { previousRun } : {}) }));
+  return { spine, opened, briefs, handOff, internal };
 }
 
 describe("a hand-off outside a room is a routed run (F1)", () => {
@@ -175,6 +186,22 @@ describe("a hand-off outside a room is a routed run (F1)", () => {
     expect((spine.hdb.db.prepare("SELECT assurance_json FROM runs WHERE id = ?").get(run.id) as { assurance_json: string | null }).assurance_json).not.toBeNull();
     // The brief is the message, with the hand-off's done check.
     expect(run.brief).toEqual({ title: "Hand-off", brief: { goal: "Is the export column order stable?", doneCheck: HANDOFF_DONE_CHECK } });
+  });
+
+  it("tells a run sent again what the run before it was asked and what came of it", async () => {
+    const { spine, briefs, handOff } = setUp([entry("a-mid", "standard")]);
+    const first = await handOff("Draft the travel policy.");
+    const runId = String(first.body.runId);
+    expect(briefs[0]).not.toContain("Handover");
+    spine.delegations.starting(spine.runs.get(runId)!.threadId!);
+    spine.delegations.submit(spine.runs.get(runId)!.threadId!, "worker", { status: "done", summary: "Two pages, trains missing.", artifacts: [], openQuestions: [] } as never);
+    spine.runs.transition(runId, "succeeded", { reason: "test" });
+    const again = await handOff("Add trains.", null, runId);
+    expect(again.status, JSON.stringify(again.body)).toBe(201);
+    expect(briefs[1]).toContain("Goal: Add trains.");
+    expect(briefs[1]).toContain("[Handover from the job's earlier thread \"Hand-off\"");
+    expect(briefs[1]).toContain("First asked: Draft the travel policy.");
+    expect(briefs[1]).toContain("What came of it (done): Two pages, trains missing.");
   });
 
   it("keeps how hard the sender said it is, and the risk", async () => {

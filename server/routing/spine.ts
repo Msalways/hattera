@@ -70,13 +70,13 @@ import { loadEnvironmentId } from "../environment.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import type { ProcessStore, SweepReport } from "./processes.ts";
 import { setCliWorkspaceEnv } from "../procs.ts";
-import { createSessionModels, RouteRefusedError, routeAtLevel, routeSession, type SessionModels, type ThreadSelection, type SessionRefusal } from "./session-models.ts";
+import { createSessionModels, type JobProfile, RouteRefusedError, routeAtLevel, routeSession, type SessionModels, type ThreadSelection, type SessionRefusal } from "./session-models.ts";
 import { failedTurnTool, type FailedTurnTool } from "../../shared/failed-turn.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { createRunCheckStates, type RunCheckStates } from "../workspaces/check-gate.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import type { LeadSelection, Level, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import { DEFAULT_LEVEL, type LeadSelection, type Level, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { ToolFacts } from "../../shared/tool-events.ts";
 import { recordSpineFailure, recordSpineStarted, recordSpineStartFailed, recordSpineStopped, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
@@ -1234,14 +1234,21 @@ export function needOwnerLevelForRun(threadId: string): void {
 const servesLead = (spine: RoutingSpine, botId: string, chiefBotIds: readonly string[]) =>
   spine.roles.get(LEAD_ROLE, { chiefBotIds: [...chiefBotIds] })?.bots.includes(botId) === true;
 
+/** What this thread's frozen pick was made for, when the router made it. */
+function sessionProfile(spine: RoutingSpine, threadId: string, botId: string): JobProfile | undefined {
+  const pick = spine.sessionModels.get(threadId, botId);
+  return pick?.source === "router" && pick.routeDecisionId ? spine.routeDecisions.get(pick.routeDecisionId)?.profile : undefined;
+}
+
 /** This bot's frozen selection in the thread: the router's pick at its
  * first turn there, by its role (the general role when it has none). One kept
  * from earlier is checked at each turn for the yes its account needs, whoever
- * chose it; without that yes the router chooses again. */
-function freezeSession(spine: RoutingSpine, threadId: string, botId: string, route: SessionRoute): { thread: ThreadSelection; picked: boolean } {
+ * chose it; without that yes the router chooses again, for work as hard as it
+ * was said to be the first time. */
+function freezeSession(spine: RoutingSpine, threadId: string, botId: string, route: SessionRoute, job?: JobProfile): { thread: ThreadSelection; picked: boolean } {
   const choose = () => {
     const world = route.world(spine);
-    return told(route, world, routeSession(world, route.roles(spine), botId));
+    return told(route, world, routeSession(world, route.roles(spine), botId, job ?? sessionProfile(spine, threadId, botId)));
   };
   const kept = spine.sessionModels.freeze(threadId, botId, choose);
   if (kept.picked) return kept;
@@ -1311,6 +1318,29 @@ export function chooseSessionModel(threadId: string, botId: string, route: Sessi
     if (!leadChooses && servesLead(spine, botId, route.chiefBotIds) && !(ownModel && route.waitsForYes(spine, ownModel))) return null;
     const { thread, picked } = freezeSession(spine, threadId, botId, route);
     return { selection: thread.selection, picked, source: thread.source };
+  });
+}
+
+/** The model a job's thread runs on, chosen as the job is sent
+ * (server/job-threads.ts): the router's pick for how hard the work was said
+ * to be, frozen like any thread's. A thread that has its model keeps it.
+ * Null while the spine is off and for the lead, as chooseSessionModel. Must:
+ * when nothing can be picked, the job is not sent. */
+export function chooseJobModel(threadId: string, botId: string, job: JobProfile, route: SessionRoute): { selection: LeadSelection; picked: boolean } | null {
+  return guarded("must", "job-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
+    if (servesLead(spine, botId, route.chiefBotIds)) return null;
+    const { thread, picked } = freezeSession(spine, threadId, botId, route, job);
+    return { selection: thread.selection, picked };
+  });
+}
+
+/** How hard the work this thread's model was chosen for was said to be, or
+ * null when routing did not choose that model: the spine is off, the thread
+ * has no pick yet, or a person chose. Must: a job is not moved on a guess. */
+export function jobLevelOf(threadId: string, botId: string): Level | null {
+  return guarded("must", "job-level", `could not read the model of thread ${threadId}`, null, (spine) => {
+    const profile = sessionProfile(spine, threadId, botId);
+    return profile ? profile.level ?? DEFAULT_LEVEL : null;
   });
 }
 
