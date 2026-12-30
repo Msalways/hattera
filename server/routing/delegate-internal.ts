@@ -20,13 +20,13 @@
 // block, after the turn capability is checked, with that turn's capability
 // and its sender. Every runtime fact comes in through the deps.
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import type { PoolKey, RolePolicy } from "../../shared/routing.ts";
+import type { RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
 import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateRequest, parseSubmittedResult, redoHandover, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { candidateId, parsePreviewAsk, policyFor, previewRoute, relatedRunOf } from "./lead-routing.ts";
-import { botsOf, factsOf, madeBy, NOT_KNOWN_INDEPENDENT, ranByMaker, standingOf } from "./independence.ts";
+import { botsOf, factsOf, madeBy, makerNamesOf, NOT_KNOWN_ANOTHER, standingOf } from "./independence.ts";
 import { MADE_THE_WORK, pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, placeText, readableBy, type RunsView } from "./run-tools.ts";
@@ -50,8 +50,7 @@ import { reviewPossible } from "./assurance.ts";
 import { willBeJudged } from "./judged.ts";
 import { heldBack } from "./hold.ts";
 import { notesFor, notesText } from "./notes.ts";
-import { keptForSlice } from "./keep-reviewer.ts";
-import { workSoFar } from "./work-so-far.ts";
+import { levelOfRuns, workSoFar } from "./work-so-far.ts";
 import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
@@ -164,8 +163,8 @@ export function failQueuedRun(spine: RoutingSpine, run: Run, why: string): Run |
   });
 }
 
-/** What a lead does when nothing independent can check a piece of work. */
-const CHECK_NEEDS_ANOTHER = "Give the check to another teammate on another model; with none, the work goes on, and you say it was not checked.";
+/** What a lead does when the bot it named cannot check a piece of work. */
+const CHECK_NEEDS_ANOTHER = "Give the check to another teammate; with none, the work goes on, and you say it was not checked.";
 
 /** How the capacity queue reaches bots for a run's requester: the bot
  * record, or null when it is gone; and usableRoleBots' refusal for that
@@ -344,14 +343,13 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
   }
 
   /** The related run as the router reads it: for a check, with who made that
-   * work, so neither the bot nor the model that did it checks it. */
+   * work and how hard it was, so no bot that did it checks it, and its model
+   * is one of that level, another than theirs when there is one. */
   function withMakers(spine: RoutingSpine, world: RouterWorld, related: RelatedRun | undefined, checked: readonly string[]): RelatedRun | undefined {
     if (!checked.length) return related;
     const makers = checked.flatMap((runId) => spine.chains.makersOfRun(runId, factsOf(world)));
     const standing = standingOf(world.pool.entries, makers, spine.chains.names);
-    // Its result is the lead's to read and never stored as a review, so only
-    // a model known to be the maker's is kept out.
-    const made = madeBy(world.pool.entries, makers, standing, (entry) => standing(entry) === "same" || ranByMaker(entry, makers));
+    const made = { ...madeBy(world.pool.entries, makers, standing), level: levelOfRuns(spine, checked.flatMap((runId) => spine.runs.get(runId) ?? [])), makers: makerNamesOf(makers) };
     return { ...(related ?? { roleId: "", instanceId: "", model: "", vendor: null }), made };
   }
 
@@ -481,27 +479,18 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const risk = runRiskAtDispatch(spine, request, redo?.value.run ?? null);
     // A run that waits on a role has no bot yet: its approval level is what
     // the lead's own level guarantees (as route_preview by role).
-    const workLevel = redo?.value.soFar.ownerLevel ?? request.difficulty ?? redo?.value.soFar.said?.level;
-    const judged = willBeJudged(spine, { ...request, ...(workLevel ? { difficulty: workLevel } : {}), risk: risk.level }, world, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
+    const judged = willBeJudged(spine, { ...request, risk: risk.level }, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
     const requesting = { botId: from.id, threadId: fromThreadId };
     const alongside = [...spine.runs.askedBy(from.id).filter((run) => run.requester?.threadId === fromThreadId && run.parentRunId === null && (run.status === "queued" || run.status === "running"))
       .map((run) => run.requested.instanceId), ...deps.askedAccounts?.(from.id, fromThreadId) ?? [], ...spine.inUse.taken(requesting)];
     const relatedRun = withMakers(spine, world, related?.value, checked);
-    const routeOn = (keep: readonly PoolKey[]) => routeSelection({ ...request, risk: risk.level, judged }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId), alongside, keep }, deps.engineFacts, redo?.value, relatedRun,
+    const selected = routeSelection({ ...request, risk: risk.level, judged }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId), alongside }, deps.engineFacts, redo?.value, relatedRun,
       deps.runApprovalMode(from, fromThreadId, target));
-    // The last model that could review high-risk work does not make a part of
-    // it, while another can and neither the lead nor the owner said which.
-    const servedBy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, deps.roles(spine));
-    const keep = request.selection || redo?.value.soFar.ownerLevel || !servedBy.ok || !servedBy.value ? [] : keptForSlice(spine.chains, world, deps.roles(spine), {
-      role: servedBy.value, risk: risk.level, grouped: Boolean(request.reviewGroup), redoes: redo?.value.run.id ?? null,
-      groupId: request.reviewGroup ? spine.chains.groupByLabel(requesting, request.reviewGroup)?.id ?? null : null });
-    const kept = keep.length ? routeOn(keep) : null;
-    const selected = kept?.ok ? kept : routeOn([]);
     // Only usage limits keep it from starting, and they end soon: the run is
     // kept and starts then, in place of a refusal the lead asks about again
     // and again (hold.ts).
     const held = selected.ok ? null : selected.held ?? null;
-    if (!selected.ok && !held) return reply(409, { error: relatedRun?.made?.models.length ? `${selected.error}\nThe model that did the work never checks it. ${CHECK_NEEDS_ANOTHER}` : selected.error });
+    if (!selected.ok && !held) return reply(409, { error: selected.error });
     const routed = { value: selected.ok ? selected.value : held! };
     if (held && !waitOn) {
       const away = target ? deps.handoffRefusal(from, target) : null;
@@ -981,12 +970,12 @@ export function linkRefusal(spine: { runs: Pick<RoutingSpine["runs"], "project">
 /** What list_runs and get_run add to each run: its project relative to the
  * asking thread, how its work was checked and, detailed, its component and
  * branch. */
-export function runsView(spine: { checkStates: Pick<RoutingSpine["checkStates"], "shown">; runs: RunProjectStore & Pick<RoutingSpine["runs"], "independentlyReviewed">; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
+export function runsView(spine: { checkStates: Pick<RoutingSpine["checkStates"], "shown">; runs: RunProjectStore & Pick<RoutingSpine["runs"], "reviewedByAnother">; projects: ProjectRegistry; workspaces: Pick<RoutingSpine["workspaces"], "get"> }, threadId: string, runs: readonly Run[], detailed: boolean): RunsView {
   const projects = projectLabels(spine.runs, spine.projects, threadId, runs.map((run) => run.id));
   const checkState = (run: Run) => spine.checkStates.shown(run);
-  const independentlyReviewed = (run: Run) => spine.runs.independentlyReviewed(run);
-  if (!detailed) return { projects, checkState, independentlyReviewed };
-  return { projects, checkState, independentlyReviewed, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
+  const reviewedByAnother = (run: Run) => spine.runs.reviewedByAnother(run);
+  if (!detailed) return { projects, checkState, reviewedByAnother };
+  return { projects, checkState, reviewedByAnother, place: (run) => placeText(run, run.workspaceId ? spine.workspaces.get(run.workspaceId) : null) };
 }
 
 /** The workspace stamp on a run's result, if it has one. */
@@ -1096,7 +1085,7 @@ export function runRiskAtDispatch(spine: Pick<RoutingSpine, "workspaces" | "proj
  * policy's step at that risk is not off) and no bot of the reviewing role
  * could review this run's work for this lead (usableRoleBots, the run's own
  * bot never counting), one sentence for the delegate reply, by what happens
- * then: the review waits where an independent one is required, else the work
+ * then: the review waits where one by another bot is required, else the work
  * goes on unreviewed. Null otherwise. The lead cannot name a reviewer (R2):
  * the owner binds one. */
 export function noReviewerNote(run: Pick<Run, "parentRunId" | "assurance" | "risk" | "botId"> | null, roles: readonly RolePolicy[], leadId: string, refusal: RoleBotRefusal): string | null {
@@ -1130,7 +1119,7 @@ export function manualQaNote(spine: Pick<RoutingSpine, "runs" | "chains">, roles
   const chain = spine.chains.chainOfWork(reviewed.id);
   const last = chain ? spine.chains.steps(chain.id).filter((step) => step.step === "review").at(-1) : undefined;
   const state = reviewed.reviewState === "pending" ? "in review"
-    : `review ${reviewed.reviewState}${reviewed.reviewState === "passed" && !spine.runs.independentlyReviewed(reviewed) ? `, ${NOT_KNOWN_INDEPENDENT}` : ""}`;
+    : `review ${reviewed.reviewState}${reviewed.reviewState === "passed" && !spine.runs.reviewedByAnother(reviewed) ? `, ${NOT_KNOWN_ANOTHER}` : ""}`;
   return `Hattera already reviews run ${reviewed.id}'s work: ${state}${last ? ` (review run ${last.runId})` : ""}. This manual check goes ahead; if it only repeats that review, you need not pay for it twice.`;
 }
 

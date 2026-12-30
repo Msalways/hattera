@@ -469,6 +469,41 @@ describe("delegated run failures (P1-16)", () => {
       expect(handOut({}, handOut({}, null, "easy").id, "easy").decision).toMatchObject({ level: "easy", chosen: { instanceId: "acct-c" } });
     });
 
+    it("a follow-up the lead rates on its own starts at its own level, not where a failed check took the work before it", () => {
+      const spine = spineOfFour();
+      let handed = 0;
+      /** The lead hands work out at this level, it runs, and ends this way. */
+      const handOut = (difficulty: DelegateRequest["difficulty"], previous: string | null, end: "failed" | "done") => {
+        const found = previous ? checkRedo(previous, spine.runs, (ended) => workSoFar(spine, ended)) : null;
+        if (found && !found.ok) throw new Error(found.error);
+        const routed = routeSelection({ ...brief({ ...(difficulty ? { difficulty, difficultyReason: "as it is" } : {}), ...(previous ? { previousRun: previous } : {}) }), judged: true }, world(spine), roles(spine), lead, facts, found?.value);
+        if (!routed.ok) throw new Error(routed.error);
+        const run = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId: `rated-${++handed}`, requested: routed.value.selection, selectionSource: "router_top",
+          routeDecisionId: spine.routeDecisions.record(routed.value.decision!).id, request: brief(), requester: { botId: "lead", threadId: "lead-thread" }, ...(previous ? { previousRunId: previous } : {}) });
+        spine.runs.transition(run.id, "running");
+        if (end === "done") spine.runs.transition(run.id, "succeeded", { result: { status: "done", summary: "" } });
+        else spine.runs.transition(run.id, "failed", { failureClass: "checks_failed", result: { status: "done", summary: "", checkState: FAILED_TESTS } });
+        return { id: run.id, decision: routed.value.decision! };
+      };
+      const first = handOut("normal", null, "failed");
+      const again = handOut("normal", first.id, "done");
+      expect(again.decision).toMatchObject({ level: "hard", concerns: ["moved-up"], constraints: { evidence: { runId: first.id } } });
+      // The work stands: what follows is a change to it, as hard as the lead says.
+      const wording = handOut("easy", again.id, "failed");
+      expect(wording.decision).toMatchObject({ level: "easy", chosen: { instanceId: "acct-c" }, concerns: [], constraints: { anew: true } });
+      for (const old of ["evidence", "failed", "reached"]) expect(wording.decision.constraints).not.toHaveProperty(old);
+      // It counts its own failures from there.
+      const redone = handOut("easy", wording.id, "failed");
+      expect(redone.decision).toMatchObject({ level: "normal", concerns: ["moved-up"], constraints: { evidence: { runId: wording.id }, failed: [{ key: keyOf("acct-c") }] } });
+      // A smaller piece of work that failed starts at its own level too.
+      expect(handOut("very_easy", redone.id, "done").decision).toMatchObject({ constraints: { anew: true }, concerns: ["fallback"] });
+      // As hard as before after a failure, or without a word: another try, which moves up.
+      for (const said of ["normal", "hard", undefined] as const) {
+        const other = handOut("normal", null, "failed");
+        expect(handOut(said, other.id, "done").decision.constraints).toMatchObject({ evidence: { runId: other.id } });
+      }
+    });
+
     it("what the lead reads of a failure and of a refused recovery names no model and no account; a screen is told which model each id is", () => {
       const spine = spineOfFour();
       const run = delegated(spine, "acct-a", "thread-1");

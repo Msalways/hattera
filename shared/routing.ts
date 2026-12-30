@@ -563,9 +563,11 @@ export const OUTPUT_SCHEMAS = ["submit_result"] as const;
 export type OutputSchema = (typeof OUTPUT_SCHEMAS)[number];
 
 /** How strongly a role's work is checked, per task risk (assurance-routing
- * plan, section 4.2): independent review off, only for a lasting result, or
- * always; the rework rounds a blocking review buys; and whether the reviewer
- * must run on another model than the work did, as far as the pool allows. */
+ * plan, section 4.2): review by another bot off, only for a lasting result, or
+ * always; the rework rounds a blocking review buys; and whether the work waits
+ * when no other bot can review it (`required`), or goes on and says so
+ * (`preferred`). Which model reviews is the router's: one of the work's level,
+ * another than the work's where there is one. */
 export const ASSURANCE_REVIEWS = ["off", "lasting", "always"] as const;
 export type AssuranceReview = (typeof ASSURANCE_REVIEWS)[number];
 export const ASSURANCE_DIVERSITY = ["preferred", "required"] as const;
@@ -584,9 +586,9 @@ export interface AssurancePolicy {
 
 const ASSURANCE_OFF: AssuranceStep = { review: "off", rounds: 0, diversity: "preferred" };
 /** The seed of a doing role (0082): low risk unreviewed; normal reviewed
- * when the result is lasting, one rework round, another model preferred;
- * high always reviewed, two rounds, another model required where the pool
- * has one. */
+ * when the result is lasting, one rework round, another bot's review
+ * preferred; high always reviewed, two rounds, another bot's review
+ * required. */
 export const DOING_ASSURANCE: AssurancePolicy = {
   low: ASSURANCE_OFF,
   normal: { review: "lasting", rounds: 1, diversity: "preferred" },

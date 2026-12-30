@@ -32,9 +32,9 @@ import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { placeName } from "./levels.ts";
-import { asOwnerSaid, asSaidBefore, type WorkSoFar } from "./work-so-far.ts";
+import { asRatedNow, asOwnerSaid, asSaidBefore, type WorkSoFar } from "./work-so-far.ts";
 import { GENERAL_ROLE } from "./roles.ts";
-import { decide, levelOf, type DecideRequest, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { checkOf, decide, levelOf, type DecideRequest, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { deliveredWork } from "./assurance.ts";
 import { decideOnceReset, holdable } from "./hold.ts";
 import { SCRIPT_NOTE } from "../lead-review/script-note.ts";
@@ -418,7 +418,7 @@ function freeze(chosen: { instanceId: string; model: string; variant?: string },
 /** What routing reads of a request: a delegate's, or a lead's room ask
  * (room-asks.ts), which has no title or brief. */
 export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "risk" | "difficulty" | "difficultyReason" | "effort" | "reason"> & {
-  /** Something independent will judge the result (willBeJudged). */
+  /** Something other than the model will judge the result (willBeJudged). */
   judged?: boolean;
 };
 
@@ -443,9 +443,6 @@ export interface RouteRequesterInfo {
   /** The accounts of the runs it handed out that have not ended, one for
    * each: the next one is shared over the others (router.ts). */
   alongside?: readonly string[];
-  /** The models kept free to review the work (keep-reviewer.ts): left out
-   * while another can do it. */
-  keep?: readonly PoolKey[];
 }
 
 /** A re-delegation of an ended run (P1-16), with what the checks of its work
@@ -496,13 +493,15 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     const { instanceId, model, variant } = entryOf(world.pool, { instanceId: pick.instanceId, model: pick.model })!;
     pick = { instanceId, model, variant };
   }
-  const { alongside, keep } = requester;
-  const { ownerLevel, said, ...checks } = redo?.soFar ?? {};
+  const { alongside } = requester;
+  const { ownerLevel, said, ...checks } = redo ? asRatedNow(redo.soFar, request.difficulty) : {};
+  const profile = asOwnerSaid(asSaidBefore(profileOf(request), said), ownerLevel);
+  const check = checkOf(related, profile.level);
   const asked: DecideRequest = {
     role: role!,
-    profile: asOwnerSaid(asSaidBefore(profileOf(request), said), ownerLevel),
-    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...checks,
-      ...(alongside?.length ? { alongside } : {}), ...(keep?.length ? { keep } : {}) },
+    profile,
+    constraints: { ...(check ? { review: check } : {}), ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...checks,
+      ...(alongside?.length ? { alongside } : {}) },
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
     ...(pick ? { pick } : {}),

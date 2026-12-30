@@ -131,7 +131,7 @@ export type CheckRoundState =
    * changed what judges it (or Hattera could not find out whether it did),
    * and the checks it started with gave no verdict either. */
   | { kind: "own_checks_changed"; sha: string; commands: CheckedCommand[]; notCovered?: NotCovered; coverageUnknown?: true; ownChecks: OwnChecks; startChecks?: StartChecks;
-    /** An independent review of this work passed since, with that change
+    /** A review of this work by another bot passed since, with that change
      * before it. Set as the state is shown, never kept. */
     reviewed?: true }
   /** The work changed no file at all, so there was nothing for a command

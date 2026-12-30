@@ -147,7 +147,7 @@ const RESULT_REVIEW: Record<NeedsYouRunReview, LocaleKey> = {
   grouped: "needsYou.line.reviewGrouped",
 };
 
-/** A result nothing independent could review, by why: its line never reads as
+/** A result nobody could review, by why: its line never reads as
  * a review that was done. */
 const NOT_REVIEWED: Record<NeedsYouReviewWait, LocaleKey> = {
   no_reviewer: "needsYou.line.notReviewedBot",

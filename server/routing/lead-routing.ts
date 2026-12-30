@@ -23,7 +23,7 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { DEFAULT_LEVEL, isLevel, LEVELS, type Level, type ModelIdentity, type ModelMention, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
-import { candidates, catalogModelFacts, headroomClass, readyByLevel, type CatalogLookup, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { candidates, checkOf, catalogModelFacts, headroomClass, readyByLevel, type CatalogLookup, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { countsByEntry, countsByLevel, matchRecord, type EntryCounts, type MatchFacts } from "./match-record.ts";
 import { offeredLevels, placeName } from "./levels.ts";
 import { poolNames, reportedAs, type StandsFor } from "./model-identity.ts";
@@ -388,6 +388,7 @@ export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], a
   // handed out, so a preview shows the level as it was asked.
   const profile: RouteProfile = { ...(ask.risk === "high" ? { highRisk: true } : {}), ...(ask.difficulty ? { level: ask.difficulty } : {}), judged: true };
   const requesterVendor = requesterVendorOf(world.pool, requesterSelection);
-  const constraints = { requesterVendor, ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) };
+  const check = checkOf(related, ask.difficulty);
+  const constraints = { requesterVendor, ...(check ? { review: check } : {}), ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) };
   return { ok: true, value: previewText(world, policy.value, profile, candidates(world, policy.value, profile, constraints), requesterVendor) };
 }

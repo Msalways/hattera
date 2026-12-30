@@ -172,11 +172,11 @@ export function ownChecksAt(rounds: Pick<CheckRounds, "latest">, runId: string, 
   return unsettledOwnChecks(rounds.latest(runId, sha));
 }
 
-/** The state as it reads now: an independent review that passed since
- * (RunStore.independentlyReviewed) had the change to the checks before it.
+/** The state as it reads now: a review by another bot that passed since
+ * (RunStore.reviewedByAnother) had the change to the checks before it.
  * The state stays, as the fact it is. */
-export const withReview = (state: CheckState | null, independentlyReviewed: boolean): CheckState | null =>
-  (isUnsettled(state) && independentlyReviewed ? { ...state, reviewed: true } : state);
+export const withReview = (state: CheckState | null, reviewedByAnother: boolean): CheckState | null =>
+  (isUnsettled(state) && reviewedByAnother ? { ...state, reviewed: true } : state);
 
 /** The gate's commands as a result keeps them: those that ran. One that ran
  * clean on work that changed its own checks gave no verdict (null). */
@@ -185,7 +185,7 @@ export const ranChecks = (results: readonly CheckResult[]): NonNullable<Delegate
     .map((found) => ({ kind: found.kind, passed: passed(found) ? (found.ownChecks && found.startChecks?.outcome !== "passed" ? null : true) : false, evidenceId: found.evidenceId, sha: found.sha }));
 
 export interface RunCheckStateDeps {
-  runs: Pick<RunStore, "project" | "ended" | "independentlyReviewed"> & { checkRounds: Pick<CheckRounds, "latest"> };
+  runs: Pick<RunStore, "project" | "ended" | "reviewedByAnother"> & { checkRounds: Pick<CheckRounds, "latest"> };
   roles: Pick<RoleStore, "versions">;
   workspaces: Pick<WorkspaceStore, "get">;
   projects: Pick<ProjectStore, "get">;
@@ -246,7 +246,7 @@ export function createRunCheckStates(deps: RunCheckStateDeps): RunCheckStates {
     stateFor,
     shown(run) {
       const result = run.result as DelegatedResult | null;
-      if (result !== null) return withReview(result.checkState ?? null, deps.runs.independentlyReviewed(run));
+      if (result !== null) return withReview(result.checkState ?? null, deps.runs.reviewedByAnother(run));
       return deps.runs.ended(run) ? stateFor(run, null) : null;
     },
   };

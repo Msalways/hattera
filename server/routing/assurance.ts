@@ -4,13 +4,12 @@
 //
 // - A role's definition carries an assurance policy per task risk (0082):
 //   review off, only for a lasting result, or always; the rework rounds a
-//   blocking review buys; another model for the reviewer preferred or
-//   required. A delegated root run freezes its role's policy at creation,
+//   blocking review buys; another bot's review preferred (with none, the work
+//   goes on and says so) or required (it waits). A delegated root run freezes its role's policy at creation,
 //   so an owner edit never changes a live chain.
 // - Seeds: a doing role is not reviewed at low risk, is reviewed at normal
-//   risk only when its result is lasting (one rework round, another model
-//   preferred), and always at high risk (two rounds, another model required
-//   where the pool has one). A reviewing role (writer class `reader`) and
+//   risk only when its result is lasting (one rework round, another bot's
+//   review preferred), and always at high risk (two rounds, one required). A reviewing role (writer class `reader`) and
 //   the knowledge role are never reviewed: reviews are not reviewed.
 // - "Lasting" in v1: the run worked in a writing workspace and left a
 //   non-empty change there (the workspace stamp its result carries). A

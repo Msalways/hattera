@@ -4,12 +4,12 @@
 // `no_reviewer` (no bot of the verifier role can review for the chain's
 // lead, a bot that did the work never counting; the owner binds one, bot by
 // bot), `no_model` (no model in the pool can serve the role now) and
-// `no_independent_model` (only the models that did the work can; the owner
-// edits the pool in both, so no bot is offered), or `makers_unknown` (nobody
+// `no_independent_model` (a rule of the role asks for another vendor, account
+// or model than the work's, and none can; the owner edits the pool in both, so no bot is offered), or `makers_unknown` (nobody
 // recorded made some of the work, so no bot or model helps). A chain waits only where an
-// independent review is required or the work changed its own checks
+// review by another bot is required or the work changed its own checks
 // (heldForChecks); elsewhere the work goes on unreviewed
-// (review-chain.ts nothingIndependent). The owner may also accept the held
+// (review-chain.ts nobodyToReview). The owner may also accept the held
 // work without a review, from the item. Ahead of need (4.4, S2) the same item is there while a
 // live delegated root run's frozen policy can require a review at its risk
 // (assurance.ts reviewPossible) and its lead has no usable verifier bot:
@@ -182,7 +182,7 @@ export function spineReviewWaitingFacts(spine: Pick<RoutingSpine, "chains" | "ru
   // unreviewed (review-start.ts), and its runs never reach a review.
   const exists = new Set(input.bots);
   const unusable = (lead: string, makers: readonly string[]) => !role || usableRoleBots(role, lead, input.refusal(lead), makers).usable.length === 0;
-  // Ahead of need: live root runs whose frozen policy asks for an independent
+  // Ahead of need: live root runs whose frozen policy requires another bot's
   // review at their risk, or are high risk, no chain yet, and no usable reviewer for their
   // lead. Where one is only preferred, nothing will wait.
   const live = LIVE.flatMap((status) => spine.runs.list({ kind: "delegation", status }))

@@ -161,14 +161,15 @@ describe("a later round's review", { timeout: 120_000 }, () => {
     expect(two.text).not.toContain("The review before yours judged");
   });
 
-  it("is given the whole work again when the review before was not by the reviewer its work asked for", async () => {
+  it("is given the whole work again when the review before is not known to be another bot's", async () => {
     const at = await open();
     const work = await at.builds({ "first.txt": "the first work\n" });
     const one = await at.review(work);
     await at.takes(one.id, "rev-bot", WRONG);
     await at.takes(at.reworkOf(work), "a-bot", {}, (path) => at.project.commit(path, { "fixed.txt": "the first fix\n" }, "fix"));
-    // As a row from before 0099 can say.
-    at.spine.hdb.db.prepare("UPDATE review_runs SET diversity_json = json_set(diversity_json, '$.met', json('false')) WHERE run_id = ?").run(one.id);
+    // As a row from before 0110 can say.
+    at.spine.hdb.db.prepare("UPDATE review_runs SET other_bot = NULL WHERE run_id = ?").run(one.id);
+    at.spine.hdb.db.prepare("UPDATE runs SET bot_id = NULL WHERE id = ?").run(one.id);
     const two = await at.review(work);
     expect(two.text).toContain("+the first work");
     expect(two.text).not.toContain("The review before yours judged");

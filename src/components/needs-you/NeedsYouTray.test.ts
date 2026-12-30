@@ -455,7 +455,7 @@ describe("the tray", () => {
     expect(trayGroups([noModel]).count).toBe(1);
   });
 
-  it("only the maker's own model can review: the owner may add a model, or accept the work without a review", async () => {
+  it("nothing keeps the owner's own rule for the reviewing role: they may add a model, or accept the work without a review", async () => {
     const waiting: NeedsYouReviewItem = {
       id: "reviews:no_independent_model", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
       review: { reason: "no_independent_model", remedy: "pool", roleId: "verifier", held: 1, chains: 1, ahead: 0, work: [{ runId: "r1", title: "Refund flow", changedChecks: "failed" }], bots: [] },
@@ -464,10 +464,10 @@ describe("the tray", () => {
     await render([waiting]);
     await openTray();
     const item = itemOf("review_waiting");
-    expect(item.textContent).toContain("It takes a model Hattera can tell apart from that one.");
+    expect(item.textContent).toContain("your rule for the verifier role asks for another provider, account or model than the work's, and none can.");
     expect(item.textContent).toContain("Settings, Model routing, Models");
     expect(item.textContent).toContain("Refund flow");
-    expect(item.textContent).toContain("It changed the checks it started with and does not pass them, and no independent reviewer is available.");
+    expect(item.textContent).toContain("It changed the checks it started with and does not pass them, and no other bot can review it.");
     const accept = item.querySelector<HTMLButtonElement>('[data-needs-you-accept="r1"]')!;
     expect(accept.disabled).toBe(true);
     const reason = item.querySelector<HTMLInputElement>("[data-needs-you-reason]")!;
@@ -494,10 +494,10 @@ describe("the tray", () => {
     expect(itemOf("result").textContent).toContain("it is not known who made some of its commits. Read it yourself.");
   });
 
-  it("a result nobody independent could review says so, and why", async () => {
+  it("a result nobody could review says so, and why", async () => {
     await render([bot("run:result:r8", { kind: "result", blocking: false, durable: true, where: null, run: { runId: "r8", review: "unreviewed", unreviewedFor: "no_independent_model" }, text: "Wrote it" })]);
     await openTray();
-    expect(itemOf("result").textContent).toContain("Nobody reviewed it: no model known to be another than the one that did the work can.");
+    expect(itemOf("result").textContent).toContain("Nobody reviewed it: your rule for the reviewing role asks for another provider, account or model than the work's, and none can.");
   });
 
   it("ahead of need it says reviews will wait, not that runs are held; with no reviewing role it says that", async () => {

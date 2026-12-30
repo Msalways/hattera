@@ -25,7 +25,7 @@
 //   its previous head (`reset --keep`, never --hard).
 // - A merge whose checks show that the work changed the checks it started
 //   with, and not that it passes them, is kept for its run and taken back in
-//   the same way, unless an independent review of it passed or the owner
+//   the same way, unless a review of it by another bot passed or the owner
 //   accepted it: it is refused as one whose result had said so.
 // Slice workspaces go queued-for-merge, merging, merged, or back to the
 // state they had with the reason. The integration workspace's head is kept
@@ -60,7 +60,7 @@ const USABLE: ReadonlySet<WorkspaceState> = new Set(["ready", "active", "idle", 
 const IN_A_MERGE: ReadonlySet<WorkspaceState> = new Set(["queued-for-merge", "merging"]);
 
 export interface IntegrateDeps {
-  runs: Pick<RunStore, "get" | "independentlyReviewed" | "noteMerged" | "mergeOf"> & {
+  runs: Pick<RunStore, "get" | "reviewedByAnother" | "noteMerged" | "mergeOf"> & {
     /** What a merge's checks showed is kept for its run when the work changed
      * its own checks (needs-you/own-checks.ts reads it). */
     checkRounds?: Pick<CheckRounds, "record">;
@@ -464,7 +464,7 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
       if (noCommand !== null) unchecked = true;
       const found: MergeCheck = noCommand === null ? await checkMerge(deps, target.id, good, merged.head)
         : { stands: true, passed: false, check: sameWords(`unchecked: ${noGateText(noCommand, "check")}`), output: "", ran: false };
-      const shown = withReview(found.state ?? null, deps.runs.independentlyReviewed(run!));
+      const shown = withReview(found.state ?? null, deps.runs.reviewedByAnother(run!));
       const checked: MergeCheck = shown && shown !== found.state ? { ...found, check: wordsOf(shown) } : found;
       // Kept first: what the merge showed is what the gate now reads.
       const changed = unsettledOwnChecks(checked.state) !== null && checked.state!.kind !== "passed" && "sha" in checked.state! && checked.state!.sha !== null;

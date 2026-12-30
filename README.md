@@ -207,7 +207,7 @@ There are five levels: very easy, easy, normal, hard and extra hard. Each is an 
 - **An account that charges for each use** waits for your yes first, once per account.
 - **New models** join a level with a notice and Undo, or wait for you if you prefer to be asked.
 
-Hattera counts a result as good only when a check or an independent review passed. Work that nobody checked is marked that way.
+Hattera counts a result as good only when a check or another bot's review passed. Work that nobody checked is marked that way.
 
 ### Measured: the same team, with and without routing
 

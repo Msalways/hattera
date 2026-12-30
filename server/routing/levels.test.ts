@@ -177,7 +177,7 @@ describe("where work starts", () => {
   it("says so when easy work is not judged by anything", () => {
     const decision = choose(world(SIDE_BY_SIDE), { level: "very_easy", levelReason: "one rename" });
     expect(decision).toMatchObject({ level: "normal", profile: { level: "very_easy", levelReason: "one rename" } });
-    expect(decision.why).toBe("The work was said to be very easy. No check of the project's and no independent review will judge the result, so it starts at normal.");
+    expect(decision.why).toBe("The work was said to be very easy. No check of the project's and no review by another bot will judge the result, so it starts at normal.");
     expect(chosen(choose(world(SIDE_BY_SIDE), { level: "very_easy", judged: true }))).toBe("two/small");
   });
 });
@@ -215,7 +215,7 @@ describe("who names the entry changes nothing", () => {
 
   it("work that nothing will judge never runs below normal, and high-risk work never below hard", () => {
     const small = key("two", "small");
-    expect(pick({}, {}, small)).toMatchObject({ ok: false, code: "not-a-candidate", error: expect.stringContaining("two · small is in easy, below normal: work runs there only when a check of the project's or an independent review will judge the result") });
+    expect(pick({}, {}, small)).toMatchObject({ ok: false, code: "not-a-candidate", error: expect.stringContaining("two · small is in easy, below normal: work runs there only when a check of the project's or a review by another bot will judge the result") });
     expect(pick({}, { judged: true }, small)).toMatchObject({ ok: true, decision: { chosen: { level: "easy" } } });
     for (const judged of [true, false]) {
       expect(pick({}, { highRisk: true, judged }, key("one", "mid"))).toMatchObject({ ok: false, code: "not-a-candidate", error: expect.stringContaining("below hard: high-risk work never runs there") });

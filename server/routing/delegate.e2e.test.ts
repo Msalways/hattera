@@ -502,7 +502,7 @@ posixOnly("route_preview and routing by role or level (P1-14)", () => {
     const easier = idOf("opencode", alpha);
     const below = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", title: "Pick", brief: brief("x"), selection: { id: easier }, reason: "it is a small one" });
     expect(below.isError).toBe(true);
-    expect(below.text).toContain(`id ${easier} is in easy, below normal: work runs there only when a check of the project's or an independent review will judge the result`);
+    expect(below.text).toContain(`id ${easier} is in easy, below normal: work runs there only when a check of the project's or a review by another bot will judge the result`);
     // A candidate of the work's level that is not the top needs a reason; no refusal names a brand.
     const other = /^2 ([0-9a-z]{5}) /m.exec(preview.text)?.[1];
     expect(other, preview.text).toBeTruthy();

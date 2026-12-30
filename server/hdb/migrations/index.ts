@@ -86,6 +86,7 @@ import { migration0106ConnectionCalls } from "./0106_connection_calls.ts";
 import { migration0107ProcessTree } from "./0107_process_tree.ts";
 import { migration0108RoutineEvents } from "./0108_routine_events.ts";
 import { migration0109NoteGiven } from "./0109_note_given.ts";
+import { migration0110ReviewedByAnotherBot } from "./0110_reviewed_by_another_bot.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -172,4 +173,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0107ProcessTree,
   migration0108RoutineEvents,
   migration0109NoteGiven,
+  migration0110ReviewedByAnotherBot,
 ];

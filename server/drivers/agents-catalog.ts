@@ -534,7 +534,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
             sha: { type: "string", description: "review: the commit to review." },
           },
         },
-        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When Hattera's tests or an independent review found that run's result wrong, the redo starts one level higher. The worker's own word (failed, too_big, blocked) moves nothing." },
+        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When Hattera's tests or its review found that run's result wrong, the redo starts one level higher. A follow-up you rate easier than that work, or a change to work that stands, starts at the difficulty you give. The worker's own word (failed, too_big, blocked) moves nothing." },
         on_parent_cancel: { type: "string", enum: ["cancel", "detach"], description: "What happens to the run when your request is stopped: cancel (the default) stops it too; detach keeps it running on its own. Use detach only for work that must finish either way." },
         wake: { type: "string", enum: ["all", "each"], description: "When this run's end wakes you: all (the default) holds a done result until your other runs from this conversation end, then wakes you once to read them all; each wakes you as soon as this run ends. A failure or a question wakes you at once either way." },
         review_group: { type: "string", description: "Optional, for split work: a short label of your own (letters, digits, . - _) for slices reviewed together. A grouped slice is not reviewed at its own end (unless it is high risk); integrate merges it without waiting; once the group's slices have ended and are integrated, call request_review for the group, once per component. Leave it out to have each slice reviewed at its own end." },
@@ -650,7 +650,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         workspace_id: { type: "string", description: "Optional: the integration workspace to merge into, from an earlier integrate result. Left out, the component's integration branch, else this task's own." },
         accept_review: {
           type: "array",
-          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Below high risk only (normal, or a sampled low-risk review); a high-risk run's review, or one with an open finding that breaks the run's brief (its quote verified), only the owner can accept, in Needs you. Its open findings are recorded as accepted.",
+          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Below high risk only (normal, or a sampled low-risk review); a high-risk run's review, or one with an open finding that breaks a rule of the owner's, only the owner can accept, in Needs you. Its open findings are recorded as accepted.",
           items: { type: "object", additionalProperties: false, properties: { run_id: { type: "string" }, reason: { type: "string" } }, required: ["run_id", "reason"] },
         },
       },

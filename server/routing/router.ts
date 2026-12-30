@@ -25,8 +25,12 @@
 // nearest first, then those below, then what stands in no level. An empty
 // level reads the same way.
 //
-// A review (reviewOrder) is chosen for a second opinion instead: a model known
-// to be another one, where the work stood or above, another maker's first.
+// A check of finished work (reviewOrder) follows the same order: what cannot
+// run is out, then the level sets the lowest that may take it (the work's own,
+// never below normal), then the models that are left. Only between those does
+// it matter who made the work: another maker's model first, then another
+// model, then the one that did the work, on another bot. Nothing later in that
+// order overrules something earlier.
 //
 // decide(): the first candidate, or the requester's pick, which must stand in
 // the work's level or below it and carry a reason. Every decision says in
@@ -40,7 +44,7 @@
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { effectiveModelAuth, type ModelRef, type ObservedAuth } from "./model-auth.ts";
-import { DEFAULT_LEVEL, LEVELS, modelAuthOf, modelPriceOf, perLevel, type EngineCapability, type Level, type MatchCounts, type ModelAuth, type ModelIdentity, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { DEFAULT_LEVEL, LEVELS, modelAuthOf, modelPriceOf, perLevel, type EngineCapability, type EngineState, type Level, type MatchCounts, type ModelAuth, type ModelIdentity, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { HIGH_RISK_LEVEL, levelName, levelsFrom } from "./levels.ts";
 import type { EntryCounts } from "./match-record.ts";
 import { notKnown, sameModel } from "./model-identity.ts";
@@ -164,7 +168,7 @@ export interface RouteProfile {
    * declared risk area, or a redo's floor). */
   highRisk?: boolean;
   /** Something judges the result before it counts: a check of the project's
-   * that Hattera runs, an independent review, or the bot that handed the job
+   * that Hattera runs, a review by another bot, or the bot that handed the job
    * over, which reads the result and can send it back harder. */
   judged?: boolean;
   /** Hattera's own short text calls: facts for memory, titles, summaries. The
@@ -187,11 +191,13 @@ export interface RelatedRun {
   model: string;
   vendor: string | null;
   /** The run being routed checks this one's work: the bots that took part in
-   * making it, and the pool's models that did, or that are not known to be
-   * others (`unsure`: Hattera could not tell; independence.ts). None of them
-   * checks it. Kept on the decision, so the capacity queue and a retry of the
-   * check hold to it too. */
-  made?: { bots: readonly string[]; models: readonly (ModelRef & { unsure?: true })[] };
+   * making it, none of which checks it, and the pool's models that did, or that
+   * are not known to be others (`unsure`: Hattera could not tell;
+   * independence.ts), which check it only when no other of its level can. Kept
+   * on the decision, so the capacity queue and a retry of the check hold to it
+   * too. `level` and `makers`: how hard that work was, and the makers of the
+   * models that did it, for a check the lead hands out (checkOf). */
+  made?: { bots: readonly string[]; models: readonly (ModelRef & { unsure?: true })[]; level?: Level; makers?: readonly string[] };
 }
 
 export interface RouteConstraints {
@@ -218,21 +224,21 @@ export interface RouteConstraints {
   /** The level earlier failed checks took this work to: it stays there until
    * another one. */
   reached?: Level;
-  /** This run reviews finished work: the level that work was at, the makers of
-   * the models that did it, and the names whose review of it failed. The
-   * entry is then chosen for a second opinion (reviewOrder). */
+  /** The lead rated this follow-up on its own (work-so-far.ts asRatedNow): the
+   * failed checks of the work before it move neither it nor a redo of it. */
+  anew?: true;
+  /** This run checks finished work: the level that work was at, the makers of
+   * the models that did it, and the names whose review of it failed
+   * (reviewOrder). */
   review?: { level: Level; makers: readonly string[]; failed?: readonly ModelRef[] };
   /** The accounts of the runs handed out together with this one that have not
    * ended, one for each run. */
   alongside?: readonly string[];
-  /** Models this run leaves free: one of them is all that is left to review
-   * the high-risk work it is part of (keep-reviewer.ts). */
-  keep?: readonly PoolKey[];
 }
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "kept-to-review", "quota-limited", "diversity", "failed-before", "newer-version", "failed-check", "too-easy"] as const;
+export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before", "newer-version", "failed-check", "too-easy"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -317,8 +323,6 @@ function noModelsDetail(engine: EngineCapability): string {
 function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, facts: ModelFacts | null, headroom: Headroom,
   role: RolePolicy, constraints: RouteConstraints, now: number): { code: ExclusionCode; detail: string } | null {
   if (entry.whyNot === "removed") return { code: "removed", detail: "the owner removed it from the pool" };
-  const made = constraints.related?.flatMap((run) => run.made?.models.filter((model) => model.instanceId === entry.instanceId && model.model === entry.model) ?? []) ?? [];
-  if (made.length) return { code: "diversity", detail: made.every((model) => model.unsure) ? "could not tell whether it is another model than the one that did the work" : "it is the model that did the work; another model checks it" };
   if (!engine || engine.state !== "ready") return { code: "not-ready", detail: entry.unavailableReason ?? engine?.reason ?? `engine ${entry.instanceId} is not ready` };
   if (entry.whyNot === "needs-yes") return { code: "needs-yes", detail: NEEDS_YES };
   if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };
@@ -365,7 +369,6 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   }
   if (constraints.avoid?.accounts?.includes(entry.instanceId)) return { code: "failed-before", detail: "an earlier attempt of this work failed on this account" };
   if (constraints.avoid?.entries?.some((avoided) => sameKey(avoided, entry))) return { code: "failed-before", detail: "an earlier attempt of this work found the account does not know this model" };
-  if (constraints.keep?.some((kept) => sameKey(kept, entry))) return { code: "kept-to-review", detail: "it is the last model that could review this high-risk work" };
   const { refusal } = headroom;
   if (refusal && (refusal.until === null || refusal.until > now)) return { code: "quota-limited", detail: refusalDetail(refusal, headroom.usedPercent) };
   const clash = diversityClash(entry, role, constraints, true);
@@ -426,7 +429,7 @@ function saidStart(role: RolePolicy, profile: RouteProfile): Start {
   const level = harder(said, floor);
   if (level !== said) {
     notes.push(profile.highRisk ? `it is high-risk, so it starts at ${levelName(level)}`
-      : `no check of the project's and no independent review will judge the result, so it starts at ${levelName(level)}`);
+      : `no check of the project's and no review by another bot will judge the result, so it starts at ${levelName(level)}`);
   }
   return { level, floor, notes, moved: false, reordered: false };
 }
@@ -481,7 +484,7 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   })) as Record<Level, Found>;
   if (constraints.review) {
     const loose = readyOf(world, role, constraints, pool.entries.filter((entry) => !placed.has(entry)), null, engines);
-    return reviewOrder(world, role, constraints.review, profile.highRisk === true, levels, loose);
+    return reviewOrder(world, role, constraints.review, constraints.related ?? [], profile.highRisk === true, levels, loose);
   }
   const start = saidStart(role, profile);
   afterFailures(pool, start, levels, constraints);
@@ -531,43 +534,75 @@ const listOf = (world: RouterWorld, role: RolePolicy, ready: readonly Ready[], e
   })),
 });
 
-/** Who reviews finished work. Every entry not known to run another model than
- * each that did it is left out before (RelatedRun.made). Of the others: one
- * that stands where the work was or above, high-risk work at hard or above;
- * among those a model of another maker first, since a second opinion is what
- * a second provider is for; then the nearest level, and the order in it. An
- * older version comes after every current model. What stands lower, or in no
- * level, reviews only when nothing at the work's level or above can; for
- * high-risk work that ends at normal (highRiskMay). */
-function reviewOrder(world: RouterWorld, role: RolePolicy, review: NonNullable<RouteConstraints["review"]>, highRisk: boolean, levels: Record<Level, Found>, loose: Found): Built {
+/** Exclusions that end on their own: a quota resets, an engine comes back, a
+ * model is offered again, an earlier failure is specific to this pick's
+ * moment. Every other exclusion only changes when the owner acts: they
+ * removed the entry; it needs a sign-in; the engine lacks a capability, tool
+ * scope, enforcement, approval mode or one-shot call the role needs. */
+const PASSING_EXCLUSIONS: ReadonlySet<ExclusionCode> = new Set(["quota-limited", "not-ready", "no-models", "failed-before"]);
+/** Engine states a person set or must end: such an engine does not come back
+ * on its own. */
+const OWNER_STATES: ReadonlySet<EngineState> = new Set(["signed-out", "refused", "disabled"]);
+/** Whether an entry that cannot run now is left out for a cause that ends on
+ * its own. */
+export const comesBack = (out: Pick<Exclusion, "code" | "key">, engines: RouterWorld["engines"]): boolean =>
+  PASSING_EXCLUSIONS.has(out.code) && !engines.some((engine) => engine.instanceId === out.key.instanceId && OWNER_STATES.has(engine.state));
+
+/** How an entry stands to the work it would check: 0 another maker's model, 1
+ * another model, 2 not known to be another, 3 the one that did the work. */
+function opinionOf(entry: PoolEntry, related: readonly RelatedRun[], makers: readonly string[]): 0 | 1 | 2 | 3 {
+  const made = related.flatMap((run) => run.made?.models.filter((model) => model.instanceId === entry.instanceId && model.model === entry.model) ?? []);
+  if (made.length) return made.every((model) => model.unsure) ? 2 : 3;
+  return entry.identity?.known === true && makers.length > 0 && !makers.includes(entry.identity.maker) ? 0 : 1;
+}
+const OPINION = ["another maker's model takes it, for a second opinion", "no other maker's model can, so another model takes it",
+  "no model known to be another can, so this one takes it, on another bot in a chat of its own; whether it is the model that did the work is not known",
+  "no other model can, so the model that did the work checks it, on another bot in a chat of its own"] as const;
+
+/** Who checks finished work. The level comes first: the work's own, never
+ * below normal, and hard at least for high-risk work. What stands lower is
+ * out, however free it is or whichever model it runs; a level with nothing
+ * that can run or comes back on its own reads as the nearest above that has,
+ * else the nearest below. While what stands there is only limited for now,
+ * nothing lower takes its place: the check waits (review-start.ts). Between
+ * the entries that are left, a model of another maker first, since a second
+ * opinion is what a second provider is for, then another model, and with none
+ * the one that did the work (opinionOf); then the nearest level, and the order
+ * in it. An older version comes after every current model. */
+function reviewOrder(world: RouterWorld, role: RolePolicy, review: NonNullable<RouteConstraints["review"]>, related: readonly RelatedRun[], highRisk: boolean, levels: Record<Level, Found>, loose: Found): Built {
   const { pool } = world;
-  const wanted = highRisk ? harder(review.level, HIGH_RISK_LEVEL) : review.level;
-  // An empty level reads as the nearest above that is not, else below.
-  const level = levelsFrom(wanted).find((found) => pool.groups[found].length > 0) ?? wanted;
+  const wanted = harder(review.level, highRisk ? HIGH_RISK_LEVEL : DEFAULT_LEVEL);
+  const stands = (found: Level) => levels[found].ready.length > 0 || levels[found].excluded.some((out) => comesBack(out, world.engines));
+  const standing = levelsFrom(wanted).find(stands);
+  const level = standing ?? wanted;
   const notes = [`it reviews work that was ${levelName(review.level)}${highRisk ? " and high-risk" : ""}`];
-  if (level !== wanted) notes.push(`nothing stands in ${levelName(wanted)}${at(level) > at(wanted) ? " or above" : ""}, so it looks in ${levelName(level)}`);
+  if (level !== wanted) notes.push(`nothing in ${levelName(wanted)}${at(level) > at(wanted) ? " or above" : ""} can do it, so it looks in ${levelName(level)}`);
   const order = levelsFrom(level);
-  const below = (item: Ready) => item.level === null || at(item.level) > at(level);
-  const otherMaker = (item: Ready) => { const made = item.entry.identity; return made?.known === true && review.makers.length > 0 && !review.makers.includes(made.maker); };
+  const opinion = (item: Ready) => opinionOf(item.entry, related, review.makers);
   const failedBefore = (item: Ready) => review.failed?.some((name) => name.instanceId === item.entry.instanceId && name.model === item.entry.model) ?? false;
-  const rank = (item: Ready) => [failedBefore(item), Boolean(item.entry.olderThan), below(item), !otherMaker(item), item.clash !== null].map(Number)
-    .concat(item.level === null ? order.length : order.indexOf(item.level));
+  const rank = (item: Ready) => [Number(failedBefore(item)), Number(Boolean(item.entry.olderThan)), opinion(item), Number(item.clash !== null), item.level === null ? order.length : order.indexOf(item.level)];
   const all = [...order.flatMap((found) => levels[found].ready), ...loose.ready].map((item, index) => ({ item, rank: [...rank(item), index] }));
   all.sort((a, b) => a.rank.map((value, index) => value - b.rank[index]!).find((difference) => difference !== 0) ?? 0);
   const may = highRiskMay(pool, levels);
-  const allowed = (item: Ready) => !highRisk || may(item.level);
+  // What stands in no level is all there is when no level has anything.
+  const allowed = (item: Ready) => (!highRisk || may(item.level)) && (item.level === null ? standing === undefined : at(item.level) <= at(level));
   const ready = all.map(({ item }) => item).filter(allowed);
   const excluded = [...order.flatMap((found) => levels[found].excluded), ...loose.excluded,
     ...all.filter(({ item }) => !allowed(item)).map(({ item }) => tooEasy(item))];
   const first = ready[0];
   if (first) {
-    if (below(first)) notes.push(`nothing in ${levelName(level)} or above is known to be another model and can run now`);
-    notes.push(otherMaker(first) ? "another maker's model takes it, for a second opinion" : "no other maker's model can, so another model takes it");
-    if (first.entry.olderThan) notes.push("only an older version differs from what did the work");
+    notes.push(OPINION[opinion(first)]);
+    if (first.entry.olderThan) notes.push("only an older version can run now");
   }
   const start: Start = { level, floor: LEVELS.at(-1)!, notes, moved: false, reordered: true };
-  return { list: listOf(world, role, ready, excluded), ready, start, used: first ? (below(first) ? first.level : level) : null };
+  return { list: listOf(world, role, ready, excluded), ready, start, used: first && first.level !== null ? level : null };
 }
+
+/** What a check the lead hands out is told of the work it is about, or null
+ * when the run checks none: it is as hard as that work was, or as the lead says
+ * when that is harder. */
+export const checkOf = (related: RelatedRun | undefined, said: Level | undefined): RouteConstraints["review"] | null =>
+  (related?.made?.level ? { level: said ? harder(said, related.made.level) : related.made.level, makers: related.made.makers ?? [] } : null);
 
 /** What failed checks of this same work change: the level it is at, and that
  * a model whose result failed does not get the work again while another can
@@ -728,12 +763,11 @@ const EXCLUDED: Record<ExclusionCode, { words: string; fix: string | null }> = {
   "tool-scope": { words: "its engine cannot limit tools", fix: ANOTHER_ENGINE },
   "no-enforcement": { words: "its engine has not passed the permission check", fix: "run the permission check of an engine" },
   "approval-incompatible": { words: "its engine lacks this approval level", fix: ANOTHER_ENGINE },
-  "kept-to-review": { words: "kept free to review this high-risk work", fix: "sign in to an account with another model" },
   "quota-limited": { words: "at its limit", fix: "wait for the limit to reset, or add another account" },
   diversity: { words: "too close to the work it would check", fix: "sign in to an account with another model" },
   "failed-before": { words: "it could not start this work before", fix: null },
   "newer-version": { words: "its newer version runs", fix: null },
-  "too-easy": { words: "it stands below normal or in no level, where high-risk work never runs", fix: "put a model in normal or above" },
+  "too-easy": { words: "it stands below the lowest level this work may go to", fix: "put a model in the work's level or above" },
   "failed-check": { words: "its result for this work failed a check", fix: null },
 };
 const wordsOf = (excluded: readonly Exclusion[]) => [...new Set(excluded.map((found) => EXCLUDED[found.code].words))].join("; ");
@@ -790,7 +824,7 @@ export function decide(world: RouterWorld, request: DecideRequest): Decided {
     if (out) return refuse("not-a-candidate", `${name(pick)} is excluded (${brandFree ? out.code : `${out.code}: ${out.detail}`}). Pick one of the candidates.`);
     const level = levelOf(world.pool.groups, pick);
     if (level !== null && at(level) > at(start.floor)) {
-      return refuse("not-a-candidate", `${name(pick)} is in ${levelName(level)}, below ${levelName(start.floor)}: ${profile.highRisk ? "high-risk work never runs there" : "work runs there only when a check of the project's or an independent review will judge the result, and nothing will judge this"}. Pick one of the candidates.`);
+      return refuse("not-a-candidate", `${name(pick)} is in ${levelName(level)}, below ${levelName(start.floor)}: ${profile.highRisk ? "high-risk work never runs there" : "work runs there only when a check of the project's or a review by another bot will judge the result, and nothing will judge this"}. Pick one of the candidates.`);
     }
     if (level !== null) return refuse("evidence-required", `${name(pick)} is in ${levelName(level)}, above this work's level (${levelName(start.level)}). Work goes above its level only after a run of it failed a check (delegate again with previous_run), or when the owner changes its level. A reason alone is not enough.`);
     return refuse("not-a-candidate", world.pool.entries.some((entry) => sameKey(entry, pick)) ? `${name(pick)} stands in no level, so it takes work only when nothing else can run; the owner places it. Pick one of the candidates.` : `${name(pick)} is not in the model pool. Pick one of the candidates.`);

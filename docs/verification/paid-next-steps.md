@@ -23,15 +23,38 @@ resets, instead of failing.
 A limit with no known end, or one further off than six hours, is refused as
 before.
 
-## Somebody left to review high-risk work
+## Who checks work
 
-High-risk work is reviewed by a model that made none of it. Before a run of
-such work is routed, Hattera asks its own reviewer choice who could review it.
-If only one model is left, that model is kept out of the run
-(`server/routing/keep-reviewer.ts`), and out of a rework of it. A review group
-counts all its slices. Nothing is kept when two or more could review, or when
-the lead or the owner named the model. The run's reason says when a model was
-kept free.
+A check gets the level of the work it checks, never below normal, and at least
+hard for high-risk work (`reviewOrder` in `server/routing/router.ts`). Among the
+models of that level or above, one of another maker comes first, then any other
+model, then one Hattera cannot tell apart, then the model that did the work. A
+weaker model never takes the check while the level has one that can run, or one
+that comes back from a limit on its own. Ordinary work waits 30 minutes for
+that, then goes on and says it was not checked. High-risk work waits as long as
+it takes.
+
+A bot never checks its own work. The same model on another bot, in a chat of its
+own, does count, and the result says exactly that: "by another bot on the model
+that did the work". The record of how well each model does counts only a review
+by a model known to be another.
+
+A check that a lead hands out itself, with `related_run`, follows the same order.
+
+## Whose word lets work through that a check found wrong
+
+Below high risk the lead decides, with `accept_review` and a reason that it tells
+the person it works for. It can redo the work instead. For high-risk work, and
+for work that breaks one of the owner's own standing rules, only the owner can
+accept.
+
+## A follow-up starts at its own level
+
+Work that failed a check moves up a level, and its next try stays there. A
+follow-up starts at the level the lead gives it when the work it follows stands,
+or when the lead calls it easier than before (`asRatedNow` in
+`server/routing/work-so-far.ts`). It counts its own failures from then on. The
+owner's word on the level stands over both.
 
 ## What a review reads
 

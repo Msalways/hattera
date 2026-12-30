@@ -191,9 +191,9 @@ const entry = (model: string): FixtureEntry => ({ instanceId: "acct-a", model, v
 const ENGINE: EngineCapability = { instanceId: "acct-a", driverKind: "acct-a-driver", vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
   toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {} };
 const roles = (spine: Spine) => spine.roles.list({ chiefBotIds: [] });
-/** A pool of these models, with one bot that reviews. */
-function reviewing(spine: Spine, models: string[]): ReviewStartContext {
-  spine.roles.patchRoles([{ roleId: "verifier", bots: ["rev-bot"] }], { botExists: () => true });
+/** A pool of these models, with this bot as the only one that reviews. */
+function reviewing(spine: Spine, models: string[], reviewer = "rev-bot"): ReviewStartContext {
+  spine.roles.patchRoles([{ roleId: "verifier", bots: [reviewer] }], { botExists: () => true });
   return { roles, refusal: () => () => null, botExists: () => true, world: () => ({ pool: poolOf(models.map(entry)), engines: [ENGINE], quota: UNKNOWN_HEADROOM, now: Date.now(),
     models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }) }) };
 }
@@ -201,18 +201,18 @@ function reviewing(spine: Spine, models: string[]): ReviewStartContext {
 describe("work that changed its checks and does not pass the ones it started with must be read", () => {
   const merge = ({ spine, project, id, run }: Awaited<ReturnType<typeof work>>) => integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: project.checks,
     reviewRefusal: (found) => spine.chains.integrateRefusal(found) }, { runs: [id] }, [run()]);
-  const asked = (spine: Spine) => spineReviewWaitingFacts(spine, { roles: roles(spine), bots: ["lead", "rev-bot"], refusal: () => () => null }).map(reviewWaitingItem).filter((item) => item !== null);
+  const asked = (spine: Spine) => spineReviewWaitingFacts(spine, { roles: roles(spine), bots: ["lead", "builder-bot"], refusal: () => () => null }).map(reviewWaitingItem).filter((item) => item !== null);
 
-  it.each([["low", true], ["normal", false]])("declared %s risk, with one model in the pool: it waits for the owner, who may accept it", async (_level, low) => {
+  it.each([["low", true], ["normal", false]])("declared %s risk, with no other bot to review it: it waits for the owner, who may accept it", async (_level, low) => {
     const one = await work({ "src/sum.test.ts": null }, [HELD], low);
     await one.done();
     one.settle();
     const { spine } = one;
-    expect(await ensureReview(spine, reviewing(spine, ["a-mid"]), one.id)).toMatchObject({ kind: "waiting" });
-    expect(spine.chains.get(one.id)).toMatchObject({ state: "pending", waitingReason: "no_independent_model", unreviewedFor: null });
+    expect(await ensureReview(spine, reviewing(spine, ["a-mid"], "builder-bot"), one.id)).toMatchObject({ kind: "waiting" });
+    expect(spine.chains.get(one.id)).toMatchObject({ state: "pending", waitingReason: "no_reviewer", unreviewedFor: null });
     expect((await merge(one)).entries).toMatchObject([{ outcome: "refused" }]);
     expect(spine.chains.acceptReview(one.id, "fine by me", "lead")).toMatchObject({ ok: false, error: expect.stringContaining("changed the checks it started with") });
-    expect(asked(spine)).toMatchObject([{ blocking: true, review: { reason: "no_independent_model", work: [{ runId: one.id, changedChecks: "failed" }] } }]);
+    expect(asked(spine)).toMatchObject([{ blocking: true, review: { reason: "no_reviewer", work: [{ runId: one.id, changedChecks: "failed" }] } }]);
     expect(spine.chains.ownerAccept(one.id, "the test was wrong")).toMatchObject({ ok: true });
     expect(asked(spine)).toEqual([]);
     const { payload_json: end } = spine.hdb.db.prepare("SELECT payload_json FROM outbox WHERE key = ?").get(`chain_end:${one.id}`) as { payload_json: string };
@@ -348,7 +348,7 @@ describe("work that changed its checks and does not pass the ones it started wit
     await one.done();
     one.settle();
     expect(one.state()).toMatchObject({ kind: "passed", ownChecks: { count: 1 } });
-    expect(await ensureReview(one.spine, reviewing(one.spine, ["a-mid"]), one.id)).toMatchObject({ kind: "ended" });
+    expect(await ensureReview(one.spine, reviewing(one.spine, ["a-mid"], "builder-bot"), one.id)).toMatchObject({ kind: "ended" });
     expect(one.spine.chains.integrateRefusal(one.run())).toBeNull();
   });
 
@@ -445,7 +445,8 @@ describe("what a person and the lead are told", () => {
       expect(spine.chains.integrateRefusal(one.run())).toContain("only the owner can accept it");
       expect(spine.chains.ownerAcceptState(one.run())).toMatchObject({ due: true, changedChecks: "failed" });
     }
-    spine.hdb.db.prepare("UPDATE review_runs SET independence = 'independent'").run();
+    // By another bot, on the same model too: it does.
+    spine.hdb.db.prepare("UPDATE review_runs SET independence = 'same', other_bot = 1").run();
     expect(one.notices()).toEqual([]);
     expect(spine.chains.integrateRefusal(one.run())).toBeNull();
     expect(spine.chains.ownerAcceptState(one.run()).due).toBe(false);

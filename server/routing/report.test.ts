@@ -102,7 +102,7 @@ describe("the routing report on a fixture with 30 runs", () => {
     const base = computeRoutingReport(records, fixture.usage, given());
     const done = records.runs.find((run) => run.id === run.rootRunId && run.kind === "delegation" && run.status === "succeeded" && run.createdAt >= WINDOW.since && run.createdAt < WINDOW.until
       && run.reviewState !== "passed" && (run.result as { status?: string } | null)?.status === "done")!;
-    const as = (reviewState: typeof done.reviewState, independent = false) => computeRoutingReport({ ...records, independentlyReviewed: new Set(independent ? [done.id] : []), runs: records.runs.map((run) => (run.id === done.id
+    const as = (reviewState: typeof done.reviewState, independent = false) => computeRoutingReport({ ...records, reviewedByAnother: new Set(independent ? [done.id] : []), runs: records.runs.map((run) => (run.id === done.id
       ? { ...run, reviewState, result: { ...(run.result as object), checkState: { kind: "own_checks_changed", sha: "a", commands: [], ownChecks: { count: 1, files: [] } } } } : run)) }, fixture.usage, given());
     const flagged = as(done.reviewState);
     const sum = (report: typeof base, key: "succeeded" | "noVerdict") => report.runsByRoleLevel.reduce((total, cell) => total + cell[key], 0);

@@ -7,13 +7,15 @@
 //    bots the requester may use (role-target.ts usableRoleBots: bound, not
 //    the lead, not a bot that took part in making the work, existing, not
 //    hidden, reachable).
-// 2. Pick the model (reviewPick): known to be another than each that took
-//    part in making the work, where the work stood or above. A model that comes back on
-//    its own (a quota, an engine) is waited for (`model_unavailable`), at
-//    most MODEL_WAIT_MS (a low-risk sample: SAMPLE_OWNER_WAIT_MS, R5).
+// 2. Pick the model (reviewPick): one where the work stood or above, never
+//    below normal, and among those another than the ones that did the work
+//    where there is one. While such a model is only gone for now (a quota, an
+//    engine) it is waited for (`model_unavailable`), and nothing weaker takes
+//    its place: at most MODEL_WAIT_MS (a low-risk sample: SAMPLE_OWNER_WAIT_MS,
+//    R5; high-risk work as long as it takes).
 //    With no such bot or model, or where nobody recorded made some of the
-//    commits (`makers_unknown`), nothing independent can review the work
-//    (review-chain.ts nothingIndependent). Where another reviewer is
+//    commits (`makers_unknown`), nobody else can review the work
+//    (review-chain.ts nobodyToReview). Where another reviewer is
 //    only preferred, the chain ends unreviewed, says why in `unreviewed_for`,
 //    and the work goes on. Where one is required, the chain waits for the
 //    owner (OWNER_WAITS: a blocking Needs you item, the lead told once per
@@ -44,20 +46,21 @@
 // finds it and starts it. A review run already queued survives a restart as
 // any queued delegation does, and is not started twice: step 4 checks the
 // chain's round again inside its transaction.
-import { DEFAULT_LEVEL, LEVELS, type Level, type RolePolicy } from "../../shared/routing.ts";
+import type { Level, RolePolicy } from "../../shared/routing.ts";
 import { groupBase, isBehind } from "../workspaces/commit-makers.ts";
 import type { WorkspaceStamp } from "../workspaces/delegated.ts";
 import { GitError } from "../workspaces/git.ts";
 import type { Workspace } from "../workspaces/workspaces.ts";
 import type { DelegateRequest } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { BUNDLE_DIFF_BYTES, MODEL_WAIT_MS, noReviewerWhy, openBlocking, reviewBundle, reviewPick, reviewRoleOf, SAMPLE_OWNER_WAIT_MS, selectionOf, stampOfWork, type BundleDiff, type NothingIndependent, type ChainStepRow, type ReviewChain, type WaitingReason } from "./review-chain.ts";
+import { BUNDLE_DIFF_BYTES, MODEL_WAIT_MS, noReviewerWhy, openBlocking, reviewBundle, reviewPick, reviewRoleOf, SAMPLE_OWNER_WAIT_MS, selectionOf, stampOfWork, type BundleDiff, type NobodyToReview, type ChainStepRow, type ReviewChain, type WaitingReason } from "./review-chain.ts";
 import { botsOf, factsOf, someoneUnknown } from "./independence.ts";
 import type { RouterWorld } from "./router.ts";
 import { notesOfWork } from "./notes.ts";
 import { runsBefore, type Run } from "./runs.ts";
 import type { RoutingSpine } from "./spine.ts";
 import { usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
+import { levelOfRuns } from "./work-so-far.ts";
 
 /** What starting a review needs from the runtime. */
 export interface ReviewStartContext {
@@ -98,9 +101,7 @@ function notDue(spine: Pick<RoutingSpine, "chains" | "runs">, chain: ReviewChain
 /** The level the reviewed work was at, by its decision: for a group's first
  * review the hardest of the slices it covers. */
 function levelOfWork(spine: Pick<RoutingSpine, "chains" | "runs" | "routeDecisions">, chain: ReviewChain, work: Run): Level {
-  const runs = chain.groupId && chain.round === 1 ? [work, ...spine.chains.covered(chain.id).flatMap((id) => spine.runs.get(id) ?? [])] : [work];
-  const levels = runs.map((run) => (run.routeDecisionId ? spine.routeDecisions.get(run.routeDecisionId)?.level : null) ?? DEFAULT_LEVEL);
-  return LEVELS.find((level) => levels.includes(level)) ?? DEFAULT_LEVEL;
+  return levelOfRuns(spine, chain.groupId && chain.round === 1 ? [work, ...spine.chains.covered(chain.id).flatMap((id) => spine.runs.get(id) ?? [])] : [work]);
 }
 
 /** The chain's review can never start: it ends unreviewed with why, and the
@@ -173,22 +174,22 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   const roles = context.roles(spine);
   const found = reviewRoleOf(roles);
   const world = context.world(spine);
-  // Nobody reviews their own work: neither a bot nor a model that took part
-  // in making it (independence.ts).
+  // Nobody reviews their own work: no bot that took part in making it
+  // (independence.ts).
   const facts = factsOf(world);
   const makers = spine.chains.makers(chainId, facts);
-  // Nothing independent: the chain waits for the owner only where they asked
+  // Nobody else: the chain waits for the owner only where they asked
   // for somebody else (the policy, or a rule of the role); otherwise the work
   // goes on, unreviewed and saying so. The one exception is R5: a low-risk
   // sample waits up to a day when its reviewer `exists` (another bot is bound
   // but out of reach, another model is in the pool but signed out or
   // limited). Where none exists at all, a sample does not wait either.
-  const nobody = (reason: NothingIndependent, why: string, exists: boolean): ReviewStartOutcome => {
+  const nobody = (reason: NobodyToReview, why: string, exists: boolean): ReviewStartOutcome => {
     const required = chain!.diversity === "required" || (reason !== "no_reviewer" && found !== null && found.diversity.some((rule) => rule.required && rule.differentFrom === work.roleId));
-    spine.chains.nothingIndependent(chainId, reason, why, required || (chain!.sampled && exists));
+    spine.chains.nobodyToReview(chainId, reason, why, required || (chain!.sampled && exists));
     return spine.chains.get(chainId)?.state === "pending" ? { kind: "waiting", why } : { kind: "ended", why };
   };
-  if (someoneUnknown(makers)) return nobody("makers_unknown", "could not tell who made the work: nobody Hattera has a record of made some of the commits under review, so no reviewer can be known to be somebody else. Another bot or model does not help: the owner reads the work", false);
+  if (someoneUnknown(makers)) return nobody("makers_unknown", "could not tell who made the work: nobody Hattera has a record of made some of the commits under review, so no reviewer can be known to be another bot. Adding one does not help: the owner reads the work", false);
   const otherBot = found?.bots.some((botId) => botId !== executor.requester!.botId && !botsOf(makers).includes(botId) && context.botExists(botId)) ?? false;
   const usable = found ? usableRoleBots(found, executor.requester.botId, context.refusal(executor.requester.botId), botsOf(makers)).usable : [];
   if (!found || !usable.length) return nobody("no_reviewer", noReviewerWhy(), otherBot);
@@ -206,9 +207,8 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     // A quota or an engine comes back on its own (a plain recheck), but the
     // work is not held for one that does not.
     const since = chain!.unavailableSince ?? world.now;
-    // High-risk work waits for it as long as it takes, unless another
-    // reviewer is required: then the owner is asked after a while.
-    const patient = chain!.risk === "high" && chain!.diversity !== "required";
+    // High-risk work waits for it as long as it takes.
+    const patient = chain!.risk === "high";
     if (picked.passing && (patient || world.now - since < (chain!.sampled ? SAMPLE_OWNER_WAIT_MS : MODEL_WAIT_MS))) return wait("model_unavailable", why);
     // What passes had its time; a sample waits for the owner only for what
     // they must end (a sign-in).
@@ -314,8 +314,7 @@ function beginningOf(spine: RoutingSpine, run: Run, stamp: Reviewed): string | u
  * chain's first round the review of an earlier job in the same work copy (work
  * redone or carried on there). Null, and the whole work is shown, unless
  * nothing is left unread or unsaid by that:
- * - somebody known to be another than the makers gave that verdict, at no
- *   lower risk;
+ * - another bot than the makers gave that verdict, at no lower risk;
  * - it left nothing open, or this work redoes what it judged and this review
  *   is given each blocking finding it left;
  * - it judged the work from its beginning (`base`) or before;
@@ -326,7 +325,7 @@ async function judgedBefore(spine: RoutingSpine, chain: ReviewChain, stamp: Revi
   const found: { judged: string; begin: string }[] = [];
   const consider = (step: ChainStepRow, begin: string | undefined) => {
     const judged = stampOfWork(runs.get(step.runId)!)?.headSha;
-    if (judged && begin && step.independence === "independent" && step.diversity?.met !== false) found.push({ judged, begin });
+    if (judged && begin && step.otherBot === true) found.push({ judged, begin });
   };
   const verdicts = (id: string) => chains.steps(id).filter((step) => step.step === "review" && step.verdict !== null);
   if (chain.round > 1) {

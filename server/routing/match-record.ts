@@ -22,7 +22,7 @@ import type { DelegatedResult } from "./delegate.ts";
 import { CHECKS_FAILED_CLASS, WORKER_FAILURE_CLASSES } from "./failures.ts";
 import { NOTHING_KNOWN, notKnown, sameModel, type NameStandsFor } from "./model-identity.ts";
 import { readTurns, reportedHere, type Independence, type Turn } from "./independence.ts";
-import { independenceOfReview } from "./makers.ts";
+import { reviewerOf } from "./makers.ts";
 import { whoMade } from "../workspaces/commit-store.ts";
 import { createRunStore, UNFINISHED, type Run } from "./runs.ts";
 
@@ -237,7 +237,9 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
   if (run.reviewState === "pending" || chain?.state === "pending") return said("review_open");
   if (chain?.acceptedOverFinding) return said("overridden", "review");
   if (chain?.sentBack) return said("reworked", "review");
-  // A review by the bot or the model that did the work checks nothing.
+  // The record compares models, so only another model's word counts in it: a
+  // review by the model that did the work holds for the work, and is counted
+  // apart here.
   const reviewPassed = chain?.state === "passed" && chain.approved && chain.reviewer === "independent";
   // The work is judged as it ended: a failure of an earlier commit stands
   // only while nothing has judged the last one.
@@ -416,7 +418,7 @@ function readReviewers(db: DatabaseSync): Map<string, { kind: Independence; appr
     WHERE s.step = 'review' AND s.verdict IS NOT NULL ${grouped ? "AND c.group_id IS NULL" : ""} ORDER BY s.round, s.rowid`).all() as Array<{ chain_id: string; run_id: string; verdict: string }>;
   const runs = createRunStore({ db, bootId: "read" });
   return new Map([...new Map(rows.map((row) => [row.chain_id, row])).values()]
-    .map((row) => [row.chain_id, { kind: independenceOfReview(db, runs, row.run_id) ?? "unconfirmed", approved: row.verdict === "approve" }]));
+    .map((row) => [row.chain_id, { kind: reviewerOf(db, runs, row.run_id)?.independence ?? "unconfirmed", approved: row.verdict === "approve" }]));
 }
 
 /** The level each run's work was at, by its decision; a run with none has no

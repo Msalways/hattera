@@ -105,7 +105,7 @@ export function failureAction(input: { failureClass: string; headroom: Headroom 
 export function reportHint(reason: ReportReason, run: Pick<Run, "id">): string {
   switch (reason) {
     case "worker":
-      return `hint: re-split the task or sharpen the brief, then delegate again with previous_run ${run.id}. Work moves up a level only when Hattera's tests or an independent review found its result wrong, never on the worker's word or a reason alone.`;
+      return `hint: re-split the task or sharpen the brief, then delegate again with previous_run ${run.id}. Work moves up a level only when Hattera's tests or a review by another bot found its result wrong, never on the worker's word or a reason alone.`;
     case "no-fallback":
       return "hint: no other model is tried for this failure; change the request or the brief before you delegate again.";
     case "transient":

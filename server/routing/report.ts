@@ -23,7 +23,7 @@ import {
   type ReportBytes, type ReportOutcome, type ReportOverride, type ReportPrefixReuse, type ReportRoleLevel, type ReportRoomTurns,
   type ReportSuccess, type ReportWindow, type RoomThreadKind, type RoutingReportResponse, type ShareFigures,
 } from "../../shared/routing.ts";
-import { independentlyReviewed } from "./makers.ts";
+import { reviewedByAnother } from "./makers.ts";
 import { computeAssurance, readAssuranceRecords, type AssuranceRecords } from "./assurance-report.ts";
 import { computeDurability, readDurabilityRecords, type DurabilityRecords } from "./durability-report.ts";
 import { isUnsettled } from "../../shared/check-state.ts";
@@ -125,8 +125,8 @@ export interface HdbRecords {
   firstBootAt: number | null;
   pool: PoolFacts[];
   runs: Run[];
-  /** The runs whose work passed an independent review. */
-  independentlyReviewed: ReadonlySet<string>;
+  /** The runs whose work passed a review by another bot. */
+  reviewedByAnother: ReadonlySet<string>;
   /** Each run's first transition reason: why it was asked for. */
   firstReasons: Map<string, string | null>;
   decisions: Map<string, RouteDecision>;
@@ -176,7 +176,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     // A hattera.db from before 0031 has no target.
     pool,
     runs,
-    independentlyReviewed: new Set(runs.filter((run) => run.reviewState === "passed" && independentlyReviewed(db, store, run)).map((run) => run.id)),
+    reviewedByAnother: new Set(runs.filter((run) => run.reviewState === "passed" && reviewedByAnother(db, store, run)).map((run) => run.id)),
     firstReasons,
     decisions,
     limitErrors,
@@ -285,7 +285,7 @@ function resultStatusOf(run: Run): string | null {
 }
 
 const outcomeOf = (run: Run): ReportOutcome => ({ status: run.status, failureClass: run.failureClass, resultStatus: resultStatusOf(run) });
-/** Its work changed what judges it, did not pass what it started with, and no independent review passed since:
+/** Its work changed what judges it, did not pass what it started with, and no review by another bot passed since:
  * nothing says whether it is good. */
 const untoldIn = (reviewed: ReadonlySet<string>) => (run: Run) => run.status === "succeeded" && !(run.reviewState === "passed" && reviewed.has(run.id)) && isUnsettled((run.result as DelegatedResult | null)?.checkState);
 
@@ -306,7 +306,7 @@ const byRoleName = (a: string | null, b: string | null) => (a === null ? 1 : 0) 
  * --lead-bot).
  */
 export function computeRoutingReport(records: HdbRecords, usage: readonly UsageRow[], window: ReportWindow, options: { leadBots?: readonly string[] } = {}): RoutingReportResponse {
-  const noVerdict = untoldIn(records.independentlyReviewed);
+  const noVerdict = untoldIn(records.reviewedByAnother);
   const leadBots = [...(options.leadBots ?? records.leadBots)];
   const leadIds = new Set(leadBots);
   const runsById = new Map(records.runs.map((run) => [run.id, run]));

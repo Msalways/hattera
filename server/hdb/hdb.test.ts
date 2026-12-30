@@ -77,7 +77,8 @@ describe("hattera.db open and migrate (P1-01)", () => {
 
   it("applies 0099 to a file that already has 0100: old reviews are not known to be independent, and merged work is marked", () => {
     const dataDir = tempDataDir();
-    const before = openHdb({ dataDir, appVersion: "1.0.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number !== 99) });
+    // 0110 reads the column 0099 adds, so it waits for it too.
+    const before = openHdb({ dataDir, appVersion: "1.0.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number !== 99 && migration.number < 110) });
     expect(before.db.prepare("SELECT 1 FROM migrations WHERE number = 100").get()).toBeDefined();
     // Rows as main writes them: a reviewed run whose slice was merged, and one still to merge.
     before.db.exec("PRAGMA foreign_keys = OFF");
@@ -101,8 +102,21 @@ describe("hattera.db open and migrate (P1-01)", () => {
     expect(columns("runs")).toEqual(expect.arrayContaining(["merged_at", "merged_into", "model_identity_json"]));
     const now = createRunStore(after);
     expect(after.db.prepare("SELECT independence FROM review_runs").all()).toEqual([{ independence: null }]);
-    expect(now.independentlyReviewed(now.get(old)!)).toBe(false);
+    expect(now.reviewedByAnother(now.get(old)!)).toBe(false);
     expect([now.mergeOf(old), now.mergeOf(still)]).toEqual([{ into: null }, null]);
+  });
+
+  it("applies 0110: a review known to be independent was another bot's, and of any other nothing is claimed", () => {
+    const dataDir = tempDataDir();
+    const before = openHdb({ dataDir, appVersion: "1.0.0", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 110) });
+    before.db.exec("PRAGMA foreign_keys = OFF");
+    const review = before.db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, created_at, verdict, outcome, independence) VALUES (?, 'c', 'review', ?, 'work', 1, 'approve', 'passed', ?)");
+    for (const [round, independence] of ["independent", "same", "unconfirmed", null].entries()) review.run(`review-${round}`, round + 1, independence);
+    before.close();
+    const after = open(dataDir);
+    expect(after.db.prepare("SELECT independence, other_bot FROM review_runs ORDER BY round").all()).toEqual([
+      { independence: "independent", other_bot: 1 }, { independence: "same", other_bot: null }, { independence: "unconfirmed", other_bot: null }, { independence: null, other_bot: null },
+    ]);
   });
 
   it("marks the boot clean on close and adds one boots row per open", () => {

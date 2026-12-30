@@ -1,6 +1,6 @@
-// Whose work a review was of, and the one answer to whether it was
-// independent (independence.ts reviewerKind decides it). The answer is stored
-// with a review when it ends (0099); an older review's is worked out from what
+// Whose work a review was of, and the one answer to who did it: another bot
+// or not, on another model or not (independence.ts decides both). The answer is
+// stored with a review when it ends (0099, 0110); an older review's is worked out from what
 // is stored now, by the same function. The merge gate, the views and the match
 // record all read it here.
 //
@@ -16,7 +16,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { hasColumn } from "../hdb/sql.ts";
 import { whoMade } from "../workspaces/commit-store.ts";
 import type { DelegatedResult } from "./delegate.ts";
-import { readTurns, reviewerKind, type Independence, type Maker, type NameFacts } from "./independence.ts";
+import { byAnotherBot, readTurns, reviewerKind, type Independence, type Maker, type NameFacts } from "./independence.ts";
 import type { Run, RunStore } from "./runs.ts";
 
 type MakerRuns = Pick<RunStore, "get" | "children" | "ended" | "segments">;
@@ -98,31 +98,41 @@ export function makersOfChain(db: DatabaseSync, runs: MakerRuns, chainId: string
   return makersOfWork(db, runs, [...new Set([...covered, chain.work_run_id])], [chainId], facts);
 }
 
-/** Whether a review was independent, from what the turns of its makers and of
- * the reviewer are stored to have run on. */
-export function judgeReview(db: DatabaseSync, runs: MakerRuns, chainId: string, review: Pick<Run, "id" | "botId">): Independence {
-  return reviewerKind(makersOfChain(db, runs, chainId), { botId: review.botId, turns: readTurns(db, review.id).get(review.id) ?? [] });
+/** Who did a review, against who made the work: whether another bot did, and
+ * whether that ran another model (independence.ts). */
+export interface Reviewer {
+  otherBot: boolean;
+  independence: Independence;
+}
+
+/** Who did a review, from what the turns of its makers and of the reviewer are
+ * stored to have run on. */
+export function judgeReview(db: DatabaseSync, runs: MakerRuns, chainId: string, review: Pick<Run, "id" | "botId">): Reviewer {
+  const makers = makersOfChain(db, runs, chainId);
+  const side = { botId: review.botId, turns: readTurns(db, review.id).get(review.id) ?? [] };
+  return { otherBot: byAnotherBot(makers, side), independence: reviewerKind(makers, side) };
 }
 
 /** The one reader: the answer stored with the review, else the same function
  * asked now. Null when there is no such review. */
-export function independenceOfReview(db: DatabaseSync, runs: MakerRuns, reviewRunId: string): Independence | null {
+export function reviewerOf(db: DatabaseSync, runs: MakerRuns, reviewRunId: string): Reviewer | null {
   // Before 0099 nothing says who else's work a review was of.
-  if (!hasColumn(db, "review_runs", "independence")) return "unconfirmed";
-  const row = db.prepare("SELECT chain_id, independence FROM review_runs WHERE run_id = ? AND step = 'review'").get(reviewRunId) as { chain_id: string; independence: Independence | null } | undefined;
+  if (!hasColumn(db, "review_runs", "independence")) return { otherBot: false, independence: "unconfirmed" };
+  const row = db.prepare(`SELECT chain_id, independence, ${hasColumn(db, "review_runs", "other_bot") ? "other_bot" : "CASE WHEN independence = 'independent' THEN 1 END"} AS other_bot
+    FROM review_runs WHERE run_id = ? AND step = 'review'`).get(reviewRunId) as { chain_id: string; independence: Independence | null; other_bot: number | null } | undefined;
   if (!row) return null;
-  if (row.independence !== null) return row.independence;
+  if (row.independence !== null && row.other_bot !== null) return { otherBot: Number(row.other_bot) === 1, independence: row.independence };
   const review = runs.get(reviewRunId);
-  return review ? judgeReview(db, runs, row.chain_id, review) : "unconfirmed";
+  const judged = review ? judgeReview(db, runs, row.chain_id, review) : { otherBot: false, independence: "unconfirmed" as const };
+  return { ...judged, ...(row.independence !== null ? { independence: row.independence } : {}) };
 }
 
-/** Whether the run's review passed, and the one that passed it was
- * independent. */
-export function independentlyReviewed(db: DatabaseSync, runs: MakerRuns, run: Pick<Run, "id" | "reviewState">): boolean {
+/** Whether the run's review passed, and another bot than its makers did it. */
+export function reviewedByAnother(db: DatabaseSync, runs: MakerRuns, run: Pick<Run, "id" | "reviewState">): boolean {
   if (run.reviewState !== "passed" || !hasColumn(db, "review_runs", "independence")) return false;
   const reviews = db.prepare(`SELECT s.run_id FROM review_runs s WHERE s.step = 'review' AND s.outcome = 'passed' AND s.chain_id IN (
     SELECT id FROM review_chains WHERE id = ?1 AND group_id IS NULL
     UNION SELECT chain_id FROM review_group_runs WHERE run_id = ?1
     UNION SELECT chain_id FROM review_runs WHERE run_id = ?1 AND step = 'rework')`).all(run.id) as { run_id: string }[];
-  return reviews.some((review) => independenceOfReview(db, runs, review.run_id) === "independent");
+  return reviews.some((review) => reviewerOf(db, runs, review.run_id)?.otherBot === true);
 }

@@ -1,10 +1,13 @@
 // What is known of one piece of work from the runs it has had: what its checks
 // said, the level that led to, and the owner's own word on how hard it is. A
 // piece of work is a chain of runs that redo each other: a lead's redo, a
-// review's rework, a retry on another model.
+// review's rework, a retry on another model. A follow-up the lead rates on its
+// own starts such a chain anew (asRatedNow).
 import type { DatabaseSync } from "node:sqlite";
 
 import { DEFAULT_LEVEL, isLevel, LEVELS, type Level, type PoolKey } from "../../shared/routing.ts";
+import { deliveredWork } from "./assurance.ts";
+import type { DelegatedResult } from "./delegate.ts";
 import { failedACheck, readMatchFacts } from "./match-record.ts";
 import type { RouteConstraints, RouteProfile } from "./router.ts";
 import type { Run, RunStore } from "./runs.ts";
@@ -27,6 +30,15 @@ export interface WorkSoFar extends Pick<RouteConstraints, "evidence" | "failed" 
   /** What the requester said of the work when it was handed out, by the
    * newest run they said it of. */
   said?: Pick<RouteProfile, "level" | "levelReason">;
+  /** The work as it stands was delivered and no check of it failed: what is
+   * asked of it now is a change to it, not another try. */
+  stands?: true;
+}
+
+/** How hard the work of these runs was, by their decisions: the hardest. */
+export function levelOfRuns(spine: Pick<RoutingSpine, "routeDecisions">, runs: readonly Pick<Run, "routeDecisionId">[]): Level {
+  const levels = runs.map((run) => (run.routeDecisionId ? spine.routeDecisions.get(run.routeDecisionId)?.level : null) ?? DEFAULT_LEVEL);
+  return LEVELS.find((level) => levels.includes(level)) ?? DEFAULT_LEVEL;
 }
 
 const strength = (level: Level) => LEVELS.indexOf(level);
@@ -79,6 +91,19 @@ export const asOwnerSaid = (profile: RouteProfile, level: Level | null | undefin
  * is: it is as hard as it was said to be before. */
 export const asSaidBefore = (profile: RouteProfile, said: WorkSoFar["said"]): RouteProfile => (profile.level || !said?.level ? profile : { ...profile, ...said });
 
+/** What a hand-off the lead rated itself takes over from the work it follows.
+ * A follow-up is a smaller piece of that work when the lead says it is easier,
+ * and a new one when the work stands: it starts at its own level, not at the
+ * one a failed check once took the rest to. Another try at work that failed,
+ * said to be as hard as before, takes over all of it. The owner's word stands
+ * either way. */
+export function asRatedNow(soFar: WorkSoFar, level: Level | undefined): Omit<WorkSoFar, "stands"> & Pick<RouteConstraints, "anew"> {
+  const { stands, evidence, failed, reached, ...rest } = soFar;
+  const easier = level !== undefined && soFar.said?.level !== undefined && strength(level) > strength(soFar.said.level);
+  const own = level !== undefined && !soFar.ownerLevel && (easier || stands === true) && (evidence !== undefined || failed !== undefined || reached !== undefined);
+  return own ? { ...rest, anew: true } : { ...rest, ...(evidence ? { evidence } : {}), ...(failed ? { failed } : {}), ...(reached ? { reached } : {}) };
+}
+
 /** What setting a level does to this run's work now (shared/routing.ts
  * RunWork.change). A review's own level is not work the owner rates. */
 export function levelChangeOf(runs: Pick<RunStore, "ended">, run: Run, level: Level | null, step: "review" | "rework" | null): "now" | "next-time" | null {
@@ -123,9 +148,12 @@ export function setOwnerLevel(spine: Stores & Pick<RoutingSpine, "chains">, runI
 export function workSoFar(spine: Stores, run: Run): WorkSoFar {
   const facts = readMatchFacts(spine.hdb.db);
   const sentBack = spine.hdb.db.prepare("SELECT 1 FROM review_runs WHERE reviewed_run_id = ? AND step = 'review' AND outcome IN ('rework', 'blocked') LIMIT 1");
-  const work = sameWork(spine, run).map((one) => ({ run: one, decision: one.routeDecisionId ? spine.routeDecisions.get(one.routeDecisionId) : null }));
+  const all = sameWork(spine, run).map((one) => ({ run: one, decision: one.routeDecisionId ? spine.routeDecisions.get(one.routeDecisionId) : null }));
+  // From the newest follow-up the lead rated on its own.
+  const own = all.findLast(({ decision }) => decision?.constraints.anew)?.run.routeDecisionId;
+  const work = own ? all.slice(all.findIndex((item) => item.run.routeDecisionId === own)) : all;
   const levelOf = (item: (typeof work)[number]) => item.decision?.level ?? DEFAULT_LEVEL;
-  const owner = ownerWord(spine.hdb.db, work.map((item) => item.run));
+  const owner = ownerWord(spine.hdb.db, all.map((item) => item.run));
   // The owner's word stands over what the checks before it led to.
   const since = (item: (typeof work)[number]) => owner === null || item.run.createdAt >= owner.at;
   const moved = work.filter(since).filter(({ decision }) => decision?.constraints.evidence?.failed || decision?.constraints.reached).map(levelOf);
@@ -133,12 +161,15 @@ export function workSoFar(spine: Stores, run: Run): WorkSoFar {
   const failures = work.filter((item) => failedACheck(item.run, facts, sentBack.get(item.run.id) !== undefined));
   // One that failed below the level the work has reached has moved it already.
   const newest = failures.filter(since).filter((item) => reached === undefined || strength(levelOf(item)) <= strength(reached)).at(-1);
-  const said = work.map(({ decision }) => decision?.profile).filter((profile) => profile?.level && profile.levelBy !== "owner").at(-1);
+  const last = work.at(-1);
+  const stands = last !== undefined && last.run.status === "succeeded" && last.run.reviewState !== "pending" && deliveredWork(last.run.result as DelegatedResult | null) && !failures.includes(last);
+  const said = all.map(({ decision }) => decision?.profile).filter((profile) => profile?.level && profile.levelBy !== "owner").at(-1);
   return {
     ...(newest ? { evidence: evidenceOf(newest.run, levelOf(newest)) } : {}),
     ...(failures.length ? { failed: failures.map((item) => failedModelOf(item.run)) } : {}),
     ...(reached ? { reached } : {}),
     ...(owner ? { ownerLevel: owner.level } : {}),
     ...(said?.level ? { said: { level: said.level, ...(said.levelReason ? { levelReason: said.levelReason } : {}) } } : {}),
+    ...(stands ? { stands } : {}),
   };
 }
