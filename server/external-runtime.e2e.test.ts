@@ -261,7 +261,7 @@ describe("a bot's external runtime", () => {
       ]);
       const roster = await client.rpc("tools/call", { name: "list_bots", arguments: {} });
       expect(roster.content[0].text).toContain("MCP teammate");
-      const delegated = await client.rpc("tools/call", { name: "delegate_bot", arguments: { bot_id: peer.id, message: "Bridge acceptance task" } });
+      const delegated = await client.rpc("tools/call", { name: "delegate_bot", arguments: { bot_id: peer.id, message: "Bridge acceptance task", decisions: [] } });
       expect(delegated.isError).not.toBe(true);
       const taskId = /Task id: ([\w-]+)\./.exec(delegated.content[0].text)?.[1];
       expect(taskId).toBeTruthy();

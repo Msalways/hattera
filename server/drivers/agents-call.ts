@@ -14,6 +14,7 @@ import { normalizeCronSchedule } from "../../shared/routine-schedule.ts";
 
 import { peerName } from "../peer-roster.ts";
 import { renderPeerDeliveryReceipts, type PeerDeliveryOutcome, type PeerDeliveryReceipt } from "../peer-delivery.ts";
+import { parseDecisions } from "../routing/decisions.ts";
 import { catalogProfileFromEnv, SHARED_COMPUTER_TOOL_NAMES, WEEKDAYS } from "./agents-catalog.ts";
 import { harnessClientFromEnv } from "./agents-client.ts";
 import type { HarnessClient, Json } from "./agents-client.ts";
@@ -524,15 +525,17 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       && typeof canonical.message === "string" && canonical.message.trim().length > 0;
     if (!usable) {
       return {
-        text: `coordinate_bots takes snake_case arguments: bot_ids (an array of 1-4 teammate ids) and message are required; thread_id, job, group_id and rework are optional. Received: ${Object.keys(args).join(", ") || "none"}.`,
+        text: `coordinate_bots takes snake_case arguments: bot_ids (an array of 1-4 teammate ids), message and decisions are required; thread_id, job, group_id and rework are optional. Received: ${Object.keys(args).join(", ") || "none"}.`,
         isError: true,
       };
     }
+    const settled = parseDecisions(canonical.decisions);
+    if (!settled.ok) return { text: settled.error, isError: true };
     // A job may say how hard it is, and a lead's ask in a task thread (1b-04)
     // may carry a selection and a reason too; the server checks them.
     const selection = canonical.selection as Json | undefined;
     const r = await api("/api/internal/coordinate-bots", { method: "POST", body: JSON.stringify({
-      groupId: canonical.group_id, botIds: ids, message: canonical.message,
+      groupId: canonical.group_id, botIds: ids, message: canonical.message, decisions: settled.value,
       ...(typeof canonical.thread_id === "string" && canonical.thread_id.trim() ? { roomThreadId: canonical.thread_id.trim() } : {}),
       ...(canonical.job !== undefined ? { job: canonical.job } : {}),
       rework: canonical.rework,
@@ -559,9 +562,11 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (botId === context.botId) {
       return { text: "send_to_bot is cross-bot only. Use start_thread to send independent work to yourself.", isError: true };
     }
+    const settled = parseDecisions(args.decisions);
+    if (!settled.ok) return { text: settled.error, isError: true };
     const r = await api("/api/internal/threads", { method: "POST", body: JSON.stringify({
       fromBotId: context.botId, fromThreadId: context.threadId, toBotId: botId,
-      title, message, depth: context.depth, oneWay: true, ...roleArgOf(args),
+      title, message, decisions: settled.value, depth: context.depth, oneWay: true, ...roleArgOf(args),
     }) });
     if (r.error) return { text: `Couldn't send to that bot: ${String(r.error)}`, isError: true };
     // A teammate that serves a routing role gets a routed run (F1).
@@ -700,11 +705,14 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const message = String(args.message ?? "").trim();
     const reason = typeof args.reason === "string" ? args.reason.trim() : "";
     if (!toBotId || !message) return { text: "delegate_bot needs bot_id and message.", isError: true };
+    const settled = parseDecisions(args.decisions);
+    if (!settled.ok) return { text: settled.error, isError: true };
     const body: Record<string, unknown> = {
       fromBotId: BOT_ID,
       fromThreadId: THREAD_ID,
       toBotId,
       message,
+      decisions: settled.value,
       depth: DEPTH,
     };
     if (reason) body.reason = reason;
@@ -827,6 +835,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
   }
   if (name === "delegate") {
     const brief = (args.brief && typeof args.brief === "object" && !Array.isArray(args.brief) ? args.brief : {}) as Record<string, Json>;
+    const settled = parseDecisions(brief.decisions);
+    if (!settled.ok) return { text: `brief.${settled.error}`, isError: true };
     // A bare candidate id is taken as { id }.
     const selection: Record<string, unknown> | undefined = typeof args.selection === "string"
       ? { id: args.selection }
@@ -836,7 +846,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const body: Record<string, unknown> = {
       fromBotId: BOT_ID, fromThreadId: THREAD_ID, depth: DEPTH,
       title: args.title,
-      brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check, facts: brief.facts },
+      brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check, decisions: settled.value, facts: brief.facts },
       ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
       ...(selection ? { selection: { id: selection.id, instanceId: selection.instance_id, model: selection.model, variant: selection.variant } } : {}),
       ...(args.risk !== undefined ? { risk: args.risk } : {}),
@@ -958,7 +968,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const findings = Array.isArray(args.findings)
       ? args.findings.map((item) => {
         const finding = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
-        return { severity: finding.severity, text: finding.text, evidence: finding.evidence, repeats: finding.repeats, breaks: finding.breaks };
+        return { severity: finding.severity, text: finding.text, evidence: finding.evidence, repeats: finding.repeats, breaks: finding.breaks, forLead: finding.for_lead };
       })
       : args.findings;
     const breaksFixed = Array.isArray(args.breaks_fixed)

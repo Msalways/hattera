@@ -144,6 +144,31 @@
             "maxLength": 4000,
             "description": "Question or task. Send separate jobs separately."
           },
+          "decisions": {
+            "type": "array",
+            "maxItems": 5,
+            "description": "What the request leaves open that changes the result, and what you decided: the one who does it and the one who checks it are held to that. Ask the person first only when a wrong choice would be serious. [] when nothing is open.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "open": {
+                  "type": "string"
+                },
+                "decided": {
+                  "type": "string"
+                },
+                "example": {
+                  "type": "string",
+                  "description": "A case and its result that the other reading would not give."
+                }
+              },
+              "required": [
+                "open",
+                "decided"
+              ]
+            }
+          },
           "rework": {
             "type": "boolean",
             "description": "True only to send concrete work again to someone whose request already finished or failed: a correction, a re-check or a retry."
@@ -155,7 +180,8 @@
         },
         "required": [
           "bot_ids",
-          "message"
+          "message",
+          "decisions"
         ]
       }
     },
@@ -178,6 +204,31 @@
             "type": "string",
             "description": "Complete instructions; the recipient does not inherit this conversation."
           },
+          "decisions": {
+            "type": "array",
+            "maxItems": 5,
+            "description": "As for coordinate_bots.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "open": {
+                  "type": "string"
+                },
+                "decided": {
+                  "type": "string"
+                },
+                "example": {
+                  "type": "string",
+                  "description": "A case and its result that the other reading would not give."
+                }
+              },
+              "required": [
+                "open",
+                "decided"
+              ]
+            }
+          },
           "role": {
             "type": "string",
             "description": "The routing role served, if the teammate has several."
@@ -186,7 +237,8 @@
         "required": [
           "bot_id",
           "title",
-          "message"
+          "message",
+          "decisions"
         ]
       }
     },

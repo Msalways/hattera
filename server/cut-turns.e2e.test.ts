@@ -13,6 +13,7 @@ import { expect, it } from "vitest";
 
 import { launchVerificationServer, verificationServerEnvironment } from "../scripts/control-hattera.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { handoffArgs } from "./testing/handoff-args.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
 
 const CUT = "error: turn interrupted — Hattera restarted";
@@ -58,7 +59,7 @@ async function fixture(test: (f: any) => Promise<void>, options: { routing?: boo
     res.writeHead(200, { "content-type": "text/event-stream" });
     if (!next) { res.end(frame({ content: told ? "I looked first." : does.say ?? "Done." }, "stop")); return; }
     const name = tools?.find((tool) => tool.function.name.endsWith(next[0]))?.function.name ?? next[0];
-    res.end(frame({ tool_calls: [{ index: 0, id: `call-${asked.length}-${results}`, type: "function", function: { name, arguments: JSON.stringify(next[1]) } }] }, "tool_calls"));
+    res.end(frame({ tool_calls: [{ index: 0, id: `call-${asked.length}-${results}`, type: "function", function: { name, arguments: JSON.stringify(handoffArgs(next[0], next[1])) } }] }, "tool_calls"));
   });
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   const session = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, undefined, [], undefined, { routingSpine: options.routing === true, enforcementAutoCheck: false });

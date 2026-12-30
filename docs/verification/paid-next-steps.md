@@ -23,6 +23,30 @@ resets, instead of failing.
 A limit with no known end, or one further off than six hours, is refused as
 before.
 
+## What is open is settled before the work starts
+
+Whoever hands out work says with it what the request leaves open, what they
+decided about each point, and an example (`decisions`, in
+`server/routing/decisions.ts`). `delegate`, `coordinate_bots`, `delegate_bot` and
+`send_to_bot` refuse a hand-off without the list. An empty list is an answer, and
+five points are the most: with more open, the work is not ready to hand out. The
+sender decides, and asks the person first only when a wrong choice would be
+serious. This holds with routing on and off.
+
+- The bot that does the work and the one that checks it read the same lines, and
+  a checker can quote one like any line of the brief.
+- A bot that finds another open point says so, with the reading it took, or
+  stops and asks when a wrong guess would waste the work.
+- A checker that finds the brief can be read two ways marks the finding
+  `for_lead: unclear`. No rework is asked, because it could only guess again. The
+  lead redoes the work and settles the line, or accepts the work because it
+  already does what was meant. A redo that settles nothing is refused
+  (`settledForRedo` in `server/routing/delegate-internal.ts`).
+- What is settled stays with the job. Its later runs carry it, and a point
+  settled again replaces its earlier answer.
+- Such a check says nothing about the work, so it neither raises the level nor
+  counts in the record of how well a model does.
+
 ## Who checks work
 
 A check gets the level of the work it checks, never below normal, and at least
@@ -46,7 +70,8 @@ A check that a lead hands out itself, with `related_run`, follows the same order
 Below high risk the lead decides, with `accept_review` and a reason that it tells
 the person it works for. It can redo the work instead. For high-risk work, and
 for work that breaks one of the owner's own standing rules, only the owner can
-accept.
+accept. When all that stopped the work is that its brief can be read two ways,
+the lead that wrote the brief says which reading holds, at any risk.
 
 ## A follow-up starts at its own level
 

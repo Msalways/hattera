@@ -113,6 +113,9 @@ export interface MatchFacts {
   /** Runs covered by a review of their group that sent the group's work
    * back or blocked it, also when a later head passed: whose part was at fault is not known. */
   groupSentBack: ReadonlySet<string>;
+  /** Runs whose work a check stopped only because their brief can be read two
+   * ways: which reading the work should have done was not settled. */
+  briefUnclear: ReadonlySet<string>;
   /** Runs whose delivered work a later run was delegated to fix. */
   fixedLater: ReadonlySet<string>;
   /** Each run's turns in order. A switch the engine accepted without naming
@@ -231,12 +234,15 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
 
   const chain = facts.chains.get(run.id);
   // The run's own state is also what a review of its group left it in.
-  if (run.reviewState === "blocked" || chain?.state === "blocked") return said("review_blocked", "review");
+  const unclear = facts.briefUnclear.has(run.id);
+  if (!unclear && (run.reviewState === "blocked" || chain?.state === "blocked")) return said("review_blocked", "review");
   if (run.markedWrong !== null) return said("found_wrong", "person");
   if (facts.fixedLater.has(run.id)) return said("found_wrong", "later_fix");
   if (run.reviewState === "pending" || chain?.state === "pending") return said("review_open");
   if (chain?.acceptedOverFinding) return said("overridden", "review");
   if (chain?.sentBack) return said("reworked", "review");
+  // The brief was at fault, not the work: no word on the model either way.
+  if (unclear) return said("not_counted");
   // The record compares models, so only another model's word counts in it: a
   // review by the model that did the work holds for the work, and is counted
   // apart here.
@@ -292,12 +298,17 @@ export function matchRecord(runs: readonly Run[], facts: MatchFacts): MatchEntry
 }
 
 export const noMatchFacts = (): MatchFacts => ({
-  steps: new Set(), chains: new Map(), groupSentBack: new Set(), fixedLater: new Set(), turns: new Map(), tested: new Map(), merges: new Map(), copies: new Map(), places: new Map(), levels: new Map(), testsKeptSince: null, ownChecksSeenSince: null,
+  steps: new Set(), chains: new Map(), groupSentBack: new Set(), briefUnclear: new Set(), fixedLater: new Set(), turns: new Map(), tested: new Map(), merges: new Map(), copies: new Map(), places: new Map(), levels: new Map(), testsKeptSince: null, ownChecksSeenSince: null,
 });
 
 /** The migration from which on it is kept. A database without it has not
  * looked. */
 export const OWN_CHECKS_MIGRATION = "0101_turn_model_identity";
+
+/** SQL: the blocking findings `which` selects say only that the brief can be
+ * read two ways (0111), which is no word on the work. */
+export const onlyUnclear = (which: string): string => `(EXISTS (SELECT 1 FROM review_findings f WHERE ${which} AND f.severity = 'blocking' AND f.for_lead = 'unclear')
+  AND NOT EXISTS (SELECT 1 FROM review_findings f WHERE ${which} AND f.severity = 'blocking' AND f.for_lead IS NOT 'unclear'))`;
 
 /** Reads only. A database from before a migration lacks its records, which
  * then read as none. */
@@ -306,6 +317,7 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
   const steps = new Map<string, { chainId: string; rework: boolean }>();
   const chains = new Map<string, OwnChain>();
   const groupSentBack = new Set<string>();
+  const briefUnclear = new Set<string>();
   const turns = present.has("run_segments") ? readTurns(db) : new Map<string, Turn[]>();
   if (present.has("review_chains")) {
     for (const row of db.prepare("SELECT run_id, chain_id, step FROM review_runs").all() as Array<{ run_id: string; chain_id: string; step: string }>) {
@@ -313,10 +325,16 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
     }
     const reviewers = readReviewers(db);
     const grouped = present.has("review_group_runs");
+    const marked = hasColumn(db, "review_findings", "for_lead");
+    if (marked) {
+      const stopped = `c.state = 'blocked' AND ${onlyUnclear("f.chain_id = c.id AND f.fate IN ('open', 'accepted-open') AND NOT EXISTS (SELECT 1 FROM review_findings l WHERE l.repeats = f.id)")}`;
+      for (const { id } of db.prepare(`SELECT c.id FROM review_chains c WHERE ${stopped}${grouped ? ` AND c.group_id IS NULL
+          UNION SELECT g.run_id FROM review_group_runs g JOIN review_chains c ON c.id = g.chain_id WHERE ${stopped}` : ""}`).all() as Array<{ id: string }>) briefUnclear.add(id);
+    }
     // A run's own chain is keyed by the run; a group's has its own id.
     for (const row of db.prepare(`SELECT c.id, c.state,
         EXISTS (SELECT 1 FROM review_runs s WHERE s.chain_id = c.id AND s.step = 'rework') AS sent_back,
-        EXISTS (SELECT 1 FROM review_findings f WHERE f.chain_id = c.id AND f.severity = 'blocking' AND f.fate = 'accepted-open') AS accepted_over
+        EXISTS (SELECT 1 FROM review_findings f WHERE f.chain_id = c.id AND f.severity = 'blocking' AND f.fate = 'accepted-open'${marked ? " AND f.for_lead IS NOT 'unclear'" : ""}) AS accepted_over
       FROM review_chains c ${grouped ? "WHERE c.group_id IS NULL" : ""}`).all() as Array<{ id: string; state: OwnChain["state"]; sent_back: number; accepted_over: number }>) {
       chains.set(row.id, { state: row.state, sentBack: Number(row.sent_back) === 1, acceptedOverFinding: Number(row.accepted_over) === 1, reviewer: reviewers.get(row.id)?.kind ?? null, approved: reviewers.get(row.id)?.approved ?? false });
     }
@@ -349,7 +367,7 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
     return row ? Number(row.applied_at) : null;
   };
   const copies = present.has("workspaces") && present.has("run_segments") ? readCopies(db, turns, since("0105_commit_makers")) : new Map();
-  return { steps: new Set(steps.keys()), chains, groupSentBack, fixedLater, turns, tested, merges, copies, places, levels: readLevels(db), testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
+  return { steps: new Set(steps.keys()), chains, groupSentBack, briefUnclear, fixedLater, turns, tested, merges, copies, places, levels: readLevels(db), testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
 }
 
 /** The latest merge of each run's work that found so, as Needs you reads it

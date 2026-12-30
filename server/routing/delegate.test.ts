@@ -47,6 +47,8 @@ describe("delegate input (P1-08)", () => {
     expect(parseDelegateRequest({ title: "", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
     expect(parseDelegateRequest({ title: "T", brief: { goal: "g" } })).toMatchObject({ ok: false, error: expect.stringContaining("done_check") });
     expect(parseDelegateRequest({ title: "T\nT", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
+    expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d", decisions: [{ open: "o", decided: "x" }] } })).toMatchObject({ ok: true, value: { brief: { decisions: [{ open: "o", decided: "x" }] } } });
+    expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d", decisions: [{ open: "o" }] } })).toMatchObject({ ok: false, error: expect.stringContaining("each decision needs open") });
     expect(parseDelegateRequest({ title: "T", toBotId: "w", brief: { goal: "g", doneCheck: "d", files: ["a.ts"] }, selection: { instanceId: "i", model: "m" }, reason: "why" }))
       .toEqual({ ok: true, value: { title: "T", toBotId: "w", brief: { goal: "g", doneCheck: "d", files: ["a.ts"] }, selection: { instanceId: "i", model: "m" }, reason: "why" } });
     // P1-14: a candidate id, a tier and a high-risk mark. Slice 2: the old
@@ -298,6 +300,10 @@ describe("results (P1-08)", () => {
   it("tells the worker to submit only when its engine can mount the tool", () => {
     expect(briefText(request(), "RUN", true)).toContain("call submit_result");
     expect(briefText(request(), "RUN", false)).not.toContain("submit_result");
+    // A worker never settles an open point in silence; a checker settles none.
+    expect(briefText(request(), "RUN", true)).toContain("do not choose silently: name it in open_questions with the reading you took");
+    expect(briefText(request(), "RUN", false)).toContain("do not choose silently: name it in your summary");
+    expect(briefText({ ...request(), chain: { step: "review", text: "judge it" } }, "RUN", true)).not.toContain("do not choose silently");
     for (const canSubmit of [true, false]) expect(briefText(request(), "RUN", canSubmit)).toContain("A script fed to an interpreter or a shell");
     // K-12: the run's knowledge section sits after the brief, before how to report.
     const withKnowledge = briefText(request(), "RUN", true, "Knowledge for this run (...):\n[f:1] fact");

@@ -8,7 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { DEFAULT_LEVEL, isLevel, LEVELS, type Level, type PoolKey } from "../../shared/routing.ts";
 import { deliveredWork } from "./assurance.ts";
 import type { DelegatedResult } from "./delegate.ts";
-import { failedACheck, readMatchFacts } from "./match-record.ts";
+import { failedACheck, onlyUnclear, readMatchFacts } from "./match-record.ts";
 import type { RouteConstraints, RouteProfile } from "./router.ts";
 import type { Run, RunStore } from "./runs.ts";
 import type { RoutingSpine } from "./spine.ts";
@@ -147,7 +147,10 @@ export function setOwnerLevel(spine: Stores & Pick<RoutingSpine, "chains">, runI
  * not lose. */
 export function workSoFar(spine: Stores, run: Run): WorkSoFar {
   const facts = readMatchFacts(spine.hdb.db);
-  const sentBack = spine.hdb.db.prepare("SELECT 1 FROM review_runs WHERE reviewed_run_id = ? AND step = 'review' AND outcome IN ('rework', 'blocked') LIMIT 1");
+  // A check that says only that the brief can be read two ways is no failure of
+  // the work: a stronger model reads the same line.
+  const sentBack = spine.hdb.db.prepare(`SELECT 1 FROM review_runs v WHERE v.reviewed_run_id = ? AND v.step = 'review' AND v.outcome IN ('rework', 'blocked')
+    AND NOT ${onlyUnclear("f.review_run_id = v.run_id")} LIMIT 1`);
   const all = sameWork(spine, run).map((one) => ({ run: one, decision: one.routeDecisionId ? spine.routeDecisions.get(one.routeDecisionId) : null }));
   // From the newest follow-up the lead rated on its own.
   const own = all.findLast(({ decision }) => decision?.constraints.anew)?.run.routeDecisionId;
@@ -162,7 +165,7 @@ export function workSoFar(spine: Stores, run: Run): WorkSoFar {
   // One that failed below the level the work has reached has moved it already.
   const newest = failures.filter(since).filter((item) => reached === undefined || strength(levelOf(item)) <= strength(reached)).at(-1);
   const last = work.at(-1);
-  const stands = last !== undefined && last.run.status === "succeeded" && last.run.reviewState !== "pending" && deliveredWork(last.run.result as DelegatedResult | null) && !failures.includes(last);
+  const stands = last !== undefined && last.run.status === "succeeded" && last.run.reviewState !== "pending" && last.run.reviewState !== "blocked" && deliveredWork(last.run.result as DelegatedResult | null) && !failures.includes(last);
   const said = all.map(({ decision }) => decision?.profile).filter((profile) => profile?.level && profile.levelBy !== "owner").at(-1);
   return {
     ...(newest ? { evidence: evidenceOf(newest.run, levelOf(newest)) } : {}),

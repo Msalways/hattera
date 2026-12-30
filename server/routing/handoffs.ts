@@ -26,6 +26,7 @@
 //   delegate) goes back to the sender and nothing is sent; the teammate's
 //   own chat model is never used instead.
 import type { RolePolicy } from "../../shared/routing.ts";
+import type { Decision } from "./decisions.ts";
 import type { DelegateRequest } from "./delegate.ts";
 import { LEAD_ROLE } from "./roles.ts";
 import type { AskRouting } from "./room-asks.ts";
@@ -63,16 +64,17 @@ export const HANDOFF_DONE_CHECK = "You answered or finished what the goal asks, 
 const TITLE_MAX = 80;
 
 /** A hand-off as delegate takes it: the teammate, the role it serves, the
- * message as the brief's goal, the run it redoes (rework), and the routing
- * fields the sender gave (difficulty, selection, reason, risk and fix mark). */
-export function handoffRequest(input: { botId: string; roleId: string; title: string; message: string; routing?: AskRouting | null; previousRun?: string }): DelegateRequest {
+ * message as the brief's goal, what the sender settled with it, the run it
+ * redoes (rework), and the routing fields the sender gave (difficulty,
+ * selection, reason, risk and fix mark). */
+export function handoffRequest(input: { botId: string; roleId: string; title: string; message: string; decisions?: readonly Decision[]; routing?: AskRouting | null; previousRun?: string }): DelegateRequest {
   const title = input.title.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX) || "Hand-off";
   const routing = input.routing ?? null;
   return {
     toBotId: input.botId,
     role: input.roleId,
     title,
-    brief: { goal: input.message, doneCheck: HANDOFF_DONE_CHECK },
+    brief: { goal: input.message, doneCheck: HANDOFF_DONE_CHECK, ...(input.decisions?.length ? { decisions: [...input.decisions] } : {}) },
     ...(input.previousRun ? { previousRun: input.previousRun } : {}),
     ...(routing?.difficulty ? { difficulty: routing.difficulty } : {}),
     ...(routing?.difficultyReason ? { difficultyReason: routing.difficultyReason } : {}),

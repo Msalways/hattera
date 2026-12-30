@@ -20,6 +20,7 @@ import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
 import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
 import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
+import { handoffArgs } from "../testing/handoff-args.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
 import { candidateId, leadLabel } from "./lead-routing.ts";
 
@@ -81,7 +82,7 @@ const proxyCall = async (threadId: string, name: string, args: Record<string, un
           if (response.error) { reject(new Error(JSON.stringify(response.error))); return; }
           if (response.id === 1) {
             proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
-            proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }) + "\n");
+            proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: handoffArgs(name, args) } }) + "\n");
           }
           if (response.id === 2) resolve(response.result);
         } catch { reject(new Error("Mounted proxy returned malformed JSON")); }

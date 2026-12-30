@@ -22,6 +22,7 @@ import { RemoteMcpClient } from "./mcp-http.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { markLeftBehind } from "./testing/cloud-left-behind.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
+import { handoffArgs } from "./testing/handoff-args.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { signInFakeGrok } from "./testing/signed-in-grok.ts";
 
@@ -185,7 +186,7 @@ async function agentTools(dump: string) {
     proxy.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
   });
   await request("initialize", { protocolVersion: "2024-11-05" });
-  return (name: string, args: unknown) => request("tools/call", { name, arguments: args });
+  return (name: string, args: unknown) => request("tools/call", { name, arguments: handoffArgs(name, args) });
 }
 const say = (token: string, bot: { id: string }, text: string, threadId: string) =>
   api("POST", `/api/bots/${bot.id}/messages`, { token, body: { text, threadId } });

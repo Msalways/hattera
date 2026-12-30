@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
 import { rebuiltSessionNotice } from "./resume-recovery.ts";
+import { handoffArgs } from "./testing/handoff-args.ts";
 
 /** Pesto's account, as the CLI's rate_limit_event reported it on Oct 9. */
 const weekly = (resetsAt: number) => ({
@@ -88,7 +89,7 @@ async function launch() {
       proxy.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
     await request("initialize", { protocolVersion: "2024-11-05" });
-    return (name: string, args: unknown) => request("tools/call", { name, arguments: args });
+    return (name: string, args: unknown) => request("tools/call", { name, arguments: handoffArgs(name, args) });
   };
   /** `chief`'s turn in `threadId` hands Pesto work with coordinate_bots and
    * ends; Pesto runs into its weekly limit; the Chief is resumed with what

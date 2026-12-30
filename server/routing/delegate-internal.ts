@@ -44,6 +44,7 @@ import { createCheckProposals, parseProposeChecks } from "../workspaces/check-pr
 import { outboxNotices, type NoticeOwner } from "../workspaces/notices.ts";
 import { ProjectError } from "../workspaces/projects.ts";
 import type { DelegatedResult } from "./delegate.ts";
+import { carriedOver, newlySettled, type Decision } from "./decisions.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts";
 import { reviewPossible } from "./assurance.ts";
@@ -322,6 +323,19 @@ const reply = (status: number, body: Record<string, unknown>): DelegateInternalR
 
 /** The handler, or null for a request that is not its own. `readBody` is the
  * internal route's reader, which checks the capability is still live. */
+/** What is settled for a redo: what was settled for the work before it, and
+ * what the lead settles now. Work that waits for the lead to say which reading
+ * of its brief holds is not redone without that: the next check could only
+ * find the same. */
+export function settledForRedo(spine: Pick<RoutingSpine, "chains">, before: Pick<Run, "id" | "brief">, now: readonly Decision[] | undefined): { ok: true; value: Decision[] } | { ok: false; error: string } {
+  const earlier = before.brief?.brief.decisions;
+  const open = spine.chains.unsettled(before.id);
+  if (open.length && !newlySettled(earlier, now).length) {
+    return { ok: false, error: `the check of run ${before.id} found that its brief can be read two ways, and nobody has settled which reading holds: ${open.map((finding) => `${finding.id} (${finding.text.slice(0, 300)})`).join("; ")}. Send it again with that in decisions, and an example; or, if the work already does what you mean, accept it with accept_review.` };
+  }
+  return { ok: true, value: carriedOver(earlier, now) };
+}
+
 export function createDelegateInternal<C extends DelegateCaller, O extends DelegateOwner>(deps: DelegateInternalDeps<C, O>) {
   const queueAccess: QueueAccess = {
     bot: (botId) => deps.bot(botId),
@@ -455,6 +469,11 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (refused) return reply(403, { error: refused });
     const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (run) => workSoFar(spine, run)) : null;
     if (redo && !redo.ok) return reply(409, { error: redo.error });
+    if (redo) {
+      const settled = settledForRedo(spine, redo.value.run, request.brief.decisions);
+      if (!settled.ok) return reply(409, { error: settled.error });
+      request = { ...request, brief: { ...request.brief, ...(settled.value.length ? { decisions: settled.value } : {}) } };
+    }
     const world = await deps.world(spine);
     const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
     if (related && !related.ok) return reply(409, { error: related.error });
