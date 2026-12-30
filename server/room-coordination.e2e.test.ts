@@ -296,6 +296,7 @@ it("refuses same-room coordination in a mixed section room", () => withRooms(asy
 }), 45_000);
 
 it("rechecks section membership before queued work dispatch and withholds its result", () => withRooms(async f => {
+  await f.api("/api/config", { threads: { maxConcurrentPerBot: 1 } }, "PUT");
   const gateFile = join(f.session.info.dataDir, "recipient-section-change.gate");
   f.plan[f.target.id].gateFile = gateFile; f.savePlan();
   await f.cli("send", "--bot", f.target.id, "--text", "Independent task");
@@ -632,7 +633,7 @@ const spoken = async (f: any) => (await f.messages(f.source.activeTaskId)).filte
 it("does a job a bot takes over in a thread of its own, at the room's level, and posts its result as the bot's answer", () => withRooms(async f => {
   await f.api(`/api/groups/${f.source.id}`, { approvalMode: "edits" }, "PATCH");
   f.plan[f.sender.id] = { turns: [
-    { expectSystemIncludes: ["A job runs in a thread of its own"], steps: [{ arguments: { bot_ids: [f.sender.id], message: "Write the launch post", job: true } }], reply: "I'm taking this" },
+    { expectSystemIncludes: ["most messages need no thread"], steps: [{ arguments: { bot_ids: [f.sender.id], message: "Write the launch post", job: true } }], reply: "I'm taking this" },
     // In its own thread the job still has the room's bulletin.
     { expectContextIncludes: ["Taken over by you in the room", "This conversation is work from the room", "SOURCE_ONLY"], reply: "The launch post is written" },
     { expectContextIncludes: ["Jobs of this conversation"], reply: "Which one do you mean?" },
@@ -673,7 +674,7 @@ it("hands a room's job to a teammate's own thread, goes on there for a change, a
 }), 90_000);
 
 it("lets the bot that leads a room change its bulletin from there, and no other member", () => withRooms(async f => {
-  await f.tool("update_channel", { channel_id: f.source.id, member_ids: [f.sender.id, f.target.id], default_responder: { kind: "member", botId: f.sender.id } });
+  await f.tool("update_channel", { channel_id: f.source.id, member_ids: [f.sender.id, f.target.id], default_responder: { kind: "member", bot_id: f.sender.id } });
   const change = (more = {}) => ({ tool: "manage_room", arguments: { room_id: f.source.id, action: "set_bulletin", bulletin: "Prices are in cents" }, ...more });
   f.plan[f.sender.id] = { turns: [{ expectSystemIncludes: ["You keep this room's bulletin"], steps: [change()], reply: "Noted" }] };
   f.plan[f.target.id] = { turns: [{ steps: [change({ expectError: true })], reply: "Only the lead may" }] };

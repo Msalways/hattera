@@ -25558,8 +25558,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && (path === "/api/internal/create-room" || path === "/api/internal/manage-room")) {
         const body = await readInternalBody();
         const chief = store.bot(internalCapability.botId)!;
+        const creating = path === "/api/internal/create-room";
         // A room's keeper writes its bulletin, whether or not it is a Chief.
-        const keeper = path === "/api/internal/manage-room" && body?.action === "set_bulletin" && typeof body.roomId === "string"
+        const keeper = !creating && body?.action === "set_bulletin" && typeof body.roomId === "string"
           && keeperMayWrite(chief.id, internalCapability.threadId, body.roomId, { bulletin: "" });
         if (!keeper && (chief.hidden || !chief.chiefOfStaff || !connectorThread(chief.id, internalCapability.threadId))) {
           return json(res, 403, { error: "only an active section Chief of Staff can manage rooms; the bot that leads a room may change its bulletin" });
@@ -25579,7 +25580,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (body.section !== undefined && (typeof body.section !== "string" || sectionKey(body.section) !== sectionKey(chief.section))) {
           return json(res, 403, { error: "rooms must stay in your own section; ask the user to move them" });
         }
-        if (path === "/api/internal/create-room") {
+        if (creating) {
           if ((internalCapability.createdRooms ?? 0) >= 4) {
             return json(res, 429, { error: "you can create at most 4 rooms in one turn" });
           }

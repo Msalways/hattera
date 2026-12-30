@@ -179,11 +179,12 @@ posixOnly("routed hand-offs from a one-to-one thread (F1)", () => {
     expect(sent.text).toContain("going on with that job");
     const next = runsOf(builder.id).at(-1)!;
     expect(next.previous_run_id).toBe(last.id);
-    const brief = (await h.messages(next.thread_id)).map((message) => message.text ?? "").join("\n");
-    expect(brief).toContain("Handover from the job's earlier thread");
     fresh(next.thread_id);
     h.release(lead.threadId);
     await expect.poll(() => modelOf(next.thread_id), { timeout: 20_000 }).toBeTruthy();
+    // The request is written to the run's thread as the run starts.
+    const brief = (await h.messages(next.thread_id)).map((message) => message.text ?? "").join("\n");
+    expect(brief).toContain("Handover from the job's earlier thread");
     h.release(next.thread_id);
     await settled(next.id);
   }, 90_000);

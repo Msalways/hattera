@@ -37,7 +37,9 @@ posixOnly("model routing for one team only", () => {
     const models = (await h.usableModels()).map((entry) => entry.model).sort();
     expect(models.length).toBeGreaterThanOrEqual(2);
     [own, routed] = models as [string, string];
-    const placed = await h.api("PATCH", "/api/routing/pool", { entries: models.map((model) =>
+    // Older versions too: one left in use at the normal level would be picked.
+    const every = (await h.pool()).entries.filter((entry: any) => entry.instanceId === "gated" && entry.usable).map((entry: any) => entry.model as string);
+    const placed = await h.api("PATCH", "/api/routing/pool", { entries: every.map((model: string) =>
       model === own ? { instanceId: "gated", model, level: "easy", status: "in_pool" }
         : model === routed ? { instanceId: "gated", model, level: "normal", status: "in_pool" }
         : { instanceId: "gated", model, status: "removed_by_owner" }) });

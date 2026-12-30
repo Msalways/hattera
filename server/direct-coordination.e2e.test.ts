@@ -505,6 +505,7 @@ it("goes on in a job's thread when the request names it, and opens one for a new
   // The next turn is told of the job and its thread, and names it.
   f.plan[f.chief.id].turns[2].steps[0].arguments.thread_id = first.threadId;
   f.plan[f.chief.id].turns[2].expectContextIncludes = ["Jobs of this conversation", first.threadId];
+  f.save();
   await send("Now ask them to add the header row.");
   expect(await leadTasks()).toHaveLength(2);
   await send("Now ask them to document it.");

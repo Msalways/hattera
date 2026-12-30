@@ -411,7 +411,7 @@ describe("start_thread on yourself", () => {
 });
 
 describe("coordinate_bots on a teammate", () => {
-  it.each([1, 2])("runs three requests in the teammate's one thread, one at a time within capacity %i, returns all results, and leaves the person's selected thread untouched", async (capacity) => {
+  it.each([1, 2])("runs three jobs for a teammate in a thread each, one at a time within capacity %i, returns all results, and leaves the person's selected thread untouched", async (capacity) => {
     expect((await api("PUT", "/api/config", { threads: { maxConcurrentPerBot: capacity } })).status).toBe(200);
     const pm = await createBot("Pam", "gated");
     const qa = await createBot("Quinn", "gated");
@@ -419,7 +419,7 @@ describe("coordinate_bots on a teammate", () => {
     try {
       const originalConversation = await messages(qa.threadId);
       const token = await heldTurn(pm, "Hand the pull requests to QA.");
-      // Each request carries its own gate, so each turn in the shared thread is held on its own.
+      // Each job carries its own gate, so each turn is held on its own.
       const gate = (index: number) => `pr-${capacity}-${index}`;
       const opened: any[] = [];
       for (let index = 1; index <= 3; index++) {
@@ -427,25 +427,25 @@ describe("coordinate_bots on a teammate", () => {
       }
       const before = await botState(qa.id);
       expect(before.threadId).toBe(qa.threadId);
-      // One thread per conversation and teammate: every request lands in it.
-      const thread = opened[0].threadId;
-      expect(opened.map((node) => node.threadId)).toEqual([thread, thread, thread]);
-      expect(before.tasks.filter((task: any) => task.openedBy?.botId === pm.id).map((task: any) => [task.threadId, task.openedBy.threadId]))
-        .toEqual([[thread, pm.threadId]]);
+      // A thread per job, each opened from the conversation that sent it.
+      const threads = opened.map((node) => node.threadId);
+      expect(new Set(threads).size).toBe(3);
+      expect(before.tasks.filter((task: any) => task.openedBy?.botId === pm.id).map((task: any) => [task.threadId, task.openedBy.threadId]).sort())
+        .toEqual(threads.map((threadId) => [threadId, pm.threadId]).sort());
       expect(dumpOf(gate(2))).toBeUndefined();
       expect(dumpOf(gate(3))).toBeUndefined();
       const chips = (await messages(pm.threadId)).filter((message) => message.threadRef);
       expect(chips.map((chip) => [chip.tool.name, chip.threadRef.botId, chip.threadRef.threadId])).toEqual(
-        opened.map(() => ["Sent to Quinn", qa.id, thread]),
+        threads.map((threadId) => ["Sent to Quinn", qa.id, threadId]),
       );
       release(pm.threadId);
       for (let index = 0; index < opened.length; index++) {
         const node = opened[index];
         const live = await liveToken(gate(index + 1));
-        // Spare capacity or not, the thread runs one request at a time.
+        // Spare capacity or not, one conversation's jobs for a teammate run one at a time.
         await expect.poll(() => handoffs().filter(n => n.botId === qa.id && n.status === "running").map(n => n.id), { timeout: 15_000 }).toEqual([node.id]);
         expect(handoffs().filter(n => n.botId === qa.id && n.status === "queued")).toHaveLength(opened.length - index - 1);
-        const request = (await messages(thread)).find((message) => message.roomRequest?.id === node.id && message.roomRequest.phase === "request");
+        const request = (await messages(node.threadId)).find((message) => message.roomRequest?.id === node.id && message.roomRequest.phase === "request");
         expect(request).toMatchObject({ from: { botId: pm.id } });
         expect(request.text).toContain(`Test pull request ${index + 1}.`);
         expect(dumpOf(gate(index + 1))?.systemPrompt).toContain("coordinate_bots");
