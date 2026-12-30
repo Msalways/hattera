@@ -624,6 +624,7 @@ import { spineReviewWaitingFacts } from "./needs-you/review-waiting.ts";
 import { NEEDS_YOU_REVIEW_WAITS } from "../shared/api/needs-you.ts";
 import type { Timer } from "./routing/timers.ts";
 import type { OutboxRow } from "./routing/outbox.ts";
+import { createHandIns, ENDED_AT_HAND_IN, HAND_IN_TOOL } from "./routing/hand-in.ts";
 import { routeRework } from "./routing/rework-route.ts";
 import { isRerun, wakeKey } from "./routing/reconcile.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
@@ -7947,6 +7948,12 @@ function requestBehavior(value: unknown): "allow" | "deny" | "answer" | null {
 // the last settled assistant text per thread, so a "finished" notification
 // can carry what the bot actually said
 const lastReply = new Map<string, string>();
+/** The worker turns that end with the result they handed in. */
+const handIns = createHandIns({
+  turnOf: (threadId) => liveTurnByThread.get(threadId),
+  lastWords: (threadId) => lastReply.get(threadId),
+  finish: async (threadId) => (await runningTurnInstance(store.botByThread(threadId), threadId)?.adapter.finishTurn?.(threadId)) === true,
+});
 /** Why a settled turn failed, for the person's incident and the bot's work
  * log: the turn's own last error as TurnStops holds it ("This Claude account
  * has reached its weekly limit, which resets …"), else the provider's stop
@@ -10385,6 +10392,8 @@ bus.subscribe((received: RuntimeEvent) => {
   };
 
   if (coordinatorVisibleText) pushAssistantText(coordinatorVisibleText, completedTurnId);
+  const handedIn = event.type === "turn.completed" ? handIns.closing(event.threadId, completedTurnId, event.ok) : null;
+  if (handedIn) pushAssistantText(handedIn, completedTurnId);
   if (bot) handoffs.onEvent(event);
   // An engine's own report of a failure is not the model at work.
   if (!event.synthetic && (event.type === "content.delta" || event.type === "item.started" || event.type === "item.completed")) modelWatch.worked(event.threadId);
@@ -21764,6 +21773,7 @@ const delegateInternal = createDelegateInternal({
   engineFacts: (instanceId, model) => engineFactsOf(instanceId, model),
   live: (capability: InternalCapability) => internalCapabilityIsActive(capability),
   canSubmit: (instanceId) => registry.get(instanceId)?.adapter.capabilities.agentsMcp === true,
+  handedIn: (capability: InternalCapability, result) => handIns.taken(capability.threadId, result),
   openHandoff: (capability, from, fromThreadId, owner, target, opts) => openPeerHandoffThread(capability, from, fromThreadId, owner, target, opts),
   pinWorkingFolder: (botId, threadId, folder) => { store.pinTaskCwdTo(botId, threadId, folder); },
   origin: (capability: InternalCapability) => turnOrigin(capability),
@@ -23029,7 +23039,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (method === "POST" && path === "/api/internal/hook") {
         const body = await readInternalBody();
-        return json(res, 200, ingestEngineHook(internalCapability, body));
+        const taken = ingestEngineHook(internalCapability, body);
+        // Its tool calls are over once the hook of the hand-in runs.
+        const ended = body?.event === "PostToolUse" && body.payload?.tool_name === HAND_IN_TOOL && handIns.endsNow(internalCapability.threadId);
+        return json(res, 200, { ...taken, ...(ended ? { endTurn: ENDED_AT_HAND_IN } : {}) });
       }
       if (method === "POST" && path === "/api/internal/tool-result") {
         const body = await readInternalBody();

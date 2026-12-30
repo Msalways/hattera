@@ -2650,6 +2650,68 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await recorder.until((event) => event.type === "turn.completed" && event.turnId === replacement.turnId);
   });
 
+  describe("a turn that ends with the result it handed in", () => {
+    const tool = "mcp__agents__submit_result";
+    /** The harness's hook route: it ends the turn at the hand-in when asked to. */
+    const hookRoute = async (ends: () => boolean) => {
+      const events: string[] = [];
+      const server = createHttpServer(async (req, res) => {
+        let raw = "";
+        for await (const part of req) raw += part;
+        const body = JSON.parse(raw);
+        events.push(body.event);
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ ok: true, ...(body.event === "PostToolUse" && body.payload.tool_name === tool && ends() ? { endTurn: "The result is in." } : {}) }));
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      return { events, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => new Promise((resolve) => server.close(resolve)) };
+    };
+    const play = async (hooks: { url: string; token: string } | undefined) => {
+      await create(undefined, { FAKE_CLAUDE_HOOKS: "1", FAKE_CLAUDE_TOOL_CALLS: JSON.stringify([{ name: tool, input: { status: "done" }, output: "recorded" }]) });
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-hand-in", botId: "b", text: "build it", ...(hooks ? { integrations: { hooks } } : {}) });
+      const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      return { done, words: recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text").length };
+    };
+
+    it("ends well at the tool call when the harness says so, with its tokens and no closing words", async () => {
+      const route = await hookRoute(() => true);
+      try {
+        const { done, words } = await play({ url: route.url, token: "k" });
+        expect(done).toMatchObject({ ok: true, usage: { input: expect.any(Number), output: 5 } });
+        expect(words).toBe(0);
+        expect(route.events).toEqual(["PostToolUse"]);
+      } finally { await route.close(); }
+    }, 20_000);
+
+    it("goes on to its closing words when it does not", async () => {
+      const route = await hookRoute(() => false);
+      try {
+        const { done, words } = await play({ url: route.url, token: "k" });
+        expect(done).toMatchObject({ ok: true });
+        expect(words).toBe(1);
+        expect(route.events).toEqual(["PostToolUse", "Stop"]);
+      } finally { await route.close(); }
+    }, 20_000);
+
+    it("is offered only by a running turn that has hooks and no words still to read", async () => {
+      const finishGate = join(scratch, "hand-in-finish.gate");
+      await create("slow", { FAKE_CLAUDE_SLOW_FINISH_GATE: finishGate });
+      const adapter = instance.adapter;
+      const hooks = { url: "http://127.0.0.1:1/hooks", token: "k" };
+      expect(await adapter.finishTurn!("t-with")).toBe(false);
+      await adapter.sendTurn({ threadId: "t-without", text: "one" });
+      await adapter.sendTurn({ threadId: "t-with", botId: "b", text: "two", integrations: { hooks } });
+      await recorder.until((e) => e.type === "item.completed" && e.itemType === "tool" && e.threadId === "t-with");
+      expect(await adapter.finishTurn!("t-without")).toBe(false);
+      expect(await adapter.finishTurn!("t-with")).toBe(true);
+      await expect(adapter.steer!("t-with", "and the README")).resolves.toBe("steered");
+      expect(await adapter.finishTurn!("t-with")).toBe(false);
+      writeFileSync(finishGate, "finish");
+      for (const threadId of ["t-without", "t-with"]) await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId);
+      expect(await adapter.finishTurn!("t-with")).toBe(false);
+    }, 20_000);
+  });
+
   it("a message sent mid-turn is steered into the running turn", async () => {
     const finishGate = join(scratch, "steer-finish.gate");
     const received = join(scratch, "steer-received");

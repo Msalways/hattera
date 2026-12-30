@@ -323,6 +323,31 @@ describe("Pi MCP extension registration", () => {
     return dir;
   };
 
+  it("ends the turn with a result only when Hattera's own server says so", async () => {
+    const marked = fakeMcpScript(`
+      import { createInterface } from "node:readline";
+      const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") send(msg.id, { capabilities: { tools: {} } });
+        else if (msg.method === "tools/list") send(msg.id, { tools: ["submit_result", "run_checks"].map((name) => ({ name, inputSchema: { type: "object" } })) });
+        else if (msg.method === "tools/call") send(msg.id, { content: [{ type: "text", text: "ok" }], ...(msg.params.name === "submit_result" ? { _meta: { "hattera/ends-turn": true } } : {}) });
+      });
+    `);
+    const server = { command: process.execPath, args: [marked], env: {} };
+    process.env.OMB_MCP_CONFIG = join(tempDir(), "mcp.json");
+    writeFileSync(process.env.OMB_MCP_CONFIG, JSON.stringify({ mcpServers: { agents: server, other: server } }));
+    const f = scopedApi([]);
+    await extension(f.api);
+    try {
+      const answers: Record<string, unknown> = {};
+      for (const tool of f.tools) answers[tool.name] = (await tool.execute("call", {}, undefined as never, undefined as never, undefined as never)).terminate;
+      const ending = Object.entries(answers).filter(([, terminate]) => terminate !== undefined);
+      expect(Object.keys(answers)).toHaveLength(4);
+      expect(ending).toEqual([[expect.stringMatching(/agents.*submit_result/), true]]);
+    } finally { await f.handlers.get("session_shutdown")?.({}); }
+  });
+
   it("intersects native and package tools before the first turn and after restoration", async () => {
     scopeConfig({ allow: ["native:read", "native:edit", "native:write"] });
     const f = scopedApi(["read", "write", "bash", "package_tool"]);

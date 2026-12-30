@@ -3,7 +3,9 @@
 With model routing on, a step after a bot's work is a conversation of its own:
 a retry, a review, a rework. Four rules in the shared routing code decide when
 one starts, on which model, and what it has to read. They hold for every
-engine. With routing off there are no such steps, and none of this applies.
+engine. With routing off there are no such steps, and none of these applies.
+A fifth rule ends a worker's turn with its result, and so saves that turn's
+last step.
 
 ## Work that only a usage limit keeps waiting
 
@@ -76,13 +78,49 @@ a job and a review of its own.
 Work merged in a way that leaves the reviewed commit out, such as a squash,
 no longer holds it, and its notes go to nobody. The lead can still read them.
 
+## A worker's turn ends with its result
+
+A worker hands its result in with `submit_result`. Nothing is left for it to do
+after that: a second result is refused, and the lead reads the result, not the
+worker's closing words. An engine left to itself still asks its model once
+more, for a goodbye that reads the whole conversation again. So Hattera asks
+the engine to end the turn there (`server/routing/hand-in.ts`, `finishTurn` in
+`server/contracts.ts`). The result then stands in the worker's conversation as
+its last message.
+
+Each engine ends it in the way it offers itself:
+
+| Engine | How |
+| --- | --- |
+| Claude Code | Hattera's own hook answers that the turn is over. On Windows this needs Claude Code 2.1.139 or later. |
+| Codex | The turn is interrupted while the hand-in is still being answered. Codex records that as a break by the user, so Hattera adds a note to the conversation that says what happened. A Codex that cannot take such a note is left alone. |
+| Pi | The tool's result says that it ends the turn. |
+| Engines that use an API key | Hattera runs the steps itself and makes no further one. |
+| OpenCode, Antigravity and every other engine | Goes on to its closing words, as before. Cancelling a turn in OpenCode loses the count of its tokens. |
+
+The turn goes on as before when
+
+- the result was refused, so that the worker can correct it
+- words were sent to the worker that it may not have read yet
+- another tool of the turn is still at work, on an engine that would cut it off
+- the engine says no, or fails to answer.
+
+A turn that somebody stops is still a stopped turn. A turn ended this way counts
+every token it used.
+
 ## Run the checks
 
 ```sh
+pnpm exec vitest run server/routing/hand-in.test.ts server/hooks/hattera-hook.test.ts server/drivers/pi-mcp-extension.test.ts
+pnpm exec vitest run server/drivers/claude.test.ts server/drivers/codex.test.ts server/drivers/pi.test.ts server/drivers/openai-chat-tools.test.ts -t "ends with the result it handed in|end with its result"
 pnpm exec vitest run server/routing/hold.test.ts server/routing/keep-reviewer.test.ts server/routing/second-review.test.ts server/routing/notes.test.ts
 pnpm exec vitest run server/routing/review-chain.test.ts server/routing/review-group.test.ts server/routing/failures.test.ts server/routing/queue.test.ts
 ```
 
 They use a real database, real git work copies and the routes a bot's tools
-call, with no engine and no server. They do not show how many tokens a step
-uses. That needs live models (`evals/live/token-bench`).
+call, with no server and at most a pretend engine. They do not show how many
+tokens a step uses. That needs live models (`evals/live/token-bench`).
+
+`server/routing/hand-in.e2e.test.ts` plays a worker's whole turn on the real
+server with a pretend engine. It starts a server, so CI or a person runs it
+([`docs/ci.md`](../ci.md)).

@@ -1756,6 +1756,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       liveApprovalMode?: "ask" | "edits" | "auto";
       /** launched with --replay-user-messages (see CLAUDE_REPLAY_FLOOR) */
       replaysUserMessages: boolean;
+      /** launched with Hattera's hooks, on a CLI that runs them */
+      hooksRun: boolean;
       /** the running turn, or null between turns */
       turn: {
         turnId: string;
@@ -2445,6 +2447,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         nativePermissionMode: null,
         modeRequests: new Map(),
         replaysUserMessages,
+        hooksRun: Boolean(hooks) && claudeHooksRun(cliVersion),
         turn: { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null,
           ...(firstMessage !== promptMsg ? { tells: volatile } : {}) },
         idleTimer: null,
@@ -3160,6 +3163,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       return "steered";
     };
 
+    /** Claude Code ends a turn well where a hook says so, after the tool calls
+     * of its last message and before the next model call; its own interrupt
+     * instead leaves an error, and "the user rejected this" on the tool call.
+     * So the harness answers the hook of the tool call that is running now
+     * (hattera-hook.ts), and this says whether that hook will ask. A steer no
+     * model call has taken in yet still needs one. */
+    const finishTurn = async (key: string): Promise<boolean> => {
+      const s = sessions.get(key);
+      return Boolean(s?.hooksRun && s.turn && !s.turn.settled && !s.turn.stopRequested && !s.closing && !s.turn.pendingSteers.size);
+    };
+
     /** Change the running session's permission mode over its control channel.
      * The CLI answers a control_response; anything but success, a closed
      * pipe, or no answer within the grace is "unsupported" so the caller
@@ -3398,6 +3412,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         },
         sendTurn,
         steer,
+        finishTurn,
         setApprovalMode,
         interruptTurn: async (key) => active.get(key)?.stop(),
         // A running turn is stopped (its process killed); an idle warm

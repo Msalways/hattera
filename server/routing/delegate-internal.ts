@@ -277,6 +277,9 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   live(caller: C): boolean;
   /** The engine instance's driver mounts the agents MCP (submit_result). */
   canSubmit(instanceId: string): boolean;
+  /** The caller's result was taken: its engine is asked to end the turn
+   * there (hand-in.ts). Whether it will. */
+  handedIn?(caller: C, result: DelegatedResult): Promise<boolean>;
   openHandoff(caller: C, from: BotRecord, fromThreadId: string, owner: O, target: BotRecord, opts: DelegateHandoffOptions): DelegateInternalReply;
   /** The worker's thread works in this folder (P2-20: its workspace). */
   pinWorkingFolder?(botId: string, threadId: string, folder: string): void;
@@ -786,7 +789,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       return taken;
     });
     if (!accepted.ok) return reply(409, { error: accepted.error });
-    return reply(200, { runId: accepted.value.id, status: result.status, ...(result.truncated ? { truncated: true } : {}), ...(result.checks ? { checked: result.checks.length } : {}) });
+    const endsTurn = await deps.handedIn?.(caller, result) === true;
+    return reply(200, { runId: accepted.value.id, status: result.status, ...(endsTurn ? { endsTurn } : {}), ...(result.truncated ? { truncated: true } : {}), ...(result.checks ? { checked: result.checks.length } : {}) });
   }
 
   /** run_checks: a worker checks its own run's workspace; a lead, the

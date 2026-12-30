@@ -47,6 +47,8 @@ export interface ToolCallContext {
 export interface ToolCallResult {
   text: string;
   isError?: boolean;
+  /** The turn ends with this call: its engine agreed to (hand-in.ts). */
+  endsTurn?: true;
   /** The harness answered with a finished MCP tools/call result (a shared
    * computer's screenshot, say). A front end forwards it as it stands. */
   passthrough?: Json;
@@ -976,7 +978,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     }) });
     if (!ok || r.error) return { text: `Couldn't submit the result: ${String(r.error ?? "unknown reason")}`, isError: true };
     const cut = r.truncated === true ? " The summary was longer than 1,500 characters and was cut." : "";
-    return { text: `Result recorded for run ${String(r.runId)} (${String(r.status)}).${cut} It goes back when this turn ends; finish your turn now.` };
+    return { text: `Result recorded for run ${String(r.runId)} (${String(r.status)}).${cut} It goes back when this turn ends; finish your turn now.`,
+      ...(r.endsTurn === true ? { endsTurn: true } : {}) };
   }
   if (name === "start_thread") {
     const title = String(args.title ?? "").trim();

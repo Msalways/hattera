@@ -875,6 +875,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       pending: Map<string, PiAskFinish>;
       child?: { stdin: { write: (s: string) => void } };
       steer?: (text: string) => Promise<SteerOutcome>;
+      finishes?: () => boolean;
     }>();
 
     const emit = (event: RuntimeEvent) => {
@@ -921,6 +922,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       let endStopReason: string | undefined;
       let usage: TokenUsage | undefined;
       let usageMissing = false;
+      /** Words sent into this turn: pi does not say when its model reads them. */
+      let steered = false;
       let endErrorMessage: string | undefined;
       // hang insurance for runtimes with no agent_end frame at all
       let agentEndTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1121,6 +1124,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         try {
           const id = `steer:${++steerSeq}`;
           ack = awaitResponse("steer", 20_000, id);
+          steered = true;
           send({ type: "steer", id, message: text });
         } catch {
           // stdin closed before the frame was written: provably undelivered.
@@ -1133,7 +1137,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           return error instanceof PiRpcRefusalError ? "refused" : "indeterminate";
         }
       };
-      active.set(key, { stop, threadId, turnId, pending, child, steer: steerActiveTurn });
+      active.set(key, { stop, threadId, turnId, pending, child, steer: steerActiveTurn,
+        finishes: () => !settled && !steered && child.exitCode === null && child.signalCode === null });
 
       const commandCalls = createCommandCalls();
       const piTool = (id: unknown, name: unknown, args: unknown) => {
@@ -1637,6 +1642,11 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           const entry = active.get(key);
           return entry?.steer ? await entry.steer(text) : "refused";
         },
+        // The harness marks the tool's own result, and the extension hands
+        // that to pi (`terminate`): no model call follows the tool calls of
+        // that message, unless one of the others did not say so. A pi that
+        // does not know the word goes on to its closing words.
+        finishTurn: async (key) => active.get(key)?.finishes?.() === true,
         hasSession: (key) => active.has(key),
         stopAll: async () => {
           for (const { stop } of active.values()) stop();

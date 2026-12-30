@@ -1421,6 +1421,19 @@ describe("PiDriver mid-turn steer (fake CLI)", () => {
     await expect(instance.adapter.steer!("t-steer", "late")).resolves.toBe("refused");
   });
 
+  it("lets a running turn end with its result, unless words were sent into it", async () => {
+    await create({ FAKE_PI_MODE: "permission" });
+    expect(await instance.adapter.finishTurn!("t-finish")).toBe(false);
+    await instance.adapter.sendTurn({ threadId: "t-finish", text: "go" });
+    await recorder.until((e) => e.type === "request.opened");
+    expect(await instance.adapter.finishTurn!("t-finish")).toBe(true);
+    await instance.adapter.steer!("t-finish", "and the README");
+    expect(await instance.adapter.finishTurn!("t-finish")).toBe(false);
+    await instance.adapter.respondToRequest("t-finish", "ask-1", { behavior: "allow" });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(await instance.adapter.finishTurn!("t-finish")).toBe(false);
+  });
+
   it("maps an explicit runtime refusal to refused so the words stay queued", async () => {
     await create({ FAKE_PI_MODE: "permission", FAKE_PI_STEER_REFUSE: "1" });
     await instance.adapter.sendTurn({ threadId: "t-refuse", text: "go" });

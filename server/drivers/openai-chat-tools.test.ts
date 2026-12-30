@@ -220,6 +220,46 @@ describe("approvals that follow the other engines", () => {
     expect(f.effects()).toEqual([{ name: "peer", value: "sent" }, { name: "receipt", value: "done" }]);
   });
 
+  describe("a turn that ends with the result it handed in", () => {
+    // The harness asks while the tool call that hands the result in is still
+    // running. Asking as the model answers comes before that tool runs too.
+    const handIn = async (tool: string, meanwhile: (adapter: ProviderInstance["adapter"], threadId: string) => Promise<void>) => {
+      const seen: { f?: Awaited<ReturnType<typeof fixture>> } = {};
+      seen.f = await fixture((_body, response, round) => {
+        if (round > 1) return answer(response, "Goodbye.");
+        void meanwhile(seen.f!.instance.adapter, seen.f!.threadId).then(() =>
+          sse(response, [chunk({ tool_calls: [toolCall(`agents_${tool}`)] }, "tool_calls"), { choices: [], usage: { prompt_tokens: 1000, completion_tokens: 10 } }]));
+      });
+      const agents = seen.f.integrations!.custom!.audit as NonNullable<SendTurnInput["integrations"]>["agents"];
+      await seen.f.start({ integrations: { agents } });
+      return { f: seen.f, done: await seen.f.completed() };
+    };
+    const finish = async (adapter: ProviderInstance["adapter"], threadId: string) => { expect(await adapter.finishTurn!(threadId)).toBe(true); };
+
+    it("makes no model call after the tool, ends well, and counts its tokens", async () => {
+      const { f, done } = await handIn("write", finish);
+      expect(done).toMatchObject({ ok: true, usage: { input: 1000, output: 10 } });
+      expect(f.requests).toHaveLength(1);
+      expect(f.effects()).toEqual([{ name: "receipt", value: "done" }]);
+      expect(await f.instance.adapter.finishTurn!(f.threadId)).toBe(false);
+    });
+
+    it("answers words that came meanwhile", async () => {
+      const after = await handIn("write", async (adapter, threadId) => { await finish(adapter, threadId); await adapter.steer!(threadId, "and the README"); });
+      expect(after.done).toMatchObject({ ok: true });
+      expect(after.f.requests).toHaveLength(2);
+      expect(JSON.stringify(after.f.requests[1]!.messages.at(-1))).toContain("and the README");
+      const before = await handIn("write", async (adapter, threadId) => { await adapter.steer!(threadId, "and the README"); expect(await adapter.finishTurn!(threadId)).toBe(false); });
+      expect(before.f.requests).toHaveLength(2);
+    });
+
+    it("still says so when a tool of that turn failed", async () => {
+      const { f, done } = await handIn("fail", finish);
+      expect(done).toMatchObject({ ok: false, stopReason: "tool_error" });
+      expect(f.requests).toHaveLength(1);
+    });
+  });
+
   it("keeps \"Always allow this session\" for that exact tool for the rest of the conversation", async () => {
     const calls = [
       toolCall("audit_write", '{"name":"one","value":"1"}', "call_1"), toolCall("audit_write", '{"name":"two","value":"2"}', "call_2"), null,
