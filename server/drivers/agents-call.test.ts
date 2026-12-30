@@ -262,6 +262,21 @@ describe("review groups (slice 3b, C3)", () => {
 });
 
 describe("coordinate_bots", () => {
+  it("passes which job it is about, that it is a job, and how hard it is", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const client: ToolCallContext["client"] = {
+      api: async (_path, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return { receipts: [] };
+      },
+      apiResponse: async () => ({ ok: true, status: 200, body: {} }),
+    };
+    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Add trains.", thread_id: "job-1", job: true, difficulty: "easy", difficulty_reason: "one line" }, context({ client }));
+    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Which one?" }, context({ client }));
+    expect(bodies[0]).toMatchObject({ botIds: ["b"], roomThreadId: "job-1", job: true, difficulty: "easy", difficultyReason: "one line" });
+    expect(bodies[1]).not.toHaveProperty("job");
+  });
+
   it("passes a lead's ask risk and risk_reason to the internal route (slice 2)", async () => {
     const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
     const client: ToolCallContext["client"] = {

@@ -2673,12 +2673,12 @@ describe("harness HTTP API", () => {
       const busyToken = await mintTestCapability(BASE, chief.id, chief.threadId);
       expect((await api("POST", `/api/groups/${roomId}/messages`, { text: "Hold this room turn" })).status).toBe(202);
       await expect.poll(async () => (await readRoom()).working).toBe(true);
-      for (const mutation of [{ action: "set_members", memberIds: [chief.id] }, { action: "set_bulletin", bulletin: "Changed mid-turn" }]) {
-        const blocked = await chiefRoomRequest(BASE, busyToken, "manage-room", { roomId, ...mutation });
-        expect(blocked.status).toBe(409);
-        expect(blocked.body.error).toMatch(/working or waiting/);
-      }
-      expect(await readRoom()).toMatchObject({ bulletin: "Updated brief ✓", memberIds: [chief.id, peer.id] });
+      const blocked = await chiefRoomRequest(BASE, busyToken, "manage-room", { roomId, action: "set_members", memberIds: [chief.id] });
+      expect(blocked.status).toBe(409);
+      expect(blocked.body.error).toMatch(/working or waiting/);
+      // The bulletin is read as a turn starts, so it may change meanwhile.
+      expect((await chiefRoomRequest(BASE, busyToken, "manage-room", { roomId, action: "set_bulletin", bulletin: "Changed mid-turn" })).status).toBe(200);
+      expect(await readRoom()).toMatchObject({ bulletin: "Changed mid-turn", memberIds: [chief.id, peer.id] });
     } finally {
       for (const id of roomIds) {
         expect((await api("POST", `/api/groups/${id}/interrupt`, {})).status).toBe(200);
@@ -2930,7 +2930,7 @@ describe("harness HTTP API", () => {
     // A card holds only its own task: the person can start another while it
     // waits, and the card stays in its task to be answered there.
     // A card that waits for the person's answer still holds the room's setup.
-    const blocked = await api("PATCH", "/api/groups/test-stranded-room", { bulletin: "Changed during approval" });
+    const blocked = await api("PATCH", "/api/groups/test-stranded-room", { defaultResponder: { kind: "everyone" } });
     expect(blocked).toMatchObject({ status: 409, body: { error: expect.stringMatching(/waiting on you/) } });
     const created = await api("POST", "/api/groups/test-stranded-room/tasks", {});
     expect(created.status).toBe(201);

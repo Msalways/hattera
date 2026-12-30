@@ -515,7 +515,11 @@ it("ends a room stopped by the harness with its cause, and one the person stoppe
     const calls: string[] = [];
     const context = vm.createContext({
       pendingComputerResumes: new Map(), cancelTeamSetupResumesForThread() {},
-      roomHandoffs: { cancelRoom: (...args: string[]) => calls.push(`assignments:${args.join("|")}`) },
+      roomHandoffs: {
+        cancelRoom: (...args: string[]) => calls.push(`assignments:${args.join("|")}`),
+        stopRoomTurns: (...args: string[]) => { calls.push(`room turns:${args.join("|")}`); return ["a job in its own thread"]; },
+      },
+      noteTeammatesLeftRunning: (threadId: string, running: string[]) => calls.push(`still running:${threadId}|${running.join("|")}`),
       groupTurnOperations: new Map([["g", new Set([{ threadId: "room", cancellation: new AbortController() }])]]),
       finishGroupGoalRun: (_groupId: string, _operation: unknown, status: string, detail: string) => calls.push(`goal:${status}|${detail}`),
       markCancelledProviderHandshake() {},
@@ -529,5 +533,6 @@ it("ends a room stopped by the harness with its cause, and one the person stoppe
     "assignments:g|room|Turn interrupted — provider settings changed.|failed",
     "goal:stopped|Turn interrupted — provider settings changed.",
   ]);
-  expect(run()).toEqual(["assignments:g|room", "goal:stopped|Stopped by you."]);
+  // The person's Stop ends the room's turns; a job in its own thread goes on.
+  expect(run()).toEqual(["room turns:g|room", "still running:room|a job in its own thread", "goal:stopped|Stopped by you."]);
 });

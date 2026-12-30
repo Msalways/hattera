@@ -73,6 +73,9 @@ export interface JobRecord {
   last?: { status: string; text: string };
 }
 
+/** Why a job goes on in a new thread, for the bot that sent it. */
+export const movedBecause = (move: JobMove): string => MOVED[move];
+
 const ASKED_MAX = 1_500;
 const RESULT_MAX = 3_000;
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
@@ -112,7 +115,7 @@ export function jobsPrompt(jobs: readonly JobLine[]): string {
   if (!jobs.length) return "";
   const shown = jobs.slice(0, JOB_LINES_MAX).map((job) => ({ thread_id: job.threadId, job: clip(job.title, 80), by: job.own ? "you" : job.botName, state: job.state }));
   const more = jobs.length - shown.length;
-  return ` Jobs of this conversation, newest first: ${JSON.stringify(shown)}.${more > 0 ? ` ${more} older: list_threads.` : ""} To ask about one of them or change it, send coordinate_bots its thread_id; any other work is a new job, without thread_id. If it is not clear which job the person means, ask them.`;
+  return ` Jobs of this conversation, newest first: ${JSON.stringify(shown)}.${more > 0 ? ` ${more} older: list_threads.` : ""} To ask about one of them or change it, send coordinate_bots its thread_id; only work that belongs to none of them is a new job, without thread_id. If it is not clear which job the person means, ask them.`;
 }
 
 type JobNode = Pick<RoomHandoff, "id" | "parentId" | "botId" | "groupId" | "threadId" | "status">;

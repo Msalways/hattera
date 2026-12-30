@@ -351,6 +351,12 @@ export async function admitLeadAsk(input: LeadAskInput): Promise<{ ok: true; val
   return routed;
 }
 
+/** The routing fields of a job that is not a routed run: how hard it is
+ * picks its model, and nothing else applies. */
+export const JOB_ROUTING_ONLY_LEVEL = "Only difficulty and difficulty_reason apply to this job: role, selection, reason, risk, risk_reason, related_run and fixes_related belong to a routed hand-off. Leave them out.";
+/** Whether routing fields say more than how hard the work is. */
+export const saysMoreThanLevel = (routing: AskRouting): boolean => Object.keys(routing).some((field) => field !== "difficulty" && field !== "difficultyReason");
+
 export const ROUTING_OUTSIDE_ASK = "role, difficulty, selection, reason, risk, risk_reason, related_run and fixes_related belong to a routed hand-off: a lead's ask in a task, decision or question thread, or a hand-off to a teammate that serves a routing role; leave them out here.";
 
 // ── Dispatch ────────────────────────────────────────────────────────────

@@ -503,6 +503,19 @@ describe("addressed room request tree", () => {
     lead.status = "running";
     expect(() => engine.enqueue({ ...addr("A"), botId: "dev" }, "x", lead.id, { botId: addr("A").botId, threadId: "back" }, "job", "You do it")).toThrow("ancestor");
   }));
+  it("runs a separate job for a teammate that finished one, and the same words for another job's thread", () => fixture(async (engine) => {
+    const lead = { botId: "lead", threadId: "chat" };
+    const send = (threadId: string, text: string, options: { separate?: boolean; named?: boolean } = {}) =>
+      engine.enqueue(lead, "turn", undefined, { botId: "dev", threadId }, "dev", text, false, false, "", undefined, undefined, options);
+    const first = send("job-1", "Fix the header").node;
+    engine.sourceSettled("turn", true);
+    first.status = "completed";
+    expect(() => send("job-2", "Thanks!")).toThrow("job=true for a separate job");
+    expect(send("job-2", "Write the footer", { separate: true })).toMatchObject({ duplicate: false, node: { threadId: "job-2" } });
+    // Words already sent are the same request, unless they name another job.
+    expect(send("job-3", "Fix the header", { separate: true })).toMatchObject({ duplicate: true, node: { threadId: "job-1" } });
+    expect(send("job-2", "Fix the header", { separate: true, named: true })).toMatchObject({ duplicate: false, node: { threadId: "job-2" } });
+  }));
   it("keeps a job's handover across a restart", () => fixture((engine, hooks, file) => {
     const job = engine.enqueue({ botId: "lead", threadId: "chat" }, "turn", undefined, { botId: "dev", threadId: "new" }, "job", "Go on", false, false, "", undefined, undefined, { handover: "Where it stands" }).node;
     expect(new RoomHandoffs(file, hooks).nodes.get(job.id)?.handover).toBe("Where it stands");

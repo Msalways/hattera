@@ -171,7 +171,51 @@ posixOnly("routed hand-offs from a one-to-one thread (F1)", () => {
     h.release(lead.threadId);
   }, 90_000);
 
-  it("a teammate with no routing role keeps the plain path: no run, no decision", async () => {
+  it("goes on with a routed job by its thread: the run that did it is sent again, told what came of it", async () => {
+    const last = runsOf(builder.id).at(-1)!;
+    await h.holdLead(lead, "One more change to the export.");
+    const sent = await h.proxyCall(lead.threadId, "coordinate_bots", { bot_ids: [builder.id], message: "Add a date column.", thread_id: last.thread_id });
+    expect(sent.isError, sent.text).toBe(false);
+    expect(sent.text).toContain("going on with that job");
+    const next = runsOf(builder.id).at(-1)!;
+    expect(next.previous_run_id).toBe(last.id);
+    const brief = (await h.messages(next.thread_id)).map((message) => message.text ?? "").join("\n");
+    expect(brief).toContain("Handover from the job's earlier thread");
+    fresh(next.thread_id);
+    h.release(lead.threadId);
+    await expect.poll(() => modelOf(next.thread_id), { timeout: 20_000 }).toBeTruthy();
+    h.release(next.thread_id);
+    await settled(next.id);
+  }, 90_000);
+
+  it("a teammate with no routing role runs a job on a model as hard as it was said to be, and in a new thread when that changes", async () => {
+    const decisionOf = (threadId: string) => h.query("SELECT d.work_level AS level, d.chosen_model FROM thread_selections s JOIN route_decisions d ON d.id = s.route_decision_id WHERE s.bot_id = ? AND s.thread_id = ?", helper.id, threadId)[0];
+    const send = async (args: Record<string, unknown>) => {
+      const sent = await h.proxyCall(lead.threadId, "coordinate_bots", { bot_ids: [helper.id], ...args });
+      expect(sent.isError, sent.text).toBe(false);
+      return JSON.parse(sent.text).receipts[0] as { threadId: string; detail: string };
+    };
+    await h.holdLead(lead, "Two jobs for the helper.");
+    const hard = await send({ message: "Plan the data migration.", difficulty: "hard", difficulty_reason: "no way back" });
+    expect(decisionOf(hard.threadId)).toMatchObject({ level: "hard" });
+    const normal = await send({ message: "List the open questions." });
+    expect(normal.threadId).not.toBe(hard.threadId);
+    expect(decisionOf(normal.threadId)).toMatchObject({ level: "normal" });
+    // The same job at another level moves; at its own level it stays.
+    const same = await send({ message: "Name the owner of each step.", thread_id: hard.threadId, difficulty: "hard" });
+    expect(same.threadId).toBe(hard.threadId);
+    const moved = await send({ message: "Fix the title.", thread_id: hard.threadId, difficulty: "easy" });
+    expect(moved.threadId).not.toBe(hard.threadId);
+    expect(moved.detail).toContain("the work is now of another difficulty");
+    expect(decisionOf(moved.threadId)).toMatchObject({ level: "easy" });
+    const refused = await h.proxyCall(lead.threadId, "coordinate_bots", { bot_ids: [helper.id], message: "Go.", risk: "high", risk_reason: "money" });
+    expect(refused.text).toContain("Only difficulty and difficulty_reason apply to this job");
+    for (const { threadId } of [hard, normal, moved]) h.release(threadId);
+    h.release(lead.threadId);
+    await expect.poll(async () => Boolean((await h.botState(lead.id))?.busy) || Boolean((await h.botState(helper.id))?.busy), { timeout: 40_000, interval: 500 }).toBe(false);
+  }, 120_000);
+
+  it("a teammate with no routing role is not handed a run", async () => {
     await h.holdLead(lead, "Ask the helper.");
     const sent = await h.proxyCall(lead.threadId, "coordinate_bots", { bot_ids: [helper.id], message: "What time zone is the export in?" });
     expect(sent.isError, sent.text).toBe(false);

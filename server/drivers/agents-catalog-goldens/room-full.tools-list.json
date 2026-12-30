@@ -111,18 +111,22 @@
     },
     {
       "name": "coordinate_bots",
-      "description": "Hand a question or a task to existing Hattera teammates. In a room it defaults to this room's thread; for another room give group_id and thread_id from list_room_targets. Outside a room, everything you send a teammate from this conversation goes to one thread with them and runs after anything still running there. Give 1-4 bot_ids — teammate ids as list_bots or your roster prints them; a unique teammate name also resolves: they see only what you send them and use their own tools and permissions. Hattera routes a hand-off to a teammate that serves a routing role: it runs on that role's model tier and is reviewed by its risk. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
+      "description": "Hand a question or a task to existing Hattera teammates. Each job has its own thread: this opens a new one, unless thread_id names the job it goes on with. In a room a request stays in this room's thread unless job is true. For another room give group_id and thread_id from list_room_targets. Give 1-4 bot_ids: they see only what you send them and use their own tools and permissions. Hattera routes a hand-off to a teammate that serves a routing role: it runs on that role's model tier and is reviewed by its risk. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "group_id": {
             "type": "string",
-            "description": "Optional destination room; omit for this room or, outside a room, your thread with each teammate."
+            "description": "Another room. Omit for this one and for jobs."
           },
           "thread_id": {
             "type": "string",
-            "description": "With another room's group_id: its thread's id from list_room_targets."
+            "description": "To ask about or change an earlier job: its thread id, from your turn, a receipt or list_threads, with its one teammate in bot_ids. With group_id: that room's thread."
+          },
+          "job": {
+            "type": "boolean",
+            "description": "True for a new job to a teammate that just finished one, and in a room for longer work that continues no earlier job: it gets its own thread and reports here. Your own id: you do it."
           },
           "bot_ids": {
             "type": "array",
@@ -138,7 +142,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 4000,
-            "description": "Question or task for these teammates; later requests in the same conversation can build on earlier ones. Send separate requests when responsibilities differ."
+            "description": "Question or task. Send separate jobs separately."
           },
           "rework": {
             "type": "boolean",

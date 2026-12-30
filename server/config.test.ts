@@ -208,6 +208,9 @@ describe("configuration boundaries", () => {
     expect(parseConfigPatch({ newBots: { effort: "medium" } })).toEqual({ newBots: { effort: "medium" } });
     expect(parseConfigPatch({ newBots: { effort: null } })).toEqual({ newBots: { effort: null } });
     expect(() => parseConfigPatch({ newBots: { effort: "turbo" } })).toThrow("newBots");
+    // Model routing, for everyone and per team.
+    expect(parseConfigPatch({ features: { routingSpine: true }, routing: { teams: { Web: "on", "": "off" } } })).toEqual({ features: { routingSpine: true }, routing: { teams: { Web: "on", "": "off" } } });
+    expect(() => parseConfigPatch({ routing: { teams: { Web: "maybe" } } })).toThrow("routing");
     expect(() => parseConfigPatch({ newBots: { approvalMode: "full" } })).toThrow("newBots");
   });
 

@@ -480,7 +480,7 @@ export class RoomHandoffs {
 
   enqueue(source: RoomAddress, generation: string, parentId: string | undefined,
     target: RoomAddress, key: string, text: string, approvalGranted = false,
-    rework = false, sourceText = "", requestBatchKey?: string, origin?: WorkOrigin, options: { ask?: boolean; handover?: string } = {}): { node: RoomHandoff; duplicate: boolean } {
+    rework = false, sourceText = "", requestBatchKey?: string, origin?: WorkOrigin, options: { ask?: boolean; handover?: string; separate?: boolean; named?: boolean } = {}): { node: RoomHandoff; duplicate: boolean } {
     if (this.loadError) throw new Error(this.loadError);
     let parent = parentId ? this.nodes.get(parentId) : this.nodes.get(generation);
     if (parentId && (!parent || parent.status !== "running")) throw new Error("The originating room task is no longer running");
@@ -499,12 +499,15 @@ export class RoomHandoffs {
     }
     // The same text to the same teammate and place under one parent is one
     // request, so a repeat lands on it. Only rework=true runs a finished or
-    // failed one again.
-    const existing = this.children(parent.id).findLast(n => n.botId === target.botId && n.groupId === target.groupId && n.text === text);
+    // failed one again. `named`: the request names its thread, so the same
+    // words sent to another job's thread are another request.
+    const existing = this.children(parent.id).findLast(n => n.botId === target.botId && n.groupId === target.groupId && n.text === text &&
+      (!options.named || n.threadId === target.threadId));
     if (existing && !(rework && terminal(existing))) return { node: existing, duplicate: true };
-    if (!rework && this.children(parent.id).some(n => n.kind === kind &&
+    // `separate`: said to be a job of its own (coordinate_bots' job).
+    if (!rework && !options.separate && this.children(parent.id).some(n => n.kind === kind &&
       n.groupId === target.groupId && n.botId === target.botId && n.status === "completed")) {
-      throw new Error("This agent already completed your assignment. Do not send acknowledgements or approvals as new work. Finish with your decision; results return automatically. Only use rework=true for concrete additional work.");
+      throw new Error(`This agent already completed your assignment. Do not send acknowledgements or approvals as new work. Finish with your decision; results return automatically. Only use rework=true for concrete additional work on it${target.groupId ? "" : ", or job=true for a separate job"}.`);
     }
     if (kind === "work" && target.groupId && path.some(n => n.groupId === target.groupId)) throw new Error("A room request cannot return to an ancestor room; results are returned automatically");
     // The path includes the source root, so its work-node count is the

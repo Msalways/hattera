@@ -105,8 +105,8 @@ export interface TaskOpenedBy {
    * durable conversation between two bots; "work" closes itself once its
    * result has been reported. */
   kind?: "pair" | "work";
-  /** The opener's own conversation this "work" thread was opened from.
-   * Everything that conversation later sends this bot continues here. */
+  /** The conversation this "work" thread was opened from: one thread per
+   * job it gave out (server/job-threads.ts). */
   threadId?: string;
   at: number;
 }

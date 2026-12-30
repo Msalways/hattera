@@ -372,6 +372,7 @@ it("receipts a retried duplicate of a failed hand-off as failed, not queued behi
 }), 45_000);
 
 it("keeps a busy recipient queued and rejects revoked peer access before dispatch", () => withRooms(async f => {
+  await f.api("/api/config", { threads: { maxConcurrentPerBot: 1 } }, "PUT");
   f.plan[f.target.id].delayMs = 2000;
   f.savePlan();
   await f.cli("send", "--bot", f.target.id, "--text", "Independent direct task");
@@ -452,6 +453,7 @@ it.each(["allow", "deny"])("presents all peer approvals together and dispatches 
 }), 45_000);
 
 it("pins a busy destination's task even when its active task changes", () => withRooms(async f => {
+  await f.api("/api/config", { threads: { maxConcurrentPerBot: 1 } }, "PUT");
   f.plan[f.target.id].delayMs = 1500;
   f.savePlan(); await f.cli("send", "--bot", f.target.id, "--text", "Independent work");
   await f.start();
@@ -520,6 +522,7 @@ it.each([false, true])("retains reports behind compact receipts for later turns,
 }), 45_000);
 
 it("waits for busy peers and then completes without the user relaying messages", () => withRooms(async f => {
+  await f.api("/api/config", { threads: { maxConcurrentPerBot: 1 } }, "PUT");
   f.plan[f.target.id].delayMs = 1500;
   f.savePlan(); await f.cli("send", "--bot", f.target.id, "--text", "Independent work");
   await f.start();
@@ -618,3 +621,104 @@ it("runs a room member's turn a restart cut again once, told so, and resumes the
   expect(JSON.stringify(review.prompt)).toContain("A restart cut these teammates' turns: Engineer (resumed once in place");
   expect((await f.messages(f.source.activeTaskId)).filter((m: any) => m.text === "Reviewed downstream outcome")).toHaveLength(1);
 }), 60_000);
+
+// ── Jobs from a room (server/room-jobs.ts, server/job-threads.ts) ───────
+
+const toolSteps = (f: any, botId: string) => f.provider().filter((turn: any) => turn.botId === botId)
+  .flatMap((turn: any) => turn.evidence.filter((entry: any) => entry.step)).map((entry: any) => entry.response.result.content[0].text as string);
+const botTasks = async (f: any, botId: string) => (await f.api("/api/bots")).bots.find((bot: any) => bot.id === botId).tasks as any[];
+const spoken = async (f: any) => (await f.messages(f.source.activeTaskId)).filter((message: any) => message.role === "bot" && message.kind === "text").map((message: any) => message.text);
+
+it("does a job a bot takes over in a thread of its own, at the room's level, and posts its result as the bot's answer", () => withRooms(async f => {
+  await f.api(`/api/groups/${f.source.id}`, { approvalMode: "edits" }, "PATCH");
+  f.plan[f.sender.id] = { turns: [
+    { expectSystemIncludes: ["A job runs in a thread of its own"], steps: [{ arguments: { bot_ids: [f.sender.id], message: "Write the launch post", job: true } }], reply: "I'm taking this" },
+    // In its own thread the job still has the room's bulletin.
+    { expectContextIncludes: ["Taken over by you in the room", "This conversation is work from the room", "SOURCE_ONLY"], reply: "The launch post is written" },
+    { expectContextIncludes: ["Jobs of this conversation"], reply: "Which one do you mean?" },
+  ] };
+  await f.start(); expect((await f.wait()).status).toBe("settled");
+  const [job] = f.nodes().filter((node: any) => node.parentId);
+  expect(job).toMatchObject({ botId: f.sender.id, own: true, status: "completed" });
+  expect(job.groupId).toBeUndefined();
+  // One turn in the room, one in the job's thread, none to repeat the result.
+  expect(f.provider().map((turn: any) => turn.threadId)).toEqual([f.source.activeTaskId, job.threadId]);
+  expect(await spoken(f)).toEqual(["I'm taking this", "The launch post is written"]);
+  const thread = (await botTasks(f, f.sender.id)).find((task) => task.threadId === job.threadId);
+  expect(thread).toMatchObject({ approvalMode: "edits", openedBy: { kind: "work", threadId: f.source.activeTaskId }, closedBy: { botId: f.sender.id } });
+  const chip = (await f.messages(f.source.activeTaskId)).find((message: any) => message.threadRef);
+  expect(chip).toMatchObject({ tool: { name: "Director is on it, in a thread of its own" }, threadRef: { botId: f.sender.id, threadId: job.threadId } });
+  // A later message is told of the job, so the bot can go on with it or ask.
+  await f.cli("send-channel", "--channel", f.source.id, "--text", "@Director Make it shorter"); expect((await f.wait()).status).toBe("settled");
+  expect(JSON.stringify(f.provider()[2].prompt)).toContain(job.threadId);
+}, { asDesktop: true }), 60_000);
+
+it("hands a room's job to a teammate's own thread, goes on there for a change, and opens another for a new job", () => withRooms(async f => {
+  await f.tool("update_channel", { channel_id: f.source.id, member_ids: [f.sender.id, f.target.id] });
+  const give = (message: string, more = {}) => ({ steps: [{ arguments: { bot_ids: [f.target.id], message, job: true, ...more } }], reply: "Handed over" });
+  f.plan[f.target.id] = { turns: [{ reply: "Scanned: 3 findings" }, { reply: "Now with severities" }, { reply: "Policy drafted" }] };
+  f.plan[f.sender.id] = { turns: [give("Scan the login page"), { reply: "3 findings" }, give("Add severities to the findings"), { reply: "Severities are in" }, give("Draft the password policy"), { reply: "The policy is drafted" }] };
+  await f.start(); expect((await f.wait()).status).toBe("settled");
+  const first = f.nodes().find((node: any) => node.botId === f.target.id).threadId;
+  f.plan[f.sender.id].turns[2].steps[0].arguments.thread_id = first; f.savePlan();
+  for (const text of ["@Director Add severities", "@Director We need a password policy"]) {
+    await f.cli("send-channel", "--channel", f.source.id, "--text", text); expect((await f.wait()).status).toBe("settled");
+  }
+  const places = f.nodes().filter((node: any) => node.botId === f.target.id).map((node: any) => node.threadId);
+  expect(places).toEqual([first, first, expect.any(String)]);
+  expect(places[2]).not.toBe(first);
+  expect(f.provider().filter((turn: any) => turn.botId === f.target.id).map((turn: any) => turn.threadId)).toEqual(places);
+  // The room holds what was said about the work, never the work's own chat.
+  expect(await spoken(f)).toEqual(["Handed over", "3 findings", "Handed over", "Severities are in", "Handed over", "The policy is drafted"]);
+}), 90_000);
+
+it("lets the bot that leads a room change its bulletin from there, and no other member", () => withRooms(async f => {
+  await f.tool("update_channel", { channel_id: f.source.id, member_ids: [f.sender.id, f.target.id], default_responder: { kind: "member", botId: f.sender.id } });
+  const change = (more = {}) => ({ tool: "manage_room", arguments: { room_id: f.source.id, action: "set_bulletin", bulletin: "Prices are in cents" }, ...more });
+  f.plan[f.sender.id] = { turns: [{ expectSystemIncludes: ["You keep this room's bulletin"], steps: [change()], reply: "Noted" }] };
+  f.plan[f.target.id] = { turns: [{ steps: [change({ expectError: true })], reply: "Only the lead may" }] };
+  f.savePlan();
+  for (const text of ["We decided: prices are in cents", "@Engineer Note it too"]) {
+    await f.cli("send-channel", "--channel", f.source.id, "--text", text); expect((await f.wait()).status).toBe("settled");
+  }
+  expect(await spoken(f)).toEqual(["Noted", "Only the lead may"]);
+}), 60_000);
+
+it("lets one bot take the work over when everyone answers, and tells the others so", () => withRooms(async f => {
+  await f.tool("update_channel", { channel_id: f.source.id, member_ids: [f.sender.id, f.target.id], default_responder: { kind: "everyone" } });
+  const own = (bot: any) => ({ arguments: { bot_ids: [bot.id], message: "Fix the header", job: true } });
+  f.plan[f.sender.id] = { turns: [{ expectContextIncludes: ["You take over any work in it"], steps: [own(f.sender)], reply: "I'm taking this" }, { reply: "The header is fixed" }] };
+  f.plan[f.target.id] = { turns: [{ expectContextIncludes: ["@Director takes over any work in it"], steps: [{ ...own(f.target), expectError: true }], reply: "Mind the mobile view" }] };
+  f.savePlan();
+  await f.cli("send-channel", "--channel", f.source.id, "--text", "The header is broken on phones"); expect((await f.wait()).status).toBe("settled");
+  expect(toolSteps(f, f.target.id)[0]).toContain("@Director takes over the work in this message");
+  expect(f.nodes().filter((node: any) => node.parentId).map((node: any) => node.botId)).toEqual([f.sender.id]);
+  expect(await spoken(f)).toEqual(["I'm taking this", "Mind the mobile view", "The header is fixed"]);
+}), 60_000);
+
+it("leaves a room's running job at work when the person stops the room, and still brings its result back", () => withRooms(async f => {
+  const gateFile = join(f.session.info.dataDir, "job.gate");
+  f.plan[f.sender.id] = { turns: [
+    { steps: [{ arguments: { bot_ids: [f.sender.id], message: "Write the launch post", job: true } }], reply: "I'm taking this" },
+    { gateFile, reply: "The launch post is written" },
+  ] };
+  await f.start();
+  await expect.poll(() => f.nodes().find((node: any) => node.parentId)?.status, { timeout: 15_000 }).toBe("running");
+  await f.cli("interrupt", "--channel", f.source.id);
+  await expect.poll(async () => (await f.messages(f.source.activeTaskId)).some((message: any) => message.tool?.name === "Stopped here — Director is still working; open to stop it too"), { timeout: 10_000 }).toBe(true);
+  expect(f.nodes().find((node: any) => node.parentId).status).toBe("running");
+  writeFileSync(gateFile, "go");
+  await expect.poll(() => spoken(f), { timeout: 15_000 }).toEqual(["I'm taking this", "The launch post is written"]);
+}), 60_000);
+
+it("refuses a job sent to another room, and a bot naming itself without saying it is a job", () => withRooms(async f => {
+  f.plan[f.sender.id] = { turns: [{ steps: [
+    { expectError: true, arguments: { group_id: f.destination.id, bot_ids: [f.target.id], message: "Build it", job: true } },
+    { expectError: true, arguments: { bot_ids: [f.sender.id], message: "Build it" } },
+  ], reply: "Nothing was sent" }] };
+  await f.start(); expect((await f.wait()).status).toBe("settled");
+  const [elsewhere, itself] = toolSteps(f, f.sender.id);
+  expect(elsewhere).toContain("A job runs in a thread of its own, not in another room");
+  expect(itself).toContain("to do a job yourself, give job=true with your own id");
+  expect(f.nodes()).toEqual([]);
+}), 45_000);
