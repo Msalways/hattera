@@ -658,6 +658,19 @@ const handIn = (): boolean => {
   return endsTurn(runHooks("PostToolUse", { tool_name: "mcp__agents__submit_result", tool_input: input, tool_response: reply.result?.content ?? "", tool_use_id: id }));
 };
 
+/** Asks a server one thing and waits for its answer with the connection open,
+ * as the real CLI does: Hattera's own servers leave once it is closed. */
+const ASK_SERVER = `
+const [command, args, request] = JSON.parse(process.argv[1]);
+const server = require("node:child_process").spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
+let said = "";
+server.stdout.on("data", (part) => {
+  said += part;
+  if (said.includes("\\n")) process.stdout.write(said.split("\\n")[0], () => { server.kill(); process.exit(0); });
+});
+server.on("exit", () => process.exit(1));
+server.stdin.write(request + "\\n");
+`;
 type LaunchedServer = { command?: string; args?: string[]; env?: Record<string, string> };
 const launchedServer = (name: string): LaunchedServer | undefined => {
   launchFiles ??= readLaunchFiles();
@@ -667,8 +680,8 @@ const launchedServer = (name: string): LaunchedServer | undefined => {
 const callServer = (server: LaunchedServer, name: string, tool: string, input: Record<string, unknown>) => {
   const id = `tu-${process.pid}-${++toolUseCount}`;
   out({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
-  const ran = spawnSync(server.command!, server.args ?? [], {
-    input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: input } })}\n`,
+  const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: input } });
+  const ran = spawnSync(process.execPath, ["-e", ASK_SERVER, JSON.stringify([server.command, server.args ?? [], request])], {
     env: { ...process.env, ...server.env }, encoding: "utf8", timeout: 150_000,
   });
   let reply: { result?: { isError?: boolean; content?: unknown }; error?: { message?: string } } = {};

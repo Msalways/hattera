@@ -2659,8 +2659,13 @@ describe("ClaudeDriver turns (fake CLI)", () => {
         let raw = "";
         for await (const part of req) raw += part;
         const body = JSON.parse(raw);
-        events.push(body.event);
         res.setHeader("content-type", "application/json");
+        if (req.url!.endsWith("/delegated-run/result")) {
+          events.push(`result: ${body.summary}`);
+          res.end(JSON.stringify({ runId: "r1", status: body.status, ...(ends() ? { endsTurn: true } : {}) }));
+          return;
+        }
+        events.push(body.event);
         res.end(JSON.stringify({ ok: true, ...(body.event === "PostToolUse" && body.payload.tool_name === tool && ends() ? { endTurn: "The result is in." } : {}) }));
       });
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -2680,6 +2685,21 @@ describe("ClaudeDriver turns (fake CLI)", () => {
         expect(done).toMatchObject({ ok: true, usage: { input: expect.any(Number), output: 5 } });
         expect(words).toBe(0);
         expect(route.events).toEqual(["PostToolUse"]);
+      } finally { await route.close(); }
+    }, 20_000);
+
+    it("hands the result in through its own agents server, and ends there", async () => {
+      const route = await hookRoute(() => true);
+      try {
+        await create(undefined, { FAKE_CLAUDE_HOOKS: "1", FAKE_CLAUDE_HANDS_IN: JSON.stringify({ status: "done", summary: "Built." }) });
+        const agents = { command: process.execPath, args: [join(dirname(FAKE_CLI), "../drivers/agents-proxy.ts")],
+          env: { OMB_HARNESS_URL: route.url, OMB_BOT_ID: "b", OMB_THREAD_ID: "t-hand-in", OMB_COMMS_TOKEN: "k", OMB_TURN_DEPTH: "2", OMB_DELEGATED_RUN: "1" } };
+        await instance.adapter.sendTurn({ threadId: "t-hand-in", botId: "b", text: "build it", integrations: { hooks: { url: route.url, token: "k" }, agents } });
+        expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+        expect(route.events).toEqual(["result: Built.", "PostToolUse"]);
+        const handedIn = recorder.events.find((e) => e.type === "item.completed" && e.itemType === "tool") as { ok?: boolean; output?: string } | undefined;
+        expect(handedIn).toMatchObject({ ok: true, output: expect.stringContaining("Result recorded for run r1") });
+        expect(recorder.events.some((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toBe(false);
       } finally { await route.close(); }
     }, 20_000);
 
