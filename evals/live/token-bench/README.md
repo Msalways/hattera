@@ -107,6 +107,9 @@ D's ten jobs, in order, with the model Hattera picked. The Chief ran on Sonnet.
 | Written | 55,675 | 213,290 | 200,045 |
 | All tokens | 865,928 | 10,751,661 | 6,636,567 |
 
+D's run of `trip` ended with two checks still waiting, which the benchmark did not
+count as open work then, so its real figure is higher.
+
 One chat uses far fewer tokens than a team on apps of this size: D used 7.7 times
 as many as A here, and 5.5 times as many on `trip`.
 

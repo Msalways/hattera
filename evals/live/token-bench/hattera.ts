@@ -222,6 +222,9 @@ async function setUpRouting(server: Server, setup: Setup, job: Job, engines: rea
 const unfinished = (server: Server): string[] => [
   ...server.query("SELECT id, status, wait_kind FROM runs WHERE status IN ('queued', 'running', 'waiting', 'suspended', 'paused_by_human')").map((run) => `run ${run.id} ${run.status} ${run.wait_kind ?? ""}`.trim()),
   ...server.query("SELECT key FROM outbox WHERE delivered_at IS NULL AND kind <> 'notify_owner'").map((item) => `message ${item.key}`),
+  // A check that waits for a model has no run yet: without it the work is not
+  // done, and the run would look cheaper than it is.
+  ...server.query("SELECT id, waiting FROM review_chains WHERE state = 'pending'").map((chain) => `the check of ${chain.id}: ${chain.waiting ?? "under way"}`),
 ];
 
 async function untilDone(server: Server, setup: Setup, lead: Bot, routing: boolean, turnsBefore: number): Promise<{ stopped?: string; lastWords: string }> {
