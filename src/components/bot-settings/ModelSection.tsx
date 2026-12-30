@@ -14,15 +14,15 @@ import { useBotEditor } from "./BotEditorContext";
 import { ProposalStatus } from "./ProposalStatus";
 import { ThreadModelsLine } from "../ThreadModelsLine";
 import { botModelRouted, RoutedModelNotice } from "../RoutedModelNotice";
-import { routingSpineRunning } from "@/lib/feature-flags";
+import { teamRoutingRunning } from "@/lib/feature-flags";
 import { BotRolesCard } from "./BotRolesCard";
 
 export function ModelSection({ bot }: { bot: Bot }) {
   const { state, dispatch } = useStore();
   const { draft } = useBotEditor();
-  // While the routing spine runs, the roles this bot serves are bound here
+  // While routing works for its team, the roles this bot serves are bound here
   // too (UI-51); a bot not made yet has no id to bind.
-  const roles = !draft && routingSpineRunning(state.config) ? <BotRolesCard botId={bot.id} botName={bot.name} /> : null;
+  const roles = !draft && teamRoutingRunning(state.config, bot.section) ? <BotRolesCard botId={bot.id} botName={bot.name} /> : null;
   // Model routing picks each conversation's model (A6): no model to ask for,
   // so the roles are the page's control.
   if (botModelRouted(bot, state.config, Boolean(draft))) {
