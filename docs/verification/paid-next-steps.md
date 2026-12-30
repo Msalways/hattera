@@ -108,10 +108,18 @@ The turn goes on as before when
 A turn that somebody stops is still a stopped turn. A turn ended this way counts
 every token it used.
 
+## A script and its run are one step
+
+A bot that works on a project's files is told to write code of its own to a new
+file and to run that file in the same step (`server/lead-review/script-note.ts`).
+What has to be approved is unchanged: code after `-c` or `-e`, or in a heredoc,
+still waits for the owner where actions are checked. Nothing limits how much a
+reviewer checks.
+
 ## Run the checks
 
 ```sh
-pnpm exec vitest run server/routing/hand-in.test.ts server/hooks/hattera-hook.test.ts server/drivers/pi-mcp-extension.test.ts
+pnpm exec vitest run server/routing/hand-in.test.ts server/lead-review/script-note.test.ts server/hooks/hattera-hook.test.ts server/drivers/pi-mcp-extension.test.ts
 pnpm exec vitest run server/drivers/claude.test.ts server/drivers/codex.test.ts server/drivers/pi.test.ts server/drivers/openai-chat-tools.test.ts -t "ends with the result it handed in|end with its result"
 pnpm exec vitest run server/routing/hold.test.ts server/routing/keep-reviewer.test.ts server/routing/second-review.test.ts server/routing/notes.test.ts
 pnpm exec vitest run server/routing/review-chain.test.ts server/routing/review-group.test.ts server/routing/failures.test.ts server/routing/queue.test.ts
