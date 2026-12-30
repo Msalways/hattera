@@ -509,6 +509,11 @@ describe("starting the review", () => {
     expect(text).not.toMatch(/read-only/);
     expect(text).toContain("round 2 of at most 3");
     expect(text).toContain("[f1] blocking: wrong (evidence: x:1) -> rework: disputed (evidence: test y passes)");
+    // Lines whose ending alone changed are left out, and the reviewer is told.
+    const endings = reviewBundle({ chain, work, diff: { mergeBase: "b".repeat(40), totals: STAMP.diff, text: "+ a line", truncated: true, lineEndings: ["a.txt", "b.txt"] }, checkout: null, reviewRole: "verifier", earlier: [] });
+    expect(endings).toContain("read the rest with git diff --ignore-cr-at-eol bbbbbbbbbbbb");
+    expect(endings).toContain("Line endings changed as well, which the diff leaves out: a.txt, b.txt.");
+    expect(text).not.toContain("Line endings");
   });
 });
 
@@ -541,6 +546,119 @@ describe("findings and their evidence", () => {
       .toMatchObject({ ok: false, error: expect.stringContaining("the dispute of finding f1 has no evidence") });
     expect(parseSubmittedResult({ ...base, findingResponses: [{ findingId: "f1", response: "fixed" }] }, "rework")).toMatchObject({ ok: true, value: { findingResponses: [{ findingId: "f1", response: "fixed", evidence: "" }] } });
     expect(parseSubmittedResult({ ...base, findingResponses: [{ findingId: "f1", response: "fixed" }] })).toMatchObject({ ok: false });
+  });
+});
+
+describe("a recheck, and how often one job is checked", () => {
+  type Found = NonNullable<DelegatedResult["review"]>["findings"][number];
+  const FAULT: Found = { severity: "blocking", text: "a race between two saves", evidence: "src/save.ts:4", breaks: null };
+  const OUTSIDE: Found = { severity: "blocking", text: "an old file is never closed", evidence: "src/old.ts:9", breaks: null, forLead: "outside" };
+  const SETTLED = { open: "Which save wins", decided: "The later one", example: "Two saves in one second keep the second" };
+  /** A check of the chain, with these findings: what it was given to read. */
+  const check = async (spine: RoutingSpine, chainId: string, findings: Found[]): Promise<string> => {
+    const review = await queuedReview(spine, chainId);
+    const text = queuedRequest(spine, review.id)!.chain!.text!;
+    runQueued(spine, review.id, "rev-bot", findings.length ? changes(findings) : approve());
+    return text;
+  };
+  const reworks = (spine: RoutingSpine, chainId: string) => spine.chains.steps(chainId).filter((step) => step.step === "rework");
+  const rework = (spine: RoutingSpine, chainId: string): string => {
+    const { runId } = reworks(spine, chainId).at(-1)!;
+    const text = queuedRequest(spine, runId)!.chain!.text!;
+    runQueued(spine, runId, "builder-bot", result({ summary: "another try" }));
+    return text;
+  };
+  const start = (rounds?: number, previousRunId?: string, spine = open()) => {
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, ...(previousRunId ? { previousRunId } : {}) });
+    if (rounds !== undefined) spine.hdb.db.prepare("UPDATE review_chains SET rounds = ? WHERE id = ?").run(rounds, run.id);
+    return { spine, run };
+  };
+  const reportOf = (spine: RoutingSpine) => (JSON.parse(chainEnds(spine).at(-1)!.payload_json) as ChainEndWake).report;
+
+  it("reads all of the work the first time, and after that whether each finding is gone and what the fix broke", async () => {
+    const { spine, run } = start();
+    expect(await check(spine, run.id, [FAULT])).not.toContain("This is a recheck");
+    rework(spine, run.id);
+    const again = await check(spine, run.id, []);
+    expect(again).toContain("This is a recheck: the review before yours judged the result given below. Say for each finding below whether it is gone");
+    // Work with no commits: the two results show what changed.
+    expect(again).toContain("Summary: another try");
+    expect(again).toContain("Summary: fixed the parser");
+    expect(again).toContain("gets for_lead outside");
+    expect(again).toContain(FAULT.text);
+    expect(spine.chains.get(run.id)!.state).toBe("passed");
+  });
+
+  it("leaves what a recheck noticed beside the fix to the lead: it is not lost, and it costs no round", async () => {
+    const { spine, run } = start();
+    await check(spine, run.id, [FAULT]);
+    rework(spine, run.id);
+    await check(spine, run.id, [OUTSIDE]);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked", round: 2, endReason: expect.stringContaining("beside what the recheck was for") });
+    expect(reworks(spine, run.id)).toHaveLength(1);
+    expect(reportOf(spine)).toContain("there before the last change, and beside what this recheck was for");
+    expect(reportOf(spine)).toContain(OUTSIDE.text);
+    // What a redo of it is checked for first.
+    const next = start(undefined, run.id, spine);
+    const text = await check(spine, next.run.id, []);
+    expect(text).toContain("Other findings the check before left open");
+    expect(text).toContain(OUTSIDE.text);
+    expect(text).not.toContain(FAULT.text);
+  });
+
+  it("sends the worker back for what still fails alone, and tells the lead of the rest once that is right", async () => {
+    const { spine, run } = start();
+    await check(spine, run.id, [FAULT]);
+    rework(spine, run.id);
+    const [first] = spine.chains.findings(run.id);
+    await check(spine, run.id, [{ ...FAULT, repeats: first!.id }, OUTSIDE]);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending" });
+    const asked = rework(spine, run.id);
+    expect(asked).toContain(FAULT.text);
+    expect(asked).not.toContain(OUTSIDE.text);
+    expect(await check(spine, run.id, [])).not.toContain(OUTSIDE.text);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked" });
+    expect(spine.chains.findings(run.id).filter((found) => found.fate === "open").map((found) => found.text)).toEqual([OUTSIDE.text]);
+  });
+
+  it("a first check has nothing before it, so what it finds is the work's own", async () => {
+    const { spine, run } = start();
+    await check(spine, run.id, [OUTSIDE]);
+    expect(spine.chains.findings(run.id)[0]).toMatchObject({ forLead: null });
+    expect(reworks(spine, run.id)).toHaveLength(1);
+  });
+
+  it("counts the checks of one job over the lead's redos too: after three the lead decides how it goes on", async () => {
+    const { spine, run } = start(1);
+    await check(spine, run.id, [FAULT]);
+    rework(spine, run.id);
+    await check(spine, run.id, [{ ...FAULT, repeats: spine.chains.findings(run.id)[0]!.id }]);
+    expect(spine.chains.get(run.id)!.state).toBe("blocked");
+    expect(spine.chains.failedChecks(run.id)).toEqual({ count: 2, spent: false });
+    expect(settledForRedo(spine, spine.runs.get(run.id)!, [])).toMatchObject({ ok: true });
+
+    // Two reworks of its own are allowed, and none is used: it is the third.
+    const redo = start(undefined, run.id, spine).run;
+    expect(await check(spine, redo.id, [FAULT])).toContain("This is a recheck");
+    expect(spine.chains.get(redo.id)).toMatchObject({ state: "blocked", round: 1, endReason: expect.stringContaining("3 checks in a row found this job not ready") });
+    expect(reworks(spine, redo.id)).toHaveLength(0);
+    expect(reportOf(spine)).toContain("3 checks in a row found this job not ready, so another round of the same will not help");
+    expect(reportOf(spine)).not.toContain("have it fixed in a redo");
+    const last = spine.runs.get(redo.id)!;
+    expect(settledForRedo(spine, last, [])).toMatchObject({ ok: false, error: expect.stringContaining("so the same is not sent once more") });
+    expect(settledForRedo(spine, last, [SETTLED])).toEqual({ ok: true, value: [SETTLED] });
+  });
+
+  it("starts the count again once a check let the work through", async () => {
+    const { spine, run } = start();
+    await check(spine, run.id, [FAULT]);
+    rework(spine, run.id);
+    await check(spine, run.id, []);
+    expect(spine.chains.failedChecks(run.id)).toEqual({ count: 0, spent: false });
+    const next = start(undefined, run.id, spine).run;
+    expect(await check(spine, next.id, [FAULT])).not.toContain("This is a recheck");
+    expect(reworks(spine, next.id)).toHaveLength(1);
   });
 });
 

@@ -221,8 +221,8 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     try {
       checkout = await spine.gitKind.createReview({ projectId: slice.projectId, componentId: slice.componentId, sha: stamp.headSha, ...(slice.sliceKey ? { sliceKey: `${slice.sliceKey}-review` } : {}) });
       const from = judged ?? base;
-      const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES, ...(from ? { base: from } : {}) });
-      diff = { mergeBase: found.mergeBase, totals: found.totals, text: found.hunks?.text ?? "", truncated: found.hunks?.truncated ?? false,
+      const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES, leaveOutLineEndings: true, ...(from ? { base: from } : {}) });
+      diff = { mergeBase: found.mergeBase, totals: found.totals, text: found.hunks?.text ?? "", truncated: found.hunks?.truncated ?? false, ...(found.lineEndings?.length ? { lineEndings: found.lineEndings } : {}),
         ...(judged && base ? { since: { judged, begin: base } } : {}) };
     } catch (error) {
       // A checkout made before the diff failed is not left behind.
@@ -234,7 +234,7 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
       return failedTry(`the review checkout of ${short(stamp.headSha)} could not be made`, error);
     }
   }
-  const earlier = spine.chains.findings(chainId).filter((finding) => finding.round < chain!.round && finding.severity === "blocking");
+  const earlier = spine.chains.findings(chainId).filter((finding) => finding.round < chain!.round && finding.severity === "blocking" && finding.forLead !== "outside");
   const label = chain!.groupId ? spine.chains.group(chain!.groupId)?.label ?? chain!.groupId : null;
   const group = integration && label !== null
     ? { label, members: spine.chains.covered(chainId).map((id) => spine.runs.get(id)).filter((run): run is Run => run !== null && spine.chains.stepOf(run.id) === null) }
@@ -242,8 +242,15 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   // A first review answers the breaks its chain carries from the work it
   // follows (a redo, a group's later head): shown with their quotes (A1).
   const carried = chain!.round === 1 ? spine.chains.carried(chainId) : [];
+  const leftOpen = chain!.round === 1 ? spine.chains.leftOpen(chainId) : [];
+  // A recheck, where what changed since the last check can be shown. Where it
+  // cannot (the redo began anew, or that check does not count for this work),
+  // all of the work is read as if for the first time.
+  const last = spine.chains.checkBefore(chainId);
+  const readBefore = last && !stamp && last.step.otherBot === true && (chain!.risk !== "high" || last.risk === "high") ? spine.runs.get(last.step.reviewedRunId) : null;
+  const recheck = last && diff?.since ? { judged: null } : readBefore && !stampOfWork(readBefore) ? { judged: readBefore } : null;
   const bundle = reviewBundle({ chain: chain!, work, diff, checkout: checkout ? { workspaceId: checkout.id, sha: stamp!.headSha } : null, earlier, reviewRole: role.roleId,
-    ...(carried.length ? { carried } : {}), notes: notesOfWork(spine.chains.notesGiven([work, ...runsBefore(spine.runs, work), ...(group?.members ?? [])].map((run) => run.id))), ...(group ? { group } : {}) });
+    ...(carried.length ? { carried } : {}), ...(leftOpen.length ? { leftOpen } : {}), ...(recheck ? { recheck } : {}), notes: notesOfWork(spine.chains.notesGiven([work, ...runsBefore(spine.runs, work), ...(group?.members ?? [])].map((run) => run.id))), ...(group ? { group } : {}) });
   const title = (group ? `Review: group ${group.label}` : `Review: ${work.brief?.title ?? `run ${work.id}`}`).slice(0, 80);
   const request: DelegateRequest = {
     title,
@@ -266,7 +273,7 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     });
     const payload: QueuedRunPayload = { title, request, depth: 0, origin: null, ...(roomThreadId ? { roomThreadId } : {}) };
     spine.queue.enqueue({ kind: "run", ref: review.id, target: { kind: "role", id: role.roleId }, payload });
-    spine.chains.recordReview({ chainId, round: chain!.round, runId: review.id, reviewedRunId: work.id, diversity: picked.diversity });
+    spine.chains.recordReview({ chainId, round: chain!.round, runId: review.id, reviewedRunId: work.id, diversity: picked.diversity, recheck: recheck !== null });
     return review;
   });
   if (!queued) {
@@ -333,7 +340,7 @@ async function judgedBefore(spine: RoutingSpine, chain: ReviewChain, stamp: Revi
     if (last) consider(last, base);
   } else if (chain.groupId === null) {
     const others = new Map(runs.list({ workspaceId: stamp.workspaceId }).flatMap((run) => chains.chainOfWork(run.id) ?? []).filter((other) => other.id !== chain.id).map((other) => [other.id, other]));
-    const given = new Set(chains.carried(chain.id).map((finding) => finding.id));
+    const given = new Set([...chains.carried(chain.id), ...chains.leftOpen(chain.id)].map((finding) => finding.id));
     const redone = new Set(runsBefore(runs, runs.get(chain.workRunId)!).map((run) => run.id));
     // The newest first (run ids sort by time): each took over what the ones
     // before it had left open.

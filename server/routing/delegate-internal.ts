@@ -326,12 +326,17 @@ const reply = (status: number, body: Record<string, unknown>): DelegateInternalR
 /** What is settled for a redo: what was settled for the work before it, and
  * what the lead settles now. Work that waits for the lead to say which reading
  * of its brief holds is not redone without that: the next check could only
- * find the same. */
+ * find the same. Nor is a job its checks found not ready three times in a row:
+ * the lead decides how it goes on. */
 export function settledForRedo(spine: Pick<RoutingSpine, "chains">, before: Pick<Run, "id" | "brief">, now: readonly Decision[] | undefined): { ok: true; value: Decision[] } | { ok: false; error: string } {
   const earlier = before.brief?.brief.decisions;
   const open = spine.chains.unsettled(before.id);
   if (open.length && !newlySettled(earlier, now).length) {
     return { ok: false, error: `the check of run ${before.id} found that its brief can be read two ways, and nobody has settled which reading holds: ${open.map((finding) => `${finding.id} (${finding.text.slice(0, 300)})`).join("; ")}. Send it again with that in decisions, and an example; or, if the work already does what you mean, accept it with accept_review.` };
+  }
+  const failed = spine.chains.failedChecks(before.id);
+  if (failed.spent && !newlySettled(earlier, now).length) {
+    return { ok: false, error: `${failed.count} checks in a row found this job not ready (run ${before.id}), so the same is not sent once more. Decide how it goes on: settle in decisions what keeps failing, with an example, and send it again; split what is left into smaller jobs, without previous_run; have it accepted as it is; or ask the person.` };
   }
   return { ok: true, value: carriedOver(earlier, now) };
 }

@@ -96,17 +96,49 @@ judged already (`beginningOf` and `judgedBefore` in
 
 The commits come from Hattera's own records and from git, not from what a bot
 says. What blocks is the same as in every review. The reviewer has the whole
-work in its checkout, is told how to show all of it, and is told that a fault
-it finds in the rest still counts.
+work in its checkout and is told how to show all of it.
+
+Lines whose ending alone changed are left out of what a review is given
+(`leaveOutLineEndings` in `server/workspaces/git-kind.ts`). The reviewer is told
+which files they are in.
 
 The whole work is given again whenever that would leave something unread or
 unsaid:
 
 - the review before was not by the reviewer its work asked for, or judged it at
   a lower risk
-- it left a fault open that this review is not given
+- it left a fault open that this review is not given, such as one of another job
+  in the same work copy
 - the work does not go on from the commit it judged
 - others' work was merged in since
+
+## A recheck looks at the fix
+
+The first check of a job reads all of its work. A check after one that found the
+job not ready is a recheck, also when the lead sent the job out again itself
+(`checkBefore` in `server/routing/review-chain.ts`). It is given every fault the
+check before left open. It says for each whether it is gone, and whether what
+changed since broke anything. For work with no commits it is given the result the
+check before read, to compare.
+
+Where Hattera cannot show what changed, it is a full check: the redo began in a
+work copy of its own, or the check before does not count for this work.
+
+A fault that was there at the last check, which did not name it, is marked
+`for_lead: outside`. It is not lost and it starts no round of its own: once the
+rest is right, the lead has it fixed, makes it a job of its own, or has the work
+accepted as it is. A first check has nothing before it, so the mark means nothing
+there.
+
+## How often one job is checked
+
+Checks that found a job not ready are counted over all of its runs, the lead's
+redos too (`failedChecks`). After three in a row (`JOB_CHECKS`; more only where the
+role's own policy allows more reworks) Hattera asks for no further rework, and the
+lead decides how the job goes on: settle what keeps failing, split the work, have
+it accepted as it is, or ask the person. Sending the same out again is refused. A
+check that lets the work through, or work accepted as it is, starts the count
+again.
 
 ## The notes of a review
 

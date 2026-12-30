@@ -68,8 +68,9 @@ export const newlySettled = (before: readonly Decision[] | undefined, now: reado
 const sentence = (part: string): string => (/[.!?…]["')\]]*$/.test(part) ? part : `${part}.`);
 
 /** What a check found that no rework can put right, so the lead decides it:
- * `unclear`, the brief can be read two ways and the work does one of them. */
-export const FOR_LEAD = ["unclear"] as const;
+ * `unclear`, the brief can be read two ways and the work does one of them;
+ * `outside`, a fault that was there at the last check, which did not name it. */
+export const FOR_LEAD = ["unclear", "outside"] as const;
 export type ForLead = (typeof FOR_LEAD)[number];
 
 export const SETTLED_HEAD = "Settled before the work starts, and binding for whoever does it and whoever checks it:";

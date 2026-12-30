@@ -293,6 +293,24 @@ describe("git workspace kind (P2-19)", () => {
       .toEqual([" M README.md", "?? image.bin", "?? new.txt"]);
   });
 
+  it("diff leaves out lines whose ending alone changed when asked, and names their files", async () => {
+    const { projectId, gitKind } = await setUp();
+    const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-endings" });
+    const path = gitKind.pathOf(workspace.id);
+    // As the bytes are: Git for Windows would convert the endings itself.
+    writeFileSync(join(path, ".gitattributes"), "README.md -text\nnew.txt -text\n");
+    writeFileSync(join(path, "README.md"), "fixture\r\n");
+    writeFileSync(join(path, "new.txt"), "one\r\n");
+    const whole = await gitKind.diff(workspace.id, { hunks: true });
+    expect(whole.files.map((file) => file.path)).toEqual([".gitattributes", "README.md", "new.txt"]);
+    expect(whole).not.toHaveProperty("lineEndings");
+    const read = await gitKind.diff(workspace.id, { hunks: true, leaveOutLineEndings: true });
+    expect(read.files.map((file) => file.path)).toEqual([".gitattributes", "new.txt"]);
+    expect(read.totals).toEqual({ files: 2, added: 3, removed: 0 });
+    expect(read.lineEndings).toEqual(["README.md"]);
+    expect(read.hunks!.text).not.toContain("fixture");
+  });
+
   it("remove keeps a dirty workspace and an unmerged branch with the reason, and removes a clean merged one after an archive ref", async () => {
     const { repo, projectId, gitKind, workspaces } = await setUp();
     const workspace = await gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-remove" });

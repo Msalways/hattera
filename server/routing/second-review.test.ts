@@ -114,8 +114,8 @@ describe("a later round's review", { timeout: 120_000 }, () => {
     const fix = at.reworkOf(work);
     await at.takes(fix, "a-bot", {}, (path) => at.project.commit(path, { "fixed.txt": "the first fix\n" }, "fix"));
     const two = await at.review(work);
-    expect(two.text).toContain(`The review before yours judged this work at ${short(first)}. Judge what was done since`);
-    expect(two.text).toContain(`(git diff ${short(begin)} shows the whole work), but a fault you find in it still counts.`);
+    expect(two.text).toContain(`This is a recheck: the review before yours judged this work at ${short(first)}. Say for each finding below whether it is gone`);
+    expect(two.text).toContain(`(git diff ${short(begin)} shows the whole work). A fault that was there at the last check, which did not name it, gets for_lead outside`);
     expect(two.text).toContain(`The change since ${short(first)}: 1 file(s) +1 -0.`);
     expect(two.text).toContain("+the first fix");
     expect(two.text).not.toContain("+the first work");
@@ -234,7 +234,7 @@ describe("the first review of a job in a work copy that holds reviewed work", { 
     expect(two.text).toContain(`(git diff ${short(before)} shows the whole work)`);
   });
 
-  it.each([["its change alone, as the fault left open is given too", "it works", true], ["the whole work, as the fault left open is not given", "none", false]])("of a redo is given %s", async (_, breaks, alone) => {
+  it.each([["that breaks the brief", "it works", "Known breaks of the brief"], ["of another kind", "none", "Other findings the check before left open"]])("of a redo is given its change alone, and the fault left open %s", async (_, breaks, head) => {
     const at = await open(1);
     const work = await at.builds({ "first.txt": "the first work\n" });
     const wrong = { severity: "blocking", text: "it is wrong", evidence: "x:1", breaks };
@@ -247,9 +247,23 @@ describe("the first review of a job in a work copy that holds reviewed work", { 
     const redo = await at.builds({ "redo.txt": "the redo\n" }, { workspaceId: at.spine.runs.get(work)!.workspaceId!, redoes: rework });
     const { text } = await at.review(redo);
     expect(text).toContain("+the redo");
-    expect(text.includes(`The change since ${short(at.headOf(rework).workspace.headSha)}: 1 file(s) +1 -0.`)).toBe(alone);
-    expect(text.includes("Known breaks of the brief")).toBe(alone);
-    expect(text.includes("+the first work")).toBe(!alone);
+    expect(text.includes(`The change since ${short(at.headOf(rework).workspace.headSha)}: 1 file(s) +1 -0.`)).toBe(true);
+    expect(text).toContain(head);
+    expect(text).toContain("it is wrong");
+    expect(text).not.toContain("+the first work");
+  });
+
+  it("of a redo in a work copy of its own reads all of it: nothing says what was there before", async () => {
+    const at = await open(0);
+    const work = await at.builds({ "first.txt": "the first work\n" });
+    await at.takes((await at.review(work)).id, "rev-bot", WRONG);
+    const redo = await at.builds({ "redo.txt": "the redo\n" }, { redoes: work });
+    const { id, text } = await at.review(redo);
+    expect(text).toContain("+the redo");
+    expect(text).toContain("Other findings the check before left open");
+    expect(text).not.toContain("This is a recheck");
+    await at.takes(id, "rev-bot", { verdict: "changes", findings: [{ ...WRONG.findings[0], forLead: "outside" }] });
+    expect(at.spine.chains.findings(redo)[0]).toMatchObject({ forLead: null });
   });
 
   it("is given what a later job changed after the one before it passed, and all of it at a higher risk", async () => {
