@@ -186,7 +186,7 @@ describe("delegate refuses links across projects (4.3)", () => {
   });
 });
 
-describe("a check the lead asks for is never given to the work's maker", () => {
+describe("a check the lead asks for is never given to the bot that did the work", () => {
   const check = { role: "verifier", toBotId: undefined, selection: undefined };
   const bindVerifier = (spine: RoutingSpine, bots: string[]) => void spine.roles.patchRoles([{ roleId: "verifier", bots }], { botExists: () => true });
 
@@ -200,10 +200,10 @@ describe("a check the lead asks for is never given to the work's maker", () => {
     expect((await delegate({ toBotId: "worker", role: "builder", relatedRun: built.id })).status).toBe(201);
   });
 
-  it("refuses the model that did the work", async () => {
+  it("takes the model that did the work on another bot, when no other can check it", async () => {
     const { spine, delegate, ended } = setUp();
     const built = ended(null, true);
     bindVerifier(spine, ["checker"]);
-    expect(await delegate({ ...check, relatedRun: built.id })).toMatchObject({ status: 409, body: { error: expect.stringContaining("The model that did the work never checks it.") } });
+    expect(await delegate({ ...check, relatedRun: built.id })).toMatchObject({ status: 201, body: { botName: "checker", requested: { instanceId: "acct-a", model: "a-mid" } } });
   });
 });
