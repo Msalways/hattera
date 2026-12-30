@@ -104,8 +104,8 @@ handoff loop inside those turns.
 
 The tools are `list_room_targets` and `coordinate_bots`. Discovery includes
 reachable bots as well as rooms. The latter addresses 1–4 existing bots in this
-room (default), or — in ordinary direct chat without a room — the sender's one
-thread with each recipient for that conversation. A Chief can reach additional teams only
+room (default), or, for a job, in a thread of the job's own: always in an
+ordinary direct chat, and in a room with `job=true`. A Chief can reach additional teams only
 after the owner grants that access in [team settings](team-access.md).
 A multi-recipient room request posts its brief once, addressed to all accepted
 recipients. Each recipient still has a separate execution and result. An
@@ -119,20 +119,66 @@ specialists; it never inherits the parent Chief's cross-team access or permissio
 Advice is not a verification
 receipt: the lead must ask the reviewer to run the requested checks.
 
-Outside a room, a conversation has one thread with each recipient, titled
-“@Clive · work”. The first request opens it; every later request from that
-conversation — a follow-up, a change of plan, rework — goes into it, so the
-recipient has the earlier work in its own history. If the recipient is still
-working there, the request waits and runs next; the same work never runs twice
-in parallel. A different conversation of the sender gets its own thread.
-Successful reported work closes in the sidebar but remains readable, and
-reopens when the next request arrives; failed or withheld work remains
-visible. Each receipt names the thread the request went into. Within the
-sending turn and the turns that resume it, the same text to the same
-recipient and place is one request: a repeat while it is live is not sent
-again, and a repeat after it finished or failed runs again only with
-`rework=true`. Room requests continue to use their explicit destination
-thread.
+A thread belongs to a job (`server/job-threads.ts`), titled “@Clive · work”. A
+request without `thread_id` is a new job and opens one, so no job re-reads the
+chat of another. A request that names a job's `thread_id` goes on there, where
+the work was done; `rework=true` without one goes on in the last job sent to
+that recipient. Every turn is told of the conversation's newest jobs, each with
+its thread, who does it and how it stands. A bot can name its own threads, the
+ones it opened and the jobs of the conversation it is in, nothing else.
+
+A job goes on in a new thread when its own cannot take the work: the person
+archived it, it runs with more access than the request may use, or, with
+routing on, the work is now of another difficulty. The new thread starts with a
+short handover in place of the old chat: what was asked, what came of it and
+why it moved. A routed run sent again gets the same handover.
+
+Jobs one conversation gave the same recipient run one after another, and so do
+all jobs of one room thread: they may share files. Successful reported work
+closes in the sidebar but remains readable, and reopens when the next request
+arrives; failed or withheld work remains visible. Each receipt names the thread
+the request went into and why. Within the sending turn and the turns that
+resume it, the same text to the same recipient is one request: a repeat while
+it is live is not sent again, and a repeat after it finished or failed runs
+again only with `rework=true`. A further job for a recipient that just finished
+one says so with `job=true`; without it, the send is refused as a possible
+acknowledgement.
+
+With routing on for the team of the bot that does it, a job's model is chosen as it is sent, from the `difficulty`
+its sender gave (normal when none), for a bot with or without a routing role.
+Easy work goes to an easy model only when another bot reads the result. In a
+direct chat a recipient that serves a routing role still gets a routed run.
+
+### Work in a room
+
+A room is where people talk, and most messages open no thread: questions,
+updates, decisions and small things are answered there. A follow-up to earlier
+work goes on in that job's thread. Only longer work that belongs to no earlier
+job starts a thread of its own, and its result comes back to the room
+(`server/room-jobs.ts`). One bot takes a piece of work over: each bot the message names takes its own part; when several
+answer unnamed, the lead does (a Chief of Staff or the bot with routing's lead
+role), else the first of them. The others give their view, and a job they try to
+start is refused. A bot takes work over by sending the job to itself; its last
+message in the job's thread is then posted in the room as its answer, with no
+further turn. A job for a teammate resumes the sender in the room, as any
+request does. A job from a room runs in the room's folder and, where the room
+has an access level, at that level. A task, decision or question thread is
+already one job's own, so work asked for there is done there. Bots in a goal run
+(**Finish together**) and engines without Hattera's tools work in the room as
+before.
+
+The room's bulletin reaches a job's own thread too, so work done there follows
+the same rules. The bot that leads the room keeps it: a member that leads (as
+above), else the bot chosen to answer there; in a room without either, only the
+person changes it. The keeper changes the bulletin from the room or from a job
+of it, through the same check, notice and Undo as any lasting change a bot
+makes. A change it thinks the person should decide it describes in the room
+instead. The bulletin may change while the room works; turns read it as they
+start.
+
+A room turn takes one of the bot's parallel threads (**Settings → General →
+Parallel threads**), with routing on or off. A bot at work elsewhere still
+answers in the room while it has one free, and waits for one otherwise.
 
 The chat shows an avatar and “Sent to Eli · Delivery”; clicking opens the
 receiving conversation. Same-room receipts have no unnecessary navigation.
@@ -157,7 +203,9 @@ every outstanding assignment has settled and the resumed coordination has
 finished. Steering stays the default; Stop keeps its conversation-scoped
 behavior either way.
 
-Stop is scoped to the conversation it was pressed in. It ends that bot's turn
+Stop is scoped to the conversation it was pressed in, a room as well as a
+chat: it ends the room's turns and what they asked of other rooms, and leaves a
+job already running in its own thread at work. In a chat it ends that bot's turn
 and stops the conversation awaiting its teammates, so nothing resumes into a
 stopped chat. An assignment that had not started yet is cancelled, since
 nothing is lost. A teammate already mid-turn keeps its own provider process:
