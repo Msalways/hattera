@@ -23,7 +23,16 @@ import { commitAll, EFFORT, measure, MODEL, newFolder, RESULTS, ROOT, say, sleep
 
 /** The levels of the routed setups. The Claude models are placed by hand, one
  * per level; another account's models go where Hattera's own draft puts them. */
-const CLAUDE_LEVELS = { hard: "claude-opus-5-6", normal: MODEL, easy: "claude-haiku-5-5" } as const;
+const CLAUDE_LEVELS = { hard: "claude-opus-5-6", normal: MODEL, very_easy: "claude-haiku-5-5" } as const;
+
+/** What each bot is told it is for, as an owner writes it: a bot with only a
+ * title is no fair test of its role. The same for every setup and every round
+ * that is compared. */
+const ROLES = {
+  chief: `You lead this team and answer for its result. Understand what the person wants before anything starts. Decide how the work is best divided, and give each piece to the teammate whose role fits it, with everything they need to do it well. They do not see your conversation. Judge what comes back against what the person asked for, not against what a teammate says about it. Do not redo their work yourself. When all of it holds together, tell the person what they have now and what they should know about it.`,
+  builder: `You build what you are asked for, completely and simply. Read the request and what is already there before you change anything, and follow how it is done there. Think of what a person would really do with the result: empty input, odd input, the same thing twice, two things at once. Test what you built, and test the cases that are easy to get wrong. Keep to what was asked. Report what you did, how you know it works, and what you are not sure of.`,
+  verifier: `You check finished work before a person relies on it. Compare it with what was asked, point by point. Then try to break it: use it the way a person would, and try the edges its maker may not have thought of. Do not take the maker's word or the maker's tests as proof. Report only what you can show, with the exact case, what happens and what should happen, and say which of it matters. You do not fix it. If it is sound, say so plainly.`,
+} as const;
 
 const REQUEST_LIMIT_MS = 60 * 60_000;
 const POLL_MS = 5_000;
@@ -132,10 +141,10 @@ async function startServer(root: string, routing: boolean, engines: readonly str
 type Bot = { id: string; name: string; threadId: string; busy?: boolean; tasks?: Array<{ threadId: string; busy?: boolean; waitingForTeammates?: boolean }> };
 const botsOf = async (server: Server): Promise<Bot[]> => (await server.api("GET", "/api/bots?messages=0")).bots;
 
-async function makeBot(server: Server, name: string, cwd: string, extra: Record<string, unknown> = {}): Promise<Bot> {
+async function makeBot(server: Server, name: string, cwd: string, extra: Record<string, unknown> = {}, soul?: string): Promise<Bot> {
   const { bot } = await server.api("POST", "/api/bots", { name, cwd, modelSelection: { instanceId: "claude", model: MODEL, effort: EFFORT }, ...extra });
   // Nobody is there to approve: the bots run in Auto, as in the first audit.
-  await server.api("PATCH", `/api/bots/${bot.id}`, { cwd, autoApprove: true });
+  await server.api("PATCH", `/api/bots/${bot.id}`, { cwd, autoApprove: true, ...(soul ? { soul } : {}) });
   return (await botsOf(server)).find((found) => found.id === bot.id)!;
 }
 
@@ -296,9 +305,9 @@ export async function withHattera(setup: Exclude<Setup, "A">, job: Job, label: s
     let routed: unknown;
     if (setup === "B") lead = await makeBot(running, "Solo", folders.app);
     else {
-      lead = await makeBot(running, "Chief", folders.app, { section: "Bench", chiefOfStaff: true });
-      const builder = await makeBot(running, "Builder", folders.app, { section: "Bench", title: "Builder" });
-      const verifier = await makeBot(running, "Verifier", folders.app, { section: "Bench", title: "Verifier" });
+      lead = await makeBot(running, "Chief", folders.app, { section: "Bench", chiefOfStaff: true }, ROLES.chief);
+      const builder = await makeBot(running, "Builder", folders.app, { section: "Bench", title: "Builder" }, ROLES.builder);
+      const verifier = await makeBot(running, "Verifier", folders.app, { section: "Bench", title: "Verifier" }, ROLES.verifier);
       texts = requests(job, { builder: builder.name, verifier: verifier.name, folder: folders.app, registered: routing });
       if (routing) routed = await setUpRouting(running, setup, job, engines, { chief: lead, builder, verifier }, folders.app);
     }

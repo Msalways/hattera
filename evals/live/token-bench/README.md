@@ -32,6 +32,11 @@ may allow that on their own computer: see
 Results go to `evals/reports/runs/token-bench/` (not in git): a line per run in
 `results.jsonl`, the finished apps, each server's log and its databases.
 
+In setups C to E each bot has instructions for its role, and in D and E Haiku 5.5
+stands at "very easy" (`ROLES` and `CLAUDE_LEVELS` in `hattera.ts`). A round is
+compared only with one run on the same setup. The results below are from before
+that: their bots had a title and nothing more, and Haiku stood at "easy".
+
 ## Results
 
 29 December 2026, Windows 11, one run of each. All of it is from before the
