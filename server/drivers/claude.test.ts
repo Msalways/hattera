@@ -28,6 +28,7 @@ import {
   claudeCliSupports,
   claudeCliUpdate,
   claudeHookSettings,
+  claudeHooksRun,
   claudeLimitMessage,
   ClaudeDriver,
   claudeEnvironment,
@@ -117,14 +118,19 @@ it("behind a network proxy, still reaches what runs on this computer directly", 
 });
 
 describe("ClaudeDriver.decodeConfig", () => {
-  it("quotes hook paths as shell data rather than JSON strings", () => {
-    const settings = claudeHookSettings("/tmp/it's $OMB_HOOK_TEST `literal`/helper.ts") as { PostToolUse: Array<{ hooks: Array<{ command: string }> }> };
-    const command = settings.PostToolUse[0]!.hooks[0]!.command;
-    if (process.platform === "win32") {
-      expect(command).toBe('"%OMB_HOOK_NODE%" "%OMB_HOOK_HELPER%"');
-    } else {
-      expect(command).toContain("'/tmp/it'\\''s $OMB_HOOK_TEST `literal`/helper.ts'");
+  it("hands Claude Code the hook as a shell line outside Windows, its paths quoted as shell data", () => {
+    const hookOf = (...more: [([number, number, number] | null)?, NodeJS.Platform?]) =>
+      (claudeHookSettings("/tmp/it's $OMB_HOOK_TEST `literal`/helper.ts", ...more) as { PostToolUse: Array<{ hooks: unknown[] }> }).PostToolUse[0]!.hooks[0];
+    for (const platform of ["linux", "darwin"] as const) {
+      expect(hookOf([2, 1, 358], platform)).toEqual({ type: "command", command: expect.stringContaining("'/tmp/it'\\''s $OMB_HOOK_TEST `literal`/helper.ts'"), timeout: 5 });
+      expect(claudeHooksRun([2, 1, 100], platform)).toBe(true);
     }
+    // On Windows the CLI's shell is not one that could read such a line: the
+    // CLI starts the program itself, where it can.
+    const started = { type: "command", command: process.execPath, args: ["/tmp/it's $OMB_HOOK_TEST `literal`/helper.ts"], timeout: 5 };
+    expect([hookOf([2, 1, 139], "win32"), hookOf(null, "win32")]).toEqual([started, started]);
+    expect(hookOf([2, 1, 138], "win32")).toEqual({ type: "command", command: '"%OMB_HOOK_NODE%" "%OMB_HOOK_HELPER%"', timeout: 5 });
+    expect([claudeHooksRun([2, 1, 139], "win32"), claudeHooksRun(null, "win32"), claudeHooksRun([2, 1, 138], "win32")]).toEqual([true, true, false]);
   });
 
   it("keeps the per-turn hook token where workspace backups never look", () => {

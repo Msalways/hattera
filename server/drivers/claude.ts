@@ -930,18 +930,30 @@ export function hookTokenFile(threadId: string, botId?: string): string {
   return join(DATA_DIR, "hook-tokens", `${digest}.token`);
 }
 
+/** The first CLI that starts a hook's program itself when it is given
+ * `args`, with no shell in between. */
+export const CLAUDE_HOOK_ARGS_FLOOR: ClaudeCliVersion = [2, 1, 139];
+
+/** Whether Hattera's hooks run on this CLI. A CLI that cannot start a program
+ * itself hands the command to a shell, and on Windows that can be Git Bash
+ * or PowerShell, neither of which reads the %NAME% of the command below. */
+export const claudeHooksRun = (version: ClaudeCliVersion | null, platform: NodeJS.Platform = process.platform): boolean =>
+  platform !== "win32" || version === null || versionAtLeast(version, CLAUDE_HOOK_ARGS_FLOOR);
+
 /** The `hooks` block for the private --settings file: one command for each
  * event the harness observes. Claude Code runs it with the event JSON on
- * stdin and applies any hookSpecificOutput it prints. The command string is
- * a shell line, so both paths are quoted (this repo's own path has a space). */
-export function claudeHookSettings(helperPath: string): Record<string, unknown> {
+ * stdin and applies what it prints (hattera-hook.ts). On Windows it starts
+ * the program itself, from `args`; elsewhere the command is a shell line, so
+ * both paths are quoted (this repo's own path has a space). */
+export function claudeHookSettings(helperPath: string, version: ClaudeCliVersion | null = null, platform: NodeJS.Platform = process.platform): Record<string, unknown> {
   // JSON quoting is not shell quoting: $(), backticks and $names still
-  // expand inside double quotes on POSIX. Windows paths come through env
-  // variables so their backslashes are not JSON-escaped into the command.
-  const command = process.platform === "win32"
-    ? '"%OMB_HOOK_NODE%" "%OMB_HOOK_HELPER%"'
-    : [process.execPath, helperPath].map(path => `'${path.replace(/'/g, "'\\''")}'`).join(" ");
-  const entry = [{ matcher: "", hooks: [{ type: "command", command, timeout: 5 }] }];
+  // expand inside double quotes on POSIX.
+  const run = platform !== "win32"
+    ? { command: [process.execPath, helperPath].map(path => `'${path.replace(/'/g, "'\\''")}'`).join(" ") }
+    : claudeHooksRun(version, platform)
+      ? { command: process.execPath, args: [helperPath] }
+      : { command: '"%OMB_HOOK_NODE%" "%OMB_HOOK_HELPER%"' };
+  const entry = [{ matcher: "", hooks: [{ type: "command", ...run, timeout: 5 }] }];
   return { PostToolUse: entry, PreCompact: entry, SessionStart: entry, Stop: entry };
 }
 
@@ -2182,7 +2194,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // Project-only settings still discover the personal memory through ancestor
       // directories when the bot workspace lives below HOME. Keep project memory.
       if (isolated) settings.claudeMdExcludes = [join(homedir(), ".claude", "CLAUDE.md")];
-      if (hooks) settings.hooks = claudeHookSettings(HOOK_HELPER_PATH);
+      if (hooks) settings.hooks = claudeHookSettings(HOOK_HELPER_PATH, cliVersion);
       if (turn.guestConfined) settings.permissions = GUEST_CLAUDE_PERMISSIONS;
       // Hattera's memory serves the bot: Claude Code's auto memory neither
       // reads nor writes its memory folder. The documented setting (2.1.296's
