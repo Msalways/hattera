@@ -631,7 +631,7 @@ const botTasks = async (f: any, botId: string) => (await f.api("/api/bots")).bot
 const spoken = async (f: any) => (await f.messages(f.source.activeTaskId)).filter((message: any) => message.role === "bot" && message.kind === "text").map((message: any) => message.text);
 
 it("does a job a bot takes over in a thread of its own, at the room's level, and posts its result as the bot's answer", () => withRooms(async f => {
-  await f.api(`/api/groups/${f.source.id}`, { approvalMode: "edits" }, "PATCH");
+  await f.api(`/api/groups/${f.source.id}/approval-mode`, { mode: "edits" }, "PATCH");
   f.plan[f.sender.id] = { turns: [
     { expectSystemIncludes: ["most messages need no thread"], steps: [{ arguments: { bot_ids: [f.sender.id], message: "Write the launch post", job: true } }], reply: "I'm taking this" },
     // In its own thread the job still has the room's bulletin.

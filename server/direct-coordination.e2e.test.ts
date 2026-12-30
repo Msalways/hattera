@@ -529,7 +529,8 @@ it("goes on in a job's thread when the request names it, and opens one for a new
   for (const [index, brief] of briefs.entries()) expect(leadTurns[index].prompt.message.content).toContain(brief);
   expect(leadTurns.every((turn: any) => turn.system.includes("current request and returned results arrive in the user turn"))).toBe(true);
   expect(leadTurns.every((turn: any) => turn.snapshotMode === "off")).toBe(true);
-  for (const brief of briefs) expect(leadTurns.every((turn: any) => !turn.system.includes(brief))).toBe(true);
+  // An earlier job's title may be there, in the note of the bot's recent work.
+  for (const [index, brief] of briefs.entries()) expect(leadTurns[index].system).not.toContain(brief);
   // Every receipt names the thread the request went into.
   const receipts = sendReceipts(f, f.chief.id);
   expect(receipts.map((receipt: any) => receipt.threadId)).toEqual(places);
