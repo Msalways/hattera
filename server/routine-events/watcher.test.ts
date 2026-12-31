@@ -514,6 +514,16 @@ describe("a stop in between", () => {
     await vi.waitFor(() => expect(h.outcomes(id)).toEqual(["started"]));
   });
 
+  it("lists what comes in late from before the routine went on, and not what was there at that time", async () => {
+    const h = await ready();
+    h.post.items.push(mail("there", start - 2 * HOUR));
+    const id = await h.on();
+    h.post.items.push(mail("came late", start - HOUR));
+    await h.at(start + 5 * MINUTE);
+    expect(h.store.list(id, 10)).toMatchObject([{ outcome: "before", at: start - HOUR }]);
+    expect(h.runs()).toEqual([]);
+  });
+
   it("lists what is older than twelve hours and does not run it", async () => {
     const h = await ready();
     const id = await h.on();

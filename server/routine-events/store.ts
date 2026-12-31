@@ -13,6 +13,8 @@ import { inTransaction } from "../routing/transaction.ts";
 import type { FoundEvent, Look, Watch } from "./source.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
+/** Why an event from before the routine went on is listed all the same. */
+const CAME_LATE = "came late";
 export const TOO_OLD = "What started this run was too old by the time it could start";
 /** What an event said is kept this long, and that it was seen as long as the
  * app may still list it, and then this long. */
@@ -179,7 +181,8 @@ export class RoutineEventStore {
       const row = this.watch(watch);
       if (!row || row.since !== since) return false;
       for (const event of look.events) {
-        this.write(watch, event, event.dueAt !== undefined ? "waiting" : event.own ? "own" : event.at < row.countsFrom - CLOCK_SLACK_MS ? "before" : "waiting", now);
+        const before = event.dueAt === undefined && !event.own && event.at < row.countsFrom - CLOCK_SLACK_MS;
+        this.write(watch, event, before ? "before" : event.own && event.dueAt === undefined ? "own" : "waiting", now, before ? CAME_LATE : null);
       }
       if (look.trouble) {
         this.db.prepare("UPDATE routine_watches SET bookmark = COALESCE(?, bookmark), missed_at = COALESCE(?, missed_at) WHERE routine_id = ? AND start_key = ?")
@@ -196,14 +199,14 @@ export class RoutineEventStore {
   /** An event known already stays what it became. Only what is still ahead is
    * read anew, and waits again after its routine was off or it was called off.
    * That it was seen is noted once a day: many apps list the same at each look. */
-  private write(watch: Watch, event: FoundEvent, outcome: RoutineEventOutcome, now: number): void {
+  private write(watch: Watch, event: FoundEvent, outcome: RoutineEventOutcome, now: number, reason: string | null = null): void {
     const waits = outcome === "waiting";
     const kept = waits ? clipped(event.fields) : null;
     const fields = kept && JSON.stringify(kept.fields), cut = kept?.cut.length ? JSON.stringify(kept.cut) : null;
-    this.db.prepare(`INSERT INTO routine_events (id, routine_id, start_key, event_key, what, happened_at, due_at, saved_at, seen_at, fields, cut, outcome, settled_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at WHERE seen_at < excluded.seen_at - ${DAY_MS}`)
+    this.db.prepare(`INSERT INTO routine_events (id, routine_id, start_key, event_key, what, happened_at, due_at, saved_at, seen_at, fields, cut, outcome, settled_at, reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at WHERE seen_at < excluded.seen_at - ${DAY_MS}`)
       .run(eventId(watch, event.key), watch.routineId, watch.key, event.key, `${watch.start.app}: ${watch.start.start}`, event.at, event.dueAt ?? null, now, now,
-        fields, cut, outcome, waits ? null : now);
+        fields, cut, outcome, waits ? null : now, reason);
     if (waits && event.dueAt !== undefined && event.at > now) {
       this.db.prepare(`UPDATE routine_events SET outcome = 'waiting', settled_at = NULL, fields = ?, cut = ?, due_at = ?
         WHERE id = ? AND outcome IN ('waiting', 'stopped', 'gone', 'unreadable')`).run(fields, cut, event.dueAt, eventId(watch, event.key));
@@ -281,10 +284,11 @@ export class RoutineEventStore {
   }
 
   /** The latest events of a routine, without what they said. What was there
-   * before it went on is not one of them. */
+   * already when it went on is not one of them, only what came in late from
+   * before that. */
   list(routineId: string, most: number): RoutineEventRow[] {
     return (this.db.prepare(`SELECT id, happened_at, saved_at, outcome, reason, run_id FROM routine_events
-      WHERE routine_id = ? AND outcome <> 'before' ORDER BY saved_at DESC, happened_at DESC, id LIMIT ?`).all(routineId, most) as Row[]).map((row) => defined({
+      WHERE routine_id = ? AND (outcome <> 'before' OR reason IS NOT NULL) ORDER BY saved_at DESC, happened_at DESC, id LIMIT ?`).all(routineId, most) as Row[]).map((row) => defined({
       id: row.id as string, at: row.happened_at as number, savedAt: row.saved_at as number, outcome: row.outcome as RoutineEventOutcome,
       reason: row.reason as string, runId: row.run_id as string,
     }));

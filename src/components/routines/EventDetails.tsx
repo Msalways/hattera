@@ -12,6 +12,7 @@ import { isRoutineProblemRun, type RoutineRun } from "@/lib/routines";
 import { api, openBotThread, openNotificationTarget, useStore, type Bot } from "@/state/store";
 import { type CalendarEventItem, statusState } from "./calendar-model";
 import { AttachmentChips } from "./editor-pickers";
+import { CameIn } from "./CameIn";
 import { NextRuns } from "./NextRuns";
 import { CutLines } from "./CutLines";
 
@@ -162,11 +163,8 @@ export function EventDetails({
   };
 
   const routineId = routine?.id ?? run?.routineId;
-  const recentRuns = routineId
-    ? state.routineRuns.filter((candidate) => candidate.routineId === routineId)
-      .sort((left, right) => routineRunTime(right) - routineRunTime(left))
-      .slice(0, 3)
-    : [];
+  const itsRuns = routineId ? state.routineRuns.filter((candidate) => candidate.routineId === routineId) : [];
+  const recentRuns = [...itsRuns].sort((left, right) => routineRunTime(right) - routineRunTime(left)).slice(0, 3);
   const runOn = run?.runOn ?? routine?.runOn;
   const runsOn = routineRunsOn({ roomGoal: isRoomGoal, runOn, computer: primary?.computer, cloudHome: state.config?.cloudHome === true });
   const resultsOwner = resultsThreadId
@@ -225,6 +223,7 @@ export function EventDetails({
         {attachments.length > 0 && <DrawerField label="Attachments"><AttachmentChips attachments={attachments} />{call && <div className="mt-1.5 text-[11px] leading-relaxed text-ink-secondary">{call.botIds.length > 1 ? "These references will be shared in the group when the event starts." : "These references stay with the event and are available when you join the group."}</div>}</DrawerField>}
         {!isCall && safetyLimit != null && <DrawerField label={t("routines.drawer.runLimit")}><div className="text-[12.5px] text-ink">{t("routines.then.limit", { time: durationLabel(safetyLimit) })}</div></DrawerField>}
         {routine?.level && <DrawerField label={t("routines.level.label")}><div className="text-[12.5px] text-ink">{t(LEVEL_NAMES[routine.level])}</div></DrawerField>}
+        {routine?.starts?.length ? <DrawerField label={t("routines.cameIn.title")}><CameIn routineId={routine.id} version={`${routine.updatedAt}/${itsRuns.length}`} runs={itsRuns} onOpenRun={onOpenRun} /></DrawerField> : null}
         {!isCall && (
           <DrawerField label={t("routines.logs")} action={routine && <button type="button" onClick={() => { dispatch({ type: "showRoutines", section: "logs", routineId: routine.id, botId: routine.botId }); onClose(); }} className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-accent-text hover:bg-raised"><FileText size={11} />{t("routines.drawer.allRuns")}</button>}>
             {recentRuns.length === 0
