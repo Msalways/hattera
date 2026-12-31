@@ -494,9 +494,11 @@ it("consults multiple existing members and returns once, with no discussion prer
     expect(JSON.stringify(f.provider().find((turn: any) => turn.botId === id).prompt).match(/Give one risk from your role/g)).toHaveLength(1);
   }
 
-  const tools = f.provider()[0].evidence[0].result.tools.map((t: any) => t.name);
+  const listed = f.provider()[0].evidence[0].result.tools;
+  const tools = listed.map((t: any) => t.name);
   expect(tools).toContain("coordinate_bots");
-  expect(tools).toContain("request_credential");
+  // One of the tools that wait until one is needed (drivers/more-tools.ts).
+  expect(listed.find((t: any) => t.name === "more_tools").inputSchema.properties.name.enum).toContain("request_credential");
   for (const old of ["discuss_room", "assign_room_member", "delegate_bot", "ask_bot", "start_thread"]) expect(tools).not.toContain(old);
 }), 45_000);
 

@@ -16,9 +16,10 @@ const runtime = read("./runtime.ts");
 const KINDS: TurnKind[] = ["person", "mixed", "unproven", "outside"];
 
 /** Every tool a turn can be shown, whatever it runs with. The type makes a
- * new switch of the catalog stand here before this file compiles. */
+ * new switch of the catalog stand here before this file compiles. moreTools
+ * only says which of them wait (drivers/more-tools.ts): none comes or goes. */
 function everyTool(): Set<string> {
-  const switches: Record<Exclude<keyof CatalogProfile, "botId" | "levels" | "chainStep">, true> = {
+  const switches: Record<Exclude<keyof CatalogProfile, "botId" | "levels" | "chainStep" | "moreTools">, true> = {
     externalRuntime: true, coordinating: true, ownThreadCreation: true, skillAuthoring: true, sharedComputers: true, voiceNotes: true,
     cloudHome: true, memoryEnabled: true, chief: true, roomKeeper: true, routingSpine: true, taskThreads: true, delegatedRun: true, knowledgeTools: true, outsideText: true,
   };

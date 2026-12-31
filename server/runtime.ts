@@ -3151,6 +3151,10 @@ function agentsIntegration(
       // After the owner's switch: the knowledge tools in place of v1's memory tools (K-13).
       ...(knowledgeToolsOn() ? { OMB_KNOWLEDGE_TOOLS: "1" } : {}),
       ...(outsideText ? { OMB_OUTSIDE_TEXT: "1" } : {}),
+      // What is hardly ever needed waits behind one short tool, the same for
+      // every bot and engine. A bot whose tools the owner chose is shown the
+      // whole list: the choice names tools, and is kept on that list.
+      ...(!outsideText && !store.bot(botId)?.toolScope ? { OMB_MORE_TOOLS: "1" } : {}),
     },
   };
 }

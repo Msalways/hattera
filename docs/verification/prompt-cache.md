@@ -9,6 +9,14 @@ conversation is nearly all of it. So on every engine:
   turn may not use is still listed, and the server refuses the call. No bot id
   is in the list, so two bots with the same tools can share it. All engines get
   the list from one place, `server/drivers/agents-catalog.ts`.
+- **The list is short.** It is read again at every step, so the long tools that
+  set Hattera up (routines, bots, profiles, tool servers) wait behind one,
+  `more_tools`, which names them, tells what one takes and runs it
+  (`server/drivers/more-tools.ts`). What a bot works, hands over or remembers
+  with never waits. Which ones wait is written down and not worked out from use:
+  a list that followed use would differ from chat to chat and from bot to bot,
+  and nothing could be shared. A bot whose tools its owner chose is shown its
+  whole list.
 - **What changes goes in the turn's message, never in the instructions.** Memory,
   the roster and similar notes are the volatile half of the prompt
   (`VOLATILE_SECTIONS` in `server/system-prompt.ts`). A changed half arrives as a
@@ -47,7 +55,7 @@ after it does.
 ## Check
 
 ```sh
-pnpm exec vitest run server/drivers/prompt-split.test.ts server/drivers/claude.test.ts server/drivers/agents-catalog-wire.test.ts
+pnpm exec vitest run server/drivers/prompt-split.test.ts server/drivers/claude.test.ts server/drivers/agents-catalog-wire.test.ts server/drivers/more-tools.test.ts
 pnpm exec vitest run server/drivers/codex.test.ts server/drivers/codex-instructions.test.ts server/drivers/pi.test.ts server/drivers/acp/acp.test.ts server/drivers/openai-compat.test.ts
 pnpm exec vitest run server/direct-coordination.e2e.test.ts
 ```
