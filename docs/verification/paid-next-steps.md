@@ -37,7 +37,8 @@ serious. This holds with routing on and off.
   a checker can quote one like any line of the brief.
 - A bot that finds another open point says so, with the reading it took, or
   stops and asks when a wrong guess would waste the work.
-- A checker that finds the brief can be read two ways marks the finding
+- A checker that finds the brief can be read two ways, where the other reading
+  would make the work wrong for the person who asked, marks the blocking finding
   `for_lead: unclear`. No rework is asked, because it could only guess again. The
   lead redoes the work and settles the line, or accepts the work because it
   already does what was meant. A redo that settles nothing is refused
@@ -142,10 +143,22 @@ again.
 
 ## The notes of a review
 
-A review can pass with notes: minor findings that hold nothing up. The lead is
-told that nothing has to be done about them. Each is given to one later job
-that works on that code anyway (`server/routing/notes.ts`), so that none needs
-a job and a review of its own.
+A review can pass with notes: minor findings that hold nothing up. They are for
+the lead to know and not to do. No job is started for one, and the lead tells the
+person those they would want to know. Each is given to one later job that works
+on that code anyway (`server/routing/notes.ts`).
+
+- A finding is one or the other. What makes the work wrong for the person who
+  asked is blocking, also when the brief can be read two ways, and is settled
+  before the work goes on. The rest is a note, which says what the work does and
+  asks nothing: `for_lead` is not kept on one.
+- The lead reads a finding whole. Half of one reads as an open question, and a
+  lead then looks into it and starts work.
+- A lead that sees something the person asked for missing in a note redoes the
+  same work with `previous_run`. Its check then reads only what changed.
+- With routing off there is no review of this kind, and the same rule is in the
+  reply that wakes a lead (`buildDelegationRevivalPrompt`): more work only for
+  what the person asked for and does not have yet.
 
 - The job's work copy has to hold the commit the note is about, as git says.
 - When both the note and the job's brief name files, they have to share one. A

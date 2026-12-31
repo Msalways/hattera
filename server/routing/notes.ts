@@ -19,13 +19,12 @@ import { basename } from "node:path/posix";
 import { isBehind } from "../workspaces/commit-makers.ts";
 import { GitError } from "../workspaces/git.ts";
 import type { Workspace } from "../workspaces/workspaces.ts";
-import { stampOfWork, type Finding } from "./review-chain.ts";
+import { findingText, stampOfWork, type Finding } from "./review-chain.ts";
 import { NOT_DONE, runsBefore, type Run } from "./runs.ts";
 import type { RoutingSpine } from "./spine.ts";
 
 /** The most one job is given; the others wait for the next. */
 const NOTES_PER_JOB = 5;
-const TEXT_CHARS = 300;
 const EVIDENCE_CHARS = 200;
 
 type Note = Pick<Finding, "text" | "evidence">;
@@ -96,7 +95,7 @@ export function notesOfTries(spine: Pick<RoutingSpine, "chains" | "runs">, run: 
   return spine.chains.notesGiven([run, ...(done < 0 ? before : before.slice(0, done))].map((tried) => tried.id));
 }
 
-const noteLine = (note: Note) => `- ${note.text.slice(0, TEXT_CHARS)} (${note.evidence.slice(0, EVIDENCE_CHARS)})`;
+const noteLine = (note: Note) => `- ${findingText(note)} (${note.evidence.slice(0, EVIDENCE_CHARS)})`;
 
 /** What a worker reads about the notes its run was given; "" for none. */
 export const notesText = (notes: readonly Note[]): string => (notes.length ? [

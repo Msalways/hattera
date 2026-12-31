@@ -56,7 +56,7 @@ import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
 import type { RelatedRun, RouterWorld } from "./router.ts";
-import { chainLines, reviewRoleOf } from "./review-chain.ts";
+import { chainLines, findingText, reviewRoleOf } from "./review-chain.ts";
 import { parseRequestReview, requestReview, requestReviewText } from "./review-groups.ts";
 import type { RoutingSpine } from "./spine.ts";
 
@@ -332,7 +332,7 @@ export function settledForRedo(spine: Pick<RoutingSpine, "chains">, before: Pick
   const earlier = before.brief?.brief.decisions;
   const open = spine.chains.unsettled(before.id);
   if (open.length && !newlySettled(earlier, now).length) {
-    return { ok: false, error: `the check of run ${before.id} found that its brief can be read two ways, and nobody has settled which reading holds: ${open.map((finding) => `${finding.id} (${finding.text.slice(0, 300)})`).join("; ")}. Send it again with that in decisions, and an example; or, if the work already does what you mean, accept it with accept_review.` };
+    return { ok: false, error: `the check of run ${before.id} found that its brief can be read two ways, and nobody has settled which reading holds: ${open.map((finding) => `${finding.id} (${findingText(finding)})`).join("; ")}. Send it again with that in decisions, and an example; or, if the work already does what you mean, accept it with accept_review.` };
   }
   const failed = spine.chains.failedChecks(before.id);
   if (failed.spent && !newlySettled(earlier, now).length) {

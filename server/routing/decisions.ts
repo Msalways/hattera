@@ -67,9 +67,11 @@ export const newlySettled = (before: readonly Decision[] | undefined, now: reado
  * whole (brief-quote.ts). */
 const sentence = (part: string): string => (/[.!?…]["')\]]*$/.test(part) ? part : `${part}.`);
 
-/** What a check found that no rework can put right, so the lead decides it:
- * `unclear`, the brief can be read two ways and the work does one of them;
- * `outside`, a fault that was there at the last check, which did not name it. */
+/** What a check found that holds the work up and no rework can put right, so
+ * the lead decides it: `unclear`, the brief can be read two ways and which one
+ * holds decides whether the work is right; `outside`, a fault that was there at
+ * the last check, which did not name it. A note is never one of them: it asks
+ * nothing of anybody. */
 export const FOR_LEAD = ["unclear", "outside"] as const;
 export type ForLead = (typeof FOR_LEAD)[number];
 

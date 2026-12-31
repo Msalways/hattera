@@ -1293,7 +1293,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     const briefs = briefsOf(chain, step.reviewedRunId);
     // Only a recheck can find something that was there at the check before it.
     // A repeat of what was left to the lead in this chain is still the lead's.
-    const leadsOwn = (finding: SubmittedFinding, repeated: Finding | null): ForLead | null => {
+    // A note holds nothing up, so there is nothing in it for the lead to settle.
+    const leadsOwn = (finding: SubmittedFinding, repeated: Finding | null, stored: "blocking" | "minor"): ForLead | null => {
+      if (stored === "minor") return null;
       if (finding.forLead) return finding.forLead === "outside" && !step.recheck ? null : finding.forLead;
       return repeated?.chainId === chain.id ? repeated.forLead : null;
     };
@@ -1313,7 +1315,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const verified = ownVerified || inherits;
       const stored = verified || finding.severity === "blocking" || earlierOne?.severity === "blocking" ? "blocking" : "minor";
       insert.run(ulid(at), chain.id, review.id, step.reviewedRunId, chain.round, stored, finding.severity, finding.text, finding.evidence, earlierOne?.id ?? null,
-        breaks, verified ? 1 : 0, leadsOwn(finding, earlierOne), at, at);
+        breaks, verified ? 1 : 0, leadsOwn(finding, earlierOne, stored), at, at);
     }
     // The fates of the last round's findings: a blocking one this review
     // repeats, at whatever label, still holds; one it does not is fixed, or
@@ -2174,6 +2176,11 @@ export function answersText(answers: readonly ReviewAnswer[], findingId: string)
 const verdictText = (step: Pick<ChainStepRow, "verdict" | "outcome">) =>
   step.verdict ? `, ${step.verdict}${step.outcome ? ` (outcome ${step.outcome})` : ""}` : "";
 
+/** The most of a finding its readers are shown. The lead decides on these words
+ * and has no others: half of one reads as an open question. */
+const FINDING_SHOWN_CHARS = 1_000;
+export const findingText = (finding: Pick<Finding, "text">): string =>
+  finding.text.length > FINDING_SHOWN_CHARS ? `${finding.text.slice(0, FINDING_SHOWN_CHARS - 1)}…` : finding.text;
 const forLeadText = (finding: Pick<Finding, "forLead">) => (finding.forLead ? ` [for the lead: ${finding.forLead}]` : "");
 const findingLine = (finding: Finding) => `- [${finding.id}] ${finding.severity}: ${finding.text} (evidence: ${finding.evidence})${breaksText(finding)}${forLeadText(finding)}${finding.repeats ? ` [repeats ${finding.repeats}]` : ""}`;
 
@@ -2276,7 +2283,7 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
     for (const finding of input.leftOpen) lines.push(findingLine(finding));
   }
   lines.push("",
-    `Report with submit_result, status done: verdict approve or changes, and your findings. A finding is blocking when the work must not go on as it is (a defect, a missed part of the done check, a broken test), minor otherwise. Each needs its evidence: a path and line, a failing test, a trace or a quote. Each also needs breaks: when the finding shows the work does not do what the brief above asks, or does what it rules out, or breaks one of the owner's rules the work was given, quote that line of the brief or that rule; otherwise breaks is none. What the brief leaves open is not yours to decide: where a line can be read two ways and the work does one of them, set for_lead to unclear and give both readings, and the lead settles it; what is settled above stays settled. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever severity you give it; a quote that does not verify is sent back to you to fix. The review passes only with no blocking finding open, whatever your verdict. Check the claims in the result against the work itself; do not trust the summary. Do not re-run checks Hattera already ran unless you doubt them.`);
+    `Report with submit_result, status done: verdict approve or changes, and your findings. A finding is blocking when the work must not go on as it is (a defect, a missed part of the done check, a broken test), minor otherwise. Each needs its evidence: a path and line, a failing test, a trace or a quote. Each also needs breaks: when the finding shows the work does not do what the brief above asks, or does what it rules out, or breaks one of the owner's rules the work was given, quote that line of the brief or that rule; otherwise breaks is none. What the brief leaves open is not yours to decide, and what is settled above stays settled. Where a line can be read two ways and the work does one of them, ask what the other would change. If the work would then be wrong in a way that matters to the person who asked, the finding is blocking, with for_lead unclear and both readings, and the lead settles it before the work goes on. If not, the reading the work took stands. A minor finding is a note: say what the work does and when, not what somebody should decide, for nobody has to act on it. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever severity you give it; a quote that does not verify is sent back to you to fix. The review passes only with no blocking finding open, whatever your verdict. Check the claims in the result against the work itself; do not trust the summary. Do not re-run checks Hattera already ran unless you doubt them.`);
   return lines.join("\n");
 }
 
@@ -2342,15 +2349,15 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
   if (others.length) {
     lines.push("findings:");
     for (const finding of others) {
-      lines.push(`- [${finding.id}] round ${finding.round} ${finding.severity}, ${finding.fate}: ${finding.text.slice(0, 300)}${breaksText(finding)}${forLeadText(finding)}${finding.response ? ` (rework: ${finding.response})` : ""}${answersText(answers, finding.id)}`);
+      lines.push(`- [${finding.id}] round ${finding.round} ${finding.severity}, ${finding.fate}: ${findingText(finding)}${breaksText(finding)}${forLeadText(finding)}${finding.response ? ` (rework: ${finding.response})` : ""}${answersText(answers, finding.id)}`);
     }
   } else {
     lines.push("findings: none");
   }
   if (notes.length) {
     const goOn = reviews.some((step) => stampOfWork(runs.get(step.runId) ?? { result: null })?.headSha !== undefined);
-    lines.push(`notes (they hold nothing up, and nothing has to be done about them${goOn ? "; Hattera gives each to the next job that works on that code, so none needs a job and a review of its own" : ""}):`,
-      ...notes.map((note) => `- [${note.id}] round ${note.round}: ${note.text.slice(0, 300)}`));
+    lines.push(`notes (${chain.state === "passed" ? "the check let the work through with these in view, and it stands as it is" : "they hold nothing up"}. They are to know, not to do: start no job for one, and tell the person those they would want to know.${goOn ? " Hattera gives each to the next job that works on that code." : ""} One that shows something the person asked for is missing or does not work is no note: ${group ? `have it fixed in workspace_id ${chain.workspaceId} and call request_review again` : `redo it with previous_run ${chain.workRunId}`}):`,
+      ...notes.map((note) => `- [${note.id}] round ${note.round}: ${findingText(note)}`));
   }
   const text = lines.join("\n");
   return text.length > RESULT_SUMMARY_LIMIT * 4 ? `${text.slice(0, RESULT_SUMMARY_LIMIT * 4 - 1)}…` : text;

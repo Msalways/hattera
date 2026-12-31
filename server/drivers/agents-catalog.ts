@@ -1377,7 +1377,7 @@ const REVIEW_RESULT_FIELDS = {
         text: { type: "string" },
         evidence: { type: "string", description: "A path and line, a failing test, a trace or a quote." },
         repeats: { type: "string", description: "An earlier finding's id that still holds." },
-        for_lead: { type: "string", enum: [...FOR_LEAD], description: "Leave out for what the worker has to fix. unclear: the brief can be read two ways and the work does one of them; give both readings, and the lead settles it. outside: in a recheck, a fault that was there at the last check, which did not name it; the lead decides on it." },
+        for_lead: { type: "string", enum: [...FOR_LEAD], description: "Only with blocking; leave out for what the worker has to fix. unclear: the brief can be read two ways, and which one holds decides whether the work is right; give both readings, and the lead settles it. outside: in a recheck, a fault that was there at the last check, which did not name it; the lead decides on it." },
         breaks: { type: "string", description: `The line of the brief this finding shows the work violates, quoted, or none. ${QUOTE_RULE} A quote that verifies makes the finding blocking; one that does not is sent back to you.` },
       },
       required: ["severity", "text", "evidence", "breaks"],

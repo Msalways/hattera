@@ -727,7 +727,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(spine.chains.findings(run.id)).toEqual([expect.objectContaining({ severity: "minor", reviewerSeverity: "minor", breaks: null, breaksVerified: false })]);
     // Work in no work copy: no later job can be known to hold it, and none is promised.
     const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
-    expect(report).toContain(`findings: none\nnotes (they hold nothing up, and nothing has to be done about them):\n- [${spine.chains.findings(run.id)[0]!.id}] round 1: ${NOTE.text}`);
+    expect(report).toContain(`start no job for one, and tell the person those they would want to know. One that shows something the person asked for is missing or does not work is no note: redo it with previous_run ${run.id}):\n- [${spine.chains.findings(run.id)[0]!.id}] round 1: ${NOTE.text}`);
   });
 
   it("keeps the label of a finding whose quote is not in the brief, or is under 5 words, and marks it unverified; the submission is taken", async () => {
@@ -833,6 +833,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
         expect(unclear).toMatchObject({ forLead: "unclear", severity: "blocking", breaksVerified: true });
         expect(reportOf(spine)).toContain(`${unclear!.id}: the brief can be read two ways here. Decide which reading holds.`);
         expect(reportOf(spine)).toContain("[for the lead: unclear]");
+        expect(reportOf(spine)).not.toContain("start no job for one");
         stopRoutingSpine();
       }
     });
@@ -875,10 +876,16 @@ describe("a finding that breaks the brief (A1, L6)", () => {
       expect(matchOutcome(wrong, readMatchFacts(real.hdb.db))).toMatchObject({ outcome: "review_blocked" });
     });
 
-    it("a minor one is a note, and only the words the tool offers are taken", async () => {
+    it("a minor one is a note, with nothing in it for the lead to settle, and only the words the tool offers are taken", async () => {
       const spine = open();
-      const run = await stopped(spine, [{ ...asSent(UNCLEAR), severity: "minor", breaks: "none" }]);
+      // The lead decides on these words alone: a note cut before its second reading reads as an open question.
+      const both = `Two changes at one place: ${"the first reading, and why it may be meant. ".repeat(12)}The second reading, which the work does.`;
+      const run = await stopped(spine, [{ ...asSent(UNCLEAR), severity: "minor", breaks: "none", text: both }]);
       expect(spine.chains.get(run.id)!.state).toBe("passed");
+      expect(spine.chains.findings(run.id)[0]).toMatchObject({ severity: "minor", forLead: null });
+      expect(reportOf(spine)).not.toContain("for the lead");
+      expect(reportOf(spine)).toContain(`round 1: ${both}`);
+      expect(settledForRedo(spine, run, [])).toMatchObject({ ok: true });
       expect(parseSubmittedResult({ status: "done", summary: "s", verdict: "approve", findings: [{ ...asSent(UNCLEAR), forLead: "maybe" }] }, "review")).toMatchObject({ ok: false, error: expect.stringContaining("for_lead is unclear") });
     });
   });

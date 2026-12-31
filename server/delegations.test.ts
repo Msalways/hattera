@@ -1612,6 +1612,7 @@ describe("peer wake helpers", () => {
     expect(prompt).toContain("@Helper");
     expect(prompt).toContain("answer the user with the outcome");
     expect(prompt).toContain("Do not re-delegate the same task");
+    expect(prompt).toContain("Hand out more work only for what the user asked for and does not have yet");
   });
 
   it("buildDelegationFailurePrompt carries the reason and forbids an unchanged retry", () => {
