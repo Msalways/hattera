@@ -168,11 +168,15 @@ it("coordinates a lead and its specialist from ordinary chat, returns to Clive, 
   const tools = turn.evidence[0].result.tools.map((tool: any) => tool.name);
   expect(tools).toContain("coordinate_bots");
   expect(tools).not.toContain("delegate_bot");
-  expect(tools).not.toContain("start_thread");
+  // The same list as in the lead's own chat: one that changed with the turn
+  // would make the engine store the whole conversation again.
+  expect(tools).toContain("start_thread");
   const chiefTools = f.evidence()[0].evidence[0].result.tools;
   const selfThread = chiefTools.find((tool: any) => tool.name === "start_thread");
   expect(selfThread.description).toContain("separate job on yourself");
-  expect(selfThread.inputSchema.properties.bot_id.enum).toEqual([f.chief.id]);
+  // no bot id in it, so two bots' lists can be the same bytes
+  expect(selfThread.inputSchema.properties.bot_id).not.toHaveProperty("enum");
+  expect(turn.evidence[0].result.tools.find((tool: any) => tool.name === "start_thread")).toEqual(selfThread);
   expect(bots.find((bot: any) => bot.id === f.lead.id).tasks.find((task: any) => task.threadId === receipt.threadRef.threadId).openedBy)
     .toMatchObject({ botId: f.chief.id, name: "Clive" });
   expect(turn.system).toContain("only an actual coordinate_bots result proves that teammate participated");
@@ -411,10 +415,12 @@ it("does not treat self-opened work or an abandoned human branch as new human au
   await providerFinished(4);
   expect((await childWait()).status).toBe("settled");
   const continuation = f.evidence().at(-1);
-  expect(continuation.evidence[0].result.tools.some((tool: any) => tool.name === "start_thread")).toBe(false);
+  // shown, so the tool list stays the same for the engine's cache, and refused
+  expect(continuation.evidence[0].result.tools.some((tool: any) => tool.name === "start_thread")).toBe(true);
   const denied = continuation.evidence.find((entry: any) => entry.step?.tool === "start_thread");
   expect(denied).toBeDefined();
-  expect(denied.response.error.message).toBe("Unknown tool: start_thread");
+  expect(denied.response.result.isError).toBe(true);
+  expect(denied.response.result.content[0].text).toContain("Only a direct user request can open separate self-owned threads");
   expect((await f.api("/api/bots")).bots.find((bot: any) => bot.id === f.chief.id).tasks).toHaveLength(2);
   await f.cli("send", "--bot", f.chief.id, "--task", child.threadId, "--text", "Now I want you to post one new update.");
   await providerFinished(5);

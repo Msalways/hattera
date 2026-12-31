@@ -52,8 +52,9 @@ import { KeptAnswers, type AskedAction } from "../kept-answers.ts";
 import { permissionCommand, permissionLaunchCwd } from "./permission-command.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { codexToolFacts, codexToolResult } from "./tool-facts.ts";
-import { codexDeveloperInstructions, syncCodexInstructions } from "./codex-instructions.ts";
+import { codexDeveloperInstructions, forgetCodexVolatile, syncCodexInstructions } from "./codex-instructions.ts";
 import { volatileContextNote, withContextNote } from "./prompt-split.ts";
+import { chatLimitSetting } from "../context-budget.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { CodexBrowserAuthController, CodexDeviceAuthController } from "./codex-device-auth.ts";
 import { codexAccountEmail, codexHome, codexAccountRequests } from "./codex-identity.ts";
@@ -180,6 +181,16 @@ function decodeConfig(raw: unknown): CodexConfig {
     ...(o.authMode === "chatgpt-plan" || o.authMode === "browser-cli" ? { authMode: o.authMode } : {}),
     ...(o.managed && typeof o.managed === "object" ? { managed: decodeManagedCodex(o.managed) } : {}),
   };
+}
+
+/** The size at which Codex shortens a conversation, which it otherwise leaves
+ * until the model's window is nearly full: requests of more than 450k tokens
+ * were seen. A limit in the person's own Codex configuration stands.
+ * OMB_CODEX_AUTOCOMPACT is read like Claude's (chatLimitSetting). */
+export function codexAutoCompactLimit(env: NodeJS.ProcessEnv, effectiveConfig: unknown): number | null {
+  if (typeof plainRecord(effectiveConfig)?.model_auto_compact_token_limit === "number") return null;
+  const limit = chatLimitSetting(env.OMB_CODEX_AUTOCOMPACT);
+  return typeof limit === "number" ? limit : null;
 }
 
 /** The documented token-sharing Responses bridge carries no hosted
@@ -1409,6 +1420,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const earlyNotifications: any[] = [];
       const state = {
         settled: false,
+        /** Codex shortened the conversation during this turn */
+        compacted: false,
         lastError: "",
         // whether lastError went out marked setup (a sign-in to fix)
         lastErrorSetup: false,
@@ -1957,6 +1970,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                   emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_image", data: img.data });
                 }
               }
+            } else if (item.type === "contextCompaction") {
+              state.compacted = true;
+              if (codexThreadId) forgetCodexVolatile(threadId, codexThreadId);
             } else if (item.type === "reasoning") {
               emit({ ...base(threadId, turnId), type: "item.updated", itemType: "reasoning", tokens: null });
             }
@@ -2306,6 +2322,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           effectiveConfig,
           stableInstructions ?? turn.system ?? "",
         );
+        const autoCompactLimit = codexAutoCompactLimit({ ...process.env, ...input.environment }, effectiveConfig);
+        if (autoCompactLimit !== null) selectionConfig.config = { ...selectionConfig.config, model_auto_compact_token_limit: autoCompactLimit };
         let approvalParams: CodexApprovalParams;
         if (approvalMode === "custom") {
           // config/read returns the effective global + project config for this
@@ -2463,7 +2481,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         // turn/start accepted the input: only now may the receipt claim the
         // volatile half was delivered, so a rejected turn redelivers on retry.
-        if (commitVolatile) commitVolatile();
+        // Nor may it once Codex has shortened the conversation this turn.
+        if (commitVolatile && !state.compacted) commitVolatile();
       } catch (e) {
         const failure = e instanceof Error ? e : { text: String(e) };
         const raw = e instanceof Error ? e.message : String(e);

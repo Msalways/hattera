@@ -303,15 +303,18 @@ describe("start_thread on yourself", () => {
       // Bot-origin work cannot recursively expand its own thread tree, either
       // through the mounted MCP proxy or by calling the internal API directly.
       const recursive = { title: "Recursive job", message: "Open another job." };
-      await expect(proxyCall(first.body.threadId, "start_thread", recursive)).rejects.toThrow("Unknown tool: start_thread");
+      // The tool is listed all the same (prompt-cache.md): the server refuses it.
+      const refused = { isError: true, content: [{ type: "text", text: expect.stringContaining("Only a direct user request can open separate self-owned threads") }] };
+      expect(await proxyCall(first.body.threadId, "start_thread", recursive)).toMatchObject(refused);
       expect((await api("POST", "/api/internal/threads", recursive, await liveToken(first.body.threadId))).status).toBe(409);
 
       // a slot frees: the line moves in order
       release(first.body.threadId);
       await expect.poll(async () => (await taskOf(pm.id, second.body.threadId))?.busy, { timeout: 15_000 }).toBe(true);
       expect((await taskOf(pm.id, third.body.threadId)).busy).toBe(false);
-      await expect(proxyCall(second.body.threadId, "start_thread", recursive)).rejects.toThrow("Unknown tool: start_thread");
+      expect(await proxyCall(second.body.threadId, "start_thread", recursive)).toMatchObject(refused);
       expect((await api("POST", "/api/internal/threads", recursive, await liveToken(second.body.threadId))).status).toBe(409);
+      expect((await botState(pm.id)).tasks.some((task: any) => task.title === recursive.title)).toBe(false);
       release(second.body.threadId);
       await expect.poll(async () => (await taskOf(pm.id, third.body.threadId))?.busy, { timeout: 15_000 }).toBe(true);
       release(third.body.threadId);

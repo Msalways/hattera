@@ -270,7 +270,7 @@
     },
     {
       "name": "start_thread",
-      "description": "Open a separate job on yourself with its own history and run, without switching the person's selected conversation. Use only when the user requests independent jobs (for example one review per pull request). Give a short specific title and complete instructions; you can open at most five per turn. This is not a teammate handoff: use coordinate_bots for teammates and their automatic replies. Self-opened jobs cannot recursively open more jobs. If refused, do not retry; explain what remains.",
+      "description": "Open a separate job on yourself with its own history and run, without switching the person's selected conversation. Use only when the user requests independent jobs (for example one review per pull request). Give a short specific title and complete instructions; you can open at most five per turn. This is not a teammate handoff: use coordinate_bots for teammates and their automatic replies. Works only in a turn the person started. If refused, do not retry; explain what remains.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -285,9 +285,6 @@
           },
           "bot_id": {
             "type": "string",
-            "enum": [
-              "bot-golden"
-            ],
             "description": "Leave out, or use your own bot ID. For teammates use coordinate_bots."
           },
           "role": {

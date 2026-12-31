@@ -294,7 +294,9 @@ Existing peer allow-lists/approvals and every room reader's section still apply.
 Ordinary chats use one bounded coordination tool for teammate work instead of
 the competing ask/delegate/peer-thread execution paths. A top-level direct turn
 can still use `start_thread` to open separate work on itself, without moving the
-person's selected conversation. That tool is not an alternative way to dispatch
+person's selected conversation. Every turn of a direct chat lists the tool, so
+the [engine's cache](prompt-cache.md) holds, and the server refuses it in a turn
+the person did not start. That tool is not an alternative way to dispatch
 teammates or recursively fan out from model-opened threads and coordinated children.
 Direct routines, webhooks and legacy peer delivery
 retain their existing lifecycle: their completion is not claimed early by this

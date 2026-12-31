@@ -53,6 +53,60 @@ export function withContextNote(note: string, text: string): string {
   return text ? note + "\n\n" + text : note;
 }
 
+/** The instructions a conversation's process was launched with, for an engine
+ * that takes them at launch and nowhere else (Claude Code). */
+export interface LaunchPrompt {
+  sessionId: string;
+  /** what has to be unchanged for the same bytes to be right, and of any use */
+  sameFor: string;
+  system: string;
+  /** the volatile half as it stands inside `system` */
+  volatile: string;
+  /** the volatile half the conversation was told last */
+  told: string;
+  usedAt: number;
+}
+
+/** A provider keeps a cached prefix for an hour at most. After that nothing is
+ * saved by old instructions, so the next process gets fresh ones. */
+export const LAUNCH_PROMPT_REUSE_MS = 55 * 60_000;
+
+/** The contract above, for those engines. The other drivers keep the volatile
+ * half out of the instructions from the start; these engines get it in them,
+ * where it survives a compaction. So the next process on the same conversation
+ * has to start from the same bytes: the provider's cached prefix is tools, then
+ * instructions, then messages, and one changed note in the instructions makes
+ * it store the whole conversation again. The driver sends what changed with
+ * the turn's message, when `volatile` differs from `told`. */
+export class LaunchPrompts {
+  private readonly kept = new Map<string, LaunchPrompt>();
+
+  /** What to launch the next process with: the last launch's own instructions
+   * (`again`) when it resumes that conversation, soon enough and with nothing
+   * lasting changed, else the turn's. A turn without the split has nothing to
+   * tell a note by, and always gets its own. */
+  next(
+    key: string,
+    turn: Pick<SendTurnInput, "system" | "systemStable" | "systemVolatile">,
+    session: { id: string; resumed: boolean; sameFor: string },
+    now = Date.now(),
+  ): { launch: LaunchPrompt; again: boolean } {
+    for (const [other, launch] of this.kept) if (now - launch.usedAt >= LAUNCH_PROMPT_REUSE_MS) this.kept.delete(other);
+    const { stable, volatile } = promptHalves(turn);
+    const sameFor = JSON.stringify([stable, session.sameFor]);
+    const before = this.kept.get(key);
+    if (before && stable !== null && session.resumed && before.sessionId === session.id && before.sameFor === sameFor) return { launch: before, again: true };
+    return { launch: { sessionId: session.id, sameFor, system: turn.system ?? "", volatile, told: volatile, usedAt: now }, again: false };
+  }
+
+  /** The engine took a turn on these instructions. */
+  used(key: string, launch: LaunchPrompt, sessionId: string, now = Date.now()): void {
+    launch.sessionId = sessionId;
+    launch.usedAt = now;
+    this.kept.set(key, launch);
+  }
+}
+
 /** Fingerprints of the halves a durable native session last carried. */
 export interface PromptSplitReceipt {
   stable: string;

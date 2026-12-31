@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderInstance } from "../contracts.ts";
 import { ChatGptPlanAuthController } from "./chatgpt-plan-auth.ts";
 import { CodexDriver, decodeCodexSelection } from "./codex.ts";
-import { REVIEW_FOLDER_PREFIX, reviewModel } from "./review-call.ts";
+import { draftSummary } from "../compaction-summary.ts";
+import { REVIEW_FOLDER_PREFIX, reviewModel, toolFreeText } from "./review-call.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { useTempDir } from "../testing/temp-env.ts";
 
@@ -90,6 +91,14 @@ describe("Codex reviewPermission (fake app-server)", () => {
     await instance?.dispose();
     instance = undefined;
     removeTempDir(scratch);
+  });
+
+  it("writes the summary of a long conversation by the same call", async () => {
+    const codex = await create({ mode: "review-answer", environment: { FAKE_CODEX_REVIEW_ANSWER: "They settled on port 9001." } });
+    const summary = await draftSummary([{ id: "1", role: "user", text: "Use port 9001" }], { signal: new AbortController().signal, generateText: toolFreeText(codex) });
+    expect(summary).toContain("Model-written");
+    expect(summary).toContain("They settled on port 9001.");
+    expect(call("thread/start")).toMatchObject({ ephemeral: true, sandbox: "read-only", environments: [] });
   });
 
   it("answers from a fresh, tool-free, ephemeral app-server with the prompt only on stdin", async () => {

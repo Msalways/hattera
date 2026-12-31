@@ -34,6 +34,17 @@ describe("context replay", () => {
     expect(result.transcript[0]!.text).toContain("historical data");
   });
 
+  it("by default a long summary comes whole, and costs no recent message", () => {
+    const history = entries(["old", "old reply", ...Array.from({ length: 6 }, (_, i) => `recent ${i} ${"text ".repeat(550)}`), ""]);
+    const replay = (summary: string) => selectReplay(history, { compaction: { id: "8", firstKeptId: "2", foldedThroughId: "1", summary, by: "harness", tokensBefore: 100 } });
+    const long = `START ${"fact\n".repeat(3_190)}END`;
+    expect(Buffer.byteLength(long)).toBeGreaterThan(15_900);
+    const result = replay(long);
+    expect(result.transcript[0]!.text).toContain(JSON.stringify(long));
+    expect(result.dropped).toBe(0);
+    expect(result.transcript).toHaveLength(replay("s".repeat(6_000)).transcript.length);
+  });
+
   it("ignores records whose anchors no longer belong to the selected branch", () => {
     const history = entries(["corrected history", "answer", "keep", ""]);
     const result = selectReplay(history, { compaction: {

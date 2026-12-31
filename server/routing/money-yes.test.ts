@@ -457,6 +457,9 @@ describe("Hattera's own text calls are paid calls too", () => {
     ]);
     expect(runtime).toMatch(/if \(bot && spine\) return ownTextProvider\(/);
     expect(runtime).toMatch(/if \(spine\) return ownTextProvider\(/);
+    // A summary's call too (toolFreeText): chosen first, the bot's own engine only without levels.
+    expect(runtime.match(/\btoolFreeText\(/g)).toHaveLength(1);
+    expect(runtime.replaceAll("\r\n", "\n")).toMatch(/function summaryProviderOf\([^\n]*\n {2}const spine = currentRoutingSpine\(\);\n {2}if \(spine\) return ownTextProvider\(/);
   });
 });
 
