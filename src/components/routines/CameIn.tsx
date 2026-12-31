@@ -21,10 +21,13 @@ export function CameIn({ routineId, version, runs, onOpenRun }: { routineId: str
   const [all, setAll] = useState(false);
   useEffect(() => {
     let gone = false;
-    request(routineRoutes.events, { params: { id: routineId } })
+    const load = () => void request(routineRoutes.events, { params: { id: routineId } })
       .then((answer) => { if (!gone) { setKnown(answer); setError(""); } })
       .catch((cause: unknown) => { if (!gone) setError(cause instanceof Error ? cause.message : String(cause)); });
-    return () => { gone = true; };
+    load();
+    // Not everything that comes in starts a run, so nothing else tells of it.
+    const timer = setInterval(load, 30_000);
+    return () => { gone = true; clearInterval(timer); };
   }, [routineId, version]);
   if (error) return <p role="alert" className="text-[12px] text-danger">{error}</p>;
   if (!known) return null;

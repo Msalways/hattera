@@ -59,6 +59,18 @@ it("does not say that nothing came in when it could not be asked", async () => {
   expect(host.querySelector("[role=alert]")!.textContent).toContain("Not now");
 });
 
+it("shows what came in meanwhile", async () => {
+  vi.useFakeTimers();
+  try {
+    answer = { events: [] };
+    await show();
+    answer = { events: [event("a", "late")], missedAt: AT };
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(lines()).toHaveLength(1);
+    expect(host.querySelector("[data-missed]")).not.toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
 it("shows the first few, and all of them when asked", async () => {
   answer = { events: Array.from({ length: 9 }, (_, at) => event(`e${at}`, "late")) };
   await show();
