@@ -63,7 +63,7 @@ describe("the tools that wait until one is needed", () => {
   it("wait for no bot whose tools its owner chose, and for none on text from outside", () => {
     const runtime = readFileSync(fileURLToPath(new URL("../runtime.ts", import.meta.url)), "utf8");
     expect(runtime.match(/OMB_MORE_TOOLS/g)).toHaveLength(1);
-    expect(runtime).toContain('...(!outsideText && !store.bot(botId)?.toolScope ? { OMB_MORE_TOOLS: "1" } : {}),');
+    expect(runtime).toContain('...(!turn.outsideText && !store.bot(botId)?.toolScope ? { OMB_MORE_TOOLS: "1" } : {}),');
   });
 
   it("are not run when something they need is missing, and the answer says what", () => {
