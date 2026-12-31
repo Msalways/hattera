@@ -13,6 +13,9 @@
 import { CREDENTIAL_TARGETS } from "../../shared/credential-request.ts";
 import { OPTIONS_CARD_LIMITS, WATCHER_OPTIONS_CARD_BOT_ID } from "../../shared/options-card.ts";
 import { agentToolAnnotations } from "../agent-tool-policy.ts";
+import { isPackId, type PackId } from "../packs.ts";
+import { allowsTool, parseToolScope, type ToolScope } from "../../shared/tool-scope.ts";
+import type { Shown } from "./more-tools.ts";
 import { outsideToolAllowed } from "../outside-text.ts";
 import { roomThreadTools } from "./room-thread-tools.ts";
 import { QUOTE_RULE } from "../routing/brief-quote.ts";
@@ -111,10 +114,12 @@ export interface CatalogProfile {
   /** The conversation holds text from outside (server/outside-text.ts): only
    * the few tools allowed there are shown. */
   outsideText?: boolean;
-  /** The tools that are hardly ever needed wait behind one short tool
-   * (more-tools.ts). Off for a bot whose tools its owner chose: that choice is
-   * made tool by tool, on the whole list. */
-  moreTools?: boolean;
+  /** The packs shown from the start (packs.ts); the others wait in the menu
+   * (more-tools.ts). Absent, everything is shown. */
+  shown?: ReadonlySet<PackId>;
+  /** The tools the bot's owner chose (Access settings). What they leave out is
+   * nowhere, in the menu neither; what they name is shown from the start. */
+  selection?: ToolScope;
 }
 
 /** The profile a spawned proxy was given. Everything is off unless the
@@ -140,8 +145,24 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     ...(env.OMB_DELEGATED_RUN === "1" && (env.OMB_CHAIN_STEP === "review" || env.OMB_CHAIN_STEP === "rework") ? { chainStep: env.OMB_CHAIN_STEP } : {}),
     knowledgeTools: env.OMB_KNOWLEDGE_TOOLS === "1",
     outsideText: env.OMB_OUTSIDE_TEXT === "1",
-    moreTools: env.OMB_MORE_TOOLS === "1",
+    ...(env.OMB_SHOWN_PACKS !== undefined ? { shown: new Set(env.OMB_SHOWN_PACKS.split(",").filter(isPackId)) } : {}),
+    ...(env.OMB_TOOL_SELECTION !== undefined ? { selection: selectionFromEnv(env.OMB_TOOL_SELECTION) } : {}),
   };
+}
+
+/** A selection that cannot be read allows nothing: it was made to narrow. */
+function selectionFromEnv(raw: string): ToolScope {
+  try {
+    const parsed = parseToolScope(JSON.parse(raw));
+    if (parsed.ok && parsed.scope) return parsed.scope;
+  } catch { /* as below */ }
+  return { allow: [] };
+}
+
+/** What a turn with this profile is shown from the start (more-tools.ts). */
+export function shownFrom({ shown, selection }: CatalogProfile): Shown {
+  const named = selection?.allow?.flatMap((selector) => selector.startsWith("mcp:agents:") ? [selector.slice("mcp:agents:".length)] : []);
+  return { ...(shown ? { packs: shown } : {}), ...(named ? { chosen: new Set(named) } : {}) };
 }
 
 export const WEEKDAYS = [
@@ -1332,10 +1353,12 @@ const CLOUD_HOME_SURFACE = {
   description: "auto = suitable configured computer, cloud = the bot's cloud computer, browser = built-in browser. Omit to list. This server runs in the cloud: the user's own computer and a Local VM are not places here.",
 };
 
-/** The tools one turn may use. What tools/list serializes is these, or with
- * `moreTools` those of them that do not wait (more-tools.ts). */
+/** The tools one turn may use. What tools/list serializes is these, those that
+ * wait among them behind the menu (more-tools.ts). */
 export function availableTools(profile: CatalogProfile) {
-  const offered = profile.outsideText ? catalogTools(profile).filter((tool) => outsideToolAllowed(tool.name)) : catalogTools(profile);
+  const { selection } = profile;
+  const offered = catalogTools(profile).filter((tool) => (!profile.outsideText || outsideToolAllowed(tool.name))
+    && (!selection || allowsTool(selection, { kind: "mcp", server: "agents", name: tool.name })));
   const tools = profile.levels ? withLevels(offered, profile.levels) : offered;
   return profile.cloudHome
     ? tools.filter(tool => !LOCAL_VM_TOOL_NAMES.has(tool.name)).map(tool => tool.name === "select_computer"

@@ -6,23 +6,19 @@
 // order stands once, and the text of a Hattera feature is decided by what is
 // mounted. The callers bring what only they know: the bot's own words, its
 // memory, its team.
-import { availableTools, catalogProfileFromEnv } from "./drivers/agents-catalog.ts";
+import { availableTools, catalogProfileFromEnv, shownFrom } from "./drivers/agents-catalog.ts";
 import { listedTools } from "./drivers/more-tools.ts";
 import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import { BUILT_IN_DATA_SYSTEM_PROMPT } from "./data/instructions.ts";
 import {
   buildSystemPrompt,
   computerPrompt,
-  CREDENTIAL_PROMPT,
   customMcpPrompt,
-  LEARN_PROMPT,
-  PROFILE_PROMPT,
-  ROUTINE_PROMPT,
   stableFingerprint,
-  THREADS_PROMPT,
   type ComputerPromptKind,
   type PromptPart,
 } from "./system-prompt.ts";
+import { packOfTool, PACKS, THREADS_PROMPT, type PackId } from "./packs.ts";
 import type { PromptBytes } from "./usage-ledger.ts";
 import { SESSION_SEARCH_SYSTEM_PROMPT } from "./workspace.ts";
 
@@ -53,6 +49,9 @@ const SECTIONS = [
   ["outstanding", "Outstanding teammate work"],
   ["room", "The room this work is from"],
   ["jobs", "Jobs of this conversation"],
+  ["threads", "Threads"],
+  // the rules of the packs of tools this bot is shown from the start; the
+  // others come with their tools, when the menu is asked for one
   ["credential", "Credentials"],
   ["recall", "Recall"],
   ["routine", "Routines"],
@@ -61,6 +60,7 @@ const SECTIONS = [
   ["learn", "Skill authoring"],
   ["section-context", "Section context"],
   ["team-memory", "Team memory"],
+  ["team-memory-rule", "Team memory changes"],
   // who on the team is busy right now; volatile, so a teammate starting or
   // finishing work never changes the stable half
   ["availability", "Team availability"],
@@ -76,10 +76,14 @@ const SECTIONS = [
 
 export type SectionId = (typeof SECTIONS)[number][0];
 /** The sections whose text is Hattera's own and follows from what is mounted. */
-type MountedSection = "computer" | "mcp" | "browser" | "data" | "credential" | "recall" | "routine" | "profile" | "learn";
+type MountedSection = "computer" | "mcp" | "browser" | "data" | "threads" | "recall" | PackSection;
+/** Where the rules of a pack stand. */
+const PACK_SECTIONS = { keys: "credential", routines: "routine", profile: "profile", skills: "learn", "team-memory": "team-memory-rule" } as const satisfies Partial<Record<PackId, SectionId>>;
+type PackSection = (typeof PACK_SECTIONS)[keyof typeof PACK_SECTIONS];
 
 /** What this turn has. A paragraph about a tool goes only to a turn that
- * mounted it: a bot is never told of a tool it cannot call. */
+ * mounted it: a bot is never told of a tool it cannot call. The rules of a pack
+ * go where its tools are listed (packs.ts). */
 export interface Mounted {
   /** Hattera's own tools, so their rules are sent. A run's worker has its few
    * tools and none of these rules: its brief says what it does. */
@@ -89,8 +93,6 @@ export interface Mounted {
   /** Its own threads are opened with start_thread, not through a bounded
    * coordination. */
   threads?: boolean;
-  /** It may write skills. */
-  skills?: boolean;
   /** Its earlier conversations can be searched. */
   recall?: boolean;
   data?: boolean;
@@ -98,8 +100,6 @@ export interface Mounted {
   computer?: ComputerPromptKind | null;
   /** The names of the connected servers. */
   servers?: readonly string[];
-  /** A room says the standing rules inside its identity text. */
-  rulesInIdentity?: boolean;
 }
 
 export interface TurnRequestInput {
@@ -143,8 +143,9 @@ export function hatteraTools(env: Record<string, string>): HatteraTools {
   const key = JSON.stringify(Object.entries(env).filter(([name]) => !NOT_THE_LIST.has(name)).sort());
   const known = measured.get(key);
   if (known) return known;
-  const all = availableTools(catalogProfileFromEnv(env));
-  const shown = catalogProfileFromEnv(env).moreTools ? listedTools(all) : all;
+  const profile = catalogProfileFromEnv(env);
+  const all = availableTools(profile);
+  const shown = listedTools(all, shownFrom(profile));
   const names = new Set(shown.map((tool) => tool.name));
   const listed = shown.map((tool) => ({ name: tool.name, bytes: Buffer.byteLength(JSON.stringify(tool), "utf8") }));
   const tools = { listed, waiting: all.filter((tool) => !names.has(tool.name)).map((tool) => tool.name), bytes: listed.reduce((sum, tool) => sum + tool.bytes, 0) };
@@ -153,29 +154,27 @@ export function hatteraTools(env: Record<string, string>): HatteraTools {
   return tools;
 }
 
-function mountedText(mounted: Mounted): Record<MountedSection, string> {
+function mountedText(mounted: Mounted, tools: HatteraTools): Partial<Record<MountedSection, string>> {
   const agents = Boolean(mounted.agents);
-  const rules = agents && !mounted.rulesInIdentity;
+  const shown = new Set(agents ? tools.listed.map((tool) => packOfTool(tool.name)) : []);
   return {
     computer: computerPrompt(mounted.computer ?? null),
     mcp: customMcpPrompt([...(mounted.servers ?? [])]),
     browser: mounted.browser ? BUILT_IN_BROWSER_SYSTEM_PROMPT : "",
     data: mounted.data ? BUILT_IN_DATA_SYSTEM_PROMPT : "",
-    credential: rules ? CREDENTIAL_PROMPT + (mounted.threads ? THREADS_PROMPT : "") : "",
+    threads: agents && mounted.threads ? THREADS_PROMPT : "",
     recall: agents && mounted.recall ? SESSION_SEARCH_SYSTEM_PROMPT : "",
-    routine: rules ? ROUTINE_PROMPT : "",
-    profile: rules ? PROFILE_PROMPT : "",
-    learn: mounted.skills && !mounted.rulesInIdentity ? LEARN_PROMPT : "",
+    ...Object.fromEntries(Object.entries(PACK_SECTIONS).flatMap(([pack, section]) => shown.has(pack as PackId) ? [[section, PACKS[pack as PackId].rules]] : [])),
   };
 }
 
 /** Everything of Hattera's in one request. Pure, but for remembering how much
  * a list of tools weighs. */
 export function turnRequest({ identity, instructions, mounted, given, pinned }: TurnRequestInput): TurnRequest {
-  const texts: Partial<Record<SectionId, string>> = { ...mountedText(mounted), ...given };
+  const tools = mounted.tools?.env ? hatteraTools(mounted.tools.env) : NO_TOOLS;
+  const texts: Partial<Record<SectionId, string>> = { ...mountedText(mounted, tools), ...given };
   const parts = SECTIONS.map(([id, label]) => ({ id, label, text: texts[id] ?? "" }));
   const built = buildSystemPrompt(identity, instructions, pinned ? pinned(parts) : parts);
-  const tools = mounted.tools?.env ? hatteraTools(mounted.tools.env) : NO_TOOLS;
   return {
     ...built,
     tools,

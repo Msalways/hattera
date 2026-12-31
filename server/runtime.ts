@@ -510,16 +510,11 @@ import {
   userProfileSystemPrompt,
   cloudHomePrompt,
   composioSystemPrompt,
-  CREDENTIAL_PROMPT,
   mentionPrompt,
-  THREADS_PROMPT,
-  LEARN_PROMPT,
-  PROFILE_PROMPT,
-  TEAM_MEMORY_PROMPT,
-  ROUTINE_PROMPT,
   ROUTINE_EXECUTION_PROMPT,
   resolveComputerPromptKind,
 } from "./system-prompt.ts";
+import { shownPacks, type PackId } from "./packs.ts";
 import { turnRequest } from "./turn-request.ts";
 import { readCuaConnection, readCuaUnavailableReason, gatedLocalComputer } from "./local-computer.ts";
 import {
@@ -3074,6 +3069,18 @@ const phoneProxyPath = SPAWNED_PROXIES.phone;
 // in the packaged app process.execPath is Electron — run the proxy as node
 const AGENTS_NODE_FLAG = { ELECTRON_RUN_AS_NODE: "1" };
 
+/** The packs of tools a bot is shown from the start of a conversation. From its
+ * settings and the place alone, so the list stays the same all through it. */
+function packsShownTo(botId: string, threadId: string): PackId[] {
+  const bot = store.bot(botId);
+  const spine = currentRoutingSpine();
+  return shownPacks({
+    lead: bot?.chiefOfStaff === true || Boolean(spine && leadBotIdsOf(spine).includes(botId)),
+    keepsRoom: keepsRoomOf(botId, threadId),
+    localVm: bot?.computer === "vm",
+  });
+}
+
 /** What decides which of Hattera's tools a bot is shown: the process that lists
  * them reads it, and so does whoever weighs or previews the list. */
 function toolListEnv(botId: string, threadId: string, turn: { outsideText: boolean; skillAuthoring: boolean; roomCoordination: boolean; ownThreads: boolean }) {
@@ -3108,10 +3115,11 @@ function toolListEnv(botId: string, threadId: string, turn: { outsideText: boole
     // After the owner's switch: the knowledge tools in place of v1's memory tools (K-13).
     ...(knowledgeToolsOn() ? { OMB_KNOWLEDGE_TOOLS: "1" } : {}),
     ...(turn.outsideText ? { OMB_OUTSIDE_TEXT: "1" } : {}),
-    // What is hardly ever needed waits behind one short tool, the same for
-    // every bot and engine. A bot whose tools the owner chose is shown the
-    // whole list: the choice names tools, and is kept on that list.
-    ...(!turn.outsideText && !store.bot(botId)?.toolScope ? { OMB_MORE_TOOLS: "1" } : {}),
+    // What this bot is shown from the start (packs.ts); the rest waits in the
+    // menu, less what its owner did not choose. Text from outside has its own
+    // few tools and no menu.
+    ...(turn.outsideText ? {} : { OMB_SHOWN_PACKS: packsShownTo(botId, threadId).join(",") }),
+    ...(store.bot(botId)?.toolScope ? { OMB_TOOL_SELECTION: JSON.stringify(store.bot(botId)?.toolScope) } : {}),
   };
 }
 
@@ -5171,6 +5179,8 @@ function previewSystemPrompt(bot: BotRecord) {
       computer: computerPromptKind,
       servers: caps?.customMcp ? Object.keys(engineMcpServers(bot)) : [],
       browser: previewPlan.browser,
+      recall: bot.memoryEnabled !== false,
+      data: caps?.dataMcp === true && dataEngine.unavailable() === null,
       // as an ordinary chat of its own would list them
       tools: agentsMounted ? { env: toolListEnv(bot.id, botMainThread(bot.id) ?? "", { outsideText: false, skillAuthoring: skillAuthoringEnabled(cfg), roomCoordination: true, ownThreads: true }) } : undefined,
     },
@@ -5196,7 +5206,7 @@ function previewSystemPrompt(bot: BotRecord) {
       composio: caps?.composioMcp && bot.composio !== false && composio.configured(cfg) ? composioSystemPrompt(bot.connectorTools) + describeConnectorScopes(bot.connectorScopes) : "",
       coordination: agentsMounted && coordination ? ` ${coordination}` : "",
       "section-context": sectionContextSystemPrompt(bot.section),
-      "team-memory": teamMemoryPrompt(bot.section) + (agentsMounted ? TEAM_MEMORY_PROMPT : ""),
+      "team-memory": teamMemoryPrompt(bot.section),
       availability: teammateAvailabilityPrompt(agentsMounted && coordination ? peers : []),
       memory: memorySystemPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }),
       skills: privateWorkspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? bot.assignedSkills : undefined) : "",
@@ -15277,7 +15287,6 @@ async function startTurn(
           agents: agentsToolsMounted,
           tools: integrations.agents,
           threads: !boundedCoordination,
-          skills: skillAuthoring,
           recall: bot.memoryEnabled !== false,
           data: Boolean(integrations.data),
           browser: Boolean(integrations.browser),
@@ -15310,7 +15319,7 @@ async function startTurn(
           jobs: coordinationPrompt ? conversationJobsPrompt(threadId, bot.id) : "",
           "routine-execution": opts?.automationSource === "schedule" || opts?.automationSource === "manual" ? ROUTINE_EXECUTION_PROMPT : "",
           "section-context": sectionContextSystemPrompt(bot.section),
-          "team-memory": teamMemoryPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : ""),
+          "team-memory": teamMemoryPrompt(bot.section),
           // who on the team roster is busy right now; volatile, so a teammate
           // starting or finishing work never changes the stable half
           availability: teammateAvailabilityPrompt(coordinationPrompt ? sectionPeers : []),
@@ -18259,11 +18268,7 @@ async function runGroupMemberTurn(
     integrations.agents && keepsRoom(readyGroup, bot.id) && roomKeeperRule(readyGroup.id),
     `Reply as yourself, briefly and conversationally. To bring a teammate in, mention them like @Name — they'll see the conversation and respond.`,
     outsideRoom.length > 0 && roomPeerRosterSystemPrompt(outsideRoom),
-    integrations.agents && (CREDENTIAL_PROMPT + (orchestration && !orchestration.roomHandoffId ? THREADS_PROMPT : "")).trim(),
     integrations.agents && (!orchestration || orchestration.roomHandoffId) && "For actual Hattera teamwork, discover IDs with list_room_targets and use coordinate_bots for advice or work in this or another room. Do not substitute native coding helpers for these named bots. Consult only when needed to make a decision; no discussion step is mandatory. Give concrete responsibilities, exact accessible paths and acceptance checks. End your turn after assigning; busy teammates queue and results automatically resume you. When they return, finish the requested verification and give the user one final answer. Native helper names are not evidence that an Hattera teammate participated. Plain @mentions are only for conversational replies in this room.",
-    integrations.agents && ROUTINE_PROMPT.trim(),
-    integrations.agents && PROFILE_PROMPT.trim(),
-    skillAuthoring && LEARN_PROMPT.trim(),
     roomGivesJobs && ROOM_JOB_RULE,
     orchestration?.systemInstructions,
   ]
@@ -18358,7 +18363,7 @@ async function runGroupMemberTurn(
     mounted: {
       agents: Boolean(integrations.agents),
       tools: integrations.agents,
-      rulesInIdentity: true,
+      threads: Boolean(orchestration && !orchestration.roomHandoffId),
       recall: bot.memoryEnabled !== false,
       data: Boolean(integrations.data),
       browser: Boolean(integrations.browser),
@@ -18377,7 +18382,7 @@ async function runGroupMemberTurn(
       availability: teammateAvailabilityPrompt(outsideRoom),
       recent: recentWorkPrompt(recentLines),
       "section-context": sectionContextSystemPrompt(bot.section),
-      "team-memory": teamMemoryPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : ""),
+      "team-memory": teamMemoryPrompt(bot.section),
       // the room path has always put a newline before memory and trimmed
       // the block's leading space; keep that so existing prompts are
       // byte-identical. The write guidance follows the tools actually
