@@ -19,7 +19,8 @@ import type { InternalRouteHandler } from "../routes/table.ts";
 import { createConnectionCallLog, type ConnectionCallLogDeps } from "./call-log.ts";
 import type { MissingApp } from "./missing.ts";
 import { createConnectionHelpers, type ConnectionHelpersOptions } from "./supervisor.ts";
-import { type ConnectionCaller, ConnectionCallError, connectionIdentity, EDITION_HEADER } from "./types.ts";
+import { type CatalogSize, type CatalogTool, catalogSize, searchedTogether } from "../mcp-directory.ts";
+import { type ConnectionCaller, ConnectionCallError, connectionIdentity, EDITION_HEADER, SEARCHED_HEADER } from "./types.ts";
 
 export const CONNECTIONS_PATH = "/api/internal/connections/";
 
@@ -61,6 +62,13 @@ export interface ConnectionGateway {
    * without. `news` are those the person has not been told of in this
    * conversation. Settles early when the conversation is stopped. */
   open(caller: ConnectionCaller, wanted: readonly string[], given: Record<string, McpServerSpec>, tell?: OpeningNews): Promise<{ missing: MissingApp[]; news: MissingApp[] }>;
+  /** `given` as an engine gets it that does not search tools itself: of the
+   * bot's connections, those that are too much to list beside the others are
+   * marked to be searched. `uses`: the tools this bot may use. Counts a
+   * connection's tools once, until its settings change; one that does not say
+   * them in time is not counted. The same connections get the same answer, so
+   * a conversation's tools stay as they were from turn to turn. */
+  listed(caller: ConnectionCaller, given: Record<string, McpServerSpec>, uses?: (connection: string, tool: string) => boolean): Promise<Record<string, McpServerSpec>>;
   /** What the bot's connection is now (connectionIdentity), as an engine would
    * be given it; undefined when the bot does not have it. */
   identity(connection: string, botId: string): string | undefined;
@@ -92,6 +100,8 @@ const byAddress = (server: McpServerSpec | undefined): server is RemoteMcpSpec =
  * (`again`) for one that could not be opened the last time, whoever's turn it
  * was. The person is told that it waits after `noted`. */
 const OPENING_MS = { first: REMOTE_MCP_STARTUP_MS, again: 5_000, noted: 2_000 };
+/** The most pages of one connection's tools that are counted. */
+const COUNTED_PAGES = 100;
 
 interface Without {
   edition: string;
@@ -177,6 +187,26 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     }
   }
 
+  /** Every tool of a connection, by the edition it was read from. */
+  const catalogs = new Map<string, { edition: string; tools: CatalogTool[] }>();
+
+  async function catalogOf(connection: string, caller: ConnectionCaller, signal: AbortSignal): Promise<CatalogTool[]> {
+    const now = edition(connection);
+    const known = catalogs.get(connection);
+    if (known?.edition === now) return known.tools;
+    const session = await helpers.session(connection, caller);
+    const tools: CatalogTool[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < COUNTED_PAGES; page += 1) {
+      const answer = JSON.parse(await session.request("tools/list", cursor === undefined ? undefined : JSON.stringify({ cursor }), signal)) as { tools?: unknown; nextCursor?: unknown };
+      if (Array.isArray(answer.tools)) tools.push(...answer.tools.filter((tool): tool is CatalogTool => typeof tool?.name === "string"));
+      if (typeof answer.nextCursor !== "string" || answer.nextCursor === cursor) break;
+      cursor = answer.nextCursor;
+    }
+    if (edition(connection) === now) catalogs.set(connection, { edition: now, tools });
+    return tools;
+  }
+
   const configured = (connection: string) => JSON.stringify(options.server(connection)) as string | undefined;
 
   /** The connection's edition now: another one whenever its settings are not
@@ -255,6 +285,27 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
       if (now.size) without.set(key, now);
       else without.delete(key);
       return { missing, news: missing.filter(({ name, why }) => told.get(name)?.edition !== now.get(name)!.edition || told.get(name)?.why !== why) };
+    },
+    async listed(caller, given, uses = () => true) {
+      const names = Object.keys(given);
+      if (!names.length) return given;
+      const stop = new AbortController();
+      const stops = openings.get(caller.threadId) ?? new Set();
+      openings.set(caller.threadId, stops.add(stop));
+      const limit = awakeLimit(openingMs.again, () => stop.abort());
+      const sizes = new Map<string, CatalogSize>();
+      await Promise.all(names.map(async (name) => {
+        try { sizes.set(name, catalogSize((await catalogOf(name, caller, stop.signal)).filter((tool) => uses(name, tool.name)))); }
+        catch { /* the engine asks it for its tools itself, and is told why not */ }
+      }));
+      limit.cancel();
+      stops.delete(stop);
+      if (!stops.size && openings.get(caller.threadId) === stops) openings.delete(caller.threadId);
+      const searched = new Set(searchedTogether(sizes));
+      return Object.fromEntries(names.map((name) => {
+        const server = given[name]!;
+        return [name, searched.has(name) && "url" in server ? { ...server, headers: { ...server.headers, [SEARCHED_HEADER]: "1" } } : server];
+      }));
     },
     identity(connection, botId) {
       return hasConnection(connection, { botId }) ? connectionIdentity(inPlaceOf(connection, edition(connection))) : undefined;

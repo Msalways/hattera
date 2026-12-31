@@ -21,7 +21,7 @@ import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "../testin
 import { betweenTurns, createConnectionGateway, type ConnectionGateway } from "./gateway.ts";
 import type { MissingApp } from "./missing.ts";
 import { forkConnectionChild } from "./supervisor.ts";
-import { BUDGET_HEADER, connectionIdentity, EDITION_HEADER } from "./types.ts";
+import { BUDGET_HEADER, connectionIdentity, EDITION_HEADER, SEARCHED_HEADER } from "./types.ts";
 
 const KEY = "fixture-key-0123456789";
 const BEARER = "bearer-of-the-conversation";
@@ -153,6 +153,57 @@ describe("what an engine is given", () => {
     // Switched off and on again, or not allowed for a while.
     expect(await edited(() => { const { mail } = configured; delete configured.mail; gateway.recheck(); configured.mail = mail!; })).toBe(true);
     expect(await edited(() => { gateway.signInChanged("mail"); })).toBe(true);
+  });
+});
+
+describe("a bot's connections whose tools are too many together", () => {
+  const ada = { botId: "ada", threadId: "thread" };
+  const http = (url: string, headers: Record<string, string> = {}): McpServerSpec => ({ type: "http", url, headers });
+  const tools = (prefix: string, count: number) => Array.from({ length: count }, (_, at) => ({ name: `${prefix}_${at}`, description: "x".repeat(600), inputSchema: { type: "object" } }));
+  const marked = (given: Record<string, McpServerSpec>) => Object.entries(given).filter(([, server]) => "url" in server && server.headers[SEARCHED_HEADER]).map(([name]) => name);
+  const lists = (from: FakeHttpMcp) => from.toolsLists;
+  /** What a turn's engine is given once the connections are open. */
+  const opened = async () => {
+    const given = await mount();
+    await gateway.open(ada, Object.keys(configured), given);
+    return given;
+  };
+
+  it("are marked to be searched, in every turn alike, after they were counted once", async () => {
+    const [mail, notes, docs] = [await app({ tools: tools("mail", 30) }), await app({ tools: tools("notes", 30) }), await app({ tools: tools("docs", 5) })];
+    configured = { mail: http(mail.url), notes: http(notes.url), docs: http(docs.url) };
+    const given = await opened();
+    const first = await gateway.listed(ada, given);
+    // The small one stays listed.
+    expect(marked(first)).toEqual(["notes"]);
+    expect(Object.keys(first)).toEqual(Object.keys(given));
+    expect(connectionIdentity(first.notes!)).toBe(gateway.identity("notes", "ada"));
+    expect(await gateway.listed({ ...ada, threadId: "another" }, given)).toEqual(first);
+    expect([lists(mail), lists(notes), lists(docs)]).toEqual([1, 1, 1]);
+    // Its settings changed, so it may be another app.
+    configured.docs = http(docs.url, { "X-Changed": "yes" });
+    await gateway.listed(ada, await opened());
+    expect([lists(mail), lists(docs)]).toEqual([1, 2]);
+  });
+
+  it("are counted by the tools this bot may use", async () => {
+    const [mail, notes] = [await app({ tools: tools("mail", 30) }), await app({ tools: tools("notes", 30) })];
+    configured = { mail: http(mail.url), notes: http(notes.url) };
+    const given = await opened();
+    expect(marked(await gateway.listed(ada, given))).toEqual(["notes"]);
+    expect(marked(await gateway.listed(ada, given, (server, name) => server === "mail" || name === "notes_1"))).toEqual([]);
+  });
+
+  it("do not hold the turn for one that does not say its tools", async () => {
+    const mail = await app({ tools: tools("mail", 45) });
+    const silent = createServer(() => { /* never answers */ });
+    await new Promise<void>((ready) => silent.listen(0, "127.0.0.1", ready));
+    closing.push(() => new Promise<void>((done) => { silent.closeAllConnections(); silent.close(() => done()); }));
+    configured = { mail: http(mail.url), docs: http(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`) };
+    const given = await opened();
+    const before = Date.now();
+    expect(marked(await gateway.listed(ada, given))).toEqual(["mail"]);
+    expect(Date.now() - before).toBeLessThan(1_300);
   });
 });
 

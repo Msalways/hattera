@@ -353,6 +353,8 @@ export function grokToolScopeProfile(scope: unknown, init: unknown, inherited?: 
 
 const support: AcpSupport = {
   driverKind: "grokAgent",
+  // Its models reach MCP tools through its own search_tool and use_tool.
+  searchesTools: true,
   displayName: "Grok",
   images: true,
   acceptsUnadvertisedImages: grokAcceptsUnadvertisedImages,

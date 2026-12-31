@@ -1,10 +1,11 @@
 // A big MCP catalog, searched instead of listed.
 //
-// Claude Code and Codex on its own login defer MCP tools natively (tool
-// search), so a large catalog costs them almost nothing until a tool is
-// needed. The other engines put every definition into every model call: the
-// chat-completions runtime refuses more than 128 tools, Pi registers each one,
-// and Codex on a ChatGPT plan runs with tool_search off. Whop's official
+// Some engines hold MCP tools back themselves (ProviderAdapter.capabilities
+// `searchesTools`, AcpSupport.searchesTools), so a large catalog costs them
+// almost nothing until a tool is needed. The other engines put every definition
+// into every model call: the chat-completions runtime refuses more than 128
+// tools, Pi registers each one, Codex on a ChatGPT plan runs with tool_search
+// off, and Gemini sends all 90 tools of three servers with 30 each. Whop's official
 // server lists 425 tools in 1.2 MB of JSON, roughly 315k tokens.
 //
 // For those engines the remote proxy (mcp-remote-proxy.ts) stands in for a
@@ -59,6 +60,11 @@ export const LISTED_TOOLS_MAX = 40;
  * past a tenth of a 200k context), so every engine draws the line in about
  * the same place. A few tools with huge schemas cross it on their own. */
 export const LISTED_CHARS_MAX = 100_000;
+/** What all of a bot's servers may show together: about 10k tokens, from where
+ * Anthropic advises to search tools. A model reads the definitions of every
+ * server at every step, so three servers just under the limits above cost as
+ * much as one far over them. */
+export const LISTED_TOGETHER_CHARS_MAX = 40_000;
 export const SEARCH_LIMIT_DEFAULT = 8;
 export const SEARCH_LIMIT_MAX = 20;
 /** One match's description: one line. */
@@ -104,6 +110,27 @@ export function searchesCatalog(tools: readonly CatalogTool[]): boolean {
     if (chars > LISTED_CHARS_MAX) return true;
   }
   return false;
+}
+
+/** How much a server puts into every model call when its tools are listed. */
+export interface CatalogSize { tools: number; chars: number }
+
+export function catalogSize(tools: readonly CatalogTool[]): CatalogSize {
+  return { tools: tools.length, chars: tools.reduce((chars, tool) => chars + JSON.stringify(tool).length + 1, 0) };
+}
+
+/** Which of a bot's servers are searched because all of them together are too
+ * much to list. The smallest stay listed for as long as they fit, so a server
+ * with a few tools is not hidden because of a big one beside it. The same
+ * servers always get the same answer, in whatever order they come. */
+export function searchedTogether(sizes: ReadonlyMap<string, CatalogSize>): string[] {
+  let tools = 0;
+  let chars = 0;
+  return [...sizes].sort(([a, x], [b, y]) => x.chars - y.chars || (a < b ? -1 : 1)).filter(([, size]) => {
+    tools += size.tools;
+    chars += size.chars;
+    return tools > LISTED_TOOLS_MAX || chars > LISTED_TOGETHER_CHARS_MAX;
+  }).map(([name]) => name);
 }
 
 /** Cut on a character boundary, never inside a surrogate pair. */

@@ -864,6 +864,9 @@ function openCodeLoginsFingerprint(env: Record<string, string | undefined>): str
 
 const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   driverKind: "opencodeGo",
+  // Version 2 keeps the tools of MCP servers in its Code Mode, with a search
+  // of its own (`codemode`, on by default). Version 1 lists every one.
+  searchesTools: [2, 0, 0],
   // Keep the historical driver kind so existing bots and instance config do
   // not break; only the product name/catalog expand from Go to OpenCode.
   displayName: "OpenCode",

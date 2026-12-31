@@ -365,6 +365,11 @@ export interface ProviderAdapter {
      * MCP servers from config). Same rule as composioMcp: an entry in the
      * config says the servers exist, not that this engine can reach them. */
     customMcp?: boolean;
+    /** True when the engine holds back the tools of those servers itself and
+     * its model searches them. Absent, also when it is not known: Hattera
+     * counts the tools of all of a bot's servers together, and what is too much
+     * to list is searched through its own directory (mcp-directory.ts). */
+    searchesTools?: boolean;
     /** Whether the engine runs file or shell tools of its own (its built-in
      * write, edit or shell), beside any app-supplied MCP tools. False only
      * for an engine whose every tool is an app-supplied MCP tool (the

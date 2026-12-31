@@ -10,6 +10,10 @@ import type { McpServerSpec } from "../contracts.ts";
  * app that was there before, a tool list or a permission, does not reach the
  * one that is there now. */
 export const EDITION_HEADER = "Hattera-Connection-Edition";
+/** On what an engine is given for a connection whose tools are to be searched,
+ * because the bot's connections hold too many together (mcp-directory.ts). The
+ * remote proxy reads it, for an engine that does not search tools itself. */
+export const SEARCHED_HEADER = "Hattera-Connection-Searched";
 
 /** Goes with that address too, from an engine that takes only so many characters
  * of an answer and has nothing between it and the app that cuts one

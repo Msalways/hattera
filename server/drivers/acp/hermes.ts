@@ -441,6 +441,8 @@ async function applySetting(
 
 const support: AcpSupport = {
   driverKind: "hermesAgent",
+  // tool_search came on 29 May 2026; 0.16.0 is the first release with it.
+  searchesTools: [0, 16, 0],
   displayName: "Hermes",
   access: "custom",
   models: EMPTY,

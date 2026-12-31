@@ -152,7 +152,7 @@ import { DataFailure } from "./data/types.ts";
 import { TeamComputers, teamComputerAssignment, teamComputerCreate, teamComputerOwner, type TeamComputerRecord } from "./team-computers.ts";
 import { isEffortLevel, MODEL_CHOICE_NEEDED, modelChoiceNeeded, type BotVisibility, type CardAnswerer, type ResolvedSender, type SteerQueueReason, type WireBot, type WireGroup, type WireTask } from "../shared/wire.ts";
 import { isPersistentQuestionCard, QUESTION_DISMISS_MESSAGE, shouldSettleRequestCard } from "../shared/ask-question.ts";
-import { canUseMcpServer, parseToolScope, toolScopeWidens, type ToolScope } from "../shared/tool-scope.ts";
+import { allowsTool, canUseMcpServer, parseToolScope, toolScopeWidens, type ToolScope } from "../shared/tool-scope.ts";
 import type { TeamComputersPayload } from "../shared/team-computer.ts";
 import { boatCreateRecoverySnapshot, retireDeletedBoatCreate } from "./boat-create-idempotency.ts";
 import { boatDeletionSnapshot } from "./boat-delete-journal.ts";
@@ -3226,7 +3226,7 @@ function connectionsWanted(bot: BotRecord, scope: ToolScope | undefined): string
  * taken out of `integrations`, the person is told once in this conversation,
  * and what is returned tells the bot. */
 async function openConnections(bot: BotRecord, threadId: string, wanted: readonly string[], integrations: Pick<NonNullable<SendTurnInput["integrations"]>, "custom">,
-  place: { cwd: string | undefined; confined: boolean; engine: { builtInTools?: boolean } }, current: () => boolean): Promise<string> {
+  place: { cwd: string | undefined; confined: boolean; engine: { builtInTools?: boolean; searchesTools?: boolean }; scope: ToolScope | undefined }, current: () => boolean): Promise<string> {
   connections.worksIn({ botId: bot.id, threadId }, place.cwd, place.confined);
   if (!wanted.length) return "";
   const from = { botId: bot.id, name: bot.name, color: bot.color };
@@ -3241,10 +3241,15 @@ async function openConnections(bot: BotRecord, threadId: string, wanted: readonl
     ...(place.engine.builtInTools === false ? {} : { unlisted: (app: MissingApp) => tellMissing([app]) }),
   });
   if (waits?.tool) store.patchMessage(threadId, waits.id, { tool: { ...waits.tool, ok: true } });
-  if (!missing.length || !current()) return "";
-  const custom = Object.fromEntries(Object.entries(integrations.custom ?? {}).filter(([name]) => !missing.some((app) => app.name === name)));
+  if (!current()) return "";
+  let custom = Object.fromEntries(Object.entries(integrations.custom ?? {}).filter(([name]) => !missing.some((app) => app.name === name)));
+  if (!place.engine.searchesTools) {
+    custom = await connections.listed({ botId: bot.id, threadId }, custom, (server, name) => allowsTool(place.scope, { kind: "mcp", server, name }));
+    if (!current()) return "";
+  }
   if (Object.keys(custom).length) integrations.custom = custom;
   else delete integrations.custom;
+  if (!missing.length) return "";
   if (news.length) tellMissing(news);
   return missingAppsPrompt(missing);
 }
@@ -15149,7 +15154,7 @@ async function startTurn(
       if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
         throw new DirectTurnSetupCancelled("turn stopped before dispatch");
       }
-      const missingApps = await openConnections(bot, threadId, wantedApps, integrations, { cwd, confined: guestConfined, engine: instance.adapter.capabilities },
+      const missingApps = await openConnections(bot, threadId, wantedApps, integrations, { cwd, confined: guestConfined, engine: instance.adapter.capabilities, scope: toolScope },
         () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId));
       if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
         throw new DirectTurnSetupCancelled("turn stopped while its apps were opened");
@@ -18284,7 +18289,7 @@ async function runGroupMemberTurn(
     ? ensureTaskWorkspace(bot.id, threadId)
     : groupTurnCwd(workspace, () => store.pinGroupCwd(readyGroup.id, threadId));
   const missingApps = await openConnections(readyBot, threadId, wantedApps, integrations,
-    { cwd, confined: roomGuestConfined || confinedTurn(threadId), engine: instance.adapter.capabilities }, roomSetupIsCurrent);
+    { cwd, confined: roomGuestConfined || confinedTurn(threadId), engine: instance.adapter.capabilities, scope: toolScopeForTurn(readyBot.id) }, roomSetupIsCurrent);
   if (!roomSetupIsCurrent()) return false;
   {
     const drift = checkSoulDrift(bot.id, bot.soul ?? "", bot.soulHash ?? "");

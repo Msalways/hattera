@@ -217,6 +217,8 @@ export function qwenApprovalArgs(fullAuto: boolean, approvalMode: string | undef
 
 const support: AcpSupport = {
   driverKind: "qwenAgent",
+  // tool_search came on 10 May 2026, for every MCP tool.
+  searchesTools: [0, 15, 11],
   displayName: "Qwen",
   access: "custom",
   models: EMPTY,
