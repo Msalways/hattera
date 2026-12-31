@@ -27,6 +27,8 @@ export interface FoundEvent {
   /** When it happened, or when what it is about begins. */
   at: number;
   fields: EventFields;
+  /** What the person knows it by, for the list of what came in: at most a line. */
+  name?: string;
   /** The account that is connected did it itself. It starts nothing. Not for
    * what is ahead: one's own meeting counts. */
   own?: true;

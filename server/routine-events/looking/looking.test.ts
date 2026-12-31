@@ -28,7 +28,7 @@ const undo: (() => void)[] = [];
 afterEach(() => { vi.restoreAllMocks(); for (const one of undo.splice(0).reverse()) one(); });
 
 interface Thing { id: string; made: number; changed?: number; draft?: boolean; by?: string; broken?: boolean }
-const base = { settings: [], size: 100, fields: [{ key: "title", words: "Title", kind: "text", at: ["title"] }] } as const;
+const base = { settings: [], size: 100, called: "{title}", fields: [{ key: "title", words: "Title", kind: "text", at: ["title"] }] } as const;
 const PULLS = { ...base, host: "code.example.test", app: "codehost", appName: "Code Host", tool: "list_requests", next: { page: "page" }, items: [], kind: "newest" } as const;
 const ROWS: ListRow[] = [
   { ...PULLS, start: "opened", words: "a request is opened", fixed: { sort: "made" }, name: [["id"]], time: ["made"] },
@@ -533,6 +533,35 @@ describe("a look", () => {
   });
 });
 
+describe("the names in the list of what came in", () => {
+  const named = async (start: AppStart, connection: string, host: string, answers: () => unknown) => {
+    const h = harness(LIST_ROWS);
+    h.servers = { [connection]: app(host) };
+    h.instead = answers;
+    const id = await h.on(start);
+    await h.go(3 * MINUTE);
+    return { h, names: () => h.store.list(id, 10).map(({ name }) => name) };
+  };
+
+  it("are the number and the title of a pull request, cut and in one line", async () => {
+    let pulls: unknown[] = [];
+    const { h, names } = await named({ ...on("github", "pull-request-opened", "connection:code"), settings: { owner: "team", repo: "web" } }, "code", "api.githubcopilot.com", () => ({ content: [{ type: "text", text: JSON.stringify(pulls) }] }));
+    const time = new Date(h.now).toISOString();
+    pulls = [{ number: 7, title: `Fix\n it ${"x".repeat(100)}`, user: { login: "eve" }, created_at: time, updated_at: time }];
+    await h.go(6 * MINUTE);
+    expect(names()).toEqual([`#7 Fix it ${"x".repeat(69)}…`]);
+    expect(names()[0]).toHaveLength(80);
+  });
+
+  it("are the text of a task", async () => {
+    let events: unknown[] = [];
+    const { h, names } = await named(on("todoist", "task-added", "connection:list"), "list", "ai.todoist.net", () => ({ content: [], structuredContent: { events, hasMore: false } }));
+    events = [{ id: "91", objectType: "task", objectId: "t1", eventType: "added", eventDate: new Date(h.now).toISOString(), parentProjectId: "p1", initiatorId: null, extraData: { content: "Buy milk" } }];
+    await h.go(6 * MINUTE);
+    expect(names()).toEqual(["Buy milk"]);
+  });
+});
+
 describe("a pull request that the connected account opened itself", () => {
   it.each(["pull-request-opened", "pull-request-ready"])("starts a run like any other (%s)", async (what) => {
     const h = harness(LIST_ROWS);
@@ -880,10 +909,10 @@ describe("the rows", () => {
       }, () => {}),
     });
     const past = async (name: string, what: string, settings?: AppStart["settings"]) => (await source.past(on(name, what, name === "github" ? "connection:work" : "connection:list") && { ...on(name, what, name === "github" ? "connection:work" : "connection:list"), ...(settings ? { settings } : {}) }, new AbortController().signal)).events;
-    expect(await past("github", "pull-request-opened", { owner: "team", repo: "web" })).toEqual([{ key: "7", at: Date.parse(pull.created_at),
+    expect(await past("github", "pull-request-opened", { owner: "team", repo: "web" })).toEqual([{ key: "7", name: "#7 Fix it", at: Date.parse(pull.created_at),
       fields: { number: 7, title: "Fix it", text: "Why", by: ["eve"], draft: false, labels: ["bug"], into: "main", link: pull.html_url } }]);
     expect(asked[0]!.args).toEqual({ state: "all", sort: "created", direction: "desc", perPage: 100, owner: "team", repo: "web" });
-    expect(await past("todoist", "task-completed")).toEqual([{ key: "91", at: Date.parse(done.eventDate), fields: { text: "Buy milk", task: "t1", project: "p1", by: "u1" } }]);
+    expect(await past("todoist", "task-completed")).toEqual([{ key: "91", name: "Buy milk", at: Date.parse(done.eventDate), fields: { text: "Buy milk", task: "t1", project: "p1", by: "u1" } }]);
     done = { ...done, id: "92", objectType: "comment", objectId: "c1", eventType: "added", extraData: { content: "Two litres" }, parentItemId: "t1" };
     expect((await past("todoist", "task-commented")).map(({ fields }) => fields)).toEqual([{ text: "Two litres", task: "t1", project: "p1", by: "u1" }]);
     expect(asked.pop()!.args).toMatchObject({ objectType: "comment", eventType: "added" });

@@ -35,11 +35,15 @@ export function CameIn({ routineId, version, runs, onOpenRun }: { routineId: str
   return <div className="space-y-1.5">
     {missedAt !== undefined && <p data-missed className="text-[12px] text-warning">{t("routines.cameIn.missed", { date: routineDateTime(missedAt) })}</p>}
     {!events.length && <p className="text-[12px] text-ink-secondary">{t("routines.cameIn.none")}</p>}
-    {events.length > 0 && <ul className="space-y-1">{(all ? events : events.slice(0, FIRST)).map(({ id, at, outcome, reason, runId }) => {
+    {events.length > 0 && <ul className="space-y-2">{(all ? events : events.slice(0, FIRST)).map(({ id, at, outcome, name, reason, runId }) => {
       const words = t(OUTCOMES[outcome], { field: reason ?? "" }), run = runs.find((one) => one.id === runId);
-      return <li key={id} className="flex items-baseline justify-between gap-2 text-[12px]">
-        {run && onOpenRun ? <button type="button" onClick={() => onOpenRun(run)} className="min-w-0 text-left text-accent-text hover:underline">{words}</button> : <span className="min-w-0 text-ink-secondary">{words}</span>}
+      const became = run && onOpenRun ? <button type="button" onClick={() => onOpenRun(run)} className="min-w-0 text-left text-accent-text hover:underline">{words}</button> : <span className="min-w-0 text-ink-secondary">{words}</span>;
+      return <li key={id} className="text-[12px]">
+        <div className="flex items-baseline justify-between gap-2">
+        {name ? <span className="min-w-0 break-words text-ink">{name}</span> : became}
         <time dateTime={new Date(at).toISOString()} className="shrink-0 text-[11.5px] text-ink-tertiary">{routineDateTime(at)}</time>
+        </div>
+        {name && became}
       </li>;
     })}</ul>}
     {events.length > FIRST && !all && <button type="button" onClick={() => setAll(true)} className="text-[12px] text-accent-text hover:underline">{t("routines.lately.more", { count: events.length - FIRST })}</button>}

@@ -22,6 +22,9 @@ const FIELDS_KEPT_MS = 30 * DAY_MS;
 const SEEN_KEPT_MS = 90 * DAY_MS;
 /** The app's clock and this one are not the same. */
 export const CLOCK_SLACK_MS = 2 * 60_000;
+/** Its name stands among what the event said, so that both go together. */
+const NAME = "@name", MAX_NAME = 80;
+const KEPT_NAME = `CASE WHEN json_valid(fields) THEN json_extract(fields, '$."${NAME}"') END`;
 const MAX_TEXT = 20_000, MAX_ITEMS = 200, MAX_FIELDS = 100;
 
 export interface WatchRow extends Watch {
@@ -88,9 +91,17 @@ export function clipped(fields: EventFields): { fields: EventFields; cut: string
   return { fields: kept, cut: [...cut] };
 }
 /** What an event said, or null when it cannot be read. */
+/** One line without anything that cannot be seen. */
+function nameField(name: string | undefined): EventFields {
+  const line = [...(name ?? "").slice(0, MAX_TEXT).replace(/\s+/gu, " ").replace(/\p{C}/gu, "").trim()];
+  return line.length ? { [NAME]: line.length > MAX_NAME ? `${line.slice(0, MAX_NAME - 1).join("").trimEnd()}…` : line.join("") } : {};
+}
+
 function saidIn(row: Row): { fields: EventFields; cut: string[] } | null {
-  const fields = readKept<EventFields>((row.fields as string | null) ?? "{}"), cut = row.cut ? readKept<string[]>(row.cut as string) : [];
-  return fields && cut && { fields, cut };
+  const kept = readKept<EventFields>((row.fields as string | null) ?? "{}"), cut = row.cut ? readKept<string[]>(row.cut as string) : [];
+  if (!kept || !cut) return null;
+  const { [NAME]: _name, ...fields } = kept;
+  return { fields, cut };
 }
 const NOT_READ: AppStart = { kind: "app", id: "", app: "", start: "" };
 
@@ -202,7 +213,9 @@ export class RoutineEventStore {
   private write(watch: Watch, event: FoundEvent, outcome: RoutineEventOutcome, now: number, reason: string | null = null): void {
     const waits = outcome === "waiting";
     const kept = waits ? clipped(event.fields) : null;
-    const fields = kept && JSON.stringify(kept.fields), cut = kept?.cut.length ? JSON.stringify(kept.cut) : null;
+    // What was there already when the routine went on is not listed.
+    const said = { ...kept?.fields, ...(outcome === "before" && !reason ? {} : nameField(event.name)) };
+    const fields = kept || Object.keys(said).length ? JSON.stringify(said) : null, cut = kept?.cut.length ? JSON.stringify(kept.cut) : null;
     this.db.prepare(`INSERT INTO routine_events (id, routine_id, start_key, event_key, what, happened_at, due_at, saved_at, seen_at, fields, cut, outcome, settled_at, reason)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at WHERE seen_at < excluded.seen_at - ${DAY_MS}`)
       .run(eventId(watch, event.key), watch.routineId, watch.key, event.key, `${watch.start.app}: ${watch.start.start}`, event.at, event.dueAt ?? null, now, now,
@@ -233,7 +246,7 @@ export class RoutineEventStore {
     });
   }
   private settleWaiting(watch: Pick<Watch, "routineId" | "key">, outcome: RoutineEventOutcome, now: number): void {
-    this.db.prepare("UPDATE routine_events SET outcome = ?, settled_at = ?, fields = NULL WHERE routine_id = ? AND start_key = ? AND outcome = 'waiting'").run(outcome, now, watch.routineId, watch.key);
+    this.db.prepare(`UPDATE routine_events SET outcome = ?, settled_at = ?, fields = CASE WHEN ${KEPT_NAME} IS NOT NULL THEN json_object('${NAME}', ${KEPT_NAME}) END WHERE routine_id = ? AND start_key = ? AND outcome = 'waiting'`).run(outcome, now, watch.routineId, watch.key);
   }
 
   /** Oldest first. One about something ahead waits for its time. */
@@ -248,11 +261,13 @@ export class RoutineEventStore {
     });
   }
   /** What it said is kept in full only for the run it started. Of any other
-   * only `shown` is kept: what the person needs to see why it started nothing. */
+   * only its name and `shown` are kept: what the person needs to see which one
+   * it was, and why it started nothing. */
   settle(id: string, outcome: Exclude<RoutineEventOutcome, "waiting">, now: number, more: { runId?: string; reason?: string; shown?: EventFields } = {}): void {
-    this.db.prepare(`UPDATE routine_events SET outcome = ?, settled_at = ?, run_id = ?, reason = ?, fields = CASE WHEN ? = 'started' THEN fields ELSE ? END
-      WHERE id = ? AND outcome = 'waiting'`)
-      .run(outcome, now, more.runId ?? null, more.reason ?? null, outcome, more.shown ? JSON.stringify(clipped(more.shown).fields) : null, id);
+    this.db.prepare(`UPDATE routine_events SET outcome = ?1, settled_at = ?2, run_id = ?3, reason = ?4,
+      fields = CASE WHEN ?1 = 'started' THEN fields WHEN ${KEPT_NAME} IS NULL THEN ?5 ELSE json_set(COALESCE(?5, '{}'), '$."${NAME}"', ${KEPT_NAME}) END
+      WHERE id = ?6 AND outcome = 'waiting'`)
+      .run(outcome, now, more.runId ?? null, more.reason ?? null, more.shown ? JSON.stringify(clipped(more.shown).fields) : null, id);
   }
   /** Every event that waits, of all routines, whatever its time. */
   unsettled(): string[] {
@@ -283,14 +298,14 @@ export class RoutineEventStore {
     return (this.db.prepare("SELECT MAX(missed_at) AS at FROM routine_watches WHERE routine_id = ?").get(routineId) as { at: number | null }).at ?? undefined;
   }
 
-  /** The latest events of a routine, without what they said. What was there
+  /** The latest events of a routine, by name, without what else they said. What was there
    * already when it went on is not one of them, only what came in late from
    * before that. */
   list(routineId: string, most: number): RoutineEventRow[] {
-    return (this.db.prepare(`SELECT id, happened_at, saved_at, outcome, reason, run_id FROM routine_events
+    return (this.db.prepare(`SELECT id, happened_at, saved_at, outcome, reason, run_id, ${KEPT_NAME} AS name FROM routine_events
       WHERE routine_id = ? AND (outcome <> 'before' OR reason IS NOT NULL) ORDER BY saved_at DESC, happened_at DESC, id LIMIT ?`).all(routineId, most) as Row[]).map((row) => defined({
       id: row.id as string, at: row.happened_at as number, savedAt: row.saved_at as number, outcome: row.outcome as RoutineEventOutcome,
-      reason: row.reason as string, runId: row.run_id as string,
+      name: row.name as string, reason: row.reason as string, runId: row.run_id as string,
     }));
   }
 

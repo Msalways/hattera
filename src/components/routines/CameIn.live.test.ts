@@ -45,6 +45,14 @@ it("says of each when it was, what became of it and why", async () => {
   expect(host.textContent).not.toContain("missing");
 });
 
+it("names each one, as plain text", async () => {
+  answer = { events: [event("a", "started", { runId: "run-1", name: "#7 Fix <b>it</b>" }), event("b", "late", { name: "#6 Older" })] };
+  await show();
+  const date = routineDateTime(AT);
+  expect(lines()).toEqual([`#7 Fix <b>it</b>${date}Started a run`, `#6 Older${date}Not started: it was more than 12 hours old when Hattera saw it`]);
+  expect(host.querySelector("b")).toBeNull();
+});
+
 it("says that some may be missing, also when nothing is listed", async () => {
   answer = { events: [], missedAt: AT };
   await show();

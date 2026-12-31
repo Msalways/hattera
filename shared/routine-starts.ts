@@ -124,6 +124,8 @@ export interface RoutineEventRow {
   at: number;
   savedAt: number;
   outcome: RoutineEventOutcome;
+  /** What it is called there, as plain text. Forgotten with what it said. */
+  name?: string;
   /** For `filtered`: the field of the condition that did not hold. */
   reason?: string;
   runId?: string;

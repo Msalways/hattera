@@ -46,6 +46,8 @@ export interface ListRow {
   allAtFirst?: true;
   /** The service gives nothing that is older. */
   reachDays?: number;
+  /** What the person knows an item by, made of its fields: "#{number}". */
+  called: string;
   fields: readonly { key: string; words: string; kind: EventFieldKind; at: Path; identifier?: true }[];
 }
 
@@ -55,7 +57,7 @@ export interface ListRow {
 const GITHUB = {
   host: "api.githubcopilot.com", app: "github", appName: "GitHub",
   settings: [{ key: "owner", words: "Owner of the repository", kind: "text", required: true }, { key: "repo", words: "Repository", kind: "text", required: true }],
-  tool: "list_pull_requests", kind: "newest", next: { page: "page" }, size: 100, items: [],
+  tool: "list_pull_requests", kind: "newest", next: { page: "page" }, size: 100, items: [], called: "#{number} {title}",
   fields: [
     { key: "number", words: "Number", kind: "number", at: ["number"], identifier: true }, { key: "title", words: "Title", kind: "text", at: ["title"] },
     { key: "text", words: "Description", kind: "text", at: ["body"] }, { key: "by", words: "Opened by", kind: "people", at: ["user", "login"] },
@@ -66,7 +68,7 @@ const GITHUB = {
 
 const TODOIST = {
   host: "ai.todoist.net", app: "todoist", appName: "Todoist", settings: [],
-  tool: "find-activity", kind: "range", from: "dateFrom", to: "dateTo", next: { cursor: "cursor", named: ["nextCursor"] }, size: 100, items: ["events"],
+  tool: "find-activity", kind: "range", from: "dateFrom", to: "dateTo", next: { cursor: "cursor", named: ["nextCursor"] }, size: 100, items: ["events"], called: "{text}",
   name: [["id"]], time: ["eventDate"], reachDays: 7,
 } satisfies Partial<ListRow>;
 /** `task`: where the task's own id stands. Of a comment, `objectId` is the comment. */

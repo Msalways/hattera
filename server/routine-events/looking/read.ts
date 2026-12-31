@@ -151,7 +151,8 @@ class List {
     const found = new Map<string, FoundEvent>();
     for (const { key, at: time, counts, raw } of items) {
       if (!counts || time < from || found.has(key)) continue;
-      found.set(key, { key, at: time, fields: Object.fromEntries(this.row.fields.map((field) => [field.key, valueOf(field.kind, at(raw, field.at))])) });
+      const fields: FoundEvent["fields"] = Object.fromEntries(this.row.fields.map((field) => [field.key, valueOf(field.kind, at(raw, field.at))]));
+      found.set(key, { key, at: time, fields, name: this.row.called.replace(/\{(\w+)\}/g, (_, field: string) => String(fields[field] ?? "")) });
     }
     return [...found.values()];
   }

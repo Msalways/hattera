@@ -742,7 +742,7 @@ describe("a look of Hattera's own", () => {
     const docs = await wiki([READS], { callResult: () => ({ content: [], structuredContent: { notes } }), callError: () => refusal });
     const source = new LookingSource({ look: gateway.look, servers: () => configured, rows: [{
       host: new URL(docs.url).host, app: "wiki", appName: "Wiki", start: "written", words: "a note is written", settings: [], tool: "list_notes", fixed: { sort: "made" },
-      kind: "newest", next: { page: "page" }, size: 100, items: ["notes"], name: [["id"]], time: ["made"], fields: [],
+      kind: "newest", next: { page: "page" }, size: 100, items: ["notes"], name: [["id"]], called: "{id}", time: ["made"], fields: [],
     }] });
     const [offer] = await source.starts();
     expect([offer?.connection, docs.initializes]).toEqual(["connection:docs", []]);

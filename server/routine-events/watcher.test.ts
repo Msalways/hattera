@@ -974,6 +974,45 @@ describe("what an app lists again and again", () => {
   });
 });
 
+describe("the name of an event", () => {
+  const called = (one: FoundEvent): FoundEvent => ({ ...one, name: `The ${one.key}` });
+  const names = (h: Awaited<ReturnType<typeof ready>>, id: string) => Object.fromEntries(h.store.list(id, 20).map(({ outcome, name }) => [outcome, name]));
+
+  it("is listed whatever became of it, and goes with its fields after 30 days", async () => {
+    const h = await ready();
+    h.post.items.push(called(mail("old", start - HOUR)));
+    const id = await h.on({ onlyIf: [{ field: "subject", kind: "text", compare: "contains", values: ["Invoice"] }] });
+    h.post.items.push(called(mail("before", start - 2 * HOUR)), called(mail("Invoice", start + MINUTE)), called(mail("Lunch", start + 2 * MINUTE)), { ...called(mail("mine", start + 3 * MINUTE)), own: true });
+    await h.at(start + 5 * MINUTE);
+    expect(names(h, id)).toEqual({ before: "The before", started: "The Invoice", filtered: "The Lunch", own: "The mine" });
+    // It is for the person's list, not for the bot or a condition.
+    expect(h.prompts.join()).not.toContain("The Invoice");
+    expect(h.db.prepare("SELECT COUNT(*) AS n FROM routine_events WHERE fields LIKE '%The old%'").get()).toEqual({ n: 0 });
+    h.store.clean(h.now + 29 * 24 * HOUR);
+    expect(names(h, id)).toMatchObject({ started: "The Invoice" });
+    h.store.clean(h.now + 31 * 24 * HOUR);
+    expect(names(h, id)).toEqual({ before: undefined, started: undefined, filtered: undefined, own: undefined });
+  });
+
+  it("stays when the routine is turned off while the event waits", async () => {
+    const h = await ready();
+    const id = await h.on(), [watch] = h.manager.wantedWatches()!;
+    expect(h.store.save(watch!, h.store.watch(watch!)!.since, { events: [called(mail("late one", start + MINUTE)), mail("without", start + 2 * MINUTE)] }, start + 2 * MINUTE)).toBe(true);
+    h.store.end(watch!, start + 3 * MINUTE);
+    expect(h.store.list(id, 5).map(({ outcome, name }) => [outcome, name])).toEqual([["stopped", undefined], ["stopped", "The late one"]]);
+  });
+
+  it("holds up nothing when what is kept cannot be read any more", async () => {
+    const h = await ready();
+    const id = await h.on(), [watch] = h.manager.wantedWatches()!;
+    expect(h.store.save(watch!, h.store.watch(watch!)!.since, { events: [called(mail("torn", start + MINUTE))] }, start + MINUTE)).toBe(true);
+    h.db.exec("UPDATE routine_events SET fields = '{\"@name'");
+    expect(h.store.list(id, 5).map(({ name }) => name)).toEqual([undefined]);
+    h.store.end(watch!, start + 3 * MINUTE);
+    expect(h.store.list(id, 5).map(({ outcome }) => outcome)).toEqual(["stopped"]);
+  });
+});
+
 describe("without anything that can be watched", () => {
   it("starts no timer, asks nothing and writes no row, also after a restart and beside a routine that runs by time", async () => {
     const h = harness(), id = "by-time", timers = vi.spyOn(globalThis, "setInterval"), asked = vi.spyOn(globalThis, "fetch");
