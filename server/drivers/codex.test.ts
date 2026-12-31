@@ -1649,6 +1649,13 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     await recorder.until((event) => event.type === "turn.completed");
   });
 
+  it("says it searches tools itself only on its own sign-in", async () => {
+    await create({});
+    expect(instance.adapter.capabilities.searchesTools).toBe(true);
+    await create({ managed: { url: "https://company.example.test/v1", models: ["any-model"] } });
+    expect(instance.adapter.capabilities.searchesTools).toBe(false);
+  });
+
   describe("on a ChatGPT plan, which has no tool_search", () => {
     const whop = { type: "http" as const, url: "https://mcp.example.test/mcp", headers: { Authorization: "Bearer tok-whop" } };
     const plan = () => {

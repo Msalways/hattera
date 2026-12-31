@@ -60,8 +60,8 @@ export const LISTED_TOOLS_MAX = 40;
  * past a tenth of a 200k context), so every engine draws the line in about
  * the same place. A few tools with huge schemas cross it on their own. */
 export const LISTED_CHARS_MAX = 100_000;
-/** What all of a bot's servers may show together: about 10k tokens, from where
- * Anthropic advises to search tools. A model reads the definitions of every
+/** What a bot is shown of tools in all, Hattera's own and those of its servers:
+ * about 10k tokens, from where Anthropic advises to search tools. A model reads the definitions of every
  * server at every step, so three servers just under the limits above cost as
  * much as one far over them. */
 export const LISTED_TOGETHER_CHARS_MAX = 40_000;
@@ -119,13 +119,14 @@ export function catalogSize(tools: readonly CatalogTool[]): CatalogSize {
   return { tools: tools.length, chars: tools.reduce((chars, tool) => chars + JSON.stringify(tool).length + 1, 0) };
 }
 
-/** Which of a bot's servers are searched because all of them together are too
- * much to list. The smallest stay listed for as long as they fit, so a server
+/** Which of a bot's servers are searched because all it is shown together is too
+ * much to list. `own` is what Hattera shows of its own tools: those are always
+ * listed, so they come off the limit first, and a bot that leads and has many
+ * has its servers searched sooner than one that only answers. The smallest stay listed for as long as they fit, so a server
  * with a few tools is not hidden because of a big one beside it. The same
  * servers always get the same answer, in whatever order they come. */
-export function searchedTogether(sizes: ReadonlyMap<string, CatalogSize>): string[] {
-  let tools = 0;
-  let chars = 0;
+export function searchedTogether(sizes: ReadonlyMap<string, CatalogSize>, own: CatalogSize = { tools: 0, chars: 0 }): string[] {
+  let { tools, chars } = own;
   return [...sizes].sort(([a, x], [b, y]) => x.chars - y.chars || (a < b ? -1 : 1)).filter(([, size]) => {
     tools += size.tools;
     chars += size.chars;

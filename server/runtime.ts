@@ -515,7 +515,9 @@ import {
   resolveComputerPromptKind,
 } from "./system-prompt.ts";
 import { leadsTeam, shownPacks, type PackId } from "./packs.ts";
-import { turnRequest } from "./turn-request.ts";
+import { hatteraTools, turnRequest } from "./turn-request.ts";
+import { catalogSize, type CatalogSize } from "./mcp-directory.ts";
+import { DATA_TOOLS } from "./data/tools.ts";
 import { readCuaConnection, readCuaUnavailableReason, gatedLocalComputer } from "./local-computer.ts";
 import {
   discoverExistingPerBotLocalVms,
@@ -3234,12 +3236,19 @@ function connectionsWanted(bot: BotRecord, scope: ToolScope | undefined): string
   return Object.keys(managedPolicy.filterMcp(customMcpServers(cfg, bot.mcpServers))).filter((name) => !scope || canUseMcpServer(scope, name));
 }
 
+/** What this turn is shown of Hattera's own tools, before any server's. */
+function ownToolsShown(agents: { env: Record<string, string> } | undefined, engine: { dataMcp?: boolean }): CatalogSize {
+  const { listed, bytes } = agents ? hatteraTools(agents.env) : { listed: [], bytes: 0 };
+  const data = catalogSize(engine.dataMcp === true && dataEngine.unavailable() === null ? DATA_TOOLS : []);
+  return { tools: listed.length + data.tools, chars: bytes + data.chars };
+}
+
 /** Opens the bot's connections where this turn works, before its engine starts.
  * One that cannot be used never stops the turn, whatever the engine: it is
  * taken out of `integrations`, the person is told once in this conversation,
  * and what is returned tells the bot. */
 async function openConnections(bot: BotRecord, threadId: string, wanted: readonly string[], integrations: Pick<NonNullable<SendTurnInput["integrations"]>, "custom">,
-  place: { cwd: string | undefined; confined: boolean; engine: { builtInTools?: boolean; searchesTools?: boolean }; scope: ToolScope | undefined }, current: () => boolean): Promise<string> {
+  place: { cwd: string | undefined; confined: boolean; engine: { builtInTools?: boolean; searchesTools?: boolean }; scope: ToolScope | undefined; own: CatalogSize }, current: () => boolean): Promise<string> {
   connections.worksIn({ botId: bot.id, threadId }, place.cwd, place.confined);
   if (!wanted.length) return "";
   const from = { botId: bot.id, name: bot.name, color: bot.color };
@@ -3257,7 +3266,7 @@ async function openConnections(bot: BotRecord, threadId: string, wanted: readonl
   if (!current()) return "";
   let custom = Object.fromEntries(Object.entries(integrations.custom ?? {}).filter(([name]) => !missing.some((app) => app.name === name)));
   if (!place.engine.searchesTools) {
-    custom = await connections.listed({ botId: bot.id, threadId }, custom, (server, name) => allowsTool(place.scope, { kind: "mcp", server, name }));
+    custom = await connections.listed({ botId: bot.id, threadId }, custom, (server, name) => allowsTool(place.scope, { kind: "mcp", server, name }), place.own);
     if (!current()) return "";
   }
   if (Object.keys(custom).length) integrations.custom = custom;
@@ -15196,7 +15205,7 @@ async function startTurn(
       if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
         throw new DirectTurnSetupCancelled("turn stopped before dispatch");
       }
-      const missingApps = await openConnections(bot, threadId, wantedApps, integrations, { cwd, confined: guestConfined, engine: instance.adapter.capabilities, scope: toolScope },
+      const missingApps = await openConnections(bot, threadId, wantedApps, integrations, { cwd, confined: guestConfined, engine: instance.adapter.capabilities, scope: toolScope, own: ownToolsShown(integrations.agents, instance.adapter.capabilities) },
         () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId));
       if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
         throw new DirectTurnSetupCancelled("turn stopped while its apps were opened");
@@ -18331,7 +18340,7 @@ async function runGroupMemberTurn(
     ? ensureTaskWorkspace(bot.id, threadId)
     : groupTurnCwd(workspace, () => store.pinGroupCwd(readyGroup.id, threadId));
   const missingApps = await openConnections(readyBot, threadId, wantedApps, integrations,
-    { cwd, confined: roomGuestConfined || confinedTurn(threadId), engine: instance.adapter.capabilities, scope: toolScopeForTurn(readyBot.id) }, roomSetupIsCurrent);
+    { cwd, confined: roomGuestConfined || confinedTurn(threadId), engine: instance.adapter.capabilities, scope: toolScopeForTurn(readyBot.id), own: ownToolsShown(integrations.agents, instance.adapter.capabilities) }, roomSetupIsCurrent);
   if (!roomSetupIsCurrent()) return false;
   {
     const drift = checkSoulDrift(bot.id, bot.soul ?? "", bot.soulHash ?? "");
