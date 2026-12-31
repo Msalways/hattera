@@ -111,6 +111,10 @@ export interface CatalogProfile {
   /** The conversation holds text from outside (server/outside-text.ts): only
    * the few tools allowed there are shown. */
   outsideText?: boolean;
+  /** The tools that are hardly ever needed wait behind one short tool
+   * (more-tools.ts). Off for a bot whose tools its owner chose: that choice is
+   * made tool by tool, on the whole list. */
+  moreTools?: boolean;
 }
 
 /** The profile a spawned proxy was given. Everything is off unless the
@@ -136,6 +140,7 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     ...(env.OMB_DELEGATED_RUN === "1" && (env.OMB_CHAIN_STEP === "review" || env.OMB_CHAIN_STEP === "rework") ? { chainStep: env.OMB_CHAIN_STEP } : {}),
     knowledgeTools: env.OMB_KNOWLEDGE_TOOLS === "1",
     outsideText: env.OMB_OUTSIDE_TEXT === "1",
+    moreTools: env.OMB_MORE_TOOLS === "1",
   };
 }
 
@@ -1327,7 +1332,8 @@ const CLOUD_HOME_SURFACE = {
   description: "auto = suitable configured computer, cloud = the bot's cloud computer, browser = built-in browser. Omit to list. This server runs in the cloud: the user's own computer and a Local VM are not places here.",
 };
 
-/** The tools one turn is shown, exactly as tools/list serializes them. */
+/** The tools one turn may use. What tools/list serializes is these, or with
+ * `moreTools` those of them that do not wait (more-tools.ts). */
 export function availableTools(profile: CatalogProfile) {
   const offered = profile.outsideText ? catalogTools(profile).filter((tool) => outsideToolAllowed(tool.name)) : catalogTools(profile);
   const tools = profile.levels ? withLevels(offered, profile.levels) : offered;

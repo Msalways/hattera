@@ -74,8 +74,10 @@ it("creates and manages an own-section room through the mounted Chief MCP proxy"
         proxy.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
       });
     };
+    // Those in the list, and those that wait behind more_tools (drivers/more-tools.ts).
     const toolNames = async (rpc: ReturnType<typeof connect>) =>
-      (await rpc<{ tools: Array<{ name: string }> }>("tools/list")).tools.map((entry) => entry.name);
+      (await rpc<{ tools: Array<{ name: string; inputSchema: { properties: { name?: { enum?: string[] } } } }> }>("tools/list")).tools
+        .flatMap((entry) => (entry.name === "more_tools" ? entry.inputSchema.properties.name!.enum! : [entry.name]));
 
     // An ordinary teammate's turn is not shown the tools only a Chief may use.
     const peerMount = await mount(peer, "Say hello.");
@@ -97,7 +99,8 @@ it("creates and manages an own-section room through the mounted Chief MCP proxy"
       return result.content.map((item) => item.text).join("\n");
     };
     const rooms = async () => (await api<{ groups: Room[] }>("GET", "/api/bots?messages=0")).groups;
-    await tool("create_room", { name: "Review room", member_bot_ids: [peer.id], bulletin: "Review only the assigned change." });
+    // As a turn runs it: it waits, so its engine is shown only more_tools.
+    await tool("more_tools", { name: "create_room", arguments: { name: "Review room", member_bot_ids: [peer.id], bulletin: "Review only the assigned change." } });
     const room = (await rooms()).find((candidate) => candidate.name === "Review room")!;
     expect(room).toMatchObject({ section: "Room verification", memberIds: [chief.id, peer.id], working: false });
     expect(await tool("list_rooms", {})).toContain(room.id);

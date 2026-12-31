@@ -15,18 +15,23 @@
 //   OMB_CHIEF_OF_STAFF    "1" for a Chief of Staff, the only bot shown the Chief-only tools
 //
 // This file is the stdio front end only. What the tools are and which a turn
-// sees: agents-catalog.ts. What a call does: agents-call.ts. How the harness
-// is reached: agents-client.ts. The harness spawns THIS file as its own
-// process (server/proxy-paths.ts), and scripts/bundle-server.mjs inlines the
-// other three into it, so a packaged build still ships one agents-proxy.js.
+// sees: agents-catalog.ts. Which of them wait until one is needed:
+// more-tools.ts. What a call does: agents-call.ts. How the harness is reached:
+// agents-client.ts. The harness spawns THIS file as its own process
+// (server/proxy-paths.ts), and scripts/bundle-server.mjs inlines the others
+// into it, so a packaged build still ships one agents-proxy.js.
 import readline from "node:readline";
 
 import { availableTools, catalogProfileFromEnv } from "./agents-catalog.ts";
 import { callTool, capResult, toolCallContextFromEnv } from "./agents-call.ts";
 import type { Json } from "./agents-client.ts";
+import { listedTools, MORE_TOOLS, openTool } from "./more-tools.ts";
 import { ENDS_TURN_META } from "../routing/hand-in.ts";
 
-const AVAILABLE_TOOLS = availableTools(catalogProfileFromEnv(process.env));
+const PROFILE = catalogProfileFromEnv(process.env);
+const AVAILABLE_TOOLS = availableTools(PROFILE);
+const LISTED_TOOLS = PROFILE.moreTools ? listedTools(AVAILABLE_TOOLS) : AVAILABLE_TOOLS;
+const OPENS_MORE = LISTED_TOOLS.some((tool) => tool.name === MORE_TOOLS);
 // A warm engine keeps this process across its turns; the harness keeps
 // every per-turn limit, so nothing here counts.
 const CONTEXT = toolCallContextFromEnv(process.env);
@@ -57,13 +62,19 @@ async function handle(msg: Json) {
       ok(id, {});
       return;
     case "tools/list":
-      ok(id, { tools: AVAILABLE_TOOLS });
+      ok(id, { tools: LISTED_TOOLS });
       return;
     case "tools/call": {
-      const name = params.name as string;
+      let name = params.name as string;
+      let args = (params.arguments ?? {}) as Json;
+      if (name === MORE_TOOLS && OPENS_MORE) {
+        const opened = openTool(AVAILABLE_TOOLS, args);
+        if ("answer" in opened) return textResult(id, opened.answer, opened.isError);
+        ({ name, arguments: args } = opened.run);
+      }
       if (!AVAILABLE_TOOLS.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
       try {
-        const { text, isError, passthrough, endsTurn } = await callTool(name, (params.arguments ?? {}) as Json, CONTEXT);
+        const { text, isError, passthrough, endsTurn } = await callTool(name, args, CONTEXT);
         if (passthrough) ok(id, passthrough);
         else textResult(id, name === "tool_result_read" ? text : await capResult(text, CONTEXT), isError, endsTurn);
       } catch (e) {
