@@ -38,6 +38,18 @@ describe("turnRequest", () => {
     expect(request({ tools: { env: env({ OMB_SHOWN_PACKS: all }) } }).text).toBe("You are Ann.");
   });
 
+  it("names no tool the owner did not choose", () => {
+    const chosen = (selection: object) => request({ agents: true, threads: true, recall: true,
+      tools: { env: env({ OMB_SHOWN_PACKS: "base,teammates,routines", OMB_TOOL_SELECTION: JSON.stringify(selection) }) } }).text;
+    const only = chosen({ allow: ["mcp:agents:list_routines"] });
+    for (const name of ["start_thread", "list_threads", "session_search", "propose_routine"]) expect(only, name).not.toContain(name);
+    const less = chosen({ deny: ["mcp:agents:propose_routine_action"] });
+    expect(less).not.toContain("propose_routine_action");
+    // What does not speak of it is still said.
+    expect(less).toContain("Never replace a calendar rule");
+    expect(less).toContain(THREADS_PROMPT);
+  });
+
   it("keeps what changes during a chat out of the half that lasts", () => {
     const quiet = request({ agents: true }, { memory: " old" });
     const later = request({ agents: true }, { memory: " new", recent: " 2h ago", "missing-apps": " Mail is away." });

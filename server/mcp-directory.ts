@@ -65,6 +65,10 @@ export const LISTED_CHARS_MAX = 100_000;
  * server at every step, so three servers just under the limits above cost as
  * much as one far over them. */
 export const LISTED_TOGETHER_CHARS_MAX = 40_000;
+/** About what the directory's own three tools take. A server no larger is
+ * listed whatever stands beside it: searching it would send more, and cost
+ * steps on top. */
+export const DIRECTORY_CHARS = 2_500;
 export const SEARCH_LIMIT_DEFAULT = 8;
 export const SEARCH_LIMIT_MAX = 20;
 /** One match's description: one line. */
@@ -130,7 +134,7 @@ export function searchedTogether(sizes: ReadonlyMap<string, CatalogSize>, own: C
   return [...sizes].sort(([a, x], [b, y]) => x.chars - y.chars || (a < b ? -1 : 1)).filter(([, size]) => {
     tools += size.tools;
     chars += size.chars;
-    return tools > LISTED_TOOLS_MAX || chars > LISTED_TOGETHER_CHARS_MAX;
+    return tools > LISTED_TOOLS_MAX || (chars > LISTED_TOGETHER_CHARS_MAX && size.chars > DIRECTORY_CHARS);
   }).map(([name]) => name);
 }
 
