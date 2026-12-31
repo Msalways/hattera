@@ -32,6 +32,9 @@ export interface OwnerPool {
    * alone; null when none of them stands in one. A removed one is left out. */
   first(keys: readonly PoolKey[]): PoolKey | null;
   get(key: PoolKey): { status: PoolEntryStatus } | null;
+  /** Whether any level holds a model. While one does, Hattera gives no work to
+   * a model that stands in none (routing/router.ts inNoLevel). */
+  anyPlaced(): boolean;
   /** The accounts with models in the pool, in the order they were added. */
   accountOrder(): string[];
   /** The model an account starts on, by its exact id where there is one. */

@@ -332,12 +332,15 @@ describe("which engines review", () => {
   it("follows the owner's levels when the routing spine is on, never using a removed entry or an account that waits for the owner's yes", () => {
     const order = ["y", "x"];
     const pool = {
+      anyPlaced: () => true,
       first: (keys: readonly { instanceId: string; model: string; variant: string }[]) => order.map((id) => keys.find((key) => key.instanceId === id)).find((key) => key) ?? null,
       get: ({ instanceId }: { instanceId: string }) => (instanceId === "unlisted" ? null : { status: instanceId === "z" ? "removed_by_owner" as const : "in_pool" as const }),
       startsOn: (instance: { models: Parameters<typeof startModel>[0] }) => startModel(instance.models), accountOrder: () => [],
       waitsForYes: ({ instanceId }: { instanceId: string }) => instanceId === "paid",
     };
     const engines = [engine("lead", { review: undefined }), engine("x", { models: priced("x-model", 0.1) }), engine("unlisted"), engine("y", { models: priced("y-model", 9) }), engine("z"), engine("paid")];
-    expect(ids(chooseReviewers("lead", engines, { pool }))).toEqual(["y*", "x*", "unlisted*"]);
+    // One that stands in no level reviews nothing, unless no level holds a model.
+    expect(ids(chooseReviewers("lead", engines, { pool }))).toEqual(["y*", "x*"]);
+    expect(ids(chooseReviewers("lead", engines, { pool: { ...pool, anyPlaced: () => false } }))).toEqual(["y*", "x*", "unlisted*"]);
   });
 });

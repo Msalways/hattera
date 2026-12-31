@@ -105,6 +105,8 @@ export interface PoolStore {
   /** Which of these models normal work would go to first, by the levels
    * alone (default-model-selection.ts OwnerPool). */
   first(keys: readonly PoolKey[]): PoolKey | null;
+  /** Whether any level holds a model (OwnerPool). */
+  anyPlaced(): boolean;
   /** The accounts with models in the pool, in the order they were added. */
   accountOrder(): string[];
   /** The model an account starts on: its engine's default, by the exact id
@@ -1102,6 +1104,10 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
       const order = levelsFrom(DEFAULT_LEVEL).flatMap((level) => groups[level]);
       const wanted = new Map(keys.toReversed().map((key) => [keyOf(key.instanceId, key.variant ? key.model : standIn(key.instanceId, key.model), key.variant), key]));
       return order.flatMap((key) => wanted.get(keyOf(key.instanceId, key.model, key.variant)) ?? [])[0] ?? null;
+    },
+    anyPlaced() {
+      const groups = keysOf(stored(rows()));
+      return LEVELS.some((level) => groups[level].length > 0);
     },
     startsOn,
     isOwnChoice: ({ instanceId, model }) => row({ instanceId, model, variant: "" })?.own_choice === 1,

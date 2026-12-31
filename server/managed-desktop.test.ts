@@ -337,7 +337,7 @@ it("sends new bots to a Company model that can run while enrolled, and disconnec
   expect(selectDefaultModelSelection(await described(), undefined, { company })).toEqual({ instanceId: "", model: "" });
   // The owner's levels order them: Company Claude stands first.
   const pool = { first: (keys: readonly { instanceId: string; model: string; variant: string }[]) => keys.find((key) => key.instanceId === companyClaude) ?? null,
-    get: () => ({ status: "in_pool" as const }), startsOn: (instance: { models: Parameters<typeof startModel>[0] }) => startModel(instance.models), accountOrder: () => [], waitsForYes: () => false };
+    get: () => ({ status: "in_pool" as const }), anyPlaced: () => true, startsOn: (instance: { models: Parameters<typeof startModel>[0] }) => startModel(instance.models), accountOrder: () => [], waitsForYes: () => false };
   expect(selectDefaultModelSelection(await described(), undefined, { company, pool })).toEqual({ instanceId: companyClaude, model: "claude-fixture" });
   expect(selectDefaultModelSelection(await described(true), undefined, { company }).instanceId).toBe("personal");
   const personalBot = store.createBot({ modelSelection: { instanceId: "personal", model: "fake-default" } });

@@ -22,8 +22,12 @@
 // limit; work handed out at the same time goes to the account that has the
 // least of it, in the list's order. An older version runs only while its
 // newer one cannot. When none in the level can run: the levels above,
-// nearest first, then those below, then what stands in no level. An empty
-// level reads the same way.
+// nearest first, then those below. An empty level reads the same way. What
+// stands in no level gets no work by itself: nobody said what it is good for.
+// When nothing in the levels can run, the work waits for a limit to end
+// (hold.ts) or is refused with what the owner can do. Only while no level
+// holds a model at all does work go to what is there. A person may choose any
+// model for a conversation (usable.ts), which never comes here.
 //
 // A check of finished work (reviewOrder) follows the same order: what cannot
 // run is out, then the level sets the lowest that may take it (the work's own,
@@ -238,7 +242,7 @@ export interface RouteConstraints {
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before", "newer-version", "failed-check", "too-easy"] as const;
+export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before", "newer-version", "failed-check", "too-easy", "not-placed"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -456,6 +460,17 @@ function readyOf(world: RouterWorld, role: RolePolicy, constraints: RouteConstra
   return { ready: current, excluded };
 }
 
+/** What stands in no level. It may take work only while no level holds a model
+ * at all. Else it is left out, and never as something to wait for: a limit of
+ * its account that ends changes nothing. A cause the owner can end is kept. */
+function inNoLevel(world: RouterWorld, role: RolePolicy, constraints: RouteConstraints, placed: ReadonlySet<PoolEntry>, engines: ReadonlyMap<string, EngineCapability>): Found {
+  const found = readyOf(world, role, constraints, world.pool.entries.filter((entry) => !placed.has(entry)), null, engines);
+  if (placed.size === 0) return found;
+  const notPlaced = { level: null, code: "not-placed" as const, detail: EXCLUDED["not-placed"].words };
+  return { ready: [], excluded: [...found.ready.map(({ entry }) => ({ key: keyOf(entry), vendor: entry.vendor, ...notPlaced })),
+    ...found.excluded.map((out) => (comesBack(out, world.engines) ? { key: out.key, vendor: out.vendor, ...notPlaced } : out))] };
+}
+
 interface Built {
   list: CandidateList;
   ready: Ready[];
@@ -483,7 +498,7 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
     return [level, found];
   })) as Record<Level, Found>;
   if (constraints.review) {
-    const loose = readyOf(world, role, constraints, pool.entries.filter((entry) => !placed.has(entry)), null, engines);
+    const loose = inNoLevel(world, role, constraints, placed, engines);
     return reviewOrder(world, role, constraints.review, constraints.related ?? [], profile.highRisk === true, levels, loose);
   }
   const start = saidStart(role, profile);
@@ -501,7 +516,7 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   const excluded = told.flatMap((level) => levels[level].excluded);
   if (used === null && !profile.only) {
     // Nothing in any level: what stands in none, in the order it was found.
-    const rest = readyOf(world, role, constraints, pool.entries.filter((entry) => !placed.has(entry)), null, engines);
+    const rest = inNoLevel(world, role, constraints, placed, engines);
     if (profile.highRisk) excluded.push(...[...LEVELS.filter((level) => !may(level)).flatMap((level) => levels[level].ready), ...rest.ready].map(tooEasy));
     else ready.push(...rest.ready);
     excluded.push(...rest.excluded);
@@ -584,8 +599,8 @@ function reviewOrder(world: RouterWorld, role: RolePolicy, review: NonNullable<R
   const all = [...order.flatMap((found) => levels[found].ready), ...loose.ready].map((item, index) => ({ item, rank: [...rank(item), index] }));
   all.sort((a, b) => a.rank.map((value, index) => value - b.rank[index]!).find((difference) => difference !== 0) ?? 0);
   const may = highRiskMay(pool, levels);
-  // What stands in no level is all there is when no level has anything.
-  const allowed = (item: Ready) => (!highRisk || may(item.level)) && (item.level === null ? standing === undefined : at(item.level) <= at(level));
+  // What stands in no level is there only while no level holds anything (inNoLevel).
+  const allowed = (item: Ready) => (!highRisk || may(item.level)) && (item.level === null || at(item.level) <= at(level));
   const ready = all.map(({ item }) => item).filter(allowed);
   const excluded = [...order.flatMap((found) => levels[found].excluded), ...loose.excluded,
     ...all.filter(({ item }) => !allowed(item)).map(({ item }) => tooEasy(item))];
@@ -769,6 +784,7 @@ const EXCLUDED: Record<ExclusionCode, { words: string; fix: string | null }> = {
   "newer-version": { words: "its newer version runs", fix: null },
   "too-easy": { words: "it stands below the lowest level this work may go to", fix: "put a model in the work's level or above" },
   "failed-check": { words: "its result for this work failed a check", fix: null },
+  "not-placed": { words: "it stands in no level", fix: "put a model in a level" },
 };
 const wordsOf = (excluded: readonly Exclusion[]) => [...new Set(excluded.map((found) => EXCLUDED[found.code].words))].join("; ");
 /** When the first limit that keeps an entry out ends, when one says so. */
@@ -787,9 +803,9 @@ function whyChosen(pool: PoolResponse, built: Built, chosen: Ready, constraints:
   if (used !== start.level) {
     const walk = levelsFrom(start.level);
     const tried = walk.slice(0, used === null ? undefined : walk.indexOf(used)).filter((level) => pool.groups[level].length > 0);
-    if (!tried.includes(start.level)) said.push(`${levelName(start.level)} is empty`);
+    if (used !== null && !tried.includes(start.level)) said.push(`${levelName(start.level)} is empty`);
     if (tried.length) said.push(`nothing in ${tried.map(levelName).join(", ")} can run now (${wordsOf(list.excluded.filter((found) => found.level !== null && tried.includes(found.level)))})`);
-    said.push(used === null ? "so a model that stands in no level took it" : `so ${levelName(used)} took it`);
+    said.push(used === null ? "no level holds a model yet, so one that stands in none took it" : `so ${levelName(used)} took it`);
   }
   if (chosen.level !== null && !(start.reordered && chosen.level === start.level)) {
     const order = pool.groups[chosen.level];
@@ -815,7 +831,10 @@ export function decide(world: RouterWorld, request: DecideRequest): Decided {
   const name = brandFree ?? keyText;
   if (!ready.length) {
     const fixes = [...new Set(list.excluded.map((found) => EXCLUDED[found.code].fix).filter((fix) => fix !== null))];
-    return refuse("no-candidates", `No model can do the ${request.role.roleId} role's work now${list.excluded.length ? `: ${list.excluded.map((excluded) => `${name(excluded.key)} (${excluded.code})`).join(", ")}` : ""}.${limitEnds(world, list.excluded)} The owner can ${(fixes.length ? fixes : [SIGN_IN]).join("; or ")} (Settings, AI, Model routing).`);
+    // An account can list dozens of models nobody placed: counted, not named.
+    const loose = list.excluded.filter((excluded) => excluded.code === "not-placed").length;
+    const out = [...list.excluded.filter((excluded) => excluded.code !== "not-placed").map((excluded) => `${name(excluded.key)} (${excluded.code})`), ...(loose ? [`${loose} in no level`] : [])];
+    return refuse("no-candidates", `No model can do the ${request.role.roleId} role's work now${out.length ? `: ${out.join(", ")}` : ""}.${limitEnds(world, list.excluded)} The owner can ${(fixes.length ? fixes : [SIGN_IN]).join("; or ")} (Settings, AI, Model routing).`);
   }
   const pickIndex = request.pick ? ready.findIndex((item) => sameKey(item.entry, request.pick!)) : 0;
   if (pickIndex < 0) {
@@ -827,7 +846,7 @@ export function decide(world: RouterWorld, request: DecideRequest): Decided {
       return refuse("not-a-candidate", `${name(pick)} is in ${levelName(level)}, below ${levelName(start.floor)}: ${profile.highRisk ? "high-risk work never runs there" : "work runs there only when a check of the project's or a review by another bot will judge the result, and nothing will judge this"}. Pick one of the candidates.`);
     }
     if (level !== null) return refuse("evidence-required", `${name(pick)} is in ${levelName(level)}, above this work's level (${levelName(start.level)}). Work goes above its level only after a run of it failed a check (delegate again with previous_run), or when the owner changes its level. A reason alone is not enough.`);
-    return refuse("not-a-candidate", world.pool.entries.some((entry) => sameKey(entry, pick)) ? `${name(pick)} stands in no level, so it takes work only when nothing else can run; the owner places it. Pick one of the candidates.` : `${name(pick)} is not in the model pool. Pick one of the candidates.`);
+    return refuse("not-a-candidate", world.pool.entries.some((entry) => sameKey(entry, pick)) ? `${name(pick)} stands in no level, so no work is handed to it; the owner can place it. Pick one of the candidates.` : `${name(pick)} is not in the model pool. Pick one of the candidates.`);
   }
   const chosen = ready[pickIndex]!;
   const concerns: RouteConcern[] = [];

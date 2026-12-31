@@ -74,6 +74,14 @@ function cliOfRaw(raw: unknown): string | undefined {
 /** One instance's snapshot reads: the kept value, and the read running now.
  * `seq` orders reads by when they started, so an older one landing last
  * never overwrites a newer one. */
+/** The waits between looks at a program that just worked and is not found: 15
+ * seconds together, longer than an update takes to put the new one there. */
+const LOOK_AGAIN_MS = [1_000, 2_000, 4_000, 8_000] as const;
+/** The read found no program that answers. Not so when the engine said
+ * something itself: a version, a sign-in it lacks, or that nobody knows. */
+const programGone = (snapshot: ProviderSnapshot): boolean =>
+  snapshot.state === "unavailable" && !snapshot.unconfirmed && !snapshot.version && snapshot.authenticated === undefined;
+
 interface SnapshotRead {
   instance: ProviderInstance;
   at: number;
@@ -115,6 +123,7 @@ export class ProviderRegistry {
   /** Told each time a live instance's state is read anew. */
   private readonly onSnapshot: ((instanceId: InstanceId, snapshot: ProviderSnapshot) => void) | undefined;
   private readonly keptAnswers: import("../kept-answers.ts").KeptAnswers | undefined;
+  private readonly lookAgainMs: readonly number[];
   private readonly observeModelFact: ((instanceId: InstanceId, model: string, fact: ObservedModelFact) => void) | undefined;
 
   constructor(drivers: readonly AnyProviderDriver[], options: {
@@ -127,7 +136,10 @@ export class ProviderRegistry {
     /** Keeps a fact a live instance learned about one of its models. */
     keptAnswers?: import("../kept-answers.ts").KeptAnswers;
     observeModelFact?: (instanceId: InstanceId, model: string, fact: ObservedModelFact) => void;
+    /** The waits between looks at a program that just worked and is gone. */
+    lookAgainMs?: readonly number[];
   } = {}) {
+    this.lookAgainMs = options.lookAgainMs ?? LOOK_AGAIN_MS;
     this.observeModelFact = options.observeModelFact;
     this.keptAnswers = options.keptAnswers;
     this.enginesBaseDir = options.enginesBaseDir;
@@ -261,9 +273,20 @@ export class ProviderRegistry {
     this.snapshotReads.set(instanceId, read);
     const seq = ++read.seq;
     const pending = (async () => {
+      const failed = (error: unknown): ProviderSnapshot => ({ state: "unavailable", reason: error instanceof Error ? error.message : String(error) });
       let value: ProviderSnapshot;
       try { value = await instance.snapshot(); }
-      catch (error) { value = { state: "unavailable", reason: error instanceof Error ? error.message : String(error) }; }
+      catch (error) { value = failed(error); }
+      // A program that just worked and is not found now is most often being
+      // replaced by its own update: gone for seconds. One failed look does not
+      // make it missing, whichever provider it is.
+      if (read.value?.state === "available" && this.cliSetting(instanceId, this.driversByKind.get(instance.driverKind))) {
+        for (const wait of this.lookAgainMs) {
+          if (!programGone(value) || this.get(instanceId) !== instance) break;
+          await new Promise((resolve) => { setTimeout(resolve, wait); });
+          value = await instance.snapshot().catch(failed);
+        }
+      }
       if (this.get(instanceId) === instance && seq > read.valueSeq) {
         read.value = value; read.valueSeq = seq; read.valueGeneration = generation; read.at = Date.now(); this.lastSnapshots.set(instanceId, value);
         this.engineMoved(instanceId, instance, value);

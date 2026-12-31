@@ -364,10 +364,14 @@ describe("the reviewer's model: at the work's level or above, and among those an
     expect(chosen(pick([FULL_POOL[1]!], { failed }))).toBe("acct-b/beta-1");
   });
 
-  it("a model that stands in no level reviews only when no level has any that can", () => {
+  it("a model that stands in no level reviews only while no level holds a model", () => {
     const loose = { ...entry("acct-b", "beta-1", "vendor-b", "standard"), tier: null };
     expect(chosen(pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), loose]))).toBe("acct-a/alpha-1");
     expect(pick([loose])).toMatchObject({ ok: true, decision: { chosen: { model: "beta-1", level: null }, concerns: ["fallback"] } });
+    // The placed one is at its limit: the check waits for it.
+    const limited = pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), loose], {}, { quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key),
+      ...(key.instanceId === "acct-a" ? { refusal: { reason: "limit" as const, until: null } } : {}) }), snapshotAt: () => null } });
+    expect(limited).toMatchObject({ ok: false, passing: true });
   });
 
   it("never takes the lead's reserved quota share: an account kept for the lead is no candidate", () => {
