@@ -34,6 +34,7 @@ export function watchTroubleWords({ why, app, file }: { why: WatchTrouble; app: 
     case "refused": return `${app} does not let Hattera read this.`;
     case "busy": return `${app} asks for fewer questions.${doing === "watch" ? " Hattera waits longer and tries again." : ""}`;
     case "unreachable": return `${app} cannot be reached.${doing === "watch" ? " Hattera tries again." : ""}`;
+    case "error": return `${app} answered with an error.${doing === "watch" ? " Hattera tries again." : ""}`;
     case "changed": return `${app} answers in another way than before, so Hattera cannot read it.`;
     case "gone": return `the connection to ${app}, or what was ${doing === "watch" ? "watched" : "asked for"} there, is gone.`;
     case "unavailable": return `nothing here can ${doing} ${app}.`;

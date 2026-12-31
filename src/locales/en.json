@@ -4678,6 +4678,7 @@
   "routines.watch.refused": "{app} does not let Hattera read this.",
   "routines.watch.busy": "{app} asks for fewer questions. Hattera waits longer and tries again.",
   "routines.watch.unreachable": "{app} cannot be reached. Hattera tries again.",
+  "routines.watch.error": "{app} answered with an error. Hattera tries again.",
   "routines.watch.changed": "{app} answers in another way than before, so Hattera cannot read it.",
   "routines.watch.gone": "The connection to {app}, or what was watched there, is gone.",
   "routines.watch.unavailable": "Nothing here can watch {app}. Connect it, or choose another start.",

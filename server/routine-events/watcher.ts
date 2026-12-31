@@ -5,6 +5,8 @@
 //
 // An app that cannot be watched is never silent: the routine says since when
 // and why, and the person is told once.
+import { createHash } from "node:crypto";
+
 import { firstUnmet } from "../../shared/routine-conditions.ts";
 import { EVENT_MAX_AGE_MS, LOOK_MINUTES, START_LIMITS, type AppStart, type OfferedStart, type WatchTrouble } from "../../shared/routine-starts.ts";
 import { appStarts, type RoutineVersion } from "../../shared/routine-version.ts";
@@ -27,7 +29,7 @@ const LONGEST_WAIT_MS = HOUR;
 /** A trouble that may pass is told after this many looks, or this long. */
 const TOLD_AFTER_LOOKS = 3, TOLD_AFTER_MS = 15 * MINUTE;
 const UNREADABLE = "What started this run can no longer be read, so it did not start";
-const PASSES: ReadonlySet<WatchTrouble> = new Set(["busy", "unreachable"]);
+const PASSES: ReadonlySet<WatchTrouble> = new Set(["busy", "unreachable", "error"]);
 /** What is wrong with a whole connection, not with one thing in the app. */
 const OF_CONNECTION: ReadonlySet<WatchTrouble> = new Set(["signed-out", "busy", "unreachable", "unavailable"]);
 const isTold = (row: WatchRow | undefined, why: WatchTrouble) => row !== undefined && row.told.length > 0 && row.failure === why;
@@ -433,7 +435,11 @@ export class RoutineWatcher {
     return this.options.manager().wantedWatches()?.some((one) => nameOf(one) === nameOf(watch) && one.since === watch.since) === true;
   }
   private nextLook(source: EventSource, watch: Watch, now: number): number | undefined {
-    return source.arrives(watch.start) ? undefined : now + everyOf(watch);
+    if (source.arrives(watch.start)) return undefined;
+    // At times all starts of a connection have in common, so that one answer
+    // can do for them, and not every connection in the same second.
+    const every = everyOf(watch), offset = createHash("sha256").update(watch.start.connection ?? "").digest().readUInt32BE(0) % (LOOK_MINUTES.usual * MINUTE);
+    return offset + (Math.floor((now - offset) / every) + 1) * every;
   }
 
   private async beginWatch(store: RoutineEventStore, watch: WantedWatch): Promise<void> {
@@ -502,7 +508,7 @@ export class RoutineWatcher {
       if (!source) throw new WatchProblem("unavailable");
       look = checked(await inTime((signal) => source.catchUp(watch, row.bookmark, signal)));
       const wrong = source.arrives(watch.start) ? source.health(watch) : null;
-      if (wrong) trouble = new WatchProblem(wrong);
+      trouble = look.trouble ?? (wrong ? new WatchProblem(wrong) : undefined);
     } catch (error) { trouble = troubleOf(error); }
     // It went off or was deleted while the app answered, or all stands still.
     if (this.halted || !this.stillWanted(watch)) return;
@@ -687,7 +693,7 @@ function checked(look: Look, most = MOST_PER_LOOK): Look {
   if (!Array.isArray(events) || !events.every((event) => typeof event?.key === "string" && event.key && event.key.length <= 1_000 && Number.isFinite(event.at)
     && (event.dueAt === undefined || Number.isFinite(event.dueAt)) && event.fields && typeof event.fields === "object")) throw new WatchProblem("changed");
   if (events.length <= most) return look;
-  return { events: [...events].sort((a, b) => a.at - b.at).slice(-most), bookmark: look.bookmark, more: true };
+  return { ...look, events: [...events].sort((a, b) => a.at - b.at).slice(-most), more: true };
 }
 
 /** SQLite's numbers for what is wrong with a statement or its values. */

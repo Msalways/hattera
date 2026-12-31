@@ -38,6 +38,9 @@ export interface Look {
   bookmark?: string;
   /** There was more than it could read, so some may be missing. */
   more?: true;
+  /** What went wrong after this much was read. It is kept all the same, and the
+   * bookmark goes with it. */
+  trouble?: WatchProblem;
 }
 
 /** Why a source cannot do what it was asked, in a form the screen has words for. */

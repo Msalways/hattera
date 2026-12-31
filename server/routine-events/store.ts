@@ -19,7 +19,7 @@ export const TOO_OLD = "What started this run was too old by the time it could s
 const FIELDS_KEPT_MS = 30 * DAY_MS;
 const SEEN_KEPT_MS = 90 * DAY_MS;
 /** The app's clock and this one are not the same. */
-const CLOCK_SLACK_MS = 2 * 60_000;
+export const CLOCK_SLACK_MS = 2 * 60_000;
 const MAX_TEXT = 20_000, MAX_ITEMS = 200, MAX_FIELDS = 100;
 
 export interface WatchRow extends Watch {
@@ -136,7 +136,7 @@ export class RoutineEventStore {
     this.together(() => {
       this.settleWaiting(watch, "stopped", now);
       this.db.prepare(`INSERT OR REPLACE INTO routine_watches (routine_id, start_key, since, counts_from, state, start, bookmark, looked_at, next_look_at, missed_at)
-        VALUES (?, ?, ?, ?, 'on', ?, ?, ?, ?, ?)`).run(watch.routineId, watch.key, since, Math.min(since, now), JSON.stringify(watch.start), present.bookmark ?? null, now, nextLookAt ?? null, null);
+        VALUES (?, ?, ?, ?, 'on', ?, ?, ?, ?, ?)`).run(watch.routineId, watch.key, since, Math.min(since, now), JSON.stringify(watch.start), present.bookmark ?? null, now, nextLookAt ?? null, present.more ? now : null);
       for (const event of present.events) {
         const counts = event.dueAt !== undefined ? event.dueAt > now : event.at > since + CLOCK_SLACK_MS && event.at <= now;
         this.write(watch, event, !counts ? "before" : event.own && event.dueAt === undefined ? "own" : "waiting", now);
@@ -172,7 +172,8 @@ export class RoutineEventStore {
   }
 
   /** What came to light, with the bookmark that says so: both or neither.
-   * False when this start is not watched since then any more. */
+   * False when this start is not watched since then any more. After a look that
+   * did not get to its end (`trouble`) what is wrong there stays as it was. */
   save(watch: Watch, since: number, look: Look, now: number, looked?: { nextLookAt: number | undefined }): boolean {
     return this.together(() => {
       const row = this.watch(watch);
@@ -180,7 +181,10 @@ export class RoutineEventStore {
       for (const event of look.events) {
         this.write(watch, event, event.dueAt !== undefined ? "waiting" : event.own ? "own" : event.at < row.countsFrom - CLOCK_SLACK_MS ? "before" : "waiting", now);
       }
-      if (looked) {
+      if (look.trouble) {
+        this.db.prepare("UPDATE routine_watches SET bookmark = COALESCE(?, bookmark), missed_at = COALESCE(?, missed_at) WHERE routine_id = ? AND start_key = ?")
+          .run(look.bookmark ?? null, look.more ? now : null, watch.routineId, watch.key);
+      } else if (looked) {
         this.db.prepare(`UPDATE routine_watches SET bookmark = COALESCE(?, bookmark), looked_at = ?, next_look_at = ?, missed_at = COALESCE(?, missed_at),
           failing_since = NULL, failures = 0, failure = NULL, told = '[]' WHERE routine_id = ? AND start_key = ?`)
           .run(look.bookmark ?? null, now, looked.nextLookAt ?? null, look.more ? now : null, watch.routineId, watch.key);
@@ -190,13 +194,14 @@ export class RoutineEventStore {
   }
 
   /** An event known already stays what it became. Only what is still ahead is
-   * read anew, and waits again after its routine was off or it was called off. */
+   * read anew, and waits again after its routine was off or it was called off.
+   * That it was seen is noted once a day: many apps list the same at each look. */
   private write(watch: Watch, event: FoundEvent, outcome: RoutineEventOutcome, now: number): void {
     const waits = outcome === "waiting";
     const kept = waits ? clipped(event.fields) : null;
     const fields = kept && JSON.stringify(kept.fields), cut = kept?.cut.length ? JSON.stringify(kept.cut) : null;
     this.db.prepare(`INSERT INTO routine_events (id, routine_id, start_key, event_key, what, happened_at, due_at, saved_at, seen_at, fields, cut, outcome, settled_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at WHERE seen_at < excluded.seen_at - ${DAY_MS}`)
       .run(eventId(watch, event.key), watch.routineId, watch.key, event.key, `${watch.start.app}: ${watch.start.start}`, event.at, event.dueAt ?? null, now, now,
         fields, cut, outcome, waits ? null : now);
     if (waits && event.dueAt !== undefined && event.at > now) {

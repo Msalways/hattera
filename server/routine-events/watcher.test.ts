@@ -13,6 +13,7 @@ import { HdbOpenError, openHdb } from "../hdb/open.ts";
 import { changeRoutineFromScreen, ROUTINE_RESTARTED, RoutineManager } from "../routines.ts";
 import { WatchProblem, type EventSource, type FoundEvent, type Look, type SourceListener, type Watch } from "./source.ts";
 import { RoutineEventStore } from "./store.ts";
+import { watchTroubleWords } from "./trouble.ts";
 import { RoutineWatcher } from "./watcher.ts";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
@@ -28,6 +29,13 @@ class InventedApp implements EventSource {
   items: FoundEvent[] = [];
   trouble: WatchProblem | Error | null = null;
   wrong: WatchTrouble | null = null;
+  /** It read what is new, and then something went wrong. */
+  partly: WatchProblem | null = null;
+  /** The first look could not read everything. */
+  moreAtFirst = false;
+  /** When it was looked at. */
+  times: number[] = [];
+  clock = () => 0;
   begun: string[] = [];
   stopped: string[] = [];
   looks = 0;
@@ -47,7 +55,7 @@ class InventedApp implements EventSource {
     const events = [...this.items];
     this.begun.push(watch.routineId);
     this.duringBegin?.();
-    return { events, bookmark: String(events.length) };
+    return { events, bookmark: String(events.length), ...(this.moreAtFirst ? { more: true as const } : {}) };
   }
   async stop(watch: Watch) {
     if (this.stopTrouble) throw this.stopTrouble;
@@ -55,10 +63,11 @@ class InventedApp implements EventSource {
   }
   async catchUp(_watch: Watch, bookmark: string | undefined): Promise<Look> {
     this.looks++;
+    this.times.push(this.clock());
     this.duringLook?.();
     if (this.trouble) throw this.trouble;
     // Tells the last one again, as many apps do.
-    return { events: this.items.slice(Math.max(0, Number(bookmark ?? 0) - 1)), bookmark: String(this.items.length) };
+    return { events: this.items.slice(Math.max(0, Number(bookmark ?? 0) - 1)), bookmark: String(this.items.length), ...(this.partly ? { trouble: this.partly } : {}) };
   }
   health() { return this.wrong; }
   async again(_watch: Watch, event: { key: string }) {
@@ -133,6 +142,7 @@ function harness() {
     runs: () => h.manager.listRuns(),
     one: (id: string) => h.manager.listRoutines().find((routine) => routine.id === id)!,
   };
+  post.clock = code.clock = () => h.now;
   const close = h.open();
   return Object.assign(h, { close });
 }
@@ -875,6 +885,57 @@ describe("an app that cannot be watched", () => {
     expect(h.store.missedAt(id)).toBe(start + 5 * MINUTE);
   });
 
+  it("says so too when that was at the first look", async () => {
+    const h = await ready();
+    h.post.moreAtFirst = true;
+    expect(h.store.missedAt(await h.on())).toBe(start);
+  });
+
+  it("gets a little time after an answer that says it failed, and is told in words of its own", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.trouble = new WatchProblem("error");
+    await h.at(start + 5 * MINUTE);
+    await h.at(start + 10 * MINUTE);
+    expect(h.told).toEqual([]);
+    for (let minute = 11; minute <= 40; minute++) await h.at(start + minute * MINUTE);
+    expect(h.told).toEqual(["Postbox: error"]);
+    expect(watchTroubleWords(h.one(id).notWatching!)).toBe("Postbox answered with an error. Hattera tries again.");
+  });
+
+  it("keeps what a look read before something went wrong in it, and goes on from there", async () => {
+    const h = await ready();
+    const id = await h.on();
+    h.post.partly = new WatchProblem("busy", 30 * MINUTE);
+    h.post.items.push(mail("first", start + MINUTE));
+    await h.at(start + 5 * MINUTE);
+    expect(h.outcomes(id)).toEqual(["started"]);
+    expect(h.store.watches()[0]).toMatchObject({ bookmark: "1", failures: 1, failure: "busy" });
+    expect(h.told).toEqual([]);
+    for (let minute = 6; minute <= 34; minute++) await h.at(start + minute * MINUTE);
+    expect(h.post.looks).toBe(1);
+    for (let minute = 35; minute <= 100; minute++) await h.at(start + minute * MINUTE);
+    expect(h.told).toEqual(["Postbox: busy"]);
+    h.post.partly = null;
+    for (let minute = 101; minute <= 170; minute++) await h.at(start + minute * MINUTE);
+    expect(h.one(id).notWatching).toBeUndefined();
+    expect(h.store.watches()[0]!.failures).toBe(0);
+  });
+
+  it("is looked at together for every routine that starts from it, whenever each was turned on", async () => {
+    const h = await ready();
+    await h.on();
+    // In small steps, since a jump of the clock looks at everything.
+    for (let step = 1; step <= 13; step++) await h.at(start + step * 10_000);
+    await h.on({ name: "Second" });
+    for (let step = 14; step <= 200; step++) await h.at(start + step * 10_000);
+    const late = h.post.times.filter((time) => time > start + 6 * MINUTE);
+    const each = [...new Set(late)];
+    expect(late).toHaveLength(2 * each.length);
+    expect(each.length).toBeGreaterThan(3);
+    expect(each.slice(1).every((time, at) => time - each[at]! === 5 * MINUTE)).toBe(true);
+  });
+
   it("does not hold up another app", async () => {
     const h = await ready();
     const id = await h.on({ starts: [mailStart, requestStart] });
@@ -883,6 +944,23 @@ describe("an app that cannot be watched", () => {
     await h.at(start + 3 * HOUR);
     expect(h.outcomes(id)).toEqual(["started"]);
     expect(h.one(id).notWatching).toMatchObject({ app: "Postbox" });
+  });
+});
+
+describe("what an app lists again and again", () => {
+  it("is noted as seen once a day, and kept as long as it is listed", async () => {
+    const h = await ready();
+    h.post.items.push(mail("old", start - HOUR));
+    const id = await h.on();
+    const seen = () => h.db.prepare("SELECT seen_at FROM routine_events WHERE routine_id = ?").get(id)!.seen_at;
+    await h.at(start + 5 * HOUR);
+    expect(seen()).toBe(start);
+    await h.at(start + 25 * HOUR);
+    expect(seen()).toBe(start + 25 * HOUR);
+    for (let day = 2; day <= 120; day += 1) await h.at(start + day * 24 * HOUR);
+    h.store.clean(h.now);
+    await h.at(h.now + HOUR);
+    expect(h.runs()).toEqual([]);
   });
 });
 

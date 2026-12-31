@@ -29,11 +29,12 @@ export const START_LIMITS = { perHour: 10, perDay: 50, max: 1_000 } as const;
 export const EVENT_MAX_AGE_MS = 12 * 60 * 60_000;
 
 /** Why an app cannot be watched. `busy`: it asks for fewer questions.
+ * `error`: it answered that this failed, which may pass.
  * `changed`: its answer is not what it was, so nothing can be read from it.
  * `gone`: the connection or what was watched is not there any more.
  * `unavailable`: nothing here can watch this app.
  * `no-store`: Hattera cannot use the file in which it keeps what it saw. */
-export const WATCH_TROUBLES = ["signed-out", "refused", "busy", "unreachable", "changed", "gone", "unavailable", "no-store"] as const;
+export const WATCH_TROUBLES = ["signed-out", "refused", "busy", "unreachable", "error", "changed", "gone", "unavailable", "no-store"] as const;
 export type WatchTrouble = typeof WATCH_TROUBLES[number];
 /** What is wrong with that file, when it is one of these: the disk is `full`,
  * the file is `damaged`, or a `newer` Hattera made it. */
