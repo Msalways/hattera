@@ -8767,9 +8767,11 @@ describe("harness HTTP API", () => {
       let system = (await readJsonFileWhenReady<{ systemPrompt: string }>(fakeClaudeDump, 15_000)).systemPrompt;
       expect(system.startsWith("You are Blank, a personal bot in Hattera.")).toBe(true);
       expect(system).not.toContain("at most four questions");
-      expect(system).toContain("propose_profile");
+      // How a profile is changed stands with that tool, in the menu (packs.ts).
+      expect(system).not.toContain("propose_profile");
 
       const preview = await api("GET", `/api/bots/${bot.id}/system-prompt`);
+      expect(preview.body.tools.waiting).toContain("propose_profile");
       expect(preview.body.sections.map((s: { id: string }) => s.id)).not.toContain("setup");
 
       expect((await api("POST", `/api/bots/${bot.id}/interrupt`)).status).toBe(200);
