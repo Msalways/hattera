@@ -8,7 +8,7 @@ import type { AskApp, ConnectionGateway } from "../../connections/gateway.ts";
 import { ConnectionCallError, NotLooked } from "../../connections/types.ts";
 import type { McpServerSpec } from "../../contracts.ts";
 import { type EventSource, type Look, type Watch, WatchProblem } from "../source.ts";
-import { answered, type AskPage, type InTime, type Read, readFirst, readLately, readMark, readNext, wordAt } from "./read.ts";
+import { type AskPage, type InTime, type Read, readFirst, readLately, readMark, readNext } from "./read.ts";
 import { LIST_ROWS, type ListRow } from "./rows.ts";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
@@ -16,7 +16,7 @@ const MINUTE = 60_000, HOUR = 60 * MINUTE;
 const SHARED_MS = MINUTE;
 const LONGEST_WAIT_MS = 24 * HOUR;
 /** What a later look may wait for its lists. The rest of its minute (trouble.ts)
- * is for the account, and for keeping what was read. */
+ * is for keeping what was read. */
 const MOST_MS = 40_000;
 
 export interface LookingOptions {
@@ -45,8 +45,6 @@ export class LookingSource implements EventSource {
   /** Connections that gave no answer in time just now, so that not each
    * routine there waits for it: to nothing at all, or only to what is older. */
   private readonly silent = new Map<string, { until: number; wholly: boolean }>();
-  /** Who the account of a connection was when it was last asked. */
-  private readonly accounts = new Map<string, string>();
 
   constructor(options: LookingOptions) {
     this.options = options;
@@ -73,7 +71,7 @@ export class LookingSource implements EventSource {
   }
   catchUp(watch: Watch, bookmark: string | undefined, signal: AbortSignal): Promise<Look> {
     const now = this.now(), mark = readMark(bookmark, now);
-    return this.read(watch.start, signal, mark.at, (row, settings, ask, account) => readNext(row, settings, ask, now, mark, this.now, this.inTime(watch.start), account));
+    return this.read(watch.start, signal, mark.at, (row, settings, ask) => readNext(row, settings, ask, now, mark, this.now, this.inTime(watch.start)));
   }
   async past(start: AppStart, signal: AbortSignal): Promise<Look> {
     const { events, more } = await this.read(start, signal, Infinity, (row, settings, ask) => readLately(row, settings, ask, this.now()));
@@ -81,22 +79,12 @@ export class LookingSource implements EventSource {
   }
 
   /** `after`: an answer that was asked for earlier says nothing to this look. */
-  private async read(start: AppStart, signal: AbortSignal, after: number, look: (row: ListRow, settings: Record<string, unknown>, ask: () => Promise<AskPage>, account: () => Promise<void>) => Promise<Read>): Promise<Look> {
+  private async read(start: AppStart, signal: AbortSignal, after: number, look: (row: ListRow, settings: Record<string, unknown>, ask: () => Promise<AskPage>) => Promise<Read>): Promise<Look> {
     const place = this.place(start);
     if (!place) throw new WatchProblem("gone");
     const { connection, server, row } = place;
     return this.talk(connection, row.tool, signal, async (line) => {
-      const name = JSON.stringify([connection, server, row.own?.tool]);
-      // Another sign-in may have come since, so it is asked when it matters.
-      const account = async () => {
-        if (row.own) this.accounts.set(name, answered(await this.shared(name, after, () => this.talk(connection, row.own!.tool, signal, (other) => this.ask(connection, other, {}))), wordAt(row.own.me)));
-      };
-      const { look: found, mark, raws, news } = await look(row, start.settings ?? {}, async () => (args) => this.shared(JSON.stringify([connection, server, row.tool, args]), after, () => this.ask(connection, line, args)), account);
-      if (row.own) {
-        if (after === Infinity || !this.accounts.has(name)) await account();
-        const me = this.accounts.get(name);
-        for (const event of found.events) if (wordAt(row.own.by)(raws.get(event.key)) === me) event.own = true;
-      }
+      const { look: found, mark, news } = await look(row, start.settings ?? {}, async () => (args) => this.shared(JSON.stringify([connection, server, row.tool, args]), after, () => this.ask(connection, line, args)));
       if (news) (await line(false))?.brought();
       return { ...found, bookmark: JSON.stringify(mark) };
     });

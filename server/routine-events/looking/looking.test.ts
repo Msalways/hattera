@@ -31,7 +31,7 @@ interface Thing { id: string; made: number; changed?: number; draft?: boolean; b
 const base = { settings: [], size: 100, fields: [{ key: "title", words: "Title", kind: "text", at: ["title"] }] } as const;
 const PULLS = { ...base, host: "code.example.test", app: "codehost", appName: "Code Host", tool: "list_requests", next: { page: "page" }, items: [], kind: "newest" } as const;
 const ROWS: ListRow[] = [
-  { ...PULLS, start: "opened", words: "a request is opened", fixed: { sort: "made" }, name: [["id"]], time: ["made"], own: { by: ["by"], tool: "get_me", me: ["login"] } },
+  { ...PULLS, start: "opened", words: "a request is opened", fixed: { sort: "made" }, name: [["id"]], time: ["made"] },
   { ...PULLS, start: "ready", words: "a request is ready", fixed: { sort: "changed" }, name: [["id"]], time: ["changed"], only: { at: ["draft"], is: false }, allAtFirst: true },
   { ...base, host: "tasks.example.test", app: "tasks", appName: "Tasks", start: "added", words: "a task is added", tool: "find-activity", fixed: {}, kind: "range", from: "since", to: "until",
     next: { cursor: "cursor", named: ["more"] }, items: ["events"], name: [["id"]], time: ["made"], reachDays: 7 },
@@ -43,7 +43,7 @@ const app = (host: string): McpServerSpec => ({ type: "http", url: `https://${ho
 const on = (name: string, what: string, connection = `connection:${name}`): AppStart => ({ kind: "app", id: "it", app: name, start: what, connection });
 const tasks = on("tasks", "added", "connection:tasks"), opened = on("codehost", "opened", "connection:code"), becameReady = on("codehost", "ready", "connection:code"), shelf = on("shelf", "put", "connection:shelf");
 
-function harness() {
+function harness(rows: readonly ListRow[] = ROWS) {
   const dir = mkdtempSync(join(tmpdir(), "routine-looking-"));
   undo.push(() => rmSync(dir, { recursive: true, force: true }));
   const { db } = openHdb({ dataDir: dir, appVersion: "9.9.9" });
@@ -64,14 +64,14 @@ function harness() {
     },
     open() {
       const source = new LookingSource({
-        rows: ROWS, now: () => h.now, servers: () => h.servers, mostMs: 300,
+        rows, now: () => h.now, servers: () => h.servers, mostMs: 300,
         look: async (connection, tool, _signal, work) => {
           if (!h.servers[connection]) throw new NotLooked("gone");
           return work(async (args) => {
             h.calls.push({ connection, tool, args, at: h.now });
             const other = await h.instead?.({ connection, tool, args, nth: h.calls.length });
             if (other !== undefined) return JSON.stringify(other);
-            return JSON.stringify(answer(h.things[connection]!, connection, tool, args));
+            return JSON.stringify(answer(h.things[connection]!, connection, args));
           }, () => { h.brought++; });
         },
       });
@@ -100,9 +100,8 @@ function harness() {
   h.open();
   return h;
 }
-function answer(things: Thing[], connection: string, tool: string, args: Record<string, unknown>): unknown {
+function answer(things: Thing[], connection: string, args: Record<string, unknown>): unknown {
   const text = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
-  if (tool === "get_me") return text({ login: "me" });
   const iso = (at: number) => new Date(at).toISOString();
   const said = (thing: Thing) => ({ id: thing.id, title: thing.id, draft: thing.draft ?? false, by: thing.by ?? "eve", made: thing.broken ? "soon" : iso(thing.made), changed: iso(thing.changed ?? thing.made) });
   const by = args.sort === "changed" ? (thing: Thing) => thing.changed ?? thing.made : (thing: Thing) => thing.made;
@@ -532,40 +531,22 @@ describe("a look", () => {
     expect(h.calls).toHaveLength(calls);
     expect(h.one(id).notWatching).toMatchObject({ why: "gone" });
   });
-
-  it("starts nothing for what the connected account did itself", async () => {
-    const h = harness();
-    const id = await h.on(opened);
-    h.add("code", 1, h.now + MINUTE, 0, { by: "me" });
-    h.add("code", 1, h.now + MINUTE);
-    await h.go(6 * MINUTE);
-    expect([h.outcome(id, "code-0"), h.outcome(id, "code-1")]).toEqual(["own", "started"]);
-  });
 });
 
-describe("whose account it is", () => {
-  it("is asked anew when something came, so that a new sign-in is noticed", async () => {
-    const h = harness();
-    const id = await h.on(opened);
-    let me = "me";
-    h.instead = ({ tool }) => (tool === "get_me" ? { content: [{ type: "text", text: JSON.stringify({ login: me }) }] } : undefined);
-    h.add("code", 1, h.now, 0, { by: "me" });
+describe("a pull request that the connected account opened itself", () => {
+  it.each(["pull-request-opened", "pull-request-ready"])("starts a run like any other (%s)", async (what) => {
+    const h = harness(LIST_ROWS);
+    h.servers = { code: app("api.githubcopilot.com") };
+    const time = (at: number) => new Date(at).toISOString().replace(".000", "");
+    const pull = (number: number) => ({ number, title: `Change ${number}`, draft: false, user: { login: "me" }, created_at: time(h.now), updated_at: time(h.now) });
+    let pulls: unknown[] = [];
+    h.instead = ({ tool }) => ({ content: [{ type: "text", text: JSON.stringify(tool === "get_me" ? { login: "me" } : pulls) }] });
+    const id = await h.on({ ...on("github", what, "connection:code"), settings: { owner: "team", repo: "web" } });
+    await h.go(3 * MINUTE);
+    pulls = [pull(7)];
     await h.go(6 * MINUTE);
-    me = "eve";
-    h.add("code", 1, h.now, 0, { by: "me" });
-    h.add("code", 1, h.now, 0, { by: "eve" });
-    await h.go(6 * MINUTE);
-    expect(["code-0", "code-1", "code-2"].map((key) => h.outcome(id, key))).toEqual(["own", "started", "own"]);
-    const calls = h.calls.length;
-    await h.go(30 * MINUTE);
-    expect(h.calls.length - calls).toBeLessThanOrEqual(6);
-  });
-
-  it("has to be known before a routine goes on, also when nothing is there yet", async () => {
-    const h = harness();
-    h.instead = ({ tool }) => { if (tool === "get_me") throw new NotLooked("gone"); return undefined; };
-    await h.on(opened);
-    expect(h.refused).toEqual(["Code Host: gone"]);
+    expect(h.outcome(id, "7")).toBe("started");
+    expect(h.manager.listRuns()).toHaveLength(1);
   });
 });
 
@@ -612,19 +593,6 @@ describe("something that goes wrong in the middle of a look", () => {
     await h.go(45 * MINUTE);
     expect(h.calls.filter(({ args }) => args.until !== undefined)).toHaveLength(1);
     expect(h.told).toEqual([]);
-  });
-
-  it("does so where it has to know whose account it is, too", async () => {
-    const h = harness();
-    h.add("code", 150, start - 10 * HOUR, MINUTE);
-    const id = await h.on(opened);
-    h.instead = ({ args }) => (args.page === 2 ? busy() : undefined);
-    await h.go(58 * MINUTE);
-    h.add("code", 1, h.now);
-    h.add("code", 1, h.now, 0, { by: "me" });
-    await h.go(10 * MINUTE);
-    expect(h.calls.some(({ args }) => args.page === 2)).toBe(true);
-    expect([h.outcome(id, "code-150"), h.outcome(id, "code-151")]).toEqual(["started", "own"]);
   });
 
   it("goes on through a burst at an app that allows only four calls for each look", async () => {
@@ -895,7 +863,7 @@ describe("the rows", () => {
   });
 
   it("ask only tools that are known to read, in the app they name", () => {
-    for (const { host, tool, own } of LIST_ROWS) for (const name of [tool, ...(own ? [own.tool] : [])]) {
+    for (const { host, tool: name } of LIST_ROWS) {
       expect([name, onlyReads("mine", app(host), { name, annotations: { readOnlyHint: true } })]).toEqual([name, true]);
     }
   });
@@ -908,13 +876,13 @@ describe("the rows", () => {
       rows: LIST_ROWS, now: () => start, servers: () => ({ work: app("api.githubcopilot.com"), list: app("ai.todoist.net") }),
       look: async (_, tool, __, work) => work(async (args) => {
         asked.push({ tool, args });
-        return JSON.stringify(tool === "get_me" ? { content: [{ type: "text", text: JSON.stringify({ login: "me" }) }] } : tool === "find-activity" ? { content: [{ type: "text", text: "in words" }], structuredContent: { events: [done], hasMore: false } } : { content: [{ type: "text", text: JSON.stringify([pull]) }] });
+        return JSON.stringify(tool === "find-activity" ? { content: [{ type: "text", text: "in words" }], structuredContent: { events: [done], hasMore: false } } : { content: [{ type: "text", text: JSON.stringify([pull]) }] });
       }, () => {}),
     });
     const past = async (name: string, what: string, settings?: AppStart["settings"]) => (await source.past(on(name, what, name === "github" ? "connection:work" : "connection:list") && { ...on(name, what, name === "github" ? "connection:work" : "connection:list"), ...(settings ? { settings } : {}) }, new AbortController().signal)).events;
     expect(await past("github", "pull-request-opened", { owner: "team", repo: "web" })).toEqual([{ key: "7", at: Date.parse(pull.created_at),
       fields: { number: 7, title: "Fix it", text: "Why", by: ["eve"], draft: false, labels: ["bug"], into: "main", link: pull.html_url } }]);
-    expect(asked.find(({ tool }) => tool === "list_pull_requests")!.args).toEqual({ state: "all", sort: "created", direction: "desc", perPage: 100, owner: "team", repo: "web" });
+    expect(asked[0]!.args).toEqual({ state: "all", sort: "created", direction: "desc", perPage: 100, owner: "team", repo: "web" });
     expect(await past("todoist", "task-completed")).toEqual([{ key: "91", at: Date.parse(done.eventDate), fields: { text: "Buy milk", task: "t1", project: "p1", by: "u1" } }]);
     done = { ...done, id: "92", objectType: "comment", objectId: "c1", eventType: "added", extraData: { content: "Two litres" }, parentItemId: "t1" };
     expect((await past("todoist", "task-commented")).map(({ fields }) => fields)).toEqual([{ text: "Two litres", task: "t1", project: "p1", by: "u1" }]);

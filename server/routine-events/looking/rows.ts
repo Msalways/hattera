@@ -44,19 +44,18 @@ export interface ListRow {
   /** The list is in the order of change, so an old item can come up again. All
    * of them are read when the routine is turned on, and count as seen. */
   allAtFirst?: true;
-  /** What the connected account did itself starts nothing: who did it, and the
-   * tool that says who the account is. */
-  own?: { by: Path; tool: string; me: Path };
   /** The service gives nothing that is older. */
   reachDays?: number;
   fields: readonly { key: string; words: string; kind: EventFieldKind; at: Path; identifier?: true }[];
 }
 
+/** What the connected account did itself counts too: whoever works alone, or
+ * whose bots use their account, opens every pull request with it. A condition
+ * on "Opened by" can leave it out. */
 const GITHUB = {
   host: "api.githubcopilot.com", app: "github", appName: "GitHub",
   settings: [{ key: "owner", words: "Owner of the repository", kind: "text", required: true }, { key: "repo", words: "Repository", kind: "text", required: true }],
   tool: "list_pull_requests", kind: "newest", next: { page: "page" }, size: 100, items: [],
-  own: { by: ["user", "login"], tool: "get_me", me: ["login"] },
   fields: [
     { key: "number", words: "Number", kind: "number", at: ["number"], identifier: true }, { key: "title", words: "Title", kind: "text", at: ["title"] },
     { key: "text", words: "Description", kind: "text", at: ["body"] }, { key: "by", words: "Opened by", kind: "people", at: ["user", "login"] },
@@ -65,8 +64,6 @@ const GITHUB = {
   ],
 } satisfies Partial<ListRow>;
 
-/** Nothing here is `own`: on a list of one's own everything is, and the numbers
- * for an hour and a day hold back a routine that starts itself. */
 const TODOIST = {
   host: "ai.todoist.net", app: "todoist", appName: "Todoist", settings: [],
   tool: "find-activity", kind: "range", from: "dateFrom", to: "dateTo", next: { cursor: "cursor", named: ["nextCursor"] }, size: 100, items: ["events"],

@@ -34,7 +34,7 @@ const json = (text: unknown): unknown => { try { return typeof text === "string"
 
 /** What a tool answered, where `path` gives what is looked for: its structured
  * answer, or its one text when that is JSON as a whole. Never words. */
-export function answered<T>(answer: string, wanted: (value: unknown) => T | undefined): T {
+function answered<T>(answer: string, wanted: (value: unknown) => T | undefined): T {
   const result = json(answer) as { isError?: unknown; structuredContent?: unknown; content?: { type?: unknown; text?: unknown }[] } | undefined;
   if (result?.isError === true) throw new WatchProblem("error");
   const [only, more] = Array.isArray(result?.content) ? result.content : [];
@@ -44,7 +44,7 @@ export function answered<T>(answer: string, wanted: (value: unknown) => T | unde
   }
   throw new WatchProblem("changed");
 }
-export const wordAt = (path: Path) => (value: unknown): string | undefined => {
+const wordAt = (path: Path) => (value: unknown): string | undefined => {
   const word = at(value, path);
   return typeof word === "string" && word ? word : typeof word === "number" ? String(word) : undefined;
 };
@@ -155,7 +155,6 @@ class List {
     }
     return [...found.values()];
   }
-  raws(items: readonly Item[]): Map<string, unknown> { return new Map(items.map(({ key, raw }) => [key, raw])); }
 }
 
 /** The part that is left after a cut, not older than what may still start
@@ -168,8 +167,6 @@ function stretch(from: number, to: number, now: number): { open?: { from: number
 export interface Read {
   look: Look;
   mark: Mark;
-  /** What each event was read from. */
-  raws: Map<string, unknown>;
   /** It holds something that was not there at the look before. */
   news: boolean;
 }
@@ -203,7 +200,7 @@ export async function readFirst(row: ListRow, settings: Readonly<Record<string, 
     }
   }
   const events = list.events(items, mark.floor);
-  return { look: { events, ...(more ? { more } : {}) }, mark, raws: list.raws(items), news: events.length > 0 };
+  return { look: { events, ...(more ? { more } : {}) }, mark, news: events.length > 0 };
 }
 /** The same names in both answers, none twice, and the newest first: without
  * that nothing can be told apart, and the row is not true for this app now. */
@@ -215,15 +212,15 @@ function hold(row: ListRow, { items, broken }: Page, second: Page): void {
 
 /** What a start would have seen in the last day. */
 export async function readLately(row: ListRow, settings: Readonly<Record<string, unknown>>, ask: () => Promise<AskPage>, now: number): Promise<Read> {
-  const { look, mark, raws, news } = await readFirst(row, settings, ask, now, now, () => now);
-  return { look: { events: look.events.filter((event) => event.at >= now - DAY), ...(mark.floor > now - DAY ? { more: true } : {}) }, mark, raws, news };
+  const { look, mark, news } = await readFirst(row, settings, ask, now, now, () => now);
+  return { look: { events: look.events.filter((event) => event.at >= now - DAY), ...(mark.floor > now - DAY ? { more: true } : {}) }, mark, news };
 }
 
 /** A later look, in three parts: what is new, the stretch that is still open,
  * and once an hour the day before, for what comes in late. What goes wrong
  * takes nothing from what was read by then, as long as the rest can still be
  * asked for. */
-export async function readNext(row: ListRow, settings: Readonly<Record<string, unknown>>, ask: () => Promise<AskPage>, now: number, before: Mark, clock: () => number, inTime: InTime, account: () => Promise<void>): Promise<Read> {
+export async function readNext(row: ListRow, settings: Readonly<Record<string, unknown>>, ask: () => Promise<AskPage>, now: number, before: Mark, clock: () => number, inTime: InTime): Promise<Read> {
   const list = new List(row, settings, ask, now), { T, floor } = before, last = Math.min(before.at, now);
   const whole = row.kind === "whole", canAskBack = row.kind === "range";
   let { open } = before, more = row.reachDays !== undefined && last < now - row.reachDays * DAY, trouble: WatchProblem | undefined;
@@ -254,8 +251,6 @@ export async function readNext(row: ListRow, settings: Readonly<Record<string, u
   let news = items.some((item) => item.at > T);
   const day = row.allAtFirst ? -Infinity : Math.max(last - DAY, floor);
   const back = !whole && T > day && Math.floor(before.at / HOUR) !== Math.floor(now / HOUR);
-  // Before anything else can go wrong: without it nothing can be kept.
-  if (news || open || back) await account();
   try {
     if (open && left && !trouble) {
       const older = list.pages(open.from, open.to);
@@ -284,7 +279,7 @@ export async function readNext(row: ListRow, settings: Readonly<Record<string, u
   } catch (error) { failed(error); }
   if (open) mark.open = open;
   mark.at = clock();
-  return { look: { events: list.events(items, floor), ...(more ? { more } : {}), ...(trouble ? { trouble } : {}) }, mark, raws: list.raws(items), news };
+  return { look: { events: list.events(items, floor), ...(more ? { more } : {}), ...(trouble ? { trouble } : {}) }, mark, news };
 }
 
 export function readMark(bookmark: string | undefined, now: number): Mark {
