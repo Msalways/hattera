@@ -3,9 +3,9 @@
 // reads HOME (POSIX) / USERPROFILE (Windows) at call time, and this file
 // runs before any test module imports server/config.ts.
 import { mkdtempSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setFlagsFromString } from "node:v8";
 import { afterAll, afterEach, expect } from "vitest";
 
 import { removeTempDir } from "./cleanup.ts";
@@ -18,12 +18,12 @@ import { useTempDir } from "./temp-env.ts";
 // desktop app or a browser on a person's own computer.
 installServerStartGuard(expect.getState().testPath);
 
-// Node's own TypeScript support runs as WebAssembly. A worker thread that a
-// test starts from source uses it, and Node 24 can crash the whole process
-// ("Check failed: jit_page.has_value()") when it frees that code while no
-// other thread has it loaded. Vite does this job here, so this thread would
-// not have it: load it once, and it stays.
-createRequire(import.meta.url)("./type-stripping.ts");
+// A worker thread that a test starts from source uses Node's own TypeScript
+// support, which runs as WebAssembly. After 1000 calls from WebAssembly to
+// JavaScript, V8 swaps in a compiled wrapper for them, and Node 24 can crash
+// the whole process when it frees that wrapper again ("Check failed:
+// jit_page.has_value()"). Never reach that count: it only makes calls faster.
+setFlagsFromString("--wasm-wrapper-tiering-budget=1000000000");
 
 // Everything this test file puts in a temp folder, its home included, goes
 // into one folder of its own, removed when the file ends, whether or not
