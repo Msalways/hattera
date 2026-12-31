@@ -14,6 +14,8 @@ export interface Watch {
   /** What is watched, as a short name (watchKey in server/routines.ts). */
   key: string;
   start: AppStart;
+  /** When the routine went on. */
+  since?: number;
 }
 
 export interface FoundEvent {
