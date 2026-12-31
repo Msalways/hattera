@@ -2,6 +2,7 @@ import { t } from "./i18n";
 
 export interface FeatureFlagConfig {
   features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; routinesInConversation?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean; keepAwakeWhileRunning?: boolean; knowledgeMemory?: boolean };
+  routing?: { everyone: boolean; teams: Record<string, "on" | "off"> };
   keepAwake?: { helper: string | null };
   browserEngine?: { kind: "engine" | "unavailable"; reason?: string; installable?: boolean; installing?: boolean; installError?: string };
 }
@@ -74,11 +75,32 @@ export function skillsLibraryEnabled(config: FeatureFlagConfig | null | undefine
   return config?.features?.skillsLibrary === true;
 }
 
-/** The routing spine runs on this server (features.routingSpine in its
- * config.json, read at boot): Settings offers Model routing only then, since
- * its pool, roles and runs routes answer only then. */
+/** The routing spine runs on this server (read at boot): its pool, roles and
+ * runs routes answer only then. */
 export function routingSpineRunning(config: FeatureFlagConfig | null | undefined): boolean {
   return config?.features?.routingSpine === true;
+}
+
+/** Whether routing works for the bots of this team now: the spine runs, and
+ * the team's own choice, else everyone's, is on (server teamRoutingOn). A
+ * server from before the choices routes every bot while its spine runs. */
+export function teamRoutingRunning(config: FeatureFlagConfig | null | undefined, section: string | null | undefined): boolean {
+  if (!routingSpineRunning(config)) return false;
+  const chosen = config?.routing, team = section?.trim() || "";
+  return !chosen || (Object.hasOwn(chosen.teams, team) ? chosen.teams[team] === "on" : chosen.everyone);
+}
+
+/** Routing was turned on for someone, but the server started without it. */
+export function routingAwaitsRestart(config: FeatureFlagConfig | null | undefined): boolean {
+  const chosen = config?.routing;
+  return Boolean(chosen && (chosen.everyone || Object.values(chosen.teams).includes("on")))
+    && !routingSpineRunning(config) && !routingSpineStartFailed(config);
+}
+
+/** Settings offers Model routing: this server has the switch, or its spine
+ * runs, or failed to start. */
+export function modelRoutingOffered(config: FeatureFlagConfig | null | undefined): boolean {
+  return config?.routing !== undefined || routingSpineRunning(config) || routingSpineStartFailed(config);
 }
 
 /** features.routingSpine is on, but the spine failed to start at boot (A3):

@@ -292,8 +292,9 @@ describe("per-bot thread capacity through an isolated HTTP fixture", () => {
     }
   }, 90_000);
 
-  it("holds routine runs behind an active group turn and starts them once it ends", async () => {
+  it("counts a group turn as one of the bot's threads: at the limit a routine run waits for it, then starts", async () => {
     const { botId } = await botWithThreads(1);
+    await limit(1);
     const createdRoom = await api("POST", "/api/groups", {
       name: "Routine gate room",
       memberIds: [botId],
@@ -325,9 +326,8 @@ describe("per-bot thread capacity through an isolated HTTP fixture", () => {
       await dump(botId);
       await expect.poll(roomWorking, { timeout: 15_000 }).toBe(true);
       const run = (await api("POST", `/api/routines/${routineId}/run`)).body.run;
-      // An active group turn blocks scheduled starts the same way it blocks
-      // every other turn kind, even with every capacity slot free: across
-      // scheduler ticks the run stays queued — deferred, not failed.
+      // The group turn holds the bot's only slot, as any other turn would:
+      // across scheduler ticks the run stays queued — deferred, not failed.
       await new Promise((resolve) => setTimeout(resolve, 12_000));
       const held = await runState(run.id);
       expect(held?.status).toBe("queued");
@@ -341,6 +341,7 @@ describe("per-bot thread capacity through an isolated HTTP fixture", () => {
       expect(started.threadId).not.toBe(room.threadId);
       await dump(started.threadId);
     } finally {
+      await limit(3);
       finish(room.threadId);
       for (const threadId of await busyThreads(botId)) finish(threadId);
       await expect.poll(async () => (await busyThreads(botId)).length, { timeout: 15_000 }).toBe(0);

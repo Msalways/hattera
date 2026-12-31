@@ -7,7 +7,7 @@ import { Search, User, X } from "lucide-react";
 import { api, useStore, type AppSettingsSection, type ConfigStatus } from "@/state/store";
 import { analyticsEnabled, setAnalyticsEnabled } from "@/lib/analytics";
 import { browserEngineInstalled, useBotCapabilities } from "@/lib/bot-capabilities";
-import { browserAvailable, browserUnavailableReason, builtInBrowserEnabled, routingSpineRunning, routingSpineStartFailed, routinesInConversationEnabled, showToolCallsEnabled, skillAuthoringEnabled, skillsLibraryEnabled } from "@/lib/feature-flags";
+import { browserAvailable, browserUnavailableReason, builtInBrowserEnabled, modelRoutingOffered, routingSpineRunning, routingSpineStartFailed, routinesInConversationEnabled, showToolCallsEnabled, skillAuthoringEnabled, skillsLibraryEnabled } from "@/lib/feature-flags";
 import { localeChoices, type LocaleKey } from "@/locales";
 import { t } from "@/lib/i18n";
 import { withTourReset } from "@/lib/guided-tour";
@@ -914,9 +914,9 @@ export function SettingsModal() {
   // the Skills surface browses the shared library, which exists only where
   // features.skillsLibrary switched it on
   const availableSections = baseSections.filter((entry) => entry.id !== "skills" || skillsLibraryEnabled(state.config))
-    // pool, roles and runs answer only while the routing spine runs; a spine
-    // that failed to start still gets the page, to say why
-    .filter((entry) => entry.id !== "routing" || routingSpineRunning(state.config) || routingSpineStartFailed(state.config));
+    // the switch, and while the routing spine runs the rest; a spine that
+    // failed to start gets the page too, to say why
+    .filter((entry) => entry.id !== "routing" || modelRoutingOffered(state.config));
   const visibleSections = availableSections.filter((entry) => sectionMatches(entry, q, searchData));
 
   // Simple mode stacks several sections on one page. The open section picks
@@ -1045,7 +1045,8 @@ export function SettingsModal() {
       case "backupModel": return <AutomaticRecoverySettings />;
       case "routing":
         if (routingSpineRunning(state.config)) return <ModelRoutingSettings />;
-        return routingSpineStartFailed(state.config) ? <ModelRoutingSettings startFailed /> : null;
+        if (routingSpineStartFailed(state.config)) return <ModelRoutingSettings startFailed />;
+        return modelRoutingOffered(state.config) ? <ModelRoutingSettings running={false} /> : null;
       // the shared skills library exists only where features.skillsLibrary is on
       case "skills": return skillsLibraryEnabled(state.config) ? <SkillsSection /> : null;
       case "approveForMe": return <ApproveForMeEverywhere />;

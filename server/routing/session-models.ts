@@ -6,7 +6,10 @@
 // - a person's direct chat with a bot: the router picks at the thread's
 //   first turn, as normal work of the bot's role;
 // - a bot's group turn with no owner override and no lead ask: the same
-//   pick, for that bot in that thread.
+//   pick, for that bot in that thread;
+// - a job another bot handed over, or one a bot took over itself out of a
+//   group (server/job-threads.ts): the pick for how hard the work was said
+//   to be, made as it is sent. Whatever the bot's role, with or without one.
 //
 // Rules:
 // - The pick is frozen: written once (source `router`, with its route
@@ -28,7 +31,7 @@ import type { LeadSelection, Level, RolePolicy } from "../../shared/routing.ts";
 import { threadScopeId, type ModelChangeLedger } from "./model-changes.ts";
 import { GENERAL_ROLE } from "./roles.ts";
 import type { RouteDecisionStore } from "./route-decisions.ts";
-import { decide, type Decided, type RouteRefusalCode, type RouterWorld } from "./router.ts";
+import { decide, type Decided, type RouteProfile, type RouteRefusalCode, type RouterWorld } from "./router.ts";
 import { inTransaction } from "./transaction.ts";
 
 export type ThreadSelectionSource = "router" | "person";
@@ -86,12 +89,18 @@ export function sessionRoleFor(botId: string, roles: readonly RolePolicy[]): Par
   return general ? { ok: true, value: general } : { ok: false, error: `the bot serves no role and there is no ${GENERAL_ROLE} role to route it as` };
 }
 
-/** The router's top candidate for a bot's own session. Pure. */
-export function routeSession(world: RouterWorld, roles: readonly RolePolicy[], botId: string): Extract<Decided, { ok: true }> | SessionRefusal {
+/** What was said of a job's work when it was handed over. `judged`: another
+ * bot gets the result, reads it and can send it back harder, so easy work may
+ * go to an easy model. */
+export type JobProfile = Pick<RouteProfile, "level" | "levelReason" | "judged">;
+
+/** The router's top candidate for a bot's own session; `job`, for a job's.
+ * Pure. */
+export function routeSession(world: RouterWorld, roles: readonly RolePolicy[], botId: string, job?: JobProfile): Extract<Decided, { ok: true }> | SessionRefusal {
   const role = sessionRoleFor(botId, roles);
   if (!role.ok) return { ok: false, error: role.error, code: "no-role", roleId: null, excluded: 0 };
   // A chat is normal work, whatever the level of the bot's role.
-  const decided = decide(world, { role: { ...role.value, level: null }, requestedBy: { kind: "system", component: SESSION_MODEL_ACTOR }, requesterVendor: null });
+  const decided = decide(world, { role: { ...role.value, level: null }, ...(job ? { profile: job } : {}), requestedBy: { kind: "system", component: SESSION_MODEL_ACTOR }, requesterVendor: null });
   // An entry the owner removed is not in the pool: only the others count as
   // models the router had and could not use now.
   return decided.ok ? decided : { ok: false, error: decided.error, code: decided.code, roleId: role.value.roleId,

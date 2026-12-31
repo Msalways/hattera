@@ -82,6 +82,21 @@ describe("runs (P1-04)", () => {
     expect(runs.get(run.id)?.requested).toMatchObject(selection);
   });
 
+  it("lists the jobs a conversation delegated, newest first, a run sent again standing for the one before it", () => {
+    const { runs } = openStore();
+    const asked = (threadId: string, from: string) => runs.create(delegation({ threadId, requester: { botId: "lead", threadId: from } }));
+    const first = asked("job-1", "chat");
+    asked("elsewhere", "other-chat");
+    asked("job-2", "chat");
+    expect(runs.jobsAskedFrom("chat", 20).map((job) => job.threadId)).toEqual(["job-2", "job-1"]);
+    runs.transition(first.id, "running");
+    runs.transition(first.id, "failed", { failureClass: "quota" });
+    const again = runs.retryWith(first.id, { requested: selection, selectionSource: "recovery", threadId: "job-1b" } as never);
+    expect(runs.get(again.id)?.threadId).toBeTruthy();
+    expect(runs.jobsAskedFrom("chat", 20).map((job) => job.threadId)).toEqual([runs.get(again.id)!.threadId, "job-2"]);
+    expect(runs.jobsAskedFrom("chat", 1)).toHaveLength(1);
+  });
+
   it("writes one run_transitions row per status change, and that table rejects updates and deletes", () => {
     const { hdb, runs } = openStore();
     const run = runs.create(delegation());

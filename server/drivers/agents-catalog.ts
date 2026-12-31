@@ -28,7 +28,7 @@ import { LEVELS } from "../../shared/routing.ts";
  * the same for every engine, and are written once: route_preview and a lead's
  * ask take the same levels and point here. */
 const difficultyProperty = (levels: OfferedLevels) => ({ type: "string", enum: LEVELS.filter((level) => levels[level] !== undefined), description: levelInstruction(levels) });
-const sameDifficulty = (levels: OfferedLevels, more = "") => ({ ...difficultyProperty(levels), description: `${more}As delegate's difficulty.` });
+const sameDifficulty = (levels: OfferedLevels) => ({ ...difficultyProperty(levels), description: "As delegate's difficulty." });
 const DIFFICULTY_PROPERTY = difficultyProperty(LEVEL_TEXT);
 const DIFFICULTY_REASON_PROPERTY = { type: "string", description: "One sentence on why it is that hard." } as const;
 
@@ -71,6 +71,10 @@ export interface CatalogProfile {
    * are the Chief-only tools and parameters shown; the server refuses them
    * to every other bot. */
   chief: boolean;
+  /** The bot keeps the room this conversation works for (server/room-jobs.ts
+   * roomKeepers): without being a Chief it is shown manage_room for the
+   * room's bulletin, and the server refuses it anything else there. */
+  roomKeeper?: boolean;
   botId: string;
   /** The routing spine is on (server features.routingSpine): `delegate` is
    * offered. Off by default, so the catalog stays as it was. */
@@ -109,6 +113,7 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     cloudHome: env.OMB_CLOUD_HOME === "1",
     memoryEnabled: env.OMB_MEMORY_ENABLED !== "0",
     chief: env.OMB_CHIEF_OF_STAFF === "1",
+    ...(env.OMB_ROOM_KEEPER === "1" ? { roomKeeper: true } : {}),
     botId: env.OMB_BOT_ID ?? "",
     routingSpine: env.OMB_ROUTING_SPINE === "1",
     taskThreads: env.OMB_TASK_THREADS === "1",
@@ -321,12 +326,13 @@ const toolDefinitions = (externalRuntime: boolean) => [
   },
   {
     name: "coordinate_bots",
-    description: "Hand a question or a task to existing Hattera teammates. In a room it defaults to this room's thread; for another room give group_id and thread_id from list_room_targets. Outside a room, everything you send a teammate from this conversation goes to one thread with them and runs after anything still running there. Give 1-4 bot_ids — teammate ids as list_bots or your roster prints them; a unique teammate name also resolves: they see only what you send them and use their own tools and permissions. Hattera routes a hand-off to a teammate that serves a routing role: it runs on that role's model tier and is reviewed by its risk. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
+    description: "Hand a question or a task to existing Hattera teammates. Each job has its own thread: this opens a new one, unless thread_id names the job it goes on with. In a room a request stays in this room's thread unless job is true. For another room give group_id and thread_id from list_room_targets. Give 1-4 bot_ids: they see only what you send them and use their own tools and permissions. Hattera routes a hand-off to a teammate that serves a routing role: it runs on that role's model tier and is reviewed by its risk. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
-      group_id: { type: "string", description: "Optional destination room; omit for this room or, outside a room, your thread with each teammate." },
-      thread_id: { type: "string", description: "With another room's group_id: its thread's id from list_room_targets." },
+      group_id: { type: "string", description: "Another room. Omit for this one and for jobs." },
+      thread_id: { type: "string", description: "To ask about or change an earlier job: its thread id, from your turn, a receipt or list_threads, with its one teammate in bot_ids. With group_id: that room's thread." },
+      job: { type: "boolean", description: "True for a new job to a teammate that just finished one, and in a room for longer work that continues no earlier job: it gets its own thread and reports here. Your own id: you do it." },
       bot_ids: { type: "array", items: { type: "string", description: "A teammate's id exactly as list_bots or your roster prints it ([id: …]). A teammate's unique display name also resolves; a name shared by two reachable teammates is refused." }, minItems: 1, maxItems: 4, uniqueItems: true },
-      message: { type: "string", minLength: 1, maxLength: 4000, description: "Question or task for these teammates; later requests in the same conversation can build on earlier ones. Send separate requests when responsibilities differ." },
+      message: { type: "string", minLength: 1, maxLength: 4000, description: "Question or task. Send separate jobs separately." },
       rework: { type: "boolean", description: "True only to send concrete work again to someone whose request already finished or failed: a correction, a re-check or a retry." },
       role: { type: "string", description: "The routing role served, if the teammate has several." },
     }, required: ["bot_ids", "message"] },
@@ -1280,6 +1286,13 @@ const CHIEF_ONLY_TOOL_NAMES = new Set([
   "create_bot", "list_team_setup", "propose_team_setup", "propose_bot_deletion", "create_room", "manage_room", "retry_thread", "stop_thread", "cancel_request",
 ]);
 const CHIEF_TARGET_TOOL_NAMES = new Set(["propose_profile", "propose_model"]);
+/** manage_room as a room's keeper that is not a Chief is shown it. */
+function forRoomKeeper<T extends { name: string; description: string; inputSchema: { properties: object } }>(tool: T): T {
+  if (tool.name !== "manage_room") return tool;
+  const { room_id, bulletin } = tool.inputSchema.properties as Record<string, unknown>;
+  return { ...tool, description: "Change the bulletin of the room you lead: what everyone who works there must know. If the change is refused, tell the user what you would have changed.",
+    inputSchema: { ...tool.inputSchema, properties: { room_id, action: { type: "string", enum: ["set_bulletin"] }, bulletin } } };
+}
 // One teamwork path in room turns; keep all unrelated integrations available.
 // Ordinary direct chats use this same bounded coordinator. Goal-owned turns
 // retain their independent loop and cannot start a second coordinator.
@@ -1316,7 +1329,7 @@ function withLevels<T extends { name: string }>(tools: readonly T[], levels: Off
   return tools.map((tool) => {
     if (tool.name === "delegate") return set(tool, () => ({ difficulty: difficultyProperty(levels) }));
     if (tool.name === "route_preview") return set(tool, ({ profile }) => ({ profile: { ...profile, properties: { ...profile.properties, difficulty: sameDifficulty(levels) } } }));
-    if (tool.name === "coordinate_bots") return set(tool, ({ difficulty }) => (difficulty ? { difficulty: sameDifficulty(levels, "Task threads only. ") } : {}));
+    if (tool.name === "coordinate_bots") return set(tool, ({ difficulty }) => (difficulty ? { difficulty: sameDifficulty(levels) } : {}));
     return tool;
   });
 }
@@ -1391,9 +1404,10 @@ function withChainStep<T extends { name: string; description: string; inputSchem
 // 1b-04: the lead's ask in a task thread routes each asked bot. Only a bot
 // shown the room thread tools (bound to the lead role, task threads on) is
 // shown these fields; the server refuses them anywhere but such an ask.
+/** How hard a job is, for any teammate, while routing chooses the models
+ * (server/job-threads.ts): said on coordinate_bots as on delegate. */
+const JOB_FIELDS = { difficulty: sameDifficulty(LEVEL_TEXT), difficulty_reason: DIFFICULTY_REASON_PROPERTY } as const;
 const LEAD_ASK_FIELDS = {
-  difficulty: sameDifficulty(LEVEL_TEXT, "Task threads only. "),
-  difficulty_reason: { ...DIFFICULTY_REASON_PROPERTY, description: `Task threads only. ${DIFFICULTY_REASON_PROPERTY.description}` },
   selection: {
     type: "object",
     additionalProperties: false,
@@ -1408,8 +1422,9 @@ const LEAD_ASK_FIELDS = {
   fixes_related: { ...FIXES_RELATED_PROPERTY, description: `Task threads only. ${FIXES_RELATED_PROPERTY.description}` },
 } as const;
 
-function withLeadAsk<T extends { name: string; inputSchema: { properties: object } }>(tool: T): T {
-  return tool.name === "coordinate_bots" ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ...LEAD_ASK_FIELDS } } } : tool;
+function withAskFields<T extends { name: string; inputSchema: { properties: object } }>(tool: T, profile: CatalogProfile): T {
+  const more = { ...(profile.routingSpine || profile.taskThreads ? JOB_FIELDS : {}), ...(profile.taskThreads ? LEAD_ASK_FIELDS : {}) };
+  return tool.name === "coordinate_bots" ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ...more } } } : tool;
 }
 
 function catalogTools(profile: CatalogProfile) {
@@ -1417,7 +1432,7 @@ function catalogTools(profile: CatalogProfile) {
   const definitions = profile.knowledgeTools && !profile.externalRuntime
     ? [...v1.filter((tool) => !V1_MEMORY_TOOL_NAMES.has(tool.name)), ...KNOWLEDGE_TOOLS]
     : v1;
-  const ALL_TOOLS = [...(profile.taskThreads ? definitions.map(withLeadAsk) : definitions), ...roomThreadTools(profile)];
+  const ALL_TOOLS = [...definitions.map((tool) => withAskFields(tool, profile)), ...roomThreadTools(profile)];
   if (profile.delegatedRun && !profile.externalRuntime) {
     return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name)).map((tool) => (tool.name === "submit_result" && profile.chainStep ? withChainStep(tool, profile.chainStep) : tool));
   }
@@ -1436,7 +1451,7 @@ function catalogTools(profile: CatalogProfile) {
     : SHAREABLE_TOOLS.filter((tool) => !VOICE_TOOL_NAMES.has(tool.name));
   const ROLE_TOOLS = profile.chief
     ? VOICE_READY_TOOLS
-    : VOICE_READY_TOOLS.filter((tool) => !CHIEF_ONLY_TOOL_NAMES.has(tool.name)).map((tool) => {
+    : VOICE_READY_TOOLS.filter((tool) => !CHIEF_ONLY_TOOL_NAMES.has(tool.name) || (profile.roomKeeper && tool.name === "manage_room")).map(forRoomKeeper).map((tool) => {
       if (!CHIEF_TARGET_TOOL_NAMES.has(tool.name)) return tool;
       const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties).filter(([key]) => key !== "for_bot_id"));
       return { ...tool, description: tool.description.replace(CHIEF_PROFILE_TARGET, ""), inputSchema: { ...tool.inputSchema, properties } };

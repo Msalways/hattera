@@ -9,8 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
-// An ordinary room round never skips a member who is busy in another
-// conversation: the round parks on them with one neutral note and they take
+// An ordinary room round never skips a member whose slots are all taken by
+// other conversations (one slot per bot here): the round parks on them with one neutral note and they take
 // their turn when they free — whether they were a direct responder, a
 // teammate summoned by a chained @mention, or the peer in a bot⇄bot channel
 // the user chipped into. The member's own 1:1 turn is never touched by the
@@ -73,6 +73,8 @@ beforeAll(async () => {
   patientFinishGate = join(home, "patient-finish");
   writeFileSync(patientFinishGate, "initial turns may finish");
   writeFileSync(join(data, "config.json"), JSON.stringify({
+    // One slot per bot: a bot at work in one conversation is busy for the rest.
+    threads: { maxConcurrentPerBot: 1 },
     instances: {
       // A gate keeps a direct turn busy until the test observes the room's
       // wait, rather than racing the fake CLI's 800ms closing reply. The

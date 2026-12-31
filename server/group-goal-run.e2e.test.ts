@@ -64,6 +64,8 @@ beforeAll(async () => {
   writeFileSync(join(staticDir, "index.html"), "<!doctype html><title>Goal run test</title>");
   writeFileSync(join(staticDir, "assets", "smoke.css"), "body{}");
   writeFileSync(join(data, "config.json"), JSON.stringify({
+    // One slot per bot: a bot at work in one conversation is busy for the rest.
+    threads: { maxConcurrentPerBot: 1 },
     instances: {
       complete: {
         driver: "claudeAgent",

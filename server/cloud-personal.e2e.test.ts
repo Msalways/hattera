@@ -636,7 +636,7 @@ it("a routine of the owner's not yet cleared for the Mac can't clear itself: its
 // The same server code runs a Cloud home, the desktop app and a VPS
 // (server/direct-coordination.e2e.test.ts covers those two): a follow-up from
 // one conversation continues the teammate's thread, behind the work in it.
-it("a follow-up from the same conversation continues the teammate's thread instead of opening a second one", async () => {
+it("a follow-up that names the job continues in the teammate's thread instead of opening a second one", async () => {
   const owner = await adminPairing();
   await settleAll(owner);
   const chat = (await api("POST", `/api/bots/${before.lead.id}/tasks`, { token: owner, body: { title: "Ship it" } })).body.task.threadId;
@@ -648,10 +648,10 @@ it("a follow-up from the same conversation continues the teammate's thread inste
   const bots = async () => (await api("GET", "/api/bots", { token: owner })).body.bots as any[];
   const writerTasks = async () => (await bots()).find((bot) => bot.id === writer.id).tasks as any[];
   const opened = (await writerTasks()).length;
-  const send = async (text: string, message: string) => {
+  const send = async (text: string, message: string, job?: string) => {
     // The lead's chat runs in its project folder…
     expect((await turn(async () => expect((await api("POST", `/api/bots/${before.lead.id}/messages`, { token: owner, body: { text, threadId: chat } })).status).toBe(202))).cwd).toBe(realpathSync(project()));
-    const result = await (await agentTools())("coordinate_bots", { bot_ids: [writer.id], message });
+    const result = await (await agentTools())("coordinate_bots", { bot_ids: [writer.id], message, ...(job ? { thread_id: job } : {}) });
     expect(JSON.stringify(result)).not.toContain("isError\":true");
     return JSON.parse(result.content[0].text).receipts[0];
   };
@@ -670,7 +670,7 @@ it("a follow-up from the same conversation continues the teammate's thread inste
   expect((await bots()).find((bot) => bot.id === before.lead.id)?.tasks.find((task: any) => task.threadId === chat)).toMatchObject({ busy: true, cwd: project() });
   expect((await api("POST", `/api/bots/${before.lead.id}/interrupt`, { token: owner, body: { threadId: chat } })).status).toBe(200);
   await until(async () => ((await api("GET", "/api/bots", { token: owner })).body.bots as any[]).find((bot) => bot.id === before.lead.id)?.busy === false, "the lead to stop");
-  const followUp = await send("Change of plan: keep it short.", "Keep the launch post under 100 words.");
+  const followUp = await send("Change of plan: keep it short.", "Keep the launch post under 100 words.", first.threadId);
   expect(followUp).toMatchObject({ outcome: "queued", threadId: first.threadId });
   expect(followUp.detail).toContain('sent to "@');
   expect(await writerTasks()).toHaveLength(opened + 1);

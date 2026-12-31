@@ -38,6 +38,7 @@ import { decide, levelOf, type DecideRequest, type RelatedRun, type RouteConstra
 import { deliveredWork } from "./assurance.ts";
 import { decideOnceReset, holdable } from "./hold.ts";
 import { SCRIPT_NOTE } from "../lead-review/script-note.ts";
+import { handoverText } from "../job-threads.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { parseRiskAsk, riskLine, type Risk, type RunRisk } from "./risk.ts";
 import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, ReviewState, Run, RunStore, SelectionSource } from "./runs.ts";
@@ -538,8 +539,9 @@ export type RunKnowledge = (run: Run, request: DelegateRequest | null) => string
  * back when the worker's engine can mount the tool. `noTestCommand`:
  * the run works in a project workspace whose component has no test command
  * saved. `notes`: what it is told of the review notes it was given
- * (notes.ts notesText). */
-export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = "", noTestCommand = false, notes = ""): string {
+ * (notes.ts notesText). `handover`: what it is told of the run it goes on
+ * from (redoHandover). */
+export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = "", noTestCommand = false, notes = "", handover = ""): string {
   const { brief } = request;
   return [
     `[Delegated run ${runId}: ${request.title}]`,
@@ -561,6 +563,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     ...(noTestCommand && canSubmit && request.chain?.step !== "review"
       ? ["This project has no test command. If you ran a command of the project's own that should run for any change, such as its tests, and it passed, propose it with propose_checks for the owner to approve; where running all of it takes long, use the argument {changed} in place of the files. Do not propose a command that names this task's files."]
       : []),
+    ...(handover ? ["", handover] : []),
     ...(request.chain ? ["", request.chain.text] : []),
     ...(notes ? ["", notes] : []),
     ...(knowledge ? ["", knowledge] : []),
@@ -569,6 +572,16 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
       ? `When you finish, call submit_result once: status (done, partial, blocked, too_big or failed), a summary of at most ${RESULT_SUMMARY_LIMIT} characters, the artifacts you produced, open questions, and a proposed split if the task is too big.${chainSubmitText(request.chain?.step)} Only that result goes back; this thread keeps your full work.`
       : `End with a short summary of what you did, at most ${RESULT_SUMMARY_LIMIT} characters: only your last message goes back.`,
   ].join("\n");
+}
+
+/** What the worker of a run sent again is told of the run before it, whose
+ * chat its new thread does not have; "" for a first run. A review chain's own
+ * step says what it needs (chain.text). */
+export function redoHandover(request: Pick<DelegateRequest, "previousRun" | "chain">, runs: Pick<RunStore, "get">): string {
+  const run = request.previousRun && !request.chain ? runs.get(request.previousRun) : null;
+  if (!run?.brief) return "";
+  const result = run.result as DelegatedResult | null;
+  return handoverText({ title: run.brief.title, asked: [run.brief.brief.goal], ...(result ? { last: { status: result.status, text: result.summary } } : {}) }, "again");
 }
 
 /** What a chain step's worker adds to submit_result. */

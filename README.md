@@ -187,11 +187,7 @@ Hattera's difference is where the notes belong. They are tied to the bot, so a c
 
 ## Opt-in: delegate, check, review and merge
 
-Everything above works on a default install. The features below are off until you turn them on. Add this to `config.json` in your Hattera data folder (`~/.hattera`, or `~/.openmausbot` if you upgraded from OpenMausBot) and restart Hattera:
-
-```json
-{ "features": { "routingSpine": true } }
-```
+Everything above works on a default install. The features below are off until you turn them on under **Settings, Model routing**: for everyone, or for one team of bots, whose own choice always wins. Hattera asks for a restart the first time. Turning routing off works at once.
 
 With it on, a lead can:
 

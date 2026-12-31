@@ -24,7 +24,7 @@ import type { PoolKey, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
-import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
+import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateRequest, parseSubmittedResult, redoHandover, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { candidateId, parsePreviewAsk, policyFor, previewRoute, relatedRunOf } from "./lead-routing.ts";
 import { botsOf, factsOf, madeBy, NOT_KNOWN_INDEPENDENT, ranByMaker, standingOf } from "./independence.ts";
 import { MADE_THE_WORK, pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
@@ -611,7 +611,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
         },
         message: () => briefText(request, runId, canSubmit,
-          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksTestCommand(spine, workspace?.id), notesText(spine.chains.notesGiven([runId]))),
+          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksTestCommand(spine, workspace?.id), notesText(spine.chains.notesGiven([runId])), redoHandover(request, spine.runs)),
         ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
         onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
       });
@@ -685,7 +685,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       },
       message: () => briefText(request, run.id, canSubmit,
         deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) ?? "",
-        lacksTestCommand(spine, run.workspaceId), notesText(spine.chains.notesGiven([run.id]))),
+        lacksTestCommand(spine, run.workspaceId), notesText(spine.chains.notesGiven([run.id])), redoHandover(request, spine.runs)),
       ...(payload.roomThreadId ? { roomThreadStart: () => startLine(target.name, run.id) } : {}),
     });
     if (!opened.ok) {

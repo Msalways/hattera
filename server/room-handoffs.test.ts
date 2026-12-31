@@ -448,6 +448,97 @@ describe("addressed room request tree", () => {
     expect((hooks.report as ReturnType<typeof vi.fn>).mock.calls.map(call => call[0].id)).toContain(running.id);
     expect(runs.map(run => run.id)).toEqual([running.id]);
   }));
+  it("lets a room's speaker take work over itself, after its turn, and ends with that result as its answer", () => fixture(async (engine, hooks) => {
+    const room = addr("A");
+    const job = engine.enqueue(room, "turn", undefined, { botId: room.botId, threadId: "own-job" }, "job", "Fix the page").node;
+    expect(job.own).toBe(true);
+    engine.tick(); await flush();
+    // Its own turn in the room comes first.
+    expect(hooks.run).not.toHaveBeenCalled();
+    engine.sourceSettled("turn", true);
+    engine.tick(); await flush();
+    expect(hooks.run).toHaveBeenCalledTimes(1);
+    expect(engine.isAnswer(job)).toBe(true);
+    engine.tick(); await flush(); engine.tick(); await flush();
+    // Reported once; no second turn repeats it.
+    expect(hooks.report).toHaveBeenCalledTimes(1);
+    expect(hooks.run).toHaveBeenCalledTimes(1);
+    expect(engine.nodes.get("turn")).toMatchObject({ status: "completed", result: "done" });
+  }));
+  it("brings the speaker back when its own work failed, or a teammate worked beside it", () => fixture(async (engine, hooks) => {
+    const room = addr("A");
+    engine.enqueue(room, "both", undefined, { botId: room.botId, threadId: "own-job" }, "job", "Fix the page");
+    const own = [...engine.nodes.values()].at(-1)!;
+    engine.enqueue(room, "both", undefined, { botId: "qa", threadId: "qa-job" }, "check", "Check the page");
+    engine.sourceSettled("both", true);
+    for (let i = 0; i < 4; i++) { engine.tick(); await flush(); }
+    expect(engine.isAnswer(own)).toBe(false);
+    expect(hooks.run).toHaveBeenCalledTimes(3);
+    hooks.run = vi.fn(async node => ({ ok: !node.own, text: "no access" }));
+    engine.enqueue(room, "alone", undefined, { botId: room.botId, threadId: "own-job" }, "job", "Fix the page");
+    engine.sourceSettled("alone", true);
+    for (let i = 0; i < 4; i++) { engine.tick(); await flush(); }
+    expect(vi.mocked(hooks.run).mock.calls.map(([node, resumed]) => [node.id === "alone", resumed])).toEqual([[false, false], [true, true]]);
+  }));
+  it("judges only what the latest turn handed out, not a teammate's work it already reviewed", () => {
+    let now = 1_000;
+    return fixture(async (engine, hooks) => {
+      const room = addr("A");
+      engine.enqueue(room, "turn", undefined, { botId: "qa", threadId: "qa-job" }, "check", "Check the page");
+      engine.sourceSettled("turn", true);
+      // Reviewing that result, the speaker takes the fix over itself.
+      hooks.run = vi.fn(async (node, resumed) => {
+        now += 10;
+        if (node.id === "turn" && resumed) engine.enqueue(room, "turn", "turn", { botId: room.botId, threadId: "own-job" }, "job", "Fix what the check found");
+        return { ok: true, text: node.own ? "Fixed" : "seen" };
+      });
+      for (let i = 0; i < 8; i++) { now += 10; engine.tick(); await flush(); }
+      expect(engine.nodes.get("turn")).toMatchObject({ status: "completed", result: "Fixed" });
+      expect(vi.mocked(hooks.run).mock.calls.filter(([node]) => node.id === "turn")).toHaveLength(1);
+    }, () => now);
+  });
+  it("refuses a chat's bot its own work, and a room's speaker another room's bot of the same name twice over", () => fixture(engine => {
+    expect(() => engine.enqueue({ botId: "dev", threadId: "chat" }, "chat-turn", undefined, { botId: "dev", threadId: "other" }, "job", "Do it")).toThrow("ancestor");
+    const lead = engine.enqueue(addr("A"), "turn", undefined, { ...addr("A"), botId: "dev" }, "ask", "Look at it").node;
+    lead.status = "running";
+    expect(() => engine.enqueue({ ...addr("A"), botId: "dev" }, "x", lead.id, { botId: addr("A").botId, threadId: "back" }, "job", "You do it")).toThrow("ancestor");
+  }));
+  it("runs a separate job for a teammate that finished one, and the same words for another job's thread", () => fixture(async (engine) => {
+    const lead = { botId: "lead", threadId: "chat" };
+    const send = (threadId: string, text: string, options: { separate?: boolean; named?: boolean } = {}) =>
+      engine.enqueue(lead, "turn", undefined, { botId: "dev", threadId }, "dev", text, false, false, "", undefined, undefined, options);
+    const first = send("job-1", "Fix the header").node;
+    engine.sourceSettled("turn", true);
+    first.status = "completed";
+    expect(() => send("job-2", "Thanks!")).toThrow("job=true for a separate job");
+    expect(send("job-2", "Write the footer", { separate: true })).toMatchObject({ duplicate: false, node: { threadId: "job-2" } });
+    // Words already sent are the same request, unless they name another job.
+    expect(send("job-3", "Fix the header", { separate: true })).toMatchObject({ duplicate: true, node: { threadId: "job-1" } });
+    expect(send("job-2", "Fix the header", { separate: true, named: true })).toMatchObject({ duplicate: false, node: { threadId: "job-2" } });
+  }));
+  it("keeps a job's handover across a restart", () => fixture((engine, hooks, file) => {
+    const job = engine.enqueue({ botId: "lead", threadId: "chat" }, "turn", undefined, { botId: "dev", threadId: "new" }, "job", "Go on", false, false, "", undefined, undefined, { handover: "Where it stands" }).node;
+    expect(new RoomHandoffs(file, hooks).nodes.get(job.id)?.handover).toBe("Where it stands");
+  }));
+  it("stops a room's turns without reaching into a job running in its own thread, which still reports", () => fixture(async (engine, hooks) => {
+    const room = addr("A");
+    let finish!: (outcome: { ok: boolean; text: string }) => void;
+    const signals: AbortSignal[] = [];
+    hooks.run = vi.fn((_node: RoomHandoff, _resumed: boolean, signal: AbortSignal) => { signals.push(signal); return new Promise<{ ok: boolean; text: string }>(resolve => { finish = resolve; }); });
+    const running = engine.enqueue(room, "turn", undefined, { botId: "dev", threadId: "dev-job" }, "job", "Build it").node;
+    engine.sourceSettled("turn", true);
+    engine.tick(); await flush();
+    const waiting = engine.enqueue(room, "later", undefined, { botId: "qa", threadId: "qa-job" }, "job", "Check it").node;
+    const other = engine.enqueue(room, "later", undefined, addr("B"), "ask", "Ask the other room").node;
+    expect(engine.stopRoomTurns(room.groupId, room.threadId).map(node => node.id)).toEqual([running.id]);
+    expect(signals[0]!.aborted).toBe(false);
+    expect([waiting.status, waiting.result, other.status]).toEqual(["cancelled", "Stopped before it started", "cancelled"]);
+    expect([engine.nodes.get("turn")!.status, engine.nodes.get("later")!.status]).toEqual(["cancelled", "cancelled"]);
+    finish({ ok: true, text: "Built" }); await flush(); engine.tick(); await flush();
+    expect(running.status).toBe("completed");
+    expect(vi.mocked(hooks.report).mock.calls.map(([node]) => node.id)).toContain(running.id);
+    expect(hooks.run).toHaveBeenCalledTimes(1);
+  }));
   it("fails closed on corrupt storage", () => fixture((_engine, hooks, file) => {
     writeFileSync(file, "{corrupt");
     expect(() => new RoomHandoffs(file, hooks).enqueue(addr("A"), "new", undefined, addr("B"), "work", "build")).toThrow("storage");

@@ -479,10 +479,9 @@ const sendReceipts = (f: any, botId: string) => f.evidence().filter((turn: any) 
   .flatMap((turn: any) => turn.evidence.filter((entry: any) => entry.step))
   .map((entry: any) => JSON.parse(entry.response.result.content[0].text).receipts[0]);
 
-// The standard since #1171: the durable thing is the relationship, and work
-// lands inside it. #2061 opened a fresh thread per call instead, so a
-// follow-up about the same work ran beside it as a second copy.
-it("continues one recipient thread for every follow-up from the same conversation", () => fixture(async f => {
+// A thread belongs to a job (server/job-threads.ts): what is asked about the
+// job goes on where it was done, and other work never re-reads that chat.
+it("goes on in a job's thread when the request names it, and opens one for a new job", () => fixture(async f => {
   f.plan[f.lead.id] = { turns: [{ reply: "Export implemented" }, { reply: "Header row added" }, { reply: "Write-up published" }] };
   f.plan[f.chief.id] = { turns: [
     { steps: [{ arguments: { bot_ids: [f.lead.id], message: "Implement the CSV export" } }], reply: "Assigned the build" },
@@ -503,31 +502,42 @@ it("continues one recipient thread for every follow-up from the same conversatio
   expect(first.title).toBe("@Clive · Implement the CSV export");
   expect(first.openedBy).toMatchObject({ botId: f.chief.id, name: "Clive", kind: "work", threadId: f.chief.activeTaskId });
   expect(first.closedBy).toMatchObject({ botId: f.chief.id });
+  // The next turn is told of the job and its thread, and names it.
+  f.plan[f.chief.id].turns[2].steps[0].arguments.thread_id = first.threadId;
+  f.plan[f.chief.id].turns[2].expectContextIncludes = ["Jobs of this conversation", first.threadId];
+  f.save();
   await send("Now ask them to add the header row.");
+  expect(await leadTasks()).toHaveLength(2);
   await send("Now ask them to document it.");
   const tasks = await leadTasks();
-  expect(tasks).toHaveLength(2);
-  // Reopened for each request and closed again once it was reported.
+  expect(tasks).toHaveLength(3);
+  // Reopened for the change and closed again once it was reported.
   expect(tasks.find((task: any) => task.threadId === first.threadId)).toMatchObject({ title: "@Clive · Implement the CSV export", closedBy: { botId: f.chief.id } });
-  expect(f.nodes().filter((node: any) => node.botId === f.lead.id).map((node: any) => node.threadId)).toEqual([first.threadId, first.threadId, first.threadId]);
+  const other = tasks.find((task: any) => task.openedBy?.kind === "work" && task.threadId !== first.threadId);
+  expect(other).toMatchObject({ title: "@Clive · Document the export you just built", closedBy: { botId: f.chief.id } });
+  const places = [first.threadId, first.threadId, other.threadId];
+  expect(f.nodes().filter((node: any) => node.botId === f.lead.id).map((node: any) => node.threadId)).toEqual(places);
   const briefs = ["Implement the CSV export", "Add the header row to that export", "Document the export you just built"];
   const transcript = (await f.messages(first.threadId)).map((message: any) => message.text).filter(Boolean).join("\n");
-  for (const brief of briefs) expect(transcript).toContain(brief);
+  for (const brief of briefs.slice(0, 2)) expect(transcript).toContain(brief);
+  expect(transcript).not.toContain(briefs[2]);
   // Claude snapshots the system prompt at the session's first request. The
   // briefs must therefore travel in their user turns so they remain current
   // whether the CLI process is retained or the session is resumed.
   const leadTurns = f.evidence().filter((turn: any) => turn.botId === f.lead.id);
-  expect(leadTurns.map((turn: any) => turn.threadId)).toEqual([first.threadId, first.threadId, first.threadId]);
+  expect(leadTurns.map((turn: any) => turn.threadId)).toEqual(places);
   for (const [index, brief] of briefs.entries()) expect(leadTurns[index].prompt.message.content).toContain(brief);
   expect(leadTurns.every((turn: any) => turn.system.includes("current request and returned results arrive in the user turn"))).toBe(true);
   expect(leadTurns.every((turn: any) => turn.snapshotMode === "off")).toBe(true);
-  for (const brief of briefs) expect(leadTurns.every((turn: any) => !turn.system.includes(brief))).toBe(true);
+  // An earlier job's title may be there, in the note of the bot's recent work.
+  for (const [index, brief] of briefs.entries()) expect(leadTurns[index].system).not.toContain(brief);
   // Every receipt names the thread the request went into.
   const receipts = sendReceipts(f, f.chief.id);
-  expect(receipts.map((receipt: any) => receipt.threadId)).toEqual([first.threadId, first.threadId, first.threadId]);
-  for (const receipt of receipts) expect(receipt.detail).toBe('sent to "@Clive · Implement the CSV export"; it runs after anything still running there');
+  expect(receipts.map((receipt: any) => receipt.threadId)).toEqual(places);
+  expect(receipts.map((receipt: any) => receipt.detail)).toEqual(['sent to a new thread "@Clive · Implement the CSV export"',
+    'sent to "@Clive · Implement the CSV export", where it goes on after anything still running there', 'sent to a new thread "@Clive · Document the export you just built"']);
   const chips = (await f.messages(f.chief.activeTaskId)).filter((message: any) => message.threadRef?.threadId === first.threadId);
-  expect(chips.filter((message: any) => message.tool?.name === "Sent to Engineering lead")).toHaveLength(3);
+  expect(chips.filter((message: any) => message.tool?.name === "Sent to Engineering lead")).toHaveLength(2);
   expect((await leadTasks()).find((task: any) => task.threadId === f.lead.activeTaskId)).not.toHaveProperty("closedBy");
 }, { FAKE_CLAUDE_VERSION: "2.1.270" }), 90_000);
 
@@ -536,7 +546,7 @@ it("continues one recipient thread for every follow-up from the same conversatio
 it.each<[string, NodeJS.ProcessEnv]>([
   ["a headless server", {}],
   ["the desktop app", { OMB_TEST_DESKTOP_OWNER_TOKEN: randomBytes(32).toString("base64url") }],
-])("on %s, holds a follow-up sent while the teammate still works and runs it next in the same thread", (_where, env) => fixture(async f => {
+])("on %s, holds a change to a job that still runs and runs it next in the job's thread", (_where, env) => fixture(async f => {
   expect((await f.api("/.well-known/openmausbot/environment", undefined, "GET")).capabilities.selfUpdate)
     .toBe(env.OMB_TEST_DESKTOP_OWNER_TOKEN ? "desktop-managed" : "operator");
   const gate = join(f.session.info.dataDir, "first-request.gate");
@@ -552,9 +562,11 @@ it.each<[string, NodeJS.ProcessEnv]>([
   await f.start();
   await expect.poll(() => f.nodes().find((node: any) => node.botId === f.lead.id)?.status, { timeout: 15_000 }).toBe("running");
   await expect.poll(() => chiefTurns().length, { timeout: 15_000 }).toBe(1);
+  f.plan[f.chief.id].turns[1].steps[0].arguments.thread_id = f.nodes().find((node: any) => node.botId === f.lead.id).threadId;
+  f.save();
   await f.api(`/api/bots/${f.chief.id}/messages`, { text: "Change of plan: the export also needs a header row.", threadId: f.chief.activeTaskId });
   await expect.poll(() => chiefTurns().length, { timeout: 20_000 }).toBe(2);
-  expect(told(chiefTurns()[1])).toContain("send the change to the same teammate with coordinate_bots");
+  expect(told(chiefTurns()[1])).toContain("send the change to the same teammate with coordinate_bots and its thread_id");
   const [running, followUp] = f.nodes().filter((node: any) => node.botId === f.lead.id);
   expect(followUp.threadId).toBe(running.threadId);
   expect(sendReceipts(f, f.chief.id)[1]).toMatchObject({ outcome: "queued", threadId: running.threadId });
@@ -580,7 +592,7 @@ it.each<[string, NodeJS.ProcessEnv]>([
   expect(closed.filter((now, at) => now && !closed[at - 1])).toHaveLength(1);
 }, env), 60_000);
 
-it("runs two assignments to one teammate from one turn in its thread, one after the other", () => fixture(async f => {
+it("runs two jobs for one teammate from one turn in a thread each, one after the other", () => fixture(async f => {
   f.plan[f.lead.id] = { turns: [{ reply: "Export implemented" }, { reply: "Benchmark finished" }] };
   f.plan[f.chief.id] = { steps: [
     { arguments: { bot_ids: [f.lead.id], message: "Implement the CSV export" } },
@@ -589,15 +601,53 @@ it("runs two assignments to one teammate from one turn in its thread, one after 
   await f.start();
   expect((await f.wait()).status).toBe("settled");
   const tasks = (await f.api("/api/bots")).bots.find((bot: any) => bot.id === f.lead.id).tasks;
-  expect(tasks).toHaveLength(2);
-  const work = tasks.find((task: any) => task.openedBy?.kind === "work");
-  expect(work).toMatchObject({ title: "@Clive · Implement the CSV export", closedBy: { botId: f.chief.id } });
-  expect(f.nodes().filter((node: any) => node.botId === f.lead.id).map((node: any) => node.threadId)).toEqual([work.threadId, work.threadId]);
+  expect(tasks).toHaveLength(3);
+  const jobs = f.nodes().filter((node: any) => node.botId === f.lead.id).map((node: any) => tasks.find((task: any) => task.threadId === node.threadId));
+  expect(jobs.map((job: any) => job.title)).toEqual(["@Clive · Implement the CSV export", "@Clive · Benchmark the exporter on the large fixture"]);
+  for (const job of jobs) expect(job).toMatchObject({ openedBy: { kind: "work" }, closedBy: { botId: f.chief.id } });
+  // The bot has room for more threads, but one conversation's jobs for it
+  // may share files: a turn's index counts the ones finished before it.
   expect(f.evidence().filter((turn: any) => turn.botId === f.lead.id).map((turn: any) => [turn.turnIndex, turn.threadId]))
-    .toEqual([[0, work.threadId], [1, work.threadId]]);
-  const transcript = (await f.messages(work.threadId)).map((message: any) => message.text).filter(Boolean).join("\n");
-  expect(transcript).toContain("Implement the CSV export");
+    .toEqual([[0, jobs[0].threadId], [1, jobs[1].threadId]]);
+  const transcript = (await f.messages(jobs[1].threadId)).map((message: any) => message.text).filter(Boolean).join("\n");
   expect(transcript).toContain("Benchmark the exporter");
+  expect(transcript).not.toContain("Implement the CSV export");
+}), 60_000);
+
+it("refuses a thread id that is not a job of the sender's, or names another teammate, and sends nothing", () => fixture(async f => {
+  const step = (args: Record<string, unknown>) => ({ expectError: true, arguments: { bot_ids: [f.lead.id], message: "Go on", ...args } });
+  f.plan[f.chief.id] = { turns: [
+    // The person's own chat with the teammate, this conversation, and none.
+    { steps: [step({ thread_id: f.lead.activeTaskId }), step({ thread_id: f.chief.activeTaskId }), step({ thread_id: "no-such-thread" })], reply: "Nothing was sent" },
+  ] };
+  await f.start(); expect((await f.wait()).status).toBe("settled");
+  expect(f.nodes()).toEqual([]);
+  const said = f.evidence().filter((turn: any) => turn.botId === f.chief.id)
+    .flatMap((turn: any) => turn.evidence.filter((entry: any) => entry.step)).map((entry: any) => entry.response.result.content[0].text);
+  expect(said[0]).toContain("No job of yours has the thread id");
+  expect(said[1]).toContain("thread_id is this conversation");
+  expect(said[2]).toContain("No job of yours has the thread id");
+}), 45_000);
+
+it("goes on in a new thread with a handover when the person archived the job's thread", () => fixture(async f => {
+  f.plan[f.lead.id] = { turns: [{ reply: "Drafted: two pages, trains missing" }, { reply: "Trains added" }] };
+  f.plan[f.chief.id] = { turns: [
+    { steps: [{ arguments: { bot_ids: [f.lead.id], message: "Draft the travel policy" } }], reply: "Assigned" }, { reply: "Drafted" },
+    { steps: [{ arguments: { bot_ids: [f.lead.id], message: "Add trains to it" } }], reply: "Assigned" }, { reply: "Added" },
+  ] };
+  await f.start(); expect((await f.wait()).status).toBe("settled");
+  const first = f.nodes().find((node: any) => node.botId === f.lead.id).threadId;
+  await f.api(`/api/bots/${f.lead.id}/tasks/${first}`, { archivedAt: Date.now() }, "PATCH");
+  f.plan[f.chief.id].turns[2].steps[0].arguments.thread_id = first;
+  f.save();
+  await f.cli("send", "--bot", f.chief.id, "--task", f.chief.activeTaskId, "--text", "Trains are missing.");
+  expect((await f.wait()).status).toBe("settled");
+  const [, again] = f.nodes().filter((node: any) => node.botId === f.lead.id);
+  expect(again.threadId).not.toBe(first);
+  const turn = f.evidence().filter((entry: any) => entry.botId === f.lead.id)[1];
+  expect(turn.threadId).toBe(again.threadId);
+  for (const words of ["Handover from the job's earlier thread", "First asked: Draft the travel policy", "What came of it (finished): Drafted: two pages, trains missing", "Add trains to it"]) expect(told(turn)).toContain(words);
+  expect(sendReceipts(f, f.chief.id)[1].detail).toContain("with a handover, because the person archived its thread");
 }), 60_000);
 
 it("gives another conversation of the same Chief its own thread with the teammate", () => fixture(async f => {
@@ -660,7 +710,7 @@ it.each<[string, Record<string, unknown>, string]>([
   const rerun = results.at(-1);
   expect(repeated.isError).toBe(true);
   expect(repeated.content[0].text).toContain(refusal);
-  if (how === "finished") expect(results[2].content[0].text).toContain("Only use rework=true for concrete additional work.");
+  if (how === "finished") expect(results[2].content[0].text).toContain("Only use rework=true for concrete additional work on it, or job=true for a separate job.");
   const [first, again] = [sent, rerun].map((result: any) => JSON.parse(result.content[0].text).receipts[0]);
   expect(again).toMatchObject({ outcome: "queued", threadId: first.threadId });
   expect(again.requestId).not.toBe(first.requestId);

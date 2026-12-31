@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { spineHealth } from "./spine-health.ts";
-import { chooseLeadTurn, chooseLevelModel, chooseSessionModel, endRoomRun, hasRoomOverride, levelProblem, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf, fittingRoute, releaseSessionModel, setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, turnRouteRefusedTool, type SessionRoute } from "./spine.ts";
+import { chooseJobModel, chooseLeadTurn, chooseLevelModel, chooseSessionModel, jobLevelOf, endRoomRun, hasRoomOverride, hasSessionModel, levelProblem, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf, fittingRoute, releaseSessionModel, setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, turnRouteRefusedTool, type SessionRoute } from "./spine.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { RouteRefusedError } from "./session-models.ts";
@@ -44,6 +44,10 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "room-usage-selection": "may",
   "lead-turn": "must",
   "session-model": "must",
+  "job-model": "must",
+  "job-level": "must",
+  "job-model-read": "must",
+  "run-jobs": "may",
   "session-models-read": "may",
   "session-model-set": "must",
   "session-model-release": "must",
@@ -189,6 +193,8 @@ describe("spine hooks over a failing hattera.db", () => {
     const spine = start();
     const lead: SessionRoute = { ...route, chiefBotIds: ["chief"] };
     expect(chooseSessionModel("thread-1", "chief", lead)).toBeNull();
+    expect(chooseJobModel("thread-1", "chief", { level: "hard" }, lead)).toBeNull();
+    expect(jobLevelOf("thread-1", "chief")).toBeNull();
     expect(planRoomTurn("thread-1", "chief", selection, lead)).toEqual({ selection, source: "bot_default" });
     expect(spine.sessionModels.get("thread-1", "chief")).toBeNull();
     expect(sessionModelsOf("chief", ["chief"])).toEqual({ routed: false, threads: new Map(), delegated: new Set() });
@@ -254,6 +260,27 @@ describe("a thread that not every engine can work in", () => {
     // It is marked after its first turn, and stays on what it got then.
     expect(chosen("thread-1", fittingRoute(both, limits))).toBe("second");
     expect(chosen("thread-1", both)).toBe("second");
+  });
+
+  it("gives a job its model as it is sent, kept by its turns and with the level it was said to be", () => {
+    start();
+    const both = over("first", "second");
+    expect(jobLevelOf("job-1", "bot-1")).toBeNull();
+    expect(hasSessionModel("job-1", "bot-1")).toBe(false);
+    expect(chooseJobModel("job-1", "bot-1", { level: "hard", judged: true }, both)).toEqual({ selection: { instanceId: "first", model: "model-first" }, picked: true });
+    expect(jobLevelOf("job-1", "bot-1")).toBe("hard");
+    expect(hasSessionModel("job-1", "bot-1")).toBe(true);
+    expect(chooseSessionModel("job-1", "bot-1", both)).toMatchObject({ picked: false, selection: { instanceId: "first" } });
+    // Said again, it keeps its model; chosen again, it is still hard work.
+    expect(chooseJobModel("job-1", "bot-1", { level: "easy", judged: true }, both)).toMatchObject({ picked: false });
+    expect(chosen("job-1", fittingRoute(both, limits))).toBe("second");
+    expect(jobLevelOf("job-1", "bot-1")).toBe("hard");
+    // Nobody said: normal. A person's own choice has no level.
+    chooseJobModel("job-2", "bot-1", { judged: true }, both);
+    expect(jobLevelOf("job-2", "bot-1")).toBe("normal");
+    setSessionModel("job-2", "bot-1", selection, "person");
+    expect(jobLevelOf("job-2", "bot-1")).toBeNull();
+    expect(() => chooseJobModel("job-3", "bot-1", { level: "hard" }, route)).toThrow(RouteRefusedError);
   });
 
   it("says why when none can, and leaves the person's own choice to the turn's refusal", () => {

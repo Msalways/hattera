@@ -463,7 +463,14 @@ const threadsPatchSchema = threadsConfigSchema.extend({
   eventLogMaxBytes: threadsConfigSchema.shape.eventLogMaxBytes.nullable(),
   eventLogRetentionDays: threadsConfigSchema.shape.eventLogRetentionDays.nullable(),
 });
+/** Which teams use model routing whatever holds for everyone
+ * (features.routingSpine): a team's name to on or off, "" for bots in no
+ * team. A team not named follows everyone. Replaced as one value. */
+const routingConfigSchema = z.object({
+  teams: z.record(z.string().trim().max(60), z.enum(["on", "off"])).optional(),
+}).strict();
 const appConfigSchema = z.object({
+  routing: routingConfigSchema.optional(),
   /** Verified by the dedicated domain endpoint, never a generic config patch. */
   customDomain: z.string().optional(),
   /** Who may sign in with an emailed code (server/account-signin.ts):
@@ -676,6 +683,8 @@ export interface AppConfig {
   defaultModelSelection?: ModelSelection;
   /** Off by default; one backup attempt only before any work starts. */
   automaticRecovery?: { enabled: boolean; backup?: ModelSelection };
+  /** Teams that use model routing, or do not, whatever holds for everyone. */
+  routing?: { teams?: Record<string, "on" | "off"> };
   /** UI creation template. Saving it never mutates a bot or grants access. */
   newBotDefaults?: NewBotDefaults;
   /** Defaults for newly created bots that no model selection carries. */
@@ -1013,12 +1022,30 @@ export function skillsLibraryEnabled(cfg: AppConfig): boolean {
  }
 
 /** Opt-in Hattera v2 routing spine: the routing records in hattera.db and
- * what routes by them. Off unless enabled by hand in config.json
- * (`{"features": {"routingSpine": true}}`) and the server restarted; while
- * off, every turn routes as before. hattera.db itself opens at every start
+ * what routes by them. It runs when the owner turned model routing on in
+ * Settings, for everyone (`{"features": {"routingSpine": true}}`) or for a
+ * team (`{"routing": {"teams": {"Web": "on"}}}`), and the server started
+ * since; while off, every turn routes as before. Which bots it routes is
+ * teamRoutingOn's to say. hattera.db itself opens at every start
  * (hdb/store.ts); records an earlier start left there wait untouched. */
 export function routingSpineEnabled(cfg: AppConfig): boolean {
-  return cfg.features?.routingSpine === true;
+  return cfg.features?.routingSpine === true || Object.values(cfg.routing?.teams ?? {}).includes("on");
+}
+
+/** Whether model routing works for the bots of this team: what the owner
+ * chose for the team, else what holds for everyone. Read at each use, so
+ * turning it off holds from the next turn on, with no restart. */
+export function teamRoutingOn(cfg: Pick<AppConfig, "features" | "routing">, section: string | null | undefined): boolean {
+  const teams = cfg.routing?.teams ?? {}, team = section?.trim() || "";
+  return Object.hasOwn(teams, team) ? teams[team] === "on" : cfg.features?.routingSpine === true;
+}
+
+/** The teams' choices after a team was renamed (`to`) or deleted (null); the
+ * same object when the team had none. */
+export function routingTeamsAfter(teams: Record<string, "on" | "off"> | undefined, from: string, to: string | null): Record<string, "on" | "off"> | undefined {
+  if (!teams || !Object.hasOwn(teams, from)) return teams;
+  const { [from]: chosen, ...others } = teams;
+  return to === null ? others : { ...others, [to]: chosen! };
 }
 
 /** Whether Hattera keeps the machine awake while runs are active (P2-14):
@@ -1077,8 +1104,7 @@ export function knowledgeMemorySwitched(cfg: AppConfig): boolean {
 /** The P1-22 fallback flag (`{"features": {"legacyBotLock": true}}`), kept
  * for one release. On: one turn per bot across rooms and direct chats, as
  * before P1-22. Off (the default): a lock per engine session and a per-bot
- * capacity, which needs the routing spine's runs; with the spine off the old
- * guard applies whatever this says. */
+ * capacity, with routing on or off. */
 export function legacyBotLockEnabled(cfg: AppConfig): boolean {
   return cfg.features?.legacyBotLock === true;
 }
@@ -1569,6 +1595,8 @@ export function saveConfig(
   if (checkedPatch.signIn !== undefined) disk.signIn = checkedPatch.signIn;
   // Replace the section so clearing a backup cannot revive the old selection.
   if (checkedPatch.automaticRecovery !== undefined) disk.automaticRecovery = checkedPatch.automaticRecovery;
+  // Replaced too, so a team set back to follow everyone leaves no trace.
+  if (checkedPatch.routing !== undefined) disk.routing = checkedPatch.routing;
   // A selection is replaced as one value, so changing engines also clears
   // an effort level omitted from the new selection.
   if (checkedPatch.defaultModelSelection !== undefined) {

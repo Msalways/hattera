@@ -145,6 +145,10 @@ export interface ConfigStatus {
   language?: string;
   /** Opt-in flags. Absent means off. */
   features?: { skillAuthoring: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; keepAwakeWhileRunning?: boolean; knowledgeMemory?: boolean };
+  /** The owner's model routing choices as saved: whether everyone uses it,
+   * and the teams that do or do not whatever holds for everyone ("" for bots
+   * in no team). `features.routingSpine` says whether it runs now. */
+  routing?: { everyone: boolean; teams: Record<string, "on" | "off"> };
   /** Keep-awake while runs are active (P2-14): what holds the machine
    * awake here (the desktop app or a built-in helper), or null when nothing
    * can, so the switch is not available here. */
@@ -202,6 +206,8 @@ export interface ConfigPatchRequest {
   signIn?: { admins?: string[]; members?: string[] };
   defaultModelSelection?: ModelSelection;
   automaticRecovery?: { enabled: boolean; backup?: ModelSelection };
+  /** Replaced whole: the teams with a routing choice of their own. */
+  routing?: { teams?: Record<string, "on" | "off"> };
   newBotDefaults?: NewBotDefaults;
   newBots?: { effort?: EffortLevel | null };
   language?: string;
@@ -230,7 +236,7 @@ export interface ConfigPatchRequest {
   mcp?: { callTimeoutMinutes?: number };
   threads?: { maxConcurrentPerBot?: number; eventLogMaxBytes?: number | null; eventLogRetentionDays?: number | null };
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; keepAwakeWhileRunning?: boolean };
+  features?: { skillAuthoring?: boolean; routingSpine?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; keepAwakeWhileRunning?: boolean };
   onboarding?: { completedAt?: string; version?: number; outcome?: OnboardingOutcome; reelSeen?: boolean; hintsSeen?: string[] };
   browserProfiles?: Array<{ id: string; name: string }>;
   /** Not a section: the profiles this window last saw, so a save made on a
@@ -247,7 +253,7 @@ export const CONFIG_SECTIONS: { readonly [K in keyof Required<ConfigStatus>]: tr
   composio: true, box: true, vps: true, rooms: true, mcp: true, newBots: true, threads: true, automaticRecovery: true,
   localVm: true, opencodeGo: true, tts: true, decider: true, live: true, imageGen: true, profile: true, language: true,
   features: true, onboarding: true, browserEngine: true, browserProfiles: true, managedPolicy: true, cloudHome: true,
-  keepAwake: true,
+  keepAwake: true, routing: true,
 };
 
 const configured = z.object({ configured: z.boolean() });

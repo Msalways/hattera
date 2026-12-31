@@ -91,6 +91,13 @@ export function reworkTarget<R extends { createdAt: number; botId: string | null
     .sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
 }
 
+/** The routed run a hand-off goes on from when it names that run's thread
+ * (server/job-threads.ts), or null: `run` is the one that owns the thread,
+ * and only the bot that handed it to this teammate goes on from it. */
+export function continuedRun<R extends { botId: string | null; requester: { botId?: string | null } | null; parentRunId: string | null }>(run: R | null, senderId: string, targetId: string): R | null {
+  return run && run.botId === targetId && run.parentRunId === null && run.requester?.botId === senderId ? run : null;
+}
+
 export const reworkNothingText = (name: string) =>
   `rework=true redoes the last routed run you handed ${name} from this conversation, and there is none: send it without rework.`;
 

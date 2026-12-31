@@ -70,13 +70,13 @@ import { loadEnvironmentId } from "../environment.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import type { ProcessStore, SweepReport } from "./processes.ts";
 import { setCliWorkspaceEnv } from "../procs.ts";
-import { createSessionModels, RouteRefusedError, routeAtLevel, routeSession, type SessionModels, type ThreadSelection, type SessionRefusal } from "./session-models.ts";
+import { createSessionModels, type JobProfile, RouteRefusedError, routeAtLevel, routeSession, type SessionModels, type ThreadSelection, type SessionRefusal } from "./session-models.ts";
 import { failedTurnTool, type FailedTurnTool } from "../../shared/failed-turn.ts";
 import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
 import { createRunCheckStates, type RunCheckStates } from "../workspaces/check-gate.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import type { LeadSelection, Level, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import { DEFAULT_LEVEL, type LeadSelection, type Level, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { ToolFacts } from "../../shared/tool-events.ts";
 import { recordSpineFailure, recordSpineStarted, recordSpineStartFailed, recordSpineStopped, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
@@ -218,6 +218,10 @@ export interface RoutingSpine {
 }
 
 let current: RoutingSpine | null = null;
+/** Whether routing works for this bot's team (config.ts teamRoutingOn). A bot
+ * it does not is served by every read and choice here as while the spine is
+ * off; a run it already holds goes on as it was routed. */
+let routesBot: (botId: string) => boolean = () => true;
 let allowanceReader: AllowanceReader | null = null;
 /** The running spine's review checkouts (A4), told when an engine exits. */
 let activeReviewCheckouts: ReviewCheckouts | null = null;
@@ -267,8 +271,11 @@ export function startRoutingSpine(options: {
   accountName?: (instanceId: string) => string;
   /** The names of an account's engine, which no text for the lead carries. */
   engineNames?: (instanceId: string) => readonly string[];
+  /** Whether routing works for this bot's team; without it, for every bot. */
+  routesBot?: (botId: string) => boolean;
 }): RoutingSpine {
   if (current) throw new Error("The routing spine is already started.");
+  routesBot = options.routesBot ?? (() => true);
   // A start that throws is recorded for the owner (A3): the health route
   // and Settings, AI, Model routing say why, and that a restart retries.
   if (!options.store) {
@@ -707,8 +714,8 @@ export function spineOwnsThread(threadId: string): boolean {
  * recovery move the turn to a backup model. */
 export function spineChoosesTurn(threadId: string, botId: string, chiefBotIds: readonly string[]): boolean {
   return guarded("must", "selects-turn", `could not read who chooses the model of thread ${threadId}`, false,
-    (spine) => spine.delegations.owning(threadId) !== null || spine.leadTurns.routes(botId, { chiefBotIds: [...chiefBotIds] })
-      || !servesLead(spine, botId, chiefBotIds));
+    (spine) => spine.delegations.owning(threadId) !== null || (routesBot(botId) && (spine.leadTurns.routes(botId, { chiefBotIds: [...chiefBotIds] })
+      || !servesLead(spine, botId, chiefBotIds))));
 }
 
 /** P1-17: what a lead's turn runs on (its constant or a backup), or null
@@ -717,6 +724,7 @@ export function spineChoosesTurn(threadId: string, botId: string, chiefBotIds: r
  * its bot's model in place of the owner's lead selection; the turn fails
  * and its conversation says why. */
 export function chooseLeadTurn(threadId: string, botId: string, pool: (spine: RoutingSpine) => PoolResponse, chiefBotIds: readonly string[]): LeadTurn | null {
+  if (!routesBot(botId)) return null;
   return guarded("must", "lead-turn", `could not choose the lead's model for thread ${threadId}`, null,
     (spine) => spine.leadTurns.forTurn(botId, pool(spine), { chiefBotIds: [...chiefBotIds] }));
 }
@@ -1234,14 +1242,21 @@ export function needOwnerLevelForRun(threadId: string): void {
 const servesLead = (spine: RoutingSpine, botId: string, chiefBotIds: readonly string[]) =>
   spine.roles.get(LEAD_ROLE, { chiefBotIds: [...chiefBotIds] })?.bots.includes(botId) === true;
 
+/** What this thread's frozen pick was made for, when the router made it. */
+function sessionProfile(spine: RoutingSpine, threadId: string, botId: string): JobProfile | undefined {
+  const pick = spine.sessionModels.get(threadId, botId);
+  return pick?.source === "router" && pick.routeDecisionId ? spine.routeDecisions.get(pick.routeDecisionId)?.profile : undefined;
+}
+
 /** This bot's frozen selection in the thread: the router's pick at its
  * first turn there, by its role (the general role when it has none). One kept
  * from earlier is checked at each turn for the yes its account needs, whoever
- * chose it; without that yes the router chooses again. */
-function freezeSession(spine: RoutingSpine, threadId: string, botId: string, route: SessionRoute): { thread: ThreadSelection; picked: boolean } {
+ * chose it; without that yes the router chooses again, for work as hard as it
+ * was said to be the first time. */
+function freezeSession(spine: RoutingSpine, threadId: string, botId: string, route: SessionRoute, job?: JobProfile): { thread: ThreadSelection; picked: boolean } {
   const choose = () => {
     const world = route.world(spine);
-    return told(route, world, routeSession(world, route.roles(spine), botId));
+    return told(route, world, routeSession(world, route.roles(spine), botId, job ?? sessionProfile(spine, threadId, botId)));
   };
   const kept = spine.sessionModels.freeze(threadId, botId, choose);
   if (kept.picked) return kept;
@@ -1285,6 +1300,7 @@ function planAgain(spine: RoutingSpine, threadId: string, botId: string, plan: R
  * LeadWaitError, neither a store failure. */
 export function planRoomTurn(threadId: string, botId: string, botDefault: ModelSelection, route: SessionRoute, leadAsk?: LeadAsk): RoomTurnPlan {
   if (leadAsk && !current) throw new Error("the routing spine is off");
+  if (!leadAsk && !routesBot(botId)) return { selection: { ...botDefault }, source: "bot_default" };
   return guarded("must", "room-plan", `could not choose the model of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
     (spine) => {
       const plan = spine.roomTurns.plan(threadId, botId, servesLead(spine, botId, route.chiefBotIds)
@@ -1307,6 +1323,7 @@ export function planRoomTurn(threadId: string, botId: string, botDefault: ModelS
  * router's refusal is a RouteRefusedError (the pool has nothing for the
  * role), which leaves the spine's health alone. */
 export function chooseSessionModel(threadId: string, botId: string, route: SessionRoute, ownModel?: Kept, leadChooses = false): { selection: LeadSelection; picked: boolean; source: ThreadSelection["source"] } | null {
+  if (!routesBot(botId)) return null;
   return guarded("must", "session-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
     if (!leadChooses && servesLead(spine, botId, route.chiefBotIds) && !(ownModel && route.waitsForYes(spine, ownModel))) return null;
     const { thread, picked } = freezeSession(spine, threadId, botId, route);
@@ -1314,11 +1331,48 @@ export function chooseSessionModel(threadId: string, botId: string, route: Sessi
   });
 }
 
+/** The model a job's thread runs on, chosen as the job is sent
+ * (server/job-threads.ts): the router's pick for how hard the work was said
+ * to be, frozen like any thread's. A thread that has its model keeps it.
+ * Null while the spine is off and for the lead, as chooseSessionModel. Must:
+ * when nothing can be picked, the job is not sent. */
+export function chooseJobModel(threadId: string, botId: string, job: JobProfile, route: SessionRoute): { selection: LeadSelection; picked: boolean } | null {
+  if (!routesBot(botId)) return null;
+  return guarded("must", "job-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
+    if (servesLead(spine, botId, route.chiefBotIds)) return null;
+    const { thread, picked } = freezeSession(spine, threadId, botId, route, job);
+    return { selection: thread.selection, picked };
+  });
+}
+
+/** The threads of the work a conversation delegated as runs, newest first
+ * (RunStore.jobsAskedFrom); none while the spine is off. */
+export function runJobsOf(threadId: string, limit: number): Array<{ botId: string; threadId: string; at: number }> {
+  return guarded("may", "run-jobs", `could not list the runs asked for from thread ${threadId}`, [], (spine) => spine.runs.jobsAskedFrom(threadId, limit));
+}
+
+/** Whether a thread has a model of its own, chosen by the router or a
+ * person. Must: a job is not run on a guess. */
+export function hasSessionModel(threadId: string, botId: string): boolean {
+  return guarded("must", "job-model-read", `could not read the model of thread ${threadId}`, false, (spine) => spine.sessionModels.get(threadId, botId) !== null);
+}
+
+/** How hard the work this thread's model was chosen for was said to be, or
+ * null when routing did not choose that model: the spine is off, the thread
+ * has no pick yet, or a person chose. Must: a job is not moved on a guess. */
+export function jobLevelOf(threadId: string, botId: string): Level | null {
+  if (!routesBot(botId)) return null;
+  return guarded("must", "job-level", `could not read the model of thread ${threadId}`, null, (spine) => {
+    const profile = sessionProfile(spine, threadId, botId);
+    return profile ? profile.level ?? DEFAULT_LEVEL : null;
+  });
+}
+
 /** The model a routine's run at a level gives this bot (routines.ts keeps it
  * for the whole run), with its decision on record. Must: the owner chose the
  * level, so nothing else may stand in for it. */
 export function chooseLevelModel(botId: string, level: Level, approvalMode: ApprovalMode, route: SessionRoute): LeadSelection {
-  if (!current) throw new RouteRefusedError({ ok: false, code: "no-candidates", roleId: null, excluded: 0, error: "model routing is off, so there are no levels" });
+  if (!current || !routesBot(botId)) throw new RouteRefusedError({ ok: false, code: "no-candidates", roleId: null, excluded: 0, error: "model routing is off, so there are no levels" });
   return guarded("must", "level-model", `could not choose a model of level ${level} for bot ${botId}`, null as never, (spine) => {
     const world = route.world(spine);
     const decided = told(route, world, routeAtLevel(world, route.roles(spine), botId, level, approvalMode));
@@ -1331,13 +1385,14 @@ export function chooseLevelModel(botId: string, level: Level, approvalMode: Appr
 /** Whether the person chose this bot's model for this room thread themselves.
  * Must: a choice that cannot be read is not passed over. */
 export function hasRoomOverride(threadId: string, botId: string): boolean {
+  if (!routesBot(botId)) return false;
   return guarded("must", "room-override", `could not choose the model of thread ${threadId}`, false, (spine) => spine.roomTurns.override(threadId, botId) !== null);
 }
 
 /** Why a routine at this level could not run these bots now, or null. Records
  * nothing. A store that cannot be read counts as no model. */
 export function levelProblem(bots: readonly { id: string; approvalMode: ApprovalMode }[], level: Level, route: SessionRoute): "needs-yes" | "no-model" | "levels-off" | null {
-  return !current ? "levels-off" : guarded("may", "level-problem", `could not look for a model of level ${level}`, "no-model" as const, (spine) => {
+  return !current || bots.some((bot) => !routesBot(bot.id)) ? "levels-off" : guarded("may", "level-problem", `could not look for a model of level ${level}`, "no-model" as const, (spine) => {
     const world = route.world(spine), roles = route.roles(spine);
     for (const bot of bots) {
       const decided = routeAtLevel(world, roles, bot.id, level, bot.approvalMode);
@@ -1353,6 +1408,7 @@ export function levelProblem(bots: readonly { id: string; approvalMode: Approval
  * run's selection); null while the spine is off. May: a display read; a
  * turn reads its selection through chooseSessionModel. */
 export function sessionModelsOf(botId: string, chiefBotIds: readonly string[]): { routed: boolean; threads: Map<string, ThreadSelection>; delegated: Set<string> } | null {
+  if (!routesBot(botId)) return null;
   return guarded("may", "session-models-read", `could not read the thread models of bot ${botId}`, null, (spine) => servesLead(spine, botId, chiefBotIds)
     ? { routed: false, threads: new Map<string, ThreadSelection>(), delegated: new Set<string>() }
     : { routed: true, threads: spine.sessionModels.forBot(botId),
@@ -1364,6 +1420,7 @@ export function sessionModelsOf(botId: string, chiefBotIds: readonly string[]): 
  * Must: a switch that cannot be recorded is refused, never applied only on
  * screen. */
 export function setSessionModel(threadId: string, botId: string, selection: LeadSelection, actor: string): ThreadSelection | null {
+  if (!routesBot(botId)) return null;
   return guarded("must", "session-model-set", `could not save the model of thread ${threadId}`, null, (spine) => spine.sessionModels.setByPerson(threadId, botId, selection, actor));
 }
 
@@ -1372,6 +1429,7 @@ export function setSessionModel(threadId: string, botId: string, selection: Lead
  * pin; null while the spine is off. Must: like a switch, a release that
  * cannot be recorded is refused. */
 export function releaseSessionModel(threadId: string, botId: string, actor: string): boolean | null {
+  if (!routesBot(botId)) return null;
   return guarded("must", "session-model-release", `could not let routing choose the model of thread ${threadId}`, null, (spine) => spine.sessionModels.releaseToRouter(threadId, botId, actor));
 }
 
@@ -1382,6 +1440,7 @@ export function releaseSessionModel(threadId: string, botId: string, actor: stri
  * selection nothing holds it to. */
 export function startRoomRun(threadId: string, botId: string, plan: RoomTurnPlan, options: { ownSession: boolean }): { runId: string; sessionKey: string | null } | null {
   if (plan.askNodeId && !current) throw new Error("the routing spine is off");
+  if (!plan.askNodeId && !routesBot(botId)) return null;
   const started = guarded("must", "room-run-start", `could not start the room run of thread ${threadId}`, null, (spine) => {
     const run = spine.roomTurns.start(threadId, botId, plan, options);
     return run ? { runId: run.id, sessionKey: run.sessionKey } : null;
@@ -1435,6 +1494,7 @@ export async function routingSpineIdle(): Promise<void> {
 export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
+  routesBot = () => true;
   activeReviewCheckouts = null;
   setCliWorkspaceEnv(null);
   if (spine) noteRoutingFactsChanged();

@@ -2881,13 +2881,11 @@ export class Store {
     return this.bot(botId)?.tasks?.find((t) => t.threadId === threadId);
   }
 
-  /** The thread `fromBotId` opened on this bot from its conversation
-   * `fromThreadId` with coordinate_bots: one per conversation and teammate,
-   * so whatever that conversation sends later continues it. A thread the
-   * person archived is left alone. */
-  workThread(botId: string, fromBotId: string, fromThreadId: string): TaskRecord | undefined {
-    return this.tasks(botId).find((t) => t.openedBy?.kind === "work" && t.openedBy.botId === fromBotId &&
-      t.openedBy.threadId === fromThreadId && t.archivedAt === undefined);
+  /** The threads the conversation `fromThreadId` opened on this bot with
+   * coordinate_bots, one per job (server/job-threads.ts). A thread the person
+   * archived is left alone. */
+  jobThreads(botId: string, fromThreadId: string): TaskRecord[] {
+    return this.tasks(botId).filter((t) => t.openedBy?.kind === "work" && t.openedBy.threadId === fromThreadId && t.archivedAt === undefined);
   }
 
   /** A turn gets an independent snapshot without changing the selected task

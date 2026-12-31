@@ -23,8 +23,9 @@ export function userProfileSystemPrompt(profile?: { aboutMe?: string }): string 
  * mentions, which describe the message being sent right now, outstanding
  * teammate work, which settles while the person keeps talking, recent
  * work, whose relative time labels are recomputed every turn and whose
- * newest-first list changes as the bot works in other threads, and team
- * availability, which changes whenever a teammate starts or finishes work,
+ * newest-first list changes as the bot works in other threads, the bulletin
+ * of the room a job came from, which its keeper updates as work goes on, and
+ * team availability, which changes whenever a teammate starts or finishes work,
  * and the surface's per-turn place note (surface.ts surfaceSwitchPrompt):
  * only a turn the person started may switch places itself, so a lead woken
  * with a teammate's result had a different stable half and missed the cache.
@@ -36,7 +37,7 @@ export function userProfileSystemPrompt(profile?: { aboutMe?: string }): string 
  * entire conversation at the cache-write rate. Mentions did the same on any
  * turn that tagged a bot, and recent work did it on every turn of an active
  * bot, because its "2h ago" labels drift even when nothing else changed. */
-const VOLATILE_SECTIONS = new Set(["memory", "mentions", "outstanding", "recent", "availability", "plan-turn", "missing-apps"]);
+const VOLATILE_SECTIONS = new Set(["memory", "mentions", "outstanding", "jobs", "room", "recent", "availability", "plan-turn", "missing-apps"]);
 
 /** The team availability section, defined once for the direct turn, the room
  * turn and the preview. Its id is what puts it in the volatile half: a call

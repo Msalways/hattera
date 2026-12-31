@@ -524,16 +524,17 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       && typeof canonical.message === "string" && canonical.message.trim().length > 0;
     if (!usable) {
       return {
-        text: `coordinate_bots takes snake_case arguments: bot_ids (an array of 1-4 teammate ids) and message are required; group_id, thread_id and rework are optional. Received: ${Object.keys(args).join(", ") || "none"}.`,
+        text: `coordinate_bots takes snake_case arguments: bot_ids (an array of 1-4 teammate ids) and message are required; thread_id, job, group_id and rework are optional. Received: ${Object.keys(args).join(", ") || "none"}.`,
         isError: true,
       };
     }
-    // A lead's ask in a task thread (1b-04) may carry a difficulty, a selection
-    // and a reason; the server checks them.
+    // A job may say how hard it is, and a lead's ask in a task thread (1b-04)
+    // may carry a selection and a reason too; the server checks them.
     const selection = canonical.selection as Json | undefined;
     const r = await api("/api/internal/coordinate-bots", { method: "POST", body: JSON.stringify({
       groupId: canonical.group_id, botIds: ids, message: canonical.message,
       ...(typeof canonical.thread_id === "string" && canonical.thread_id.trim() ? { roomThreadId: canonical.thread_id.trim() } : {}),
+      ...(canonical.job !== undefined ? { job: canonical.job } : {}),
       rework: canonical.rework,
       ...(canonical.role !== undefined ? { role: canonical.role } : {}),
       ...(canonical.difficulty !== undefined ? { difficulty: canonical.difficulty } : {}),

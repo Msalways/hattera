@@ -80,6 +80,35 @@ describe("the role a bot's own session routes by", () => {
   });
 });
 
+describe("a job another bot handed over, for a bot with or without a role", () => {
+  const roles = [role("builder", ["bot-b"]), role(GENERAL_ROLE)];
+  const pool = [entry("acct-a", "model-top", "premium"), entry("acct-b", "model-mid", "standard"), entry("acct-a", "model-low", "economy")];
+  const model = (botId: string, job?: Parameters<typeof routeSession>[3]) => {
+    const decided = routeSession(world(pool), roles, botId, job);
+    return decided.ok ? decided.decision.chosen.model : decided.error;
+  };
+
+  it("runs on a model of the level it was said to be", () => {
+    for (const botId of ["bot-none", "bot-b"]) {
+      expect(model(botId, { level: "hard", judged: true })).toBe("model-top");
+      expect(model(botId, { level: "normal", judged: true })).toBe("model-mid");
+      expect(model(botId, { level: "easy", judged: true })).toBe("model-low");
+      expect(model(botId, { judged: true })).toBe("model-mid");
+    }
+  });
+
+  it("starts easy work at normal when no other bot reads the result", () => {
+    expect(model("bot-none", { level: "easy" })).toBe("model-mid");
+    expect(model("bot-none", { level: "hard" })).toBe("model-top");
+  });
+
+  it("keeps on its decision how hard it was said to be", () => {
+    const { hdb, sessions } = open();
+    const { thread } = sessions.freeze("job-1", "bot-none", () => routeSession(world(pool), roles, "bot-none", { level: "easy", levelReason: "one line", judged: true }));
+    expect(createRouteDecisionStore(hdb).get(thread.routeDecisionId!)?.profile).toMatchObject({ level: "easy", levelReason: "one line", judged: true });
+  });
+});
+
 describe("the general role is data in hattera.db", () => {
   it("is seeded as normal work, with no bots and no model", () => {
     const { hdb, ledger } = open();

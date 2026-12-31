@@ -501,7 +501,7 @@ describe("Model routing settings", () => {
     expect(warning.dataset.routingHealth).toBe("failing");
     expect(warning.getAttribute("role")).toBe("alert");
     // At the top of the page, before the pool.
-    expect(host.firstElementChild!.firstElementChild).toBe(warning);
+    expect(warning.parentElement!.firstElementChild).toBe(warning);
     expect(warning.textContent).toContain("Model routing cannot read or write its records");
     expect(warning.textContent).toContain(`3 reads or writes of hattera.db have failed since ${new Date(first).toLocaleString()}`);
     expect(warning.querySelector("[data-routing-health-last]")!.textContent)

@@ -163,8 +163,9 @@ export interface RouteProfile {
   /** The run's effective task risk is high (risk.ts: the lead's level, a
    * declared risk area, or a redo's floor). */
   highRisk?: boolean;
-  /** A check of the project's that Hattera runs, or an independent review,
-   * will judge the result. */
+  /** Something judges the result before it counts: a check of the project's
+   * that Hattera runs, an independent review, or the bot that handed the job
+   * over, which reads the result and can send it back harder. */
   judged?: boolean;
   /** Hattera's own short text calls: facts for memory, titles, summaries. The
    * one exception to "a level below normal only when something judges the

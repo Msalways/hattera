@@ -1,14 +1,14 @@
 import { t } from "@/lib/i18n";
-import { routingSpineRunning } from "@/lib/feature-flags";
+import { teamRoutingRunning } from "@/lib/feature-flags";
 import type { Bot } from "@/state/store";
 
 /** While model routing runs, a bot has no model of its own (A6): each
  * conversation gets its own, picked at its first message. A bot's threads
- * say so on the wire (modelRouting); a bot not made yet is routed whenever
- * routing runs. The lead keeps its own model, so its threads carry no
+ * say so on the wire (modelRouting); a bot not made yet is routed when
+ * routing works for its team. The lead keeps its own model, so its threads carry no
  * routing and it keeps the model setting. */
-export function botModelRouted(bot: Pick<Bot, "tasks">, config: Parameters<typeof routingSpineRunning>[0], draft: boolean): boolean {
-  if (draft) return routingSpineRunning(config);
+export function botModelRouted(bot: Pick<Bot, "tasks" | "section">, config: Parameters<typeof teamRoutingRunning>[0], draft: boolean): boolean {
+  if (draft) return teamRoutingRunning(config, bot.section);
   return bot.tasks?.some((task) => task.modelRouting !== undefined) === true;
 }
 

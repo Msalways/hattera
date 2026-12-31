@@ -298,6 +298,9 @@ export interface RunStore {
    * review pending, 0082). What stopping that conversation's request
    * reaches first (P2-13); the runs under them are reached through them. */
   liveAskedFrom(requester: { botId?: string; threadId: string }): Run[];
+  /** The threads of the work delegated from `threadId`, newest first, at
+   * most `limit`: a run sent again stands for the ones before it. */
+  jobsAskedFrom(threadId: string, limit: number): Array<{ botId: string; threadId: string; at: number }>;
   /** Whether any run is running or queued: what keeps the machine awake
    * while the owner's setting is on (P2-14). */
   anyActive(): boolean;
@@ -982,6 +985,13 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         ORDER BY r.created_at, r.id`)
         .all(threadId, botId ?? null, botId ?? null) as unknown as RunRow[];
       return rows.map(toRun);
+    },
+    jobsAskedFrom(threadId, limit) {
+      const rows = db.prepare(`SELECT r.bot_id AS bot_id, r.thread_id AS thread_id, r.created_at AS created_at FROM runs r
+        WHERE r.requester_thread_id = ? AND r.kind = 'delegation' AND r.parent_run_id IS NULL AND r.bot_id IS NOT NULL AND r.thread_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM runs d WHERE d.previous_run_id = r.id AND d.parent_run_id IS NULL AND d.thread_id IS NOT NULL)
+        ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`).all(threadId, limit) as Array<{ bot_id: string; thread_id: string; created_at: number }>;
+      return rows.map((row) => ({ botId: row.bot_id, threadId: row.thread_id, at: Number(row.created_at) }));
     },
     ended: (run) => !UNFINISHED.includes(run.status),
     anyActive: () => db.prepare("SELECT 1 FROM runs WHERE status IN ('running', 'queued') LIMIT 1").get() !== undefined,

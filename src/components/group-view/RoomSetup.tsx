@@ -5,7 +5,7 @@ import { api, useStore, type Bot, type Group, type GroupDefaultResponder } from 
 import { BotAvatar } from "../Avatar";
 import { normalizeState } from "@/lib/mascot";
 import { jevRoomRoutingOn } from "@/lib/group-routing";
-import { routingSpineRunning } from "@/lib/feature-flags";
+import { teamRoutingRunning } from "@/lib/feature-flags";
 import { cn } from "@/lib/cn";
 import { useMenuMotion } from "../MenuMotion";
 import { SideSheet } from "../SideSheet";
@@ -431,6 +431,8 @@ export function RoomSetupSheet({ group, members, remoteClient, onClose, onOpenMe
   onOpenFind: () => void;
 }) {
   const { state } = useStore();
+  // A bot whose team does not use routing runs on its own model here.
+  const routedMembers = members.filter((member) => teamRoutingRunning(state.config, member.section));
   const room = !group.dm;
   const owner = !remoteClient && room;
   return (
@@ -448,9 +450,9 @@ export function RoomSetupSheet({ group, members, remoteClient, onClose, onOpenMe
       <SheetSection title={t("room.setup.timePerTurn")} detail={t("room.setup.timePerTurnDetail")}>
         <ConversationTurnLimit group={group} />
       </SheetSection>
-      {!remoteClient && routingSpineRunning(state.config) && (
+      {!remoteClient && routedMembers.length > 0 && (
         <SheetSection title={t("room.setup.models")}>
-          <RoomModelOverrides key={group.threadId} threadId={group.threadId} members={members} />
+          <RoomModelOverrides key={group.threadId} threadId={group.threadId} members={routedMembers} />
         </SheetSection>
       )}
       {owner && (

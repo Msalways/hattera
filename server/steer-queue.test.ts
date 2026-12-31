@@ -665,6 +665,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
     | string[]
     | { instanceId: string; model: string }
     | { bulletin: string; defaultResponder: { kind: string; botId: string } }
+    | { maxConcurrentPerBot: number }
   >;
 
   const api = async (method: string, path: string, body?: ApiBody): Promise<{ status: number; body: any }> => {
@@ -992,25 +993,39 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
   );
 
   it(
-    "queues a person's 1:1 message behind the bot's room turn instead of bouncing it",
+    "starts a person's 1:1 message beside the bot's room turn, and queues it at the thread limit instead of bouncing it",
     async () => {
-      const bot = await newBot("steerRoom", "RoomBusy");
-
       // a one-member room whose message starts the room turn; the turn
-      // stays open until the gate exists, so the room holds the bot
-      const room = (await api("POST", "/api/groups", {
-        name: "Ops Room",
-        memberIds: [bot.id],
-        setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } },
-      })).body.group;
-      expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "room work" })).status).toBe(202);
-      await until(async () => (await groupById(room.id))?.working === true, "the room turn to start");
+      // stays open until the gate exists, so it holds one of the bot's slots
+      const inRoom = async (name: string) => {
+        const member = await newBot("steerRoom", name);
+        const opened = (await api("POST", "/api/groups", {
+          name: `${name} Room`,
+          memberIds: [member.id],
+          setup: { bulletin: "", defaultResponder: { kind: "member", botId: member.id } },
+        })).body.group;
+        expect((await api("POST", `/api/groups/${opened.id}/messages`, { text: "room work" })).status).toBe(202);
+        await until(async () => (await groupById(opened.id))?.working === true, "the room turn to start");
+        return { bot: member, room: opened };
+      };
+
+      // with a slot free, the person's 1:1 words start at once
+      const free = await inRoom("RoomFree");
+      const started = await api("POST", `/api/bots/${free.bot.id}/messages`, { text: "beside the room" });
+      expect(started.status).toBe(202);
+      expect(started.body.queued).toBeUndefined();
+      expect((await botById(free.bot.id)).messages.filter((m: any) => m.role === "user").map((m: any) => m.text)).toEqual(["beside the room"]);
+      expect((await groupById(free.room.id))?.working).toBe(true);
+
+      const slots = (await api("GET", "/api/config")).body.threads.maxConcurrentPerBot;
+      expect((await api("PATCH", "/api/config", { threads: { maxConcurrentPerBot: 1 } })).status).toBe(200);
+      const { bot, room } = await inRoom("RoomBusy");
 
       // the person's 1:1 words arrive mid-room-turn: queued with the real
       // bound named, not bounced with 409 thread_busy
       const direct = await api("POST", `/api/bots/${bot.id}/messages`, { text: "meanwhile, direct words" });
       expect(direct.status).toBe(202);
-      expect(direct.body).toMatchObject({ ok: true, queued: true, reason: "group-turn" });
+      expect(direct.body).toMatchObject({ ok: true, queued: true, reason: "capacity" });
 
       // the queued words stay off the 1:1 transcript while the room runs
       const during = await botById(bot.id);
@@ -1028,6 +1043,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
       const directEchoes = echoes(after).filter((reply) => reply.text.includes("meanwhile, direct words"));
       expect(directEchoes).toHaveLength(1);
       expect((await groupById(room.id))?.working).toBe(false);
+      expect((await api("PATCH", "/api/config", { threads: { maxConcurrentPerBot: slots } })).status).toBe(200);
       evidence.push({ groupTurnQueue: { direct, after } });
     },
     60_000,
