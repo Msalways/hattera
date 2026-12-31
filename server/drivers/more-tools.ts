@@ -43,7 +43,7 @@ export function listedTools(tools: readonly Tool[], shown: Shown): readonly Tool
   });
   return [...tools.filter((tool) => !waits(shown, tool.name)), {
     name: MORE_TOOLS,
-    description: `More tools of Hattera, by what they are for:\n${lines.join("\n")}\nGive a name alone to read what the tool takes and how it is used; nothing is run then. Give its arguments too to run it.`,
+    description: `More tools of Hattera, by what they are for:\n${lines.join("\n")}\nWhen your instructions name one of these, it is here. Give a name alone to read what the tool takes and how it is used; nothing is run then. Give its arguments too to run it.`,
     inputSchema: {
       type: "object",
       properties: {
