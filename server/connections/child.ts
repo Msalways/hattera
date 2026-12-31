@@ -23,7 +23,7 @@ import { sweepSpill, trimCallResult } from "../mcp-result-trim.ts";
 import { jsonFields } from "./json-text.ts";
 import { type AppClient, ProgramClient, ProgramNotStarted } from "./program.ts";
 import type { ConnectionCall, FromConnectionChild, ToConnectionChild } from "./protocol.ts";
-import type { ConnectionFailure } from "./types.ts";
+import type { AppRefusal, ConnectionFailure } from "./types.ts";
 
 /** How long the app may take over anything but a tool call. A tool call has
  * no deadline here: whoever waits for it cancels it. */
@@ -217,7 +217,7 @@ const UNREACHABLE = "No session with this app could be opened, so nothing was se
 /** What the caller is told. Only McpRpcError carries the app's words, and
  * those are cleaned; every other text is ours. A failure that may hold an
  * address or a header value (a network error's own message) is never quoted. */
-function describe(error: unknown, method: string, words: (text: string) => string): { kind: ConnectionFailure; code: number; message: string } {
+function describe(error: unknown, method: string, words: (text: string) => string): { kind: ConnectionFailure; code: number; message: string; refusal?: AppRefusal } {
   const notSent = error instanceof NotSent;
   const failure = notSent ? error.failure : error;
   if (failure instanceof ProgramNotStarted) return { kind: "unavailable", code: -32603, message: failure.message };
@@ -229,7 +229,9 @@ function describe(error: unknown, method: string, words: (text: string) => strin
   const refused = refusesRequest(failure, READS.test(method));
   if (elsewhere && (notSent || refused || (failure as McpHttpError).neverSent)) return unavailable(elsewhere);
   if (elsewhere) return { kind: "outcome-unknown", code: -32603, message: `${elsewhere} ${OUTCOME_UNKNOWN}` };
-  if (status !== undefined && (notSent || refused)) return unavailable(`The app refused the request (HTTP ${status}).`);
+  if (status !== undefined && (notSent || refused)) {
+    return { ...unavailable(`The app refused the request (HTTP ${status}).`), refusal: { status, retryAfterMs: (failure as McpHttpError).retryAfterMs } };
+  }
   if (notSent || (failure instanceof McpHttpError && failure.neverSent)) return unavailable(UNREACHABLE);
   // An McpHttpError's own message is one of a few fixed texts (mcp-http.ts).
   const why = failure instanceof McpHttpError ? failure.message : "the connection broke";

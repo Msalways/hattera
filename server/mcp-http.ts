@@ -27,6 +27,8 @@ export class McpHttpError extends Error {
   /** What stood in NOT_PERFORMED_HEADER. Only from Hattera itself does it mean
    * anything. */
   notPerformed: string | undefined;
+  /** How long the server asks to be left alone (`Retry-After`). */
+  retryAfterMs: number | undefined;
 
   constructor(kind: McpHttpFailure, message: string, status?: number, wwwAuthenticate?: string, neverSent = false) {
     super(message);
@@ -405,6 +407,14 @@ export function refusesRequest(failure: unknown, reads = false): boolean {
   return status >= 400 && status < 500 && status !== 408 && (status !== 404 || reads || failure instanceof McpSessionGoneError);
 }
 
+/** `Retry-After` is a number of seconds or a date (RFC 9110, 10.2.3). */
+function askedToWait(header: string | null): number | undefined {
+  const text = header?.trim();
+  if (!text) return undefined;
+  const ms = /^\d+$/.test(text) ? Number(text) * 1_000 : Date.parse(text) - Date.now();
+  return Number.isFinite(ms) ? Math.max(0, ms) : undefined;
+}
+
 /** Asked at the moment a request would leave, each time one does. It throws
  * when the request is not to go. */
 export type BeforeSending = () => Promise<void>;
@@ -588,6 +598,7 @@ export class RemoteMcpClient {
     if (response.status === 404 && inSession) throw new McpSessionGoneError();
     if (elsewhere) throw new McpMovedError(elsewhere, response.status);
     const refusal = new McpHttpError("status", `HTTP ${response.status}`, response.status, response.headers.get("www-authenticate") ?? undefined);
+    refusal.retryAfterMs = askedToWait(response.headers.get("retry-after"));
     refusal.notPerformed = response.headers.get(NOT_PERFORMED_HEADER) ?? undefined;
     throw refusal;
   }

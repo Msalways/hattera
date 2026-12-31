@@ -4,7 +4,7 @@
 import type { McpServerSpec } from "../contracts.ts";
 import type { SeenTree } from "../process-tree.ts";
 import type { ProgramState } from "./program.ts";
-import type { ConnectionFailure } from "./types.ts";
+import type { AppRefusal, ConnectionFailure } from "./types.ts";
 
 /** One thing to pass on to the app, for one conversation's session. */
 export interface ConnectionCall {
@@ -45,7 +45,7 @@ export type FromConnectionChild =
    * first time or once more. It waits for "go". Only then has it been sent. */
   | { type: "leaving"; id: number }
   | { type: "result"; id: number; result: string }
-  | { type: "failed"; id: number; kind: ConnectionFailure; code: number; message: string }
+  | { type: "failed"; id: number; kind: ConnectionFailure; code: number; message: string; refusal?: AppRefusal }
   | { type: "notification"; session: string; line: string }
   /** A program was started in this folder, or has ended (ProgramState). */
   | { type: "program"; pid: number; folder: string; now: ProgramState; tree?: SeenTree }

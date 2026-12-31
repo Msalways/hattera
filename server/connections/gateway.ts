@@ -17,10 +17,12 @@ import { workspaceVariables } from "../procs.ts";
 import { createConnectionRoutes } from "../routes/connections.ts";
 import type { InternalRouteHandler } from "../routes/table.ts";
 import { createConnectionCallLog, type ConnectionCallLogDeps } from "./call-log.ts";
+import { toolFailed } from "./frame.ts";
 import type { MissingApp } from "./missing.ts";
 import { createConnectionHelpers, type ConnectionHelpersOptions } from "./supervisor.ts";
 import { type CatalogSize, type CatalogTool, catalogSize, searchedTogether } from "../mcp-directory.ts";
-import { type ConnectionCaller, ConnectionCallError, connectionIdentity, EDITION_HEADER, SEARCHED_HEADER } from "./types.ts";
+import { knownOfTool } from "./rights.ts";
+import { type ConnectionCaller, ConnectionCallError, connectionIdentity, type ConnectionSession, EDITION_HEADER, NotLooked, SEARCHED_HEADER } from "./types.ts";
 
 export const CONNECTIONS_PATH = "/api/internal/connections/";
 
@@ -51,6 +53,9 @@ export interface OpeningNews {
   unlisted?(app: MissingApp): void;
 }
 
+/** One call of a look, as the JSON text of the app's answer. */
+export type AskApp = (args: Record<string, unknown>) => Promise<string>;
+
 export interface ConnectionGateway {
   route: InternalRouteHandler;
   /** What an engine is given for `servers`. One that needs a sign-in is left
@@ -69,6 +74,16 @@ export interface ConnectionGateway {
    * them in time is not counted. The same connections get the same answer, so
    * a conversation's tools stay as they were from turn to turn. */
   listed(caller: ConnectionCaller, given: Record<string, McpServerSpec>, uses?: (connection: string, tool: string) => boolean): Promise<Record<string, McpServerSpec>>;
+  /** The tools of a connection that Hattera may call itself to look what is new
+   * there: those that only read. */
+  toolsOf(connection: string, signal: AbortSignal): Promise<CatalogTool[]>;
+  /** Hattera looks into an app itself, for a routine: `work` gets the one tool to
+   * ask, as often as it needs, and says when it `brought` something new. There
+   * is no bot and no card behind this, so it is checked here, at each look and
+   * before each call, that the connection is on and allowed and that the tool
+   * only reads. Throws NotLooked when it is not so, and otherwise what a call
+   * throws. A program runs only as long as the look. */
+  look<T>(connection: string, tool: string, signal: AbortSignal, work: (ask: AskApp, brought: () => void) => Promise<T>): Promise<T>;
   /** What the bot's connection is now (connectionIdentity), as an engine would
    * be given it; undefined when the bot does not have it. */
   identity(connection: string, botId: string): string | undefined;
@@ -102,6 +117,10 @@ const byAddress = (server: McpServerSpec | undefined): server is RemoteMcpSpec =
 const OPENING_MS = { first: REMOTE_MCP_STARTUP_MS, again: 5_000, noted: 2_000 };
 /** The most pages of one connection's tools that are counted. */
 const COUNTED_PAGES = 100;
+
+/** Hattera itself, when it looks into an app. No bot and no conversation has
+ * these ids, so it shares neither their rights nor their sessions. */
+const HATTERA: ConnectionCaller = { botId: "hattera", threadId: "routines" };
 
 interface Without {
   edition: string;
@@ -158,7 +177,8 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     working: (caller) => options.working?.(caller) ?? false,
   });
   const hasConnection = (connection: string, { botId }: { botId: string }) => Object.hasOwn(options.serversOf(botId), connection);
-  const route = createConnectionRoutes({ helpers, log: createConnectionCallLog(options.log), hasConnection, edition, unlisted });
+  const log = createConnectionCallLog(options.log);
+  const route = createConnectionRoutes({ helpers, log, hasConnection, edition, unlisted });
 
   const keyOf = ({ botId, threadId }: ConnectionCaller) => JSON.stringify([botId, threadId]);
 
@@ -194,17 +214,54 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     const now = edition(connection);
     const known = catalogs.get(connection);
     if (known?.edition === now) return known.tools;
-    const session = await helpers.session(connection, caller);
+    const tools = await listTools(await helpers.session(connection, caller), signal);
+    if (edition(connection) === now) catalogs.set(connection, { edition: now, tools });
+    return tools;
+  }
+
+  async function listTools(session: ConnectionSession, signal: AbortSignal, allowed?: () => boolean): Promise<CatalogTool[]> {
     const tools: CatalogTool[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < COUNTED_PAGES; page += 1) {
-      const answer = JSON.parse(await session.request("tools/list", cursor === undefined ? undefined : JSON.stringify({ cursor }), signal)) as { tools?: unknown; nextCursor?: unknown };
+      const answer = JSON.parse(await session.request("tools/list", cursor === undefined ? undefined : JSON.stringify({ cursor }), signal, allowed)) as { tools?: unknown; nextCursor?: unknown };
       if (Array.isArray(answer.tools)) tools.push(...answer.tools.filter((tool): tool is CatalogTool => typeof tool?.name === "string"));
       if (typeof answer.nextCursor !== "string" || answer.nextCursor === cursor) break;
       cursor = answer.nextCursor;
     }
-    if (edition(connection) === now) catalogs.set(connection, { edition: now, tools });
     return tools;
+  }
+
+  /** Looks of Hattera's own that are under way, by connection. */
+  const looks = new Map<string, number>();
+
+  /** What Hattera does itself with an app that is there now, and with the tools
+   * there that only read. */
+  async function lookingAt<T>(connection: string, signal: AbortSignal, work: (session: ConnectionSession, tools: CatalogTool[], allowed: () => boolean) => Promise<T>): Promise<T> {
+    const server = options.server(connection);
+    if (!server) throw new NotLooked("gone");
+    const id = edition(connection);
+    const allowed = () => edition(connection) === id;
+    looks.set(connection, (looks.get(connection) ?? 0) + 1);
+    let session: ConnectionSession | undefined;
+    try {
+      session = await helpers.session(connection, HATTERA);
+      const tools = (await listTools(session, signal, allowed)).filter((tool) => onlyReads(connection, server, tool));
+      return await work(session, tools, allowed);
+    } catch (error) {
+      const now = options.server(connection);
+      if (!now) throw new NotLooked("gone");
+      const signedOut = error instanceof ConnectionCallError && error.kind === "credentials";
+      if (signedOut || (byAddress(now) && options.signIn.authState(connection, now.url) === "needs-sign-in")) throw new NotLooked("signed-out");
+      throw error;
+    } finally {
+      const left = looks.get(connection)! - 1;
+      if (left) looks.set(connection, left);
+      else {
+        looks.delete(connection);
+        // What a program may have only once, it does not keep from anybody.
+        if (!byAddress(server)) await session?.close();
+      }
+    }
   }
 
   const configured = (connection: string) => JSON.stringify(options.server(connection)) as string | undefined;
@@ -307,6 +364,28 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
         return [name, searched.has(name) && "url" in server ? { ...server, headers: { ...server.headers, [SEARCHED_HEADER]: "1" } } : server];
       }));
     },
+    toolsOf: (connection, signal) => lookingAt(connection, signal, async (_, tools) => tools),
+    look: (connection, tool, signal, work) => lookingAt(connection, signal, async (session, tools, allowed) => {
+      if (!tools.some(({ name }) => name === tool)) throw new NotLooked("gone");
+      const calls: { at: number; sentBytes: number; receivedBytes: number }[] = [];
+      const logged = (at: number, sentBytes: number) => log.begin({ caller: HATTERA, connection, act: { kind: "tool", name: tool }, method: "tools/call", sentBytes, at });
+      let news = false;
+      const done = await work(async (args) => {
+        const params = JSON.stringify({ name: tool, arguments: args }), at = Date.now(), sentBytes = Buffer.byteLength(params);
+        try {
+          const answer = await session.request("tools/call", params, signal, allowed);
+          const receivedBytes = Buffer.byteLength(answer);
+          if (toolFailed(answer)) logged(at, sentBytes)("tool-error", receivedBytes);
+          else calls.push({ at, sentBytes, receivedBytes });
+          return answer;
+        } catch (error) {
+          logged(at, sentBytes)(error instanceof ConnectionCallError ? error.kind : "outcome-unknown");
+          throw error;
+        }
+      }, () => { news = true; });
+      if (news) for (const call of calls) logged(call.at, call.sentBytes)("ok", call.receivedBytes);
+      return done;
+    }),
     identity(connection, botId) {
       return hasConnection(connection, { botId }) ? connectionIdentity(inPlaceOf(connection, edition(connection))) : undefined;
     },
@@ -331,6 +410,13 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
     isProgram: (pid) => helpers.isProgram(pid),
     stop: () => helpers.stop(),
   };
+}
+
+/** Whether all this tool does is read, as far as anything is known of it now. */
+export function onlyReads(app: string, server: McpServerSpec, { name, annotations }: CatalogTool): boolean {
+  const { readOnlyHint: readOnly, destructiveHint: destructive } = (annotations && typeof annotations === "object" ? annotations : {}) as Record<string, unknown>;
+  const { rights, runsAnything, readsThrough } = knownOfTool(app, { ...server, enabled: true }, name, { readOnly, destructive });
+  return rights?.length === 1 && rights[0] === "read" && !runsAnything && !readsThrough;
 }
 
 /** Whether this is a connection's request with a bearer that belongs to a

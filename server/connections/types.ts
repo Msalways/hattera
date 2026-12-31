@@ -62,16 +62,40 @@ export interface ConnectionCaller {
 
 export type ConnectionFailure = "rpc" | "credentials" | "unavailable" | "outcome-unknown" | "cancelled" | "cancelled-after-sending";
 
+/** What came with an app's HTTP refusal. */
+export interface AppRefusal {
+  status?: number | undefined;
+  retryAfterMs?: number | undefined;
+}
+
 /** Its message is ours or cleaned: no address, header or key in it. */
 export class ConnectionCallError extends Error {
   readonly kind: ConnectionFailure;
   /** The JSON-RPC code the caller is answered with. */
   readonly code: number;
-  constructor(kind: ConnectionFailure, code: number, message: string) {
+  /** The HTTP status the app refused the request with, and how long it asks to
+   * be left alone. */
+  readonly status: number | undefined;
+  readonly retryAfterMs: number | undefined;
+  constructor(kind: ConnectionFailure, code: number, message: string, refusal: AppRefusal = {}) {
     super(message);
     this.name = "ConnectionCallError";
     this.kind = kind;
     this.code = code;
+    this.status = refusal.status;
+    this.retryAfterMs = refusal.retryAfterMs;
+  }
+}
+
+/** Hattera did not look into an app itself: the connection is not there or
+ * switched off, or the tool is not there or does more than read (`gone`), or
+ * the app wants a new sign-in. */
+export class NotLooked extends Error {
+  readonly why: "gone" | "signed-out";
+  constructor(why: NotLooked["why"]) {
+    super(why === "gone" ? "There is nothing here that Hattera may look at" : "The app wants a new sign-in");
+    this.name = "NotLooked";
+    this.why = why;
   }
 }
 
