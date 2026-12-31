@@ -114,9 +114,28 @@ const packOf = new Map<string, PackId>(PACK_IDS.flatMap((id) => PACKS[id].tools.
 /** The pack a tool stands in. */
 export const packOfTool = (tool: string): PackId | undefined => packOf.get(tool);
 
+/** Whether a bot leads, from its team's settings: the Chief of Staff, or a bot
+ * bound to the lead role. A team whose roles are filled but that has neither is
+ * led by whoever is given the work: its bots that serve no role themselves.
+ * Without that, no bot of such a team would be shown how to hand work out. */
+export function leadsTeam(botId: string, team: {
+  /** The bots of its team, itself included. */
+  members: readonly { id: string; chiefOfStaff?: boolean }[];
+  roles: readonly { roleId: string; bots: readonly string[] }[];
+  leadRole: string;
+}): boolean {
+  const inTeam = new Set(team.members.map((member) => member.id));
+  const chiefs = team.members.filter((member) => member.chiefOfStaff).map((member) => member.id);
+  const bound = team.roles.filter((role) => role.roleId === team.leadRole).flatMap((role) => role.bots);
+  if (chiefs.includes(botId) || bound.includes(botId)) return true;
+  if (chiefs.length || bound.some((id) => inTeam.has(id))) return false;
+  const serving = team.roles.flatMap((role) => role.bots).filter((id) => inTeam.has(id));
+  return serving.length > 0 && !serving.includes(botId);
+}
+
 /** What a bot is, for what it is shown. */
 export interface PackReader {
-  /** It leads: the Chief of Staff, or bound to the lead role. */
+  /** It leads its team (leadsTeam). */
   lead?: boolean;
   /** It keeps the bulletin of the room this conversation is in or works for. */
   keepsRoom?: boolean;

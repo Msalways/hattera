@@ -514,7 +514,7 @@ import {
   ROUTINE_EXECUTION_PROMPT,
   resolveComputerPromptKind,
 } from "./system-prompt.ts";
-import { shownPacks, type PackId } from "./packs.ts";
+import { leadsTeam, shownPacks, type PackId } from "./packs.ts";
 import { turnRequest } from "./turn-request.ts";
 import { readCuaConnection, readCuaUnavailableReason, gatedLocalComputer } from "./local-computer.ts";
 import {
@@ -3075,7 +3075,11 @@ function packsShownTo(botId: string, threadId: string): PackId[] {
   const bot = store.bot(botId);
   const spine = currentRoutingSpine();
   return shownPacks({
-    lead: bot?.chiefOfStaff === true || Boolean(spine && leadBotIdsOf(spine).includes(botId)),
+    lead: leadsTeam(botId, {
+      members: store.bots.filter((other) => other.section === bot?.section),
+      roles: spine ? handoutRoles(spine) : [],
+      leadRole: LEAD_ROLE,
+    }),
     keepsRoom: keepsRoomOf(botId, threadId),
     localVm: bot?.computer === "vm",
   });
