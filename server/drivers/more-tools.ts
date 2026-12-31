@@ -9,7 +9,7 @@
 //
 // A tool run from here is the same tool: the proxy calls it by its own name and
 // the server decides about it as ever.
-import { PACK_IDS, PACKS, packOfTool, type PackId } from "../packs.ts";
+import { PACK_IDS, PACKS, packOfTool, withoutMissingTools, type PackId } from "../packs.ts";
 import { MENU_TOOL } from "../../shared/tool-scope.ts";
 
 type Json = Record<string, unknown>;
@@ -64,7 +64,7 @@ export function openTool(tools: readonly Tool[], shown: Shown, args: unknown): {
   const tool = waiting.find((found) => found.name === asked.name);
   if (!tool) return { answer: `${MORE_TOOLS} needs the name of one of these: ${waiting.map((found) => found.name).join(", ")}. Every other tool is in your own list.`, isError: true };
   const pack = packOfTool(tool.name);
-  const rules = pack ? PACKS[pack].rules : undefined;
+  const rules = withoutMissingTools((pack && PACKS[pack].rules) ?? "", (name) => tools.some((found) => found.name === name));
   const about = JSON.stringify({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }) + (rules ? `\nHow it is used:${rules}` : "");
   if (asked.arguments === undefined || asked.arguments === null) {
     return { answer: `${about}\nNothing was run. Run it with ${MORE_TOOLS}: name "${tool.name}" and its arguments.`, isError: false };

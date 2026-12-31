@@ -49,3 +49,30 @@ describe("a request on a plugin whose tools Hattera searches", () => {
     expect(searchedCall({ kind: "other", title: "mcp__mail__call_tool", rawInput: input }, new Set())).toBeNull();
   });
 });
+
+describe("a request on Hattera's own menu", () => {
+  const none = new Set<string>();
+  const run = { name: "vm_exec", arguments: { command: "ls" } };
+
+  it.each([
+    ["mcp__agents__more_tools", run],
+    ["more_tools (agents MCP Server)", run],
+    ["agents_more_tools", run],
+    ["more_tools", { arguments: run }],
+    ["more_tools", { server_name: "agents", tool_name: "more_tools", arguments: run }],
+  ])("is about the tool that runs, as %s", (title, rawInput) => {
+    const call = searchedCall({ kind: "other", title, rawInput }, none);
+    expect(call).toMatchObject({ kind: "runs", tool: "vm_exec", input: { command: "ls" } });
+    expect(call?.kind === "runs" && call.names).toContain("vm_exec");
+    expect(call?.kind === "runs" && call.names).not.toContain("more_tools");
+  });
+
+  it("needs no card to read what a tool takes, or for a tool that only reads", () => {
+    expect(searchedCall({ kind: "other", title: "mcp__agents__more_tools", rawInput: { name: "vm_exec" } }, none)).toEqual({ kind: "reads" });
+    expect(searchedCall({ kind: "other", title: "mcp__agents__more_tools", rawInput: { name: "list_runs", arguments: {} } }, none)).toEqual({ kind: "reads" });
+    // Not another server's tool of that name, and not without saying which.
+    expect(searchedCall({ kind: "other", title: "mcp__mail__more_tools", rawInput: { name: "list_runs", arguments: {} } }, none)).toMatchObject({ kind: "runs" });
+    expect(searchedCall({ kind: "other", title: "mcp__agents__more_tools", rawInput: {} }, none)).toMatchObject({ kind: "runs", tool: undefined });
+    expect(searchedCall({ kind: "execute", title: "agents_more_tools", rawInput: { command: "agents_more_tools" } }, none)).toBeNull();
+  });
+});
