@@ -114,6 +114,13 @@ const packOf = new Map<string, PackId>(PACK_IDS.flatMap((id) => PACKS[id].tools.
 /** The pack a tool stands in. */
 export const packOfTool = (tool: string): PackId | undefined => packOf.get(tool);
 
+/** `text` for a bot that has only some tools: a sentence that names one it does
+ * not have is left out, since its owner did not choose that tool. */
+export function withoutMissingTools(text: string, has: (tool: string) => boolean): string {
+  const missing = (part: string) => (part.match(/[a-z]+(?:_[a-z]+)+|\bdelegate\b|\bintegrate\b/g) ?? []).some((word) => packOf.has(word) && !has(word));
+  return missing(text) ? text.split(/(?<=[.!?])(?=\s+[A-Z])/).filter((sentence) => !missing(sentence)).join("") : text;
+}
+
 /** Whether a bot leads, from its team's settings: the Chief of Staff, or a bot
  * bound to the lead role. A team whose roles are filled but that has neither is
  * led by whoever is given the work: its bots that serve no role themselves.

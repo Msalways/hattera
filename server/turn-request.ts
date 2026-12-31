@@ -18,7 +18,7 @@ import {
   type ComputerPromptKind,
   type PromptPart,
 } from "./system-prompt.ts";
-import { packOfTool, PACKS, THREADS_PROMPT, type PackId } from "./packs.ts";
+import { packOfTool, PACKS, THREADS_PROMPT, withoutMissingTools, type PackId } from "./packs.ts";
 import type { PromptBytes } from "./usage-ledger.ts";
 import { SESSION_SEARCH_SYSTEM_PROMPT } from "./workspace.ts";
 
@@ -157,14 +157,17 @@ export function hatteraTools(env: Record<string, string>): HatteraTools {
 function mountedText(mounted: Mounted, tools: HatteraTools): Partial<Record<MountedSection, string>> {
   const agents = Boolean(mounted.agents);
   const shown = new Set(agents ? tools.listed.map((tool) => packOfTool(tool.name)) : []);
+  // An owner may have chosen some tools of a pack only.
+  const has = new Set([...tools.listed.map((tool) => tool.name), ...tools.waiting]);
+  const said = (text: string) => (has.size ? withoutMissingTools(text, (name) => has.has(name)) : text);
   return {
     computer: computerPrompt(mounted.computer ?? null),
     mcp: customMcpPrompt([...(mounted.servers ?? [])]),
     browser: mounted.browser ? BUILT_IN_BROWSER_SYSTEM_PROMPT : "",
     data: mounted.data ? BUILT_IN_DATA_SYSTEM_PROMPT : "",
-    threads: agents && mounted.threads ? THREADS_PROMPT : "",
-    recall: agents && mounted.recall ? SESSION_SEARCH_SYSTEM_PROMPT : "",
-    ...Object.fromEntries(Object.entries(PACK_SECTIONS).flatMap(([pack, section]) => shown.has(pack as PackId) ? [[section, PACKS[pack as PackId].rules]] : [])),
+    threads: agents && mounted.threads ? said(THREADS_PROMPT) : "",
+    recall: agents && mounted.recall ? said(SESSION_SEARCH_SYSTEM_PROMPT) : "",
+    ...Object.fromEntries(Object.entries(PACK_SECTIONS).flatMap(([pack, section]) => shown.has(pack as PackId) ? [[section, said(PACKS[pack as PackId].rules!)]] : [])),
   };
 }
 
