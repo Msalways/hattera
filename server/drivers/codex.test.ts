@@ -1652,7 +1652,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
   it("says it searches tools itself only on its own sign-in", async () => {
     await create({});
     expect(instance.adapter.capabilities.searchesTools).toBe(true);
-    await create({ managed: { url: "https://company.example.test/v1", models: ["any-model"] } });
+    await create({ managed: true });
     expect(instance.adapter.capabilities.searchesTools).toBe(false);
   });
 
