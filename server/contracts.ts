@@ -368,8 +368,9 @@ export interface ProviderAdapter {
     /** True when the engine holds back the tools of those servers itself and
      * its model searches them. Absent, also when it is not known: Hattera
      * counts the tools of all of a bot's servers together, and what is too much
-     * to list is searched through its own directory (mcp-directory.ts). */
-    searchesTools?: boolean;
+     * to list is searched through its own directory (mcp-directory.ts). A
+     * function where it hangs on the model a turn runs on. */
+    searchesTools?: boolean | ((model: string) => boolean);
     /** Whether the engine runs file or shell tools of its own (its built-in
      * write, edit or shell), beside any app-supplied MCP tools. False only
      * for an engine whose every tool is an app-supplied MCP tool (the

@@ -52,6 +52,8 @@ describe("what a bot's servers may show together", () => {
     const notes = new Map([["notes", size(10, 8_000)]]);
     expect(searchedTogether(notes, size(16, 21_000))).toEqual([]);
     expect(searchedTogether(notes, size(27, 36_000))).toEqual(["notes"]);
+    // One no larger than the search itself is never searched for its size.
+    expect(searchedTogether(new Map([["clock", size(2, 800)], ["notes", size(10, 8_000)]]), size(28, 43_800))).toEqual(["notes"]);
     // Many tools with little text are too many as well.
     expect(searchedTogether(new Map([["a", size(25, 1_000)], ["b", size(25, 1_100)]]))).toEqual(["b"]);
   });

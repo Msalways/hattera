@@ -3248,7 +3248,7 @@ function ownToolsShown(agents: { env: Record<string, string> } | undefined, engi
  * taken out of `integrations`, the person is told once in this conversation,
  * and what is returned tells the bot. */
 async function openConnections(bot: BotRecord, threadId: string, wanted: readonly string[], integrations: Pick<NonNullable<SendTurnInput["integrations"]>, "custom">,
-  place: { cwd: string | undefined; confined: boolean; engine: { builtInTools?: boolean; searchesTools?: boolean }; scope: ToolScope | undefined; own: CatalogSize }, current: () => boolean): Promise<string> {
+  place: { cwd: string | undefined; confined: boolean; engine: { builtInTools?: boolean; searchesTools?: boolean | ((model: string) => boolean) }; model: string; scope: ToolScope | undefined; own: CatalogSize }, current: () => boolean): Promise<string> {
   connections.worksIn({ botId: bot.id, threadId }, place.cwd, place.confined);
   if (!wanted.length) return "";
   const from = { botId: bot.id, name: bot.name, color: bot.color };
@@ -3265,7 +3265,8 @@ async function openConnections(bot: BotRecord, threadId: string, wanted: readonl
   if (waits?.tool) store.patchMessage(threadId, waits.id, { tool: { ...waits.tool, ok: true } });
   if (!current()) return "";
   let custom = Object.fromEntries(Object.entries(integrations.custom ?? {}).filter(([name]) => !missing.some((app) => app.name === name)));
-  if (!place.engine.searchesTools) {
+  const { searchesTools } = place.engine;
+  if (!(typeof searchesTools === "function" ? searchesTools(place.model) : searchesTools)) {
     custom = await connections.listed({ botId: bot.id, threadId }, custom, (server, name) => allowsTool(place.scope, { kind: "mcp", server, name }), place.own);
     if (!current()) return "";
   }
@@ -15205,7 +15206,7 @@ async function startTurn(
       if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
         throw new DirectTurnSetupCancelled("turn stopped before dispatch");
       }
-      const missingApps = await openConnections(bot, threadId, wantedApps, integrations, { cwd, confined: guestConfined, engine: instance.adapter.capabilities, scope: toolScope, own: ownToolsShown(integrations.agents, instance.adapter.capabilities) },
+      const missingApps = await openConnections(bot, threadId, wantedApps, integrations, { cwd, confined: guestConfined, engine: instance.adapter.capabilities, model, scope: toolScope, own: ownToolsShown(integrations.agents, instance.adapter.capabilities) },
         () => directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId));
       if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) {
         throw new DirectTurnSetupCancelled("turn stopped while its apps were opened");
@@ -18340,7 +18341,7 @@ async function runGroupMemberTurn(
     ? ensureTaskWorkspace(bot.id, threadId)
     : groupTurnCwd(workspace, () => store.pinGroupCwd(readyGroup.id, threadId));
   const missingApps = await openConnections(readyBot, threadId, wantedApps, integrations,
-    { cwd, confined: roomGuestConfined || confinedTurn(threadId), engine: instance.adapter.capabilities, scope: toolScopeForTurn(readyBot.id), own: ownToolsShown(integrations.agents, instance.adapter.capabilities) }, roomSetupIsCurrent);
+    { cwd, confined: roomGuestConfined || confinedTurn(threadId), engine: instance.adapter.capabilities, model: preparedSelection.model, scope: toolScopeForTurn(readyBot.id), own: ownToolsShown(integrations.agents, instance.adapter.capabilities) }, roomSetupIsCurrent);
   if (!roomSetupIsCurrent()) return false;
   {
     const drift = checkSoulDrift(bot.id, bot.soul ?? "", bot.soulHash ?? "");
