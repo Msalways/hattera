@@ -30,7 +30,7 @@ import { DatabaseSync } from "node:sqlite";
 import { acquireDataDirLease, type DataDirLease } from "../data-dir-lease.ts";
 import { backupsDir, isUnderWay, vacuumInto } from "./backup.ts";
 import { assertSound, DAMAGED, isDamage, MOVE_ASIDE } from "./damage.ts";
-import { checkMigrationList, schemaVersion, type HdbMigration } from "./migrate.ts";
+import { checkMigrationList, neededVersion, needsUpdate, sharedVersion, verifyApplied, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { HDB_FILE_NAME, openHdb } from "./open.ts";
 import { ulid } from "./ulid.ts";
@@ -73,11 +73,23 @@ const SQLITE_READONLY_ROLLBACK = 776;
 
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
-function versionOf(file: string): number {
+/** The schema a Hattera has to know to use this file. */
+function versionOf(file: string, migrations: readonly HdbMigration[]): number {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     assertSound(db);
-    return schemaVersion(db);
+    return neededVersion(db, migrations);
+  } finally {
+    db.close();
+  }
+}
+
+/** Whether it lacks one of this code's migrations, an additive one too: the
+ * rows carried forward need the same columns on both sides. */
+function isBehind(file: string, migrations: readonly HdbMigration[]): boolean {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return needsUpdate(db, migrations, verifyApplied(db, migrations));
   } finally {
     db.close();
   }
@@ -142,14 +154,15 @@ export async function restoreHdb(options: RestoreOptions): Promise<RestoreReport
 /** The restore, while nothing else works on the data folder. */
 function restoreHeld(options: RestoreOptions): RestoreReport {
   const migrations = options.migrations ?? HDB_MIGRATIONS;
-  const latest = checkMigrationList(migrations);
+  checkMigrationList(migrations);
+  const latest = sharedVersion(migrations);
   const now = options.now ?? Date.now;
   const currentFile = join(options.dataDir, HDB_FILE_NAME);
 
   if (isUnderWay(options.backupFile)) throw new RestoreRefused(`${options.backupFile} was still being written when Hattera stopped, so it is not whole. Choose another copy.`);
   let backupSchema: number;
   try {
-    backupSchema = versionOf(options.backupFile);
+    backupSchema = versionOf(options.backupFile, migrations);
   } catch (error) {
     // Also one whose journal says that its writing never ended.
     if (!isDamage(error) && (error as { errcode?: unknown } | null)?.errcode !== SQLITE_READONLY_ROLLBACK) throw error;
@@ -160,12 +173,14 @@ function restoreHeld(options: RestoreOptions): RestoreReport {
   if (backupSchema === 0) throw new RestoreRefused(`${options.backupFile} holds no records of Hattera`);
   let currentSchema: number;
   try {
-    currentSchema = versionOf(currentFile);
+    currentSchema = versionOf(currentFile, migrations);
   } catch (error) {
     throw isDamage(error) ? new RestoreRefused(`${DAMAGED} Then stop it and restore.`) : error;
   }
   if (currentSchema > latest) throw new RestoreRefused(`hattera.db has schema version ${currentSchema}, newer than this version of Hattera knows (${latest}). Update Hattera, or, while it is stopped, ${MOVE_ASIDE} Then stop it and restore.`);
-  if (currentSchema !== latest) throw new RestoreRefused(`hattera.db has schema version ${currentSchema}, not this version's ${latest}; start Hattera once so it migrates, stop it, then restore`);
+  if (currentSchema !== latest || isBehind(currentFile, migrations)) {
+    throw new RestoreRefused(`hattera.db has schema version ${currentSchema}, not all of this version's ${latest}; start Hattera once so it migrates, stop it, then restore`);
+  }
 
   const at = now();
   const stamp = new Date(at).toISOString().replace(/[:.]/g, "-");

@@ -20,6 +20,7 @@ import type { HdbMigration } from "../migrate.ts";
 export const migration0108RoutineEvents: HdbMigration = {
   number: 108,
   name: "0108_routine_events",
+  additive: true,
   sql: `
     CREATE TABLE routine_watches (
       routine_id TEXT NOT NULL,

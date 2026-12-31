@@ -7,6 +7,7 @@ import type { HdbMigration } from "../migrate.ts";
 export const migration0109NoteGiven: HdbMigration = {
   number: 109,
   name: "0109_note_given",
+  additive: true,
   sql: `
     ALTER TABLE review_findings ADD COLUMN given_run_id TEXT
       CHECK (given_run_id IS NULL OR severity = 'minor');
