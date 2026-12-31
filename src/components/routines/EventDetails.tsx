@@ -12,6 +12,7 @@ import { isRoutineProblemRun, type RoutineRun } from "@/lib/routines";
 import { api, openBotThread, openNotificationTarget, useStore, type Bot } from "@/state/store";
 import { type CalendarEventItem, statusState } from "./calendar-model";
 import { AttachmentChips } from "./editor-pickers";
+import { holdsOutside } from "../../../shared/routine-version";
 import { CameIn } from "./CameIn";
 import { NextRuns } from "./NextRuns";
 import { CutLines } from "./CutLines";
@@ -61,7 +62,9 @@ export function EventDetails({
   // routine). A routine without a chosen thread reports to the main thread,
   // which its own view opens; a run never redirects to it.
   const resultsThreadId = run ? run.resultsThreadId ?? run.sourceThreadId : routine?.resultsThreadId;
-  const openResultsId = resultsThreadId ?? (!run && routine?.target === "bot" ? primary?.mainThreadId : undefined);
+  // One that takes in what others wrote gets a thread of its own at its first run.
+  const ownResults = Boolean(!run && routine && !resultsThreadId && holdsOutside(routine));
+  const openResultsId = resultsThreadId ?? (!run && !ownResults && routine?.target === "bot" ? primary?.mainThreadId : undefined);
   const canOpenResults = openResultsId && [...state.bots, ...state.groups].some((owner) => owner.threadId === openResultsId || owner.tasks?.some((task) => task.threadId === openResultsId));
   const title = call?.name ?? run?.routineName ?? routine?.name ?? "Routine";
   const description = call?.description ?? run?.prompt ?? routine?.prompt ?? "";
@@ -171,7 +174,7 @@ export function EventDetails({
     ? [...state.bots, ...state.groups].find((owner) => owner.threadId === resultsThreadId || owner.tasks?.some((task) => task.threadId === resultsThreadId))
     : undefined;
   const resultsTitle = !resultsThreadId
-    ? t("routines.then.mainOption")
+    ? t(ownResults ? "routines.then.own" : "routines.then.mainOption")
     : resultsOwner?.tasks?.find((task) => task.threadId === resultsThreadId)?.title ?? resultsOwner?.name ?? t("routines.then.gone");
 
   return (
@@ -242,7 +245,7 @@ export function EventDetails({
             {routine.enabled && <button disabled={working} onClick={() => switchTo(false)} className={switchClass}><Pause size={13} />{t("routines.turnOff")}</button>}
           </div>
         )}
-        {routine && <p className="text-[11.5px] text-ink-tertiary">{routine.target === "room-goal" ? t("routines.realRunRoom") : t("routines.realRun", { name: primary?.name ?? t("routines.who.bot") })}</p>}
+        {routine && <p className="text-[11.5px] text-ink-tertiary">{holdsOutside(routine) ? t("routines.form.fromApp", { name: primary?.name ?? t("routines.who.bot") }) : routine.target === "room-goal" ? t("routines.realRunRoom") : t("routines.realRun", { name: primary?.name ?? t("routines.who.bot") })}</p>}
         <div className="flex flex-wrap items-center gap-1">
           {roomId && <button onClick={() => onOpenRoom(roomId)} className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[12px] font-semibold text-accent-ink hover:brightness-110"><ExternalLink size={13} />Join group</button>}
           {call && call.botIds.length > 1 && <button onClick={joinRoom} disabled={working} className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[12px] font-semibold text-accent-ink hover:brightness-110 disabled:opacity-50"><ExternalLink size={13} />Join group</button>}

@@ -127,6 +127,20 @@ describe("routine results navigation", () => {
     expect(fixture.dispatch).toHaveBeenLastCalledWith({ type: "switchTask", botId: bot.id, threadId: "execution" });
   });
 
+  it("does not take the main thread for that of a routine that starts from an app, before its first run made one", () => {
+    const { resultsThreadId: _chosen, schedule: _time, ...unchosen } = routine;
+    fixture.state!.bots = [{ ...bot, mainThreadId: "original-source" }];
+    const starts = [{ kind: "app" as const, id: "s", app: "postbox", start: "mail-arrived" }];
+    expect(details(null, { ...unchosen, starts }).buttons.has("Open its thread")).toBe(false);
+    const item = { kind: "routine" as const, id: "routine", at: 100, durationMinutes: 30, routine: { ...unchosen, starts }, run: null };
+    const shown = renderToStaticMarkup(createElement(EventDetails, { item, bots: fixture.state!.bots, onClose: vi.fn(), onEdit: vi.fn(), onCallChanged: vi.fn(), onOpenRoom: vi.fn() }));
+    expect(shown).toContain("Reports go to a conversation of their own");
+    expect(shown).not.toContain("main conversation");
+    // By hand it may do no more than when the app starts it.
+    expect(shown).not.toContain("normal rights");
+    expect(shown).toContain("and nothing else");
+  });
+
   it("does not redirect a deleted run destination to its source or the current definition", () => {
     // the one button then opens where the run ran, never the source or the definition's destination
     for (const receipt of [{ ...run, resultsThreadId: "deleted-destination" }, { ...run, sourceThreadId: undefined }]) {
