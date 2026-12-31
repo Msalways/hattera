@@ -2,7 +2,7 @@
 
 An app, built and then changed by each setup. Every setup gets the same files and
 the same two requests, and the same hidden checks score the result. What is
-compared is tokens, per model, never money.
+compared is tokens, per model. A price is only given beside them.
 
 | Job | What it is |
 |---|---|
@@ -34,13 +34,62 @@ Results go to `evals/reports/runs/token-bench/` (not in git): a line per run in
 
 In setups C to E each bot has instructions for its role, and in D and E Haiku 5.5
 stands at "very easy" (`ROLES` and `CLAUDE_LEVELS` in `hattera.ts`). A round is
-compared only with one run on the same setup. The results below are from before
-that: their bots had a title and nothing more, and Haiku stood at "easy".
+compared only with one run on the same setup. The results of 29 December are from
+before that: their bots had a title and nothing more, and Haiku stood at "easy".
 
 ## Results
 
-29 December 2026, Windows 11, one run of each. All of it is from before the
-fixes in [prompt-cache.md](../../../docs/verification/prompt-cache.md).
+### 30 and 31 December 2026: checks at the work's own level
+
+`notebook`, the routed team (D), Windows 11. "Old" is commit `cff34f43d`. "New"
+is `05da382a6`: a check gets the level of the work it checks, open points are
+settled before the work starts, and a recheck looks at the fix.
+
+| Build and change together | New, 1 | New, 2 | Old, 1 | Old, 2 |
+|---|---|---|---|---|
+| Hidden checks | 27/27, 37/37 | 27/27, 37/37 | 27/27, 37/37 | 27/27, 37/37 |
+| Requests to a model | 92 | 47 | 57 | 57 |
+| Processed | 885,781 | 591,266 | 513,236 | 545,444 |
+| Read again | 5,402,875 | 2,731,127 | 3,288,782 | 3,249,743 |
+| Written | 259,306 | 190,728 | 145,668 | 152,337 |
+| **All tokens** | **6,547,962** | **3,513,121** | **3,947,686** | **3,947,524** |
+| of which Sonnet 5.6 | 2,111,256 | 980,418 | 2,474,862 | 2,800,188 |
+| of which Opus 5.6 | 4,436,706 | 2,532,703 | 1,472,824 | 1,147,336 |
+| At list prices | $11.49 | $8.61 | $5.55 | $5.58 |
+
+- **New does not use fewer tokens than old yet:** 5.03M on average against 3.95M.
+  Without the two extra jobs of its first run it would be about 3.5M in both.
+  They came from two harmless notes of a check. A change made since is meant to
+  stop that, and no run includes it.
+- **Every check now has the level of the work.** In the old runs Sonnet did the
+  checks of work that was rated for Opus. In the new ones Opus did every check.
+- **New costs more at list prices,** because Opus does more of the work. Prices
+  are Anthropic's of 31 December 2026, with the cache kept for an hour.
+- The lead rated the same first job "hard" in some runs and "normal" in others,
+  in both versions. Opus then builds it, at more than twice the price.
+- Two more old runs are left out: one was cut short by the plan's limit (3.20M),
+  one ended with its last check still waiting (5.78M). Both passed all checks.
+- None of these runs includes what came after `05da382a6`: the change to review
+  notes, the shorter tool lists, and work that stays in the levels.
+
+**The merge, tried harder.** The hidden checks are passed by every setup, so they
+cannot tell which finished app is better. The reviews kept finding faults in one
+place, merging two people's edits, so each finished app got the same 124,096
+generated merges. Every line in them is different, so a line that vanished or came
+twice shows.
+
+| Finished app | Silently wrong merges |
+|---|---|
+| New, both runs | 0 |
+| Old, both runs | 0 |
+| Claude Code alone (A), 29 December | 0 |
+| Routing off (C), 29 December | 0 |
+| Routing on (D), 29 December | 45, a removed line that came back |
+
+### 29 December 2026
+
+Windows 11, one run of each. All of it is from before the fixes in
+[prompt-cache.md](../../../docs/verification/prompt-cache.md).
 
 **`notebook`, a team with routing off (C) and on (D):**
 
