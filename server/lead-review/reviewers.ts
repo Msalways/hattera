@@ -10,8 +10,8 @@
 //
 // - Routing spine on (features.routingSpine): the owner's levels decide, as
 //   for normal work, on the model each engine reviews on (reviewModel). An
-//   engine whose review model stands in no level comes after those that do,
-//   and one the owner removed from the pool is never used.
+//   engine whose review model stands in no level is not used while a level
+//   holds any model, and one the owner removed from the pool never is.
 // - Otherwise: engines whose review model has a known price, cheapest first,
 //   then the rest. A review is a short JSON answer, so a cheap, fast model is
 //   the right one; price is the one data-backed sign of it.
@@ -64,14 +64,14 @@ function fallbackOrder(engines: readonly Ready[], pool: DefaultSelectionContext[
     return engines.map((engine, index) => ({ engine, index, cost: reviewModelCost(engine.models) ?? Number.POSITIVE_INFINITY }))
       .sort((a, b) => a.cost - b.cost || a.index - b.index).map(({ engine }) => engine);
   }
-  // One at a time, whichever the levels put first of those still left; the
-  // ones in no level stay in the configured order, after them.
+  // One at a time, whichever the levels put first of those still left. The
+  // ones in no level, in the configured order, only while no level holds any.
   const left = engines.filter((engine) => pool.get(keyOf(engine))?.status !== "removed_by_owner");
   const ordered: Ready[] = [];
   for (let key = pool.first(left.map(keyOf)); key; key = pool.first(left.map(keyOf))) {
     ordered.push(...left.splice(left.findIndex((engine) => engine.instanceId === key!.instanceId), 1));
   }
-  return [...ordered, ...left];
+  return pool.anyPlaced() ? ordered : [...ordered, ...left];
 }
 
 const keyOf = (engine: Ready): PoolKey => ({ instanceId: engine.instanceId, model: reviewModel(engine.models), variant: "" });

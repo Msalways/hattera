@@ -134,16 +134,34 @@ describe("a level that cannot take the work", () => {
     expect(chosen(lower)).toBe("two/small");
   });
 
-  it("nothing in it can run: above, then below, then what stands in no level", () => {
+  it("nothing in it can run: above, then below, and never what stands in no level", () => {
     const entries = [entry("one", "mid", "normal"), entry("two", "large", "hard"), entry("three", "small", "easy"), entry("four", "loose", null)];
     expect(chosen(choose(world(entries, { headroom: { one: LIMIT } })))).toBe("two/large");
     expect(chosen(choose(world(entries, { headroom: { one: LIMIT, two: LIMIT } })))).toBe("three/small");
-    const last = choose(world(entries, { headroom: { one: LIMIT, two: LIMIT, three: LIMIT } }));
-    expect(last).toMatchObject({ chosen: { instanceId: "four", level: null }, concerns: ["fallback"] });
-    expect(last.why).toContain("Nothing in normal, hard, easy can run now (at its limit). So a model that stands in no level took it.");
-    // A pick cannot name it while something else can run.
+    // The free model nobody placed is there and can run, and gets nothing: not
+    // at a limit, and not when an engine is gone for a moment.
+    const away = { state: "unavailable" as const, reason: "CLI not found" };
+    for (const setup of [{ headroom: { one: LIMIT, two: LIMIT, three: LIMIT } }, { engines: { one: away, two: away, three: away } }]) {
+      for (const profile of [{}, { level: "easy" as const, ownWork: true }, { level: "hard" as const }]) {
+        const none = decide(world(entries, setup), { role: role(), profile, requestedBy: { kind: "system", component: "t" } });
+        expect(none).toMatchObject({ ok: false, code: "no-candidates", alternatives: [] });
+        expect(!none.ok && none.excluded.find((found) => found.key.instanceId === "four")).toMatchObject({ code: "not-placed", level: null });
+        expect(!none.ok && none.error).toContain("1 in no level");
+        expect(!none.ok && none.error).toContain("put a model in a level");
+      }
+    }
+    // Nor is it something to wait for: a limit of its account that ends changes nothing.
+    const limited = decide(world(entries, { headroom: { one: LIMIT, two: LIMIT, three: LIMIT, four: LIMIT } }), { role: role(), requestedBy: { kind: "system", component: "t" } });
+    expect(!limited.ok && limited.excluded.find((found) => found.key.instanceId === "four")?.code).toBe("not-placed");
+    // A pick for a job cannot name it either.
     const refused = decide(world(entries), { role: role(), requestedBy: { kind: "lead", botId: "lead" }, pick: key("four", "loose"), reason: "it is new" });
     expect(refused).toMatchObject({ ok: false, code: "not-a-candidate", error: expect.stringContaining("stands in no level") });
+  });
+
+  it("while no level holds a model at all, work goes to what is there", () => {
+    const first = choose(world([entry("four", "loose", null), entry("five", "other", null)]));
+    expect(first).toMatchObject({ chosen: { instanceId: "four", level: null }, concerns: ["fallback"] });
+    expect(first.why).toContain("No level holds a model yet, so one that stands in none took it.");
   });
 
   it("refuses only when nothing at all can run, and says what the owner can do", () => {

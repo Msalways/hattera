@@ -10,6 +10,7 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { EngineCapability, ModelPrice, RolePolicy } from "../../shared/routing.ts";
 import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
+import { poolProposalRefusal } from "./pool-gate.ts";
 import { createRoleStore, GENERAL_ROLE } from "./roles.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
@@ -170,6 +171,19 @@ describe("the frozen per-thread selection", () => {
     // The same choice again records nothing.
     sessions.setByPerson("thread-1", "bot-1", { instanceId: "acct-b", model: "model-b", effort: "high" }, "person");
     expect(ledger.list({ scope: "thread" })).toHaveLength(2);
+  });
+
+  it("the owner may pick a model that stands in no level, which routing itself gives no work", () => {
+    const { sessions } = open();
+    const at = world([entry("acct-a", "model-mid", "standard"), entry("acct-z", "model-loose", "standard", { tier: null })]);
+    const limited: RouterWorld = { ...at, quota: { ...UNKNOWN_HEADROOM, headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key),
+      ...(key.instanceId === "acct-a" ? { refusal: { reason: "limit" as const, until: null } } : {}) }) } };
+    const roles = [role(GENERAL_ROLE)], route = () => routeSession(limited, roles, "bot-none");
+    expect(() => sessions.freeze("thread-1", "bot-none", route)).toThrow(RouteRefusedError);
+    const pick = { instanceId: "acct-z", model: "model-loose" };
+    expect(poolProposalRefusal(limited.pool, pick)).toBeNull();
+    sessions.setByPerson("thread-1", "bot-none", pick, "owner");
+    expect(sessions.freeze("thread-1", "bot-none", route)).toMatchObject({ picked: false, thread: { source: "person", selection: pick } });
   });
 
   it("UI-17: Let routing choose drops the owner's pin with one person ModelChange; the router picks again next turn", () => {

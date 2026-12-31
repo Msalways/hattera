@@ -1275,7 +1275,7 @@
   "settings.routing.models.find": "Find a model",
   "settings.routing.models.findNone": "No model matches.",
   "settings.routing.models.notPlacedTitle": "Not placed ({count})",
-  "settings.routing.models.notPlacedHint": "Used only when nothing in the levels can run. Hattera tries again by itself to find out where they belong. You can also choose a level.",
+  "settings.routing.models.notPlacedHint": "Hattera gives these no work by itself while a level holds a model. You can still pick one for a conversation, or choose a level for it here. Hattera tries again by itself to find out where they belong.",
   "settings.routing.models.older": "{count} older",
   "settings.routing.models.olderAria": "{count} older versions behind {model}",
   "settings.routing.models.olderHint": "Used only when {model} cannot run.",

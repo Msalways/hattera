@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ModelCatalog } from "../contracts.ts";
+import type { ModelCatalog, ProviderSnapshot } from "../contracts.ts";
 import { activeEngineBinDir } from "../engine-install.ts";
 import { resetPathCacheForTests } from "../env-path.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
@@ -117,6 +117,58 @@ describe("ProviderRegistry", () => {
     expect(registry.lastSnapshot("a")?.version).toBe("2.0.0");
     expect((await registry.snapshot("a", true)).version).toBe("2.0.0");
     await registry.disposeAll();
+  });
+
+  describe("a program that just worked and is not found", () => {
+    const GONE = { state: "unavailable" as const, reason: "`tool` CLI not found" };
+    const HERE = { state: "available" as const, version: "2.0.0" };
+    const start = async (answers: readonly ProviderSnapshot[], withProgram = true) => {
+      const fake = makeFakeDriver();
+      if (withProgram) fake.driver.defaultConfig = () => ({ cli: "tool" });
+      const registry = new ProviderRegistry([fake.driver], { lookAgainMs: [1, 1, 1] });
+      await registry.load({ a: { driver: "fake" } });
+      const left = [...answers];
+      const probe = vi.fn(async () => (left.length > 1 ? left.shift()! : left[0]!));
+      registry.get("a")!.snapshot = probe;
+      return { registry, probe };
+    };
+
+    it("is looked for again before it counts as missing: an update puts the new one there", async () => {
+      const { registry, probe } = await start([HERE, GONE, GONE, HERE]);
+      await registry.snapshot("a");
+      expect(await registry.snapshot("a")).toEqual(HERE);
+      expect(probe).toHaveBeenCalledTimes(4);
+      // What the router reads never said it was gone.
+      expect(registry.lastSnapshot("a")).toEqual(HERE);
+      await registry.disposeAll();
+    });
+
+    it("is missing when it stays away, and is not waited for at every read", async () => {
+      const { registry, probe } = await start([HERE, GONE]);
+      await registry.snapshot("a");
+      expect(await registry.snapshot("a")).toEqual(GONE);
+      expect(probe).toHaveBeenCalledTimes(5);
+      expect(await registry.snapshot("a")).toEqual(GONE);
+      expect(probe).toHaveBeenCalledTimes(6);
+      await registry.disposeAll();
+    });
+
+    it("is believed at once when it never worked, has no program, or the engine itself answered", async () => {
+      const never = await start([GONE, HERE]);
+      expect(await never.registry.snapshot("a")).toEqual(GONE);
+      const hosted = await start([HERE, GONE, HERE], false);
+      await hosted.registry.snapshot("a");
+      expect(await hosted.registry.snapshot("a")).toEqual(GONE);
+      for (const said of [{ ...GONE, authenticated: false }, { ...GONE, version: "2.0.0" }, { ...GONE, unconfirmed: "no-answer" as const }]) {
+        const { registry, probe } = await start([HERE, said, HERE]);
+        await registry.snapshot("a");
+        expect(await registry.snapshot("a")).toEqual(said);
+        expect(probe).toHaveBeenCalledTimes(2);
+        await registry.disposeAll();
+      }
+      await never.registry.disposeAll();
+      await hosted.registry.disposeAll();
+    });
   });
 
   it("refreshes models and retires idle sessions when a snapshot reads a new version, with no explicit refresh", async () => {
