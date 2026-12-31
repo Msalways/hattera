@@ -27,6 +27,7 @@ import {
   PiDriver,
   PiRpcChunks,
   piLineReader,
+  piRequestUsage,
   preferPiInjectRows,
   splitPiModel,
   updatePiModelCatalog,
@@ -864,6 +865,13 @@ describe("PiDriver turns (fake CLI)", () => {
     expect(servers.composio).toMatchObject({ command: "node", args: ["connector-proxy.js"], env: { COMPOSIO_KEY: "ck" } });
   });
 
+  it("counts a request whole, what the provider's cache held included", () => {
+    expect(piRequestUsage({ input: 100, output: 7, cacheRead: 5_000, cacheWrite: 300 })).toEqual({ input: 5_400, output: 7, cachedInput: 5_000 });
+    expect(piRequestUsage({ input: 12, output: 3 })).toEqual({ input: 12, output: 3 });
+    expect(piRequestUsage({ input: 12 })).toEqual({ input: 12, output: 0, tokensReported: false });
+    expect(piRequestUsage(undefined)).toBeUndefined();
+  });
+
   it("rides the toolUse auto-continue and only settles on the final end_turn", async () => {
     await create("tooluse");
     await instance.adapter.sendTurn({ threadId: "t-tool", text: "run it" });
@@ -877,7 +885,8 @@ describe("PiDriver turns (fake CLI)", () => {
     expect(JSON.stringify(recorder.events)).not.toContain("pi-input-secret");
     expect(JSON.stringify(recorder.events)).not.toContain("pi-output-secret");
     expect(done).toMatchObject({ ok: true, stopReason: "end_turn" });
-    expect((done as { usage: { input: number; output: number } }).usage).toEqual({ input: 12, output: 2 });
+    // both requests of the turn, the one that asked for the tool too
+    expect((done as { usage: { input: number; output: number } }).usage).toEqual({ input: 17, output: 3 });
     const text = recorder.events.find(
       (e) => e.type === "item.completed" && (e as { itemType: string }).itemType === "assistant_text",
     ) as { text: string } | undefined;
@@ -1410,6 +1419,19 @@ describe("PiDriver mid-turn steer (fake CLI)", () => {
     await instance.adapter.respondToRequest("t-steer", "ask-1", { behavior: "allow" });
     await recorder.until((e) => e.type === "turn.completed");
     await expect(instance.adapter.steer!("t-steer", "late")).resolves.toBe("refused");
+  });
+
+  it("lets a running turn end with its result, unless words were sent into it", async () => {
+    await create({ FAKE_PI_MODE: "permission" });
+    expect(await instance.adapter.finishTurn!("t-finish")).toBe(false);
+    await instance.adapter.sendTurn({ threadId: "t-finish", text: "go" });
+    await recorder.until((e) => e.type === "request.opened");
+    expect(await instance.adapter.finishTurn!("t-finish")).toBe(true);
+    await instance.adapter.steer!("t-finish", "and the README");
+    expect(await instance.adapter.finishTurn!("t-finish")).toBe(false);
+    await instance.adapter.respondToRequest("t-finish", "ask-1", { behavior: "allow" });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(await instance.adapter.finishTurn!("t-finish")).toBe(false);
   });
 
   it("maps an explicit runtime refusal to refused so the words stay queued", async () => {

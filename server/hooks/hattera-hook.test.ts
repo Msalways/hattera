@@ -107,6 +107,13 @@ describe("hattera-hook helper", () => {
     expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "remember the digest" } });
   }, 15_000);
 
+  it("ends the turn when the harness says it is over", async () => {
+    const url = await listen((_req, res) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ ok: true, endTurn: "The result is in." })); });
+    const result = await run(JSON.stringify({ hook_event_name: "PostToolUse", tool_name: "mcp__agents__submit_result", tool_use_id: "x" }), { OMB_HOOK_URL: url, OMB_HOOK_TOKEN_FILE: tokenFile });
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ continue: false, stopReason: "The result is in." });
+  }, 15_000);
+
   it("gives up within its budget when the harness never answers, still exiting 0", async () => {
     const url = await listen(() => { /* never respond */ });
     const result = await run(JSON.stringify({ hook_event_name: "Stop" }), { OMB_HOOK_URL: url, OMB_HOOK_TOKEN_FILE: tokenFile, OMB_HOOK_TIMEOUT_MS: "800" });

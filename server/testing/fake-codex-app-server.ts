@@ -62,6 +62,10 @@
 //                          reply is lost — the driver must report indeterminate)
 //   FAKE_CODEX_INTERRUPT_SILENT  ignore turn/interrupt entirely (wedged server; driver must escalate)
 //   FAKE_CODEX_INTERRUPT_GRACE_MS  driver-side grace before escalating an interrupt (tests)
+//   FAKE_CODEX_MODE=hand-in  the turn's one model call asked for a tool of an MCP server,
+//                          which is still running: the turn stays open until interrupted
+//   FAKE_CODEX_HAND_IN_ITEMS  more items at work beside it, comma-separated types
+//   FAKE_CODEX_NO_NOTES  "1": an app-server from before thread/inject_items
 //   FAKE_CODEX_ROOM_PLAN  plan path: each turn runs the scripted room agent
 //                         (room-handoff-agent.ts) against the mounted agents
 //                         MCP server and replies with its text
@@ -584,9 +588,13 @@ process.stdin.on("data", (chunk) => {
         }
         break;
       case "thread/inject_items":
-        if (mode === "instructions-unsupported") {
-          dump();
+        dump();
+        if (mode === "instructions-unsupported" || process.env.FAKE_CODEX_NO_NOTES === "1") {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "method not found" } });
+          break;
+        }
+        if (!msg.params?.items?.length) {
+          out({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "items must not be empty" } });
           break;
         }
         out({ jsonrpc: "2.0", id: msg.id, result: {} });
@@ -743,6 +751,16 @@ process.stdin.on("data", (chunk) => {
           if (recovery[1] === "recovered") notify("modelProvider/authRecoveryCompleted", { provider: "openai", message: "Signed in" });
           const message = recovery[2] === "403" ? "unexpected status 403 Forbidden: unauthorized client" : "unexpected status 401 Unauthorized";
           notify("turn/completed", { turn: { status: "failed", error: { message, codexErrorInfo: recovery[2] === "403" ? { responseStreamConnectionFailed: { httpStatusCode: 403 } } : null } } });
+          break;
+        }
+        if (mode === "hand-in") {
+          out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: nativeTurnId } } });
+          notify("item/started", { item: { id: "r1", type: "reasoning" } });
+          notify("thread/tokenUsage/updated", { tokenUsage: {
+            total: { inputTokens: 1000, cachedInputTokens: 600, outputTokens: 10 }, last: { inputTokens: 1000, cachedInputTokens: 600, outputTokens: 10 }, modelContextWindow: 272000,
+          } });
+          (process.env.FAKE_CODEX_HAND_IN_ITEMS ?? "").split(",").filter(Boolean).forEach((type: string, at: number) => notify("item/started", { item: { id: `w${at}`, type, command: "sleep 9" } }));
+          notify("item/started", { item: { id: "h1", type: "mcpToolCall", server: "agents", tool: "submit_result", arguments: {}, status: "inProgress" } });
           break;
         }
         if (mode === "mcp-401") {

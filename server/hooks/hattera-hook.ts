@@ -11,7 +11,10 @@
 //      to POST /api/internal/hook with the turn's capability token (read
 //      from OMB_HOOK_TOKEN_FILE at run time — the token rotates per turn
 //      while the CLI process, and its environment, live on) and prints the
-//      harness's `hookSpecificOutput`, if any, for Claude Code to apply.
+//      harness's `hookSpecificOutput`, if any, for Claude Code to apply; or,
+//      when the harness says the turn is over (`endTurn`, the reason),
+//      Claude Code's own `continue: false`, which ends the turn well, before
+//      its next model call.
 //
 // stdout is the hook channel — never console.log anything else here.
 import { readFileSync } from "node:fs";
@@ -77,7 +80,10 @@ async function main(): Promise<void> {
       signal: controller.signal,
     });
     if (!response.ok) return done();
-    const body = (await response.json().catch(() => null)) as { hookSpecificOutput?: unknown; context?: unknown } | null;
+    const body = (await response.json().catch(() => null)) as { hookSpecificOutput?: unknown; context?: unknown; endTurn?: unknown } | null;
+    if (body && typeof body === "object" && typeof body.endTurn === "string" && body.endTurn) {
+      return done(JSON.stringify({ continue: false, stopReason: body.endTurn }));
+    }
     if (body && typeof body === "object" && body.hookSpecificOutput && typeof body.hookSpecificOutput === "object") {
       return done(JSON.stringify({ hookSpecificOutput: body.hookSpecificOutput }));
     }

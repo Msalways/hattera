@@ -22,7 +22,7 @@
 // Local pane only lists `custom` options for custom-only engines.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { tokenUsage } from "../../shared/token-usage.ts";
+import { tokenCount, tokenUsage, type TokenUsage } from "../../shared/token-usage.ts";
 import { join } from "node:path";
 
 import { PROVIDER_CREDENTIAL_ENV, stripWorkspaceCredentialEnv } from "../config.ts";
@@ -623,8 +623,8 @@ interface PiEvent {
   result?: unknown;
   isError?: boolean;
   // turn_end / message_end
-  message?: { stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number } };
-  usage?: { input?: number; output?: number };
+  message?: { stopReason?: string; errorMessage?: string; usage?: PiUsage };
+  usage?: PiUsage;
   // agent_end / agent_settled
   isTerminal?: boolean;
   willRetry?: boolean;
@@ -633,6 +633,27 @@ interface PiEvent {
   method?: string;
   options?: unknown[];
   title?: string;
+}
+
+/** What one request used, as pi reports it: its `input` leaves out what was
+ * read from or written to the provider's cache. */
+interface PiUsage { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
+
+/** The tokens of one request, its input whole. */
+export function piRequestUsage(request: PiUsage | undefined): TokenUsage | undefined {
+  const own = tokenUsage(request?.input, request?.output);
+  if (!own) return undefined;
+  const cachedInput = tokenCount(request?.cacheRead);
+  return { ...own, input: own.input + (cachedInput ?? 0) + (tokenCount(request?.cacheWrite) ?? 0), ...(cachedInput === undefined ? {} : { cachedInput }) };
+}
+
+/** A turn's tokens so far and those of its next request: a turn_end reports
+ * its own request's only. */
+function addUsage(total: TokenUsage | undefined, next: TokenUsage): TokenUsage {
+  if (!total) return next;
+  const cachedInput = total.cachedInput === undefined && next.cachedInput === undefined ? undefined : (total.cachedInput ?? 0) + (next.cachedInput ?? 0);
+  return { input: total.input + next.input, output: total.output + next.output, ...(cachedInput === undefined ? {} : { cachedInput }),
+    ...(total.tokensReported === false || next.tokensReported === false ? { tokensReported: false } : {}) };
 }
 
 function piEnvironment(source: Record<string, string | undefined>): Record<string, string | undefined> {
@@ -854,6 +875,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       pending: Map<string, PiAskFinish>;
       child?: { stdin: { write: (s: string) => void } };
       steer?: (text: string) => Promise<SteerOutcome>;
+      finishes?: () => boolean;
     }>();
 
     const emit = (event: RuntimeEvent) => {
@@ -898,7 +920,10 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       // the last turn_end's outcome, replayed when the run's terminal
       // agent_end (or the grace fallback) settles the turn
       let endStopReason: string | undefined;
-      let endUsage: { input?: number; output?: number } | undefined;
+      let usage: TokenUsage | undefined;
+      let usageMissing = false;
+      /** Words sent into this turn: pi does not say when its model reads them. */
+      let steered = false;
       let endErrorMessage: string | undefined;
       // hang insurance for runtimes with no agent_end frame at all
       let agentEndTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1009,7 +1034,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text });
       };
 
-      const settle = (ok: boolean, stopReason?: string | null, usage?: { input?: number; output?: number }) => {
+      const settle = (ok: boolean, stopReason?: string | null, usage?: TokenUsage) => {
         if (settled) return;
         settled = true;
         if (agentEndTimer) {
@@ -1028,7 +1053,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           type: "turn.completed",
           ok,
           stopReason: stopReason ?? (ok ? "end_turn" : "failed"),
-          ...(usage ? { usage: tokenUsage(usage.input, usage.output) } : {}),
+          ...(usage ? { usage } : {}),
         });
         try {
           child.stdin.end();
@@ -1050,6 +1075,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         active.delete(key);
       };
 
+      const turnUsage = () => usage && (usageMissing ? { ...usage, tokensReported: false } : usage);
+
       /** Settle from the last turn_end's recorded outcome. Errors surface
        * here, at run completion, so a failed run reports exactly once and
        * only after any scheduled maintenance events had their chance to
@@ -1062,10 +1089,10 @@ export const PiDriver: ProviderDriver<PiConfig> = {
             type: "runtime.error",
             message: String(endErrorMessage ?? "pi turn failed").slice(0, 2_000),
           });
-          settle(false, "failed", endUsage);
+          settle(false, "failed", turnUsage());
           return;
         }
-        settle(true, sr === "cancelled" || sr === "aborted" ? "cancelled" : "end_turn", endUsage);
+        settle(true, sr === "cancelled" || sr === "aborted" ? "cancelled" : "end_turn", turnUsage());
       };
 
       const stop = () => {
@@ -1097,6 +1124,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         try {
           const id = `steer:${++steerSeq}`;
           ack = awaitResponse("steer", 20_000, id);
+          steered = true;
           send({ type: "steer", id, message: text });
         } catch {
           // stdin closed before the frame was written: provably undelivered.
@@ -1109,7 +1137,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           return error instanceof PiRpcRefusalError ? "refused" : "indeterminate";
         }
       };
-      active.set(key, { stop, threadId, turnId, pending, child, steer: steerActiveTurn });
+      active.set(key, { stop, threadId, turnId, pending, child, steer: steerActiveTurn,
+        finishes: () => !settled && !steered && child.exitCode === null && child.signalCode === null });
 
       const commandCalls = createCommandCalls();
       const piTool = (id: unknown, name: unknown, args: unknown) => {
@@ -1281,12 +1310,14 @@ export const PiDriver: ProviderDriver<PiConfig> = {
             // a turn that is already complete.
             if (settled) return;
             const sr = evt.message?.stopReason;
+            const used = piRequestUsage(evt.message?.usage ?? evt.usage);
+            if (used) usage = addUsage(usage, used);
+            else usageMissing = true;
             // toolUse means pi ran a tool and auto-continues next turn to
             // answer — the run is not over, and the next turn_end carries
             // the real outcome.
             if (sr === "toolUse" || sr === "tool_use" || sr === "tool_calls") return;
             endStopReason = sr;
-            endUsage = evt.usage ?? evt.message?.usage;
             endErrorMessage = evt.message?.errorMessage;
             // agent_end, not turn_end, closes the run: pi can schedule
             // post-run maintenance (overflow-recovery compaction) after
@@ -1611,6 +1642,11 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           const entry = active.get(key);
           return entry?.steer ? await entry.steer(text) : "refused";
         },
+        // The harness marks the tool's own result, and the extension hands
+        // that to pi (`terminate`): no model call follows the tool calls of
+        // that message, unless one of the others did not say so. A pi that
+        // does not know the word goes on to its closing words.
+        finishTurn: async (key) => active.get(key)?.finishes?.() === true,
         hasSession: (key) => active.has(key),
         stopAll: async () => {
           for (const { stop } of active.values()) stop();

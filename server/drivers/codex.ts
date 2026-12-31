@@ -522,6 +522,16 @@ const CODEX_REVIEW_TEXT_EVENTS = new Set([
 ]);
 /** Both the thread and the turn: nothing runs unasked, the reviewer is the
  * caller (who refuses), and the sandbox cannot write. */
+/** Items that are the model's own output, not a tool at work. */
+const NOT_AT_WORK = new Set(["userMessage", "agentMessage", "reasoning", "plan", "contextCompaction"]);
+
+/** What a conversation is told once Hattera ended its turn with
+ * turn/interrupt, which Codex records there as a break by the user. */
+const FINISHED_NOTE = {
+  type: "message", role: "developer",
+  content: [{ type: "input_text", text: "The last turn was not broken off. Hattera had taken the result of its last tool call and ended the turn there, since nothing was left to do. That call succeeded." }],
+} as const;
+
 const CODEX_REVIEW_APPROVAL = { approvalPolicy: "untrusted", approvalsReviewer: "user" } as const;
 
 /** The refusal for a request a review turn raised; an unknown one gets a
@@ -1130,6 +1140,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
        * queues. "indeterminate" when delivery happened but the answer did
        * not come back — the caller must not re-queue those words. */
       steer?: (text: string) => Promise<SteerOutcome>;
+      /** The adapter's finishTurn for this attempt (contracts.ts). */
+      finish?: () => Promise<boolean>;
       turnId: string;
       asks: Map<string, CodexAskFinish>;
     }
@@ -1567,9 +1579,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // "indeterminate": the words may already be running, so the caller must
       // not re-queue them.
       const steerActiveTurn = async (text: string): Promise<SteerOutcome> => {
-        if (state.settled || abandoned || stopRequested || !codexThreadId || !codexTurnId) return "refused";
+        if (state.settled || abandoned || stopRequested || finishing || !codexThreadId || !codexTurnId) return "refused";
         if (child.exitCode !== null || child.signalCode !== null) return "refused";
         try {
+          steered = true;
           const steerTimeoutMs = Math.max(1, Number(process.env.FAKE_CODEX_STEER_TIMEOUT_MS ?? 10_000) || 10_000);
           await request("turn/steer", {
             threadId: codexThreadId,
@@ -1582,6 +1595,37 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           if (state.settled || message.includes("timed out")) return "indeterminate";
           return "refused";
         }
+      };
+
+      /** The items this native turn has started and not ended. */
+      const running = new Map<string, string>();
+      /** Words sent into this turn: Codex does not say when its model reads them. */
+      let steered = false;
+      let finishing = false;
+      // Codex has one way to end a turn early, turn/interrupt. Sent while the
+      // tool call that finished the work is still being answered, it stops the
+      // turn before the next model call and still reports what the last one
+      // used. It also leaves "aborted by user" on that tool call, so the
+      // conversation is told the truth after it (FINISHED_NOTE). An app-server
+      // that cannot take that note refuses the method by name: its turn is
+      // left alone. So is one with another tool at work, which would be cut.
+      const finishActiveTurn = async (): Promise<boolean> => {
+        const at = { threadId: codexThreadId, turnId: codexTurnId };
+        const only = () => !state.settled && !abandoned && !stopRequested && !steered && !asks.size
+          && codexTurnId === at.turnId && running.size === 1 && [...running.values()][0] === "mcpToolCall";
+        if (!at.threadId || !at.turnId || !only()) return false;
+        const graceMs = Math.max(1, Number(process.env.FAKE_CODEX_INTERRUPT_GRACE_MS ?? 750) || 750);
+        const takesNotes = await request("thread/inject_items", { threadId: at.threadId, items: [] }, graceMs)
+          .then(() => true, (error: Error) => /must not be empty/i.test(error.message));
+        if (!takesNotes || !only()) return false;
+        finishing = true;
+        try {
+          await request("turn/interrupt", at, graceMs);
+        } catch (error) {
+          // Settled meanwhile: it ended as asked. Unanswered: it may yet.
+          if (!state.settled && !(error instanceof Error && error.message.includes("timed out"))) finishing = false;
+        }
+        return finishing;
       };
 
       // server→client approval request → canonical request.opened
@@ -1901,6 +1945,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           case "item/started": {
             const item = p.item ?? {};
+            if (typeof item.id === "string" && !NOT_AT_WORK.has(item.type)) running.set(item.id, String(item.type));
             // call_tool on a searched server reads as the tool it runs.
             const runs = item.type === "mcpToolCall" && item.tool === CALL_TOOL && typeof item.server === "string" && directoryMounts.has(item.server)
               ? directoryCallTarget(CALL_TOOL, item.arguments) : undefined;
@@ -1930,6 +1975,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           case "item/completed": {
             const item = p.item ?? {};
+            running.delete(item.id);
             if (item.type === "agentMessage") {
               if (item.text?.trim()) {
                 state.lastText = item.text;
@@ -2024,6 +2070,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           case "turn/completed": {
             if (reviewWarning && !timedOutReview) reviewNotice("warning");
             const t = p.turn ?? {};
+            if (finishing && t.status === "interrupted" && !stopRequested) {
+              // Without the note the turn still ended well; the next one in
+              // this conversation then reads the tool call as broken off.
+              void request("thread/inject_items", { threadId: codexThreadId, items: [FINISHED_NOTE] }, 2_000)
+                .catch((error: Error) => console.error(`codex (${instanceId}): could not note in its conversation how the turn ended: ${error.message}`))
+                .then(() => settle(true, null));
+              break;
+            }
             if (t.status === "completed") {
               if (chatgptTurn) loginAccepted();
             } else if (typeof t.error?.message === "string") {
@@ -2196,7 +2250,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         void settle(false, "exit_before_result");
       });
 
-      active.set(key, { stop, turnId, asks, steer: steerActiveTurn });
+      active.set(key, { stop, turnId, asks, steer: steerActiveTurn, finish: finishActiveTurn });
       launched = true;
       // Relaunching the app-server is still the same logical turn. Keep the
       // active process current on every attempt, but announce the turn once.
@@ -2748,6 +2802,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const turn = active.get(key);
         return turn?.steer ? await turn.steer(text) : "refused";
       },
+      finishTurn: async (key) => await active.get(key)?.finish?.() ?? false,
       respondToRequest: async (key, requestId, decision) => {
         const turn = active.get(key);
         const finish = turn?.asks.get(requestId);

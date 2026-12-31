@@ -125,6 +125,7 @@ Use only mapped, tested commands:
 - [Codex bot instructions](codex-instructions.md)
 - [Keeping the provider's prompt cache](prompt-cache.md)
 - [Codex browser routing and native search](codex-browser-routing.md)
+- [Paid next steps, with model routing](paid-next-steps.md)
 - [Codex helper event isolation](codex-helpers.md)
 - [Qwen model route selection](qwen-models.md)
 - [Team backups](team-backups.md)

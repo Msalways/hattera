@@ -2437,3 +2437,29 @@ describe("coordinate_bots arguments (room turn)", () => {
     expect(lastCoordinateBody).toBeNull();
   });
 });
+
+// The mark an engine reads that gets tool results through Hattera's code.
+describe("a delegated run's result", () => {
+  it.each([true, false])("marks the tool's own result when the harness ends the turn there (%s)", async (endsTurn) => {
+    const harness = createServer((_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ runId: "r1", status: "done", ...(endsTurn ? { endsTurn } : {}) }));
+    });
+    await new Promise<void>((resolve) => harness.listen(0, "127.0.0.1", resolve));
+    const proxy = spawn(process.execPath, [PROXY], {
+      env: { ...childEnv(), OMB_HARNESS_URL: `http://127.0.0.1:${(harness.address() as { port: number }).port}`, OMB_BOT_ID: "b", OMB_THREAD_ID: "t", OMB_COMMS_TOKEN: TOKEN, OMB_TURN_DEPTH: "2", OMB_DELEGATED_RUN: "1" },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    try {
+      const line = new Promise<string>((resolve) => { let all = ""; proxy.stdout!.on("data", (part) => { all += part; if (all.includes("\n")) resolve(all); }); });
+      proxy.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "submit_result", arguments: { status: "done", summary: "s" } } })}\n`);
+      const { result } = JSON.parse(await line);
+      expect(result).toMatchObject({ isError: false, content: [{ text: expect.stringContaining("Result recorded for run r1") }] });
+      expect(result._meta).toEqual(endsTurn ? { "hattera/ends-turn": true } : undefined);
+    } finally {
+      proxy.kill();
+      await waitForExit(proxy);
+      await new Promise((resolve) => harness.close(resolve));
+    }
+  });
+});

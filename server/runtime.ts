@@ -624,6 +624,7 @@ import { spineReviewWaitingFacts } from "./needs-you/review-waiting.ts";
 import { NEEDS_YOU_REVIEW_WAITS } from "../shared/api/needs-you.ts";
 import type { Timer } from "./routing/timers.ts";
 import type { OutboxRow } from "./routing/outbox.ts";
+import { createHandIns, ENDED_AT_HAND_IN, HAND_IN_TOOL } from "./routing/hand-in.ts";
 import { routeRework } from "./routing/rework-route.ts";
 import { isRerun, wakeKey } from "./routing/reconcile.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
@@ -632,6 +633,7 @@ import { checkStatesLine } from "./workspaces/check-state.ts";
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { bringsTeammateReport, isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
+import { notesOfTries, notesText } from "./routing/notes.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, nameless, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
 import { askFixRefusal, flushProjectOf, requesterProjectLine, sessionProjectOf, taskProject, threadLabels } from "./routing/run-project.ts";
 import { modelMentions, routerWorld } from "./routing/lead-routing.ts";
@@ -654,6 +656,7 @@ import type { RouterWorld } from "./routing/router.ts";
 import type { LeadSelection, ModelMention, MoneyQuestion, RolePolicy } from "../shared/routing.ts";
 import { NEEDS_YES } from "./routing/usable.ts";
 import { levelsToEnv, offeredLevels } from "./routing/levels.ts";
+import { heldBack } from "./routing/hold.ts";
 import { setOwnerLevel } from "./routing/work-so-far.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
@@ -7945,6 +7948,12 @@ function requestBehavior(value: unknown): "allow" | "deny" | "answer" | null {
 // the last settled assistant text per thread, so a "finished" notification
 // can carry what the bot actually said
 const lastReply = new Map<string, string>();
+/** The worker turns that end with the result they handed in. */
+const handIns = createHandIns({
+  turnOf: (threadId) => liveTurnByThread.get(threadId),
+  lastWords: (threadId) => lastReply.get(threadId),
+  finish: async (threadId) => (await runningTurnInstance(store.botByThread(threadId), threadId)?.adapter.finishTurn?.(threadId)) === true,
+});
 /** Why a settled turn failed, for the person's incident and the bot's work
  * log: the turn's own last error as TurnStops holds it ("This Claude account
  * has reached its weekly limit, which resets …"), else the provider's stop
@@ -10383,6 +10392,8 @@ bus.subscribe((received: RuntimeEvent) => {
   };
 
   if (coordinatorVisibleText) pushAssistantText(coordinatorVisibleText, completedTurnId);
+  const handedIn = event.type === "turn.completed" ? handIns.closing(event.threadId, completedTurnId, event.ok) : null;
+  if (handedIn) pushAssistantText(handedIn, completedTurnId);
   if (bot) handoffs.onEvent(event);
   // An engine's own report of a failure is not the model at work.
   if (!event.synthetic && (event.type === "content.delta" || event.type === "item.started" || event.type === "item.completed")) modelWatch.worked(event.threadId);
@@ -12281,7 +12292,7 @@ function continueDelegatedRun(threadId: string, watched: DelegationWatched, reco
   }
   void (async () => {
     const planned = spine.delegations.planReroute(recovery.runId, await spineRouterWorld(spine), spineRoles(spine));
-    if (!planned.ok) return report(planned.report);
+    if (!planned.ok) return planned.wait ? recoverDelegatedRun(threadId, watched, planned.wait) : report(planned.report);
     const { plan } = planned;
     const worker = store.bot(plan.botId);
     const task = worker && !peerHandoffRefusal(lead, worker)
@@ -12298,7 +12309,8 @@ function continueDelegatedRun(threadId: string, watched: DelegationWatched, reco
       return kept ? runKnowledgeEnvelope({ runId: run.id, botId: worker.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request: kept,
         fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) : "";
     };
-    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, knowledge, lacksTestCommand(spine, spine.runs.get(recovery.runId)?.workspaceId));
+    const stopped = spine.runs.get(recovery.runId);
+    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, knowledge, lacksTestCommand(spine, stopped?.workspaceId), stopped ? notesText(notesOfTries(spine, stopped)) : "");
     const handoff = handOff(worker, task.threadId, next.message, next.run.id);
     if (!handoff) {
       store.deleteTask(worker.id, task.threadId);
@@ -12776,7 +12788,7 @@ function askHeldByQueue(node: RoomHandoff, bot: BotRecord): boolean {
     const roles = spineRoles(spine);
     // A run waiting on a role is ahead only when this bot is one of that
     // role's usable bots for its requester (queuedRunCandidates).
-    const ahead = spine.queue.entries().some((entry) => entry.target.kind === "bot" ? entry.target.id === bot.id
+    const ahead = spine.queue.entries().some((entry) => heldBack(spine, entry) !== null ? false : entry.target.kind === "bot" ? entry.target.id === bot.id
       : entry.kind === "run" && queuedRunCandidates(spine, entry, roles, runtimeQueueAccess).bots.includes(bot.id));
     if (!ahead && !roomMemberBusy(bot)) return false;
     spine.queue.enqueue({ kind: "room_ask", ref: node.id, target: { kind: "bot", id: bot.id } });
@@ -21761,6 +21773,7 @@ const delegateInternal = createDelegateInternal({
   engineFacts: (instanceId, model) => engineFactsOf(instanceId, model),
   live: (capability: InternalCapability) => internalCapabilityIsActive(capability),
   canSubmit: (instanceId) => registry.get(instanceId)?.adapter.capabilities.agentsMcp === true,
+  handedIn: (capability: InternalCapability, result) => handIns.taken(capability.threadId, result),
   openHandoff: (capability, from, fromThreadId, owner, target, opts) => openPeerHandoffThread(capability, from, fromThreadId, owner, target, opts),
   pinWorkingFolder: (botId, threadId, folder) => { store.pinTaskCwdTo(botId, threadId, folder); },
   origin: (capability: InternalCapability) => turnOrigin(capability),
@@ -23026,7 +23039,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (method === "POST" && path === "/api/internal/hook") {
         const body = await readInternalBody();
-        return json(res, 200, ingestEngineHook(internalCapability, body));
+        const taken = ingestEngineHook(internalCapability, body);
+        // Its tool calls are over once the hook of the hand-in runs.
+        const ended = body?.event === "PostToolUse" && body.payload?.tool_name === HAND_IN_TOOL && handIns.endsNow(internalCapability.threadId);
+        return json(res, 200, { ...taken, ...(ended ? { endTurn: ENDED_AT_HAND_IN } : {}) });
       }
       if (method === "POST" && path === "/api/internal/tool-result") {
         const body = await readInternalBody();

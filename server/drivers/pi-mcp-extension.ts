@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { allowsTool, canUseMcpServer, parseToolScope, type ToolIdentity } from "../../shared/tool-scope.ts";
 import { CALL_TOOL, directoryCallTarget, isDirectoryTool } from "../mcp-directory.ts";
 import { isAnswer } from "../mcp-frame.ts";
+import { ENDS_TURN_META } from "../routing/hand-in.ts";
 import { type AwakeLimit, awakeLimit } from "../awake-limit.ts";
 import { OUTCOME_UNKNOWN, REMOTE_MCP_STARTUP_MS } from "../mcp-http.ts";
 
@@ -75,7 +76,7 @@ interface PiToolDefinition {
     signal: AbortSignal | undefined,
     onUpdate: unknown,
     context: PiToolContext,
-  ): Promise<{ content: PiToolContent[]; details: Record<string, never> }>;
+  ): Promise<{ content: PiToolContent[]; details: Record<string, never>; terminate?: true }>;
 }
 
 /** Structural slice of Pi 0.84's ExtensionAPI used by this standalone file.
@@ -283,12 +284,12 @@ export class StdioMcp {
 
   /** tools/call → Pi content, preserving screenshots and bounding text so a
    * remote server cannot flood the model context. */
-  async callTool(name: string, args: unknown, signal?: AbortSignal): Promise<{ content: PiToolContent[]; isError: boolean }> {
+  async callTool(name: string, args: unknown, signal?: AbortSignal): Promise<{ content: PiToolContent[]; isError: boolean; endsTurn: boolean }> {
     const res = (await this.call(
       "tools/call",
       { name, arguments: args ?? {} },
       signal,
-    )) as { content?: unknown; isError?: boolean } | undefined;
+    )) as { content?: unknown; isError?: boolean; _meta?: Record<string, unknown> } | undefined;
     const rawContent = Array.isArray(res?.content) ? res.content : [];
     const text = rawContent
       .filter((c): c is McpTextContent => Boolean(c) && (c as { type?: unknown }).type === "text")
@@ -309,6 +310,7 @@ export class StdioMcp {
     return {
       content: [...(boundedText ? [{ type: "text" as const, text: boundedText }] : []), ...images],
       isError: Boolean(res?.isError),
+      endsTurn: res?._meta?.[ENDS_TURN_META] === true,
     };
   }
 
@@ -708,7 +710,8 @@ export default async function (pi: PiExtensionApi): Promise<void> {
               // returning error-looking text incorrectly produces isError=false.
               throw new Error(message || `MCP tool ${serverName}:${toolName} returned an error`);
             }
-            return { content: res.content, details: {} };
+            // Hattera's own server alone may end the turn (finishTurn).
+            return { content: res.content, details: {}, ...(res.endsTurn && serverName === "agents" ? { terminate: true as const } : {}) };
           },
         });
         used.add(name);

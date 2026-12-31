@@ -224,11 +224,14 @@ export interface RouteConstraints {
   /** The accounts of the runs handed out together with this one that have not
    * ended, one for each run. */
   alongside?: readonly string[];
+  /** Models this run leaves free: one of them is all that is left to review
+   * the high-risk work it is part of (keep-reviewer.ts). */
+  keep?: readonly PoolKey[];
 }
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before", "newer-version", "failed-check", "too-easy"] as const;
+export const EXCLUSION_CODES = ["removed", "needs-yes", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "kept-to-review", "quota-limited", "diversity", "failed-before", "newer-version", "failed-check", "too-easy"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -361,6 +364,7 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   }
   if (constraints.avoid?.accounts?.includes(entry.instanceId)) return { code: "failed-before", detail: "an earlier attempt of this work failed on this account" };
   if (constraints.avoid?.entries?.some((avoided) => sameKey(avoided, entry))) return { code: "failed-before", detail: "an earlier attempt of this work found the account does not know this model" };
+  if (constraints.keep?.some((kept) => sameKey(kept, entry))) return { code: "kept-to-review", detail: "it is the last model that could review this high-risk work" };
   const { refusal } = headroom;
   if (refusal && (refusal.until === null || refusal.until > now)) return { code: "quota-limited", detail: refusalDetail(refusal, headroom.usedPercent) };
   const clash = diversityClash(entry, role, constraints, true);
@@ -723,6 +727,7 @@ const EXCLUDED: Record<ExclusionCode, { words: string; fix: string | null }> = {
   "tool-scope": { words: "its engine cannot limit tools", fix: ANOTHER_ENGINE },
   "no-enforcement": { words: "its engine has not passed the permission check", fix: "run the permission check of an engine" },
   "approval-incompatible": { words: "its engine lacks this approval level", fix: ANOTHER_ENGINE },
+  "kept-to-review": { words: "kept free to review this high-risk work", fix: "sign in to an account with another model" },
   "quota-limited": { words: "at its limit", fix: "wait for the limit to reset, or add another account" },
   diversity: { words: "too close to the work it would check", fix: "sign in to an account with another model" },
   "failed-before": { words: "it could not start this work before", fix: null },

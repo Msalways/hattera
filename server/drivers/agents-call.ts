@@ -47,6 +47,8 @@ export interface ToolCallContext {
 export interface ToolCallResult {
   text: string;
   isError?: boolean;
+  /** The turn ends with this call: its engine agreed to (hand-in.ts). */
+  endsTurn?: true;
   /** The harness answered with a finished MCP tools/call result (a shared
    * computer's screenshot, say). A front end forwards it as it stands. */
   passthrough?: Json;
@@ -875,6 +877,12 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       // P2-12: no slot was free, so the run waits in line without a thread.
       const on = (r.waitingOn ?? {}) as Record<string, Json>;
       const target = typeof on.role === "string" ? `the first bot of the role ${on.role} to free a slot` : `@${String(on.botName ?? r.botName ?? "that bot")} to free a slot`;
+      // hold.ts: every model that may do it is at its usage limit for now.
+      if (typeof r.heldUntil === "string") {
+        return {
+          text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every model that may do it is at its usage limit, so Hattera holds the run and starts it by itself once the limit ends, at ${r.heldUntil}. It survives a restart.${project}${raised}${grouped}${reviewed}${approval}${result} Tell the person when it starts, and finish your turn: do not check, wait or delegate it again, and do not do it yourself in its place.`,
+        };
+      }
       return {
         text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${project}${raised}${grouped}${reviewed}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
       };
@@ -970,7 +978,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     }) });
     if (!ok || r.error) return { text: `Couldn't submit the result: ${String(r.error ?? "unknown reason")}`, isError: true };
     const cut = r.truncated === true ? " The summary was longer than 1,500 characters and was cut." : "";
-    return { text: `Result recorded for run ${String(r.runId)} (${String(r.status)}).${cut} It goes back when this turn ends; finish your turn now.` };
+    return { text: `Result recorded for run ${String(r.runId)} (${String(r.status)}).${cut} It goes back when this turn ends; finish your turn now.`,
+      ...(r.endsTurn === true ? { endsTurn: true } : {}) };
   }
   if (name === "start_thread") {
     const title = String(args.title ?? "").trim();

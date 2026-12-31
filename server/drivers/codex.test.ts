@@ -3098,6 +3098,62 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     kills.mockRestore();
   }, 20_000);
 
+  describe("a turn that ends with the result it handed in", () => {
+    const dump = () => join(scratch, "codex-hand-in.json");
+    const calls = (): any[] => JSON.parse(readFileSync(dump(), "utf8")).calls;
+    const start = async (more: Record<string, string> = {}) => {
+      process.env.FAKE_CODEX_DUMP = dump();
+      for (const [key, value] of Object.entries(more)) vi.stubEnv(key, value);
+      await create({ mode: "hand-in" });
+      await instance.adapter.sendTurn({ threadId: "t-hand-in", text: "build it" });
+      await recorder.until((e) => e.type === "item.started" && /submit_result/.test(JSON.stringify(e)));
+    };
+    const stop = async () => {
+      await instance.adapter.interruptTurn("t-hand-in");
+      return recorder.until((e) => e.type === "turn.completed");
+    };
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it("ends well before the next model call, with its tokens, and tells the conversation what happened", async () => {
+      await start();
+      expect(await instance.adapter.finishTurn!("t-hand-in")).toBe(true);
+      expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true, usage: { input: 1000, output: 10, cachedInput: 600 } });
+      expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
+      const sent = calls().filter((call) => call.method === "thread/inject_items" || call.method === "turn/interrupt");
+      expect(sent.map((call) => [call.method, call.params.items?.length])).toEqual([["thread/inject_items", 0], ["turn/interrupt", undefined], ["thread/inject_items", 1]]);
+      expect(sent[2].params.items[0]).toMatchObject({ type: "message", role: "developer", content: [{ text: expect.stringContaining("That call succeeded.") }] });
+      expect(await instance.adapter.finishTurn!("t-hand-in")).toBe(false);
+    }, 20_000);
+
+    it("leaves the turn alone when Codex cannot be told what happened", async () => {
+      await start({ FAKE_CODEX_NO_NOTES: "1" });
+      expect(await instance.adapter.finishTurn!("t-hand-in")).toBe(false);
+      expect(calls().some((call) => call.method === "turn/interrupt")).toBe(false);
+      expect(await stop()).toMatchObject({ ok: false, stopReason: "interrupted" });
+    }, 20_000);
+
+    it("never cuts another tool that is still at work", async () => {
+      await start({ FAKE_CODEX_HAND_IN_ITEMS: "commandExecution" });
+      expect(await instance.adapter.finishTurn!("t-hand-in")).toBe(false);
+      expect(calls().some((call) => call.method === "turn/interrupt")).toBe(false);
+      await stop();
+    }, 20_000);
+
+    it("lets the bot answer words that were sent into the turn", async () => {
+      await start();
+      await expect(instance.adapter.steer!("t-hand-in", "and the README")).resolves.toBe("steered");
+      expect(await instance.adapter.finishTurn!("t-hand-in")).toBe(false);
+      expect(calls().some((call) => call.method === "turn/interrupt")).toBe(false);
+      await stop();
+    }, 20_000);
+
+    it("stays a stopped turn when a person stops it", async () => {
+      await start();
+      expect(await stop()).toMatchObject({ ok: false, stopReason: "interrupted" });
+      expect(calls().some((call) => call.method === "thread/inject_items")).toBe(false);
+    }, 20_000);
+  });
+
   it("steer is refused with no running turn", async () => {
     await create();
     await expect(instance.adapter.steer?.("t-codex-idle", "hi")).resolves.toBe("refused");

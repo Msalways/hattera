@@ -359,6 +359,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
      * it before its next completion. Kept out of messages[] until then:
      * a parked item must never look like delivered input. */
     asides: string[];
+    /** The harness has what this turn was started for (finishTurn): no model
+     * call follows the running tool calls, unless words came meanwhile. */
+    finishing: boolean;
     /** The model has had its last word; the turn is only being cleaned up. */
     settled: boolean;
   }>();
@@ -723,7 +726,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     });
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => { resolveDone = resolve; });
-    const turnEntry = { abort, turnId, done, approval, asides: [] as string[], settled: false };
+    const turnEntry = { abort, turnId, done, approval, asides: [] as string[], finishing: false, settled: false };
     active.set(key, turnEntry);
     emit({ ...base(turn.threadId, turnId), type: "turn.started" });
     emit({ ...base(turn.threadId, turnId), type: "session.started", sessionId: null, model, modelSource: "requested" });
@@ -770,6 +773,13 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         if (questionAllowed && !tools.definitions.some((definition) => definition.function.name === ASK_USER_TOOL)) {
           tools.definitions.push(ASK_USER_TOOL_DEFINITION);
         }
+        // A failed or denied tool op ends the turn: the final answer is
+        // not an execution receipt, and a person's "no" must never be
+        // answered with a prompt to run the same thing again.
+        const failOnTool = (): never => {
+          stopReason = "tool_error";
+          throw new ChatProtocolError("One or more tool operations failed or were denied. See the tool results; the final response is not an execution receipt.");
+        };
         for (let round = 0; round < MAX_CHAT_ROUNDS; round++) {
           abort.signal.throwIfAborted();
           // Drain parked mid-turn input here, before the next completion
@@ -893,13 +903,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
               messages.push({ role: "assistant", content: completion.text }, { role: "user", content: NUDGE_ANNOUNCED_ACTION });
               continue;
             }
-            if (toolFailed) {
-              // A failed or denied tool op ends the turn: the final answer is
-              // not an execution receipt, and a person's "no" must never be
-              // answered with a prompt to run the same thing again.
-              stopReason = "tool_error";
-              throw new ChatProtocolError("One or more tool operations failed or were denied. See the tool results; the final response is not an execution receipt.");
-            }
+            if (toolFailed) failOnTool();
             if (turnEntry.asides.length) {
               // They came while the model wrote what would be its last
               // words. They were accepted, so this turn answers them.
@@ -1018,6 +1022,14 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             if (fatal) throw fatal;
           }
           if (screenshotParts.length) messages.push({ role: "user", content: screenshotParts });
+          // Words that came since are answered first, and then the turn ends
+          // as any other does.
+          if (turnEntry.asides.length) turnEntry.finishing = false;
+          if (turnEntry.finishing) {
+            if (toolFailed) failOnTool();
+            ok = true;
+            break;
+          }
         }
         if (!ok) throw new ChatProtocolError(stoppedAfter(`${MAX_CHAT_ROUNDS} steps`));
       } catch (value) {
@@ -1129,6 +1141,11 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         if (!running || running.settled) return "refused";
         running.asides.push(text);
         return "steered";
+      },
+      finishTurn: async (key) => {
+        const running = active.get(key);
+        if (!running || running.settled || running.asides.length) return false;
+        return running.finishing = true;
       },
       hasSession: (key) => active.has(key),
       stopAll: async () => {

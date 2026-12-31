@@ -91,7 +91,13 @@
 //                      way the real CLI does — after each tool_result run
 //                      every PostToolUse command with the event JSON on
 //                      stdin (synchronously, inheriting this env), and once
-//                      at the end run the Stop commands.
+//                      at the end run the Stop commands. A PostToolUse
+//                      command that prints {"continue": false} ends the turn
+//                      there, as the real CLI (2.1.358) does: a success, no
+//                      closing words and no Stop hook.
+//   FAKE_CLAUDE_HANDS_IN JSON arguments of submit_result: a delegated run's
+//                      turn first hands that result in itself, through the
+//                      agents server it was launched with, over stdio.
 //   FAKE_CLAUDE_COMPACT 1: on this process's second and later turns, play a
 //                      compaction the way the CLI does — run the PreCompact
 //                      hooks (trigger auto), then the SessionStart hooks with
@@ -299,7 +305,7 @@ const nextScriptedReply = (): string[] => {
 };
 
 const argv = process.argv.slice(2);
-const settingsHooks: Record<string, Array<{ hooks?: Array<{ type?: string; command?: string; timeout?: number }> }>> = (() => {
+const settingsHooks: Record<string, Array<{ hooks?: Array<{ type?: string; command?: string; args?: string[]; timeout?: number }> }>> = (() => {
   if (process.env.FAKE_CLAUDE_HOOKS !== "1") return {};
   const i = argv.indexOf("--settings");
   if (i === -1) return {};
@@ -311,14 +317,15 @@ const settingsHooks: Record<string, Array<{ hooks?: Array<{ type?: string; comma
   }
 })();
 /** Run every command hook registered for `event`, like the real CLI: JSON on
- * stdin, wait for exit (bounded), ignore its output except to a dump. */
+ * stdin, wait for exit (bounded). A hook with `args` is started as a program,
+ * any other as a shell line. */
 function runHooks(event: string, payload: Record<string, unknown>): string {
   let stdout = "";
   for (const entry of settingsHooks[event] ?? []) {
     for (const hook of entry.hooks ?? []) {
       if (hook.type !== "command" || !hook.command) continue;
-      const result = spawnSync(hook.command, {
-        shell: true,
+      const result = spawnSync(hook.command, hook.args ?? [], {
+        shell: !hook.args,
         input: JSON.stringify({ hook_event_name: event, session_id: "fake-session", cwd: process.cwd(), ...payload }),
         env: process.env,
         timeout: ((hook.timeout ?? 5) + 1) * 1000,
@@ -330,6 +337,10 @@ function runHooks(event: string, payload: Record<string, unknown>): string {
   }
   return stdout;
 }
+/** What the hooks of one tool call printed ends the turn. */
+const endsTurn = (printed: string): boolean => {
+  try { return JSON.parse(printed).continue === false; } catch { return false; }
+};
 let turnsPlayed = 0;
 let resumedErrorPlayed = false;
 const argAfter = (flag: string): string | null => {
@@ -632,20 +643,60 @@ const readLaunchFiles = (): Record<string, unknown> => {
  * has one: the server answers once the harness has created or woken the
  * computer (or refused to). Synchronous, like the turn loop around it. */
 const useCloudComputer = () => {
-  launchFiles ??= readLaunchFiles();
-  const server = (launchFiles.mcpConfig as { mcpServers?: Record<string, { command?: string; args?: string[]; env?: Record<string, string> }> } | null)
-    ?.mcpServers?.computer;
+  const server = launchedServer("computer");
   if (!server?.command || server.args?.at(-1) !== "computer" || !/harness-mcp-proxy/.test(server.args[0] ?? "")) return;
+  callServer(server, "mcp__computer__screenshot", "screenshot", {});
+};
+
+/** The result of this turn's delegated run, handed in through its own agents
+ * server. True when a hook then ended the turn. */
+const handIn = (): boolean => {
+  const server = launchedServer("agents");
+  if (!process.env.FAKE_CLAUDE_HANDS_IN || !server?.command || server.env?.OMB_DELEGATED_RUN !== "1") return false;
+  const input = JSON.parse(process.env.FAKE_CLAUDE_HANDS_IN);
+  const { id, reply } = callServer(server, "mcp__agents__submit_result", "submit_result", input);
+  return endsTurn(runHooks("PostToolUse", { tool_name: "mcp__agents__submit_result", tool_input: input, tool_response: reply.result?.content ?? "", tool_use_id: id }));
+};
+
+/** Asks a server one thing and waits for its answer with the connection open,
+ * as the real CLI does: Hattera's own servers leave once it is closed. */
+const ASK_SERVER = `
+const [command, args, request] = JSON.parse(process.argv[1]);
+const server = require("node:child_process").spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
+let said = "";
+server.stdout.on("data", (part) => {
+  said += part;
+  if (said.includes("\\n")) process.stdout.write(said.split("\\n")[0], () => { server.kill(); process.exit(0); });
+});
+server.on("exit", () => process.exit(1));
+server.stdin.write(request + "\\n");
+`;
+type LaunchedServer = { command?: string; args?: string[]; env?: Record<string, string> };
+const launchedServer = (name: string): LaunchedServer | undefined => {
+  launchFiles ??= readLaunchFiles();
+  return (launchFiles.mcpConfig as { mcpServers?: Record<string, LaunchedServer> } | null)?.mcpServers?.[name];
+};
+/** One tool call of the turn, answered by a server it was launched with. */
+const callServer = (server: LaunchedServer, name: string, tool: string, input: Record<string, unknown>) => {
   const id = `tu-${process.pid}-${++toolUseCount}`;
-  out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "mcp__computer__screenshot", input: {} }] } });
-  const ran = spawnSync(server.command, server.args, {
-    input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "screenshot", arguments: {} } })}\n`,
+  out({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+  const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: input } });
+  const ran = spawnSync(process.execPath, ["-e", ASK_SERVER, JSON.stringify([server.command, server.args ?? [], request])], {
     env: { ...process.env, ...server.env }, encoding: "utf8", timeout: 150_000,
   });
   let reply: { result?: { isError?: boolean; content?: unknown }; error?: { message?: string } } = {};
   try { reply = JSON.parse(ran.stdout.trim().split("\n")[0] ?? ""); } catch { reply = { error: { message: ran.stderr || "no answer" } }; }
   out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id,
     is_error: Boolean(reply.error || reply.result?.isError), content: reply.result?.content ?? reply.error?.message ?? "" }] } });
+  return { id, reply };
+};
+
+/** A hook ended the turn after its tool calls. */
+const finishAtHook = () => {
+  out({ type: "result", subtype: "success", is_error: false, stop_reason: "tool_use", terminal_reason: "hook_stopped", result: "", total_cost_usd: 0.01,
+    usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 } });
+  turnRunning = false;
+  finishIfDone();
 };
 
 /** Bytes this process's session has read and said, for the context size it
@@ -979,6 +1030,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
   }
 
   if (process.env.FAKE_CLAUDE_USES_CLOUD_COMPUTER === "1") useCloudComputer();
+  if (handIn()) return finishAtHook();
 
   let replyParts = nextScriptedReply();
   const defaultToolId = `tu-${process.pid}-${++toolUseCount}`;
@@ -1109,7 +1161,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
         // fixture can show a running call, then stop the turn
         if (call.hold) return;
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: !call.ok, content: call.output }] } });
-        runHooks("PostToolUse", { tool_name: call.name, tool_input: call.input, tool_response: call.output, tool_use_id: id });
+        if (endsTurn(runHooks("PostToolUse", { tool_name: call.name, tool_input: call.input, tool_response: call.output, tool_use_id: id }))) return finishAtHook();
       }
       for (const text of replyParts) out({ type: "assistant", message: { content: [{ type: "text", text }], usage } });
       afterCalls();

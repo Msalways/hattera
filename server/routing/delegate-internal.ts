@@ -20,7 +20,7 @@
 // block, after the turn capability is checked, with that turn's capability
 // and its sender. Every runtime fact comes in through the deps.
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import type { RolePolicy } from "../../shared/routing.ts";
+import type { PoolKey, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
@@ -48,6 +48,9 @@ import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts";
 import { reviewPossible } from "./assurance.ts";
 import { willBeJudged } from "./judged.ts";
+import { heldBack } from "./hold.ts";
+import { notesFor, notesText } from "./notes.ts";
+import { keptForSlice } from "./keep-reviewer.ts";
 import { workSoFar } from "./work-so-far.ts";
 import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
@@ -134,6 +137,8 @@ export interface QueuedRunPayload {
   depth: number;
   origin: unknown;
   roomThreadId?: string;
+  /** It waits for a usage limit to end before it waits for a slot (hold.ts). */
+  held?: true;
 }
 
 /** A `wake_requester` row for a run that ended before it ever started: it
@@ -175,7 +180,14 @@ export interface QueueAccess {
  * waiting on a role may start on the role's usable bots for its requester
  * (usableRoleBots), the rule every pick of a role's bot follows; a check
  * of work, never on a bot that made it (its decision's RelatedRun.made). */
-export function queuedRunCandidates(spine: Pick<RoutingSpine, "runs" | "routeDecisions">, entry: QueueEntry, roles: readonly RolePolicy[], access: QueueAccess): Candidates {
+export function queuedRunCandidates(spine: Pick<RoutingSpine, "runs" | "routeDecisions" | "headroom">, entry: QueueEntry, roles: readonly RolePolicy[], access: QueueAccess): Candidates {
+  const found = usableFor(spine, entry, roles, access);
+  const hold = found.bots.length ? heldBack(spine, entry) : null;
+  // Its lead hears that it did not run, and decides again.
+  if (hold === "over") return { bots: [], why: "every model that may do it is still at its usage limit, hours after the limit was to end" };
+  return hold ? { ...found, held: true } : found;
+}
+function usableFor(spine: Pick<RoutingSpine, "runs" | "routeDecisions">, entry: QueueEntry, roles: readonly RolePolicy[], access: QueueAccess): Candidates {
   const run = spine.runs.get(entry.ref);
   if (run?.status !== "queued") return { bots: [], why: "the run is no longer queued", cause: "not_queued" };
   const lead = run.requester ? access.bot(run.requester.botId) : null;
@@ -265,6 +277,9 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   live(caller: C): boolean;
   /** The engine instance's driver mounts the agents MCP (submit_result). */
   canSubmit(instanceId: string): boolean;
+  /** The caller's result was taken: its engine is asked to end the turn
+   * there (hand-in.ts). Whether it will. */
+  handedIn?(caller: C, result: DelegatedResult): Promise<boolean>;
   openHandoff(caller: C, from: BotRecord, fromThreadId: string, owner: O, target: BotRecord, opts: DelegateHandoffOptions): DelegateInternalReply;
   /** The worker's thread works in this folder (P2-20: its workspace). */
   pinWorkingFolder?(botId: string, threadId: string, folder: string): void;
@@ -472,15 +487,36 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const alongside = [...spine.runs.askedBy(from.id).filter((run) => run.requester?.threadId === fromThreadId && run.parentRunId === null && (run.status === "queued" || run.status === "running"))
       .map((run) => run.requested.instanceId), ...deps.askedAccounts?.(from.id, fromThreadId) ?? [], ...spine.inUse.taken(requesting)];
     const relatedRun = withMakers(spine, world, related?.value, checked);
-    const routed = routeSelection({ ...request, risk: risk.level, judged }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId), alongside }, deps.engineFacts, redo?.value, relatedRun,
+    const routeOn = (keep: readonly PoolKey[]) => routeSelection({ ...request, risk: risk.level, judged }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId), alongside, keep }, deps.engineFacts, redo?.value, relatedRun,
       deps.runApprovalMode(from, fromThreadId, target));
-    if (!routed.ok) return reply(409, { error: relatedRun?.made?.models.length ? `${routed.error}\nThe model that did the work never checks it. ${CHECK_NEEDS_ANOTHER}` : routed.error });
+    // The last model that could review high-risk work does not make a part of
+    // it, while another can and neither the lead nor the owner said which.
+    const servedBy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, deps.roles(spine));
+    const keep = request.selection || redo?.value.soFar.ownerLevel || !servedBy.ok || !servedBy.value ? [] : keptForSlice(spine.chains, world, deps.roles(spine), {
+      role: servedBy.value, risk: risk.level, grouped: Boolean(request.reviewGroup), redoes: redo?.value.run.id ?? null,
+      groupId: request.reviewGroup ? spine.chains.groupByLabel(requesting, request.reviewGroup)?.id ?? null : null });
+    const kept = keep.length ? routeOn(keep) : null;
+    const selected = kept?.ok ? kept : routeOn([]);
+    // Only usage limits keep it from starting, and they end soon: the run is
+    // kept and starts then, in place of a refusal the lead asks about again
+    // and again (hold.ts).
+    const held = selected.ok ? null : selected.held ?? null;
+    if (!selected.ok && !held) return reply(409, { error: relatedRun?.made?.models.length ? `${selected.error}\nThe model that did the work never checks it. ${CHECK_NEEDS_ANOTHER}` : selected.error });
+    const routed = { value: selected.ok ? selected.value : held! };
+    if (held && !waitOn) {
+      const away = target ? deps.handoffRefusal(from, target) : null;
+      if (away) return reply(403, { error: away });
+      // Whichever bot of the role is free then takes it.
+      waitOn = "botId" in targetCheck.value ? { kind: "bot", id: targetCheck.value.botId } : { kind: "role", id: targetCheck.value.role };
+      if (waitOn.kind === "role") target = null;
+    }
     const selection = routed.value.selection;
     const modelKey = { instanceId: selection.instanceId, model: selection.model, variant: selection.variant ?? "" };
     holds(spine.inUse.take(requesting, [selection.instanceId]));
     // P2-20: the workspace the run works in, found or made before anything
     // else is written (making a worktree can take a while).
     let workspace: Workspace | null = null;
+    let notes: string[] = [];
     if (request.workspace) {
       const roleId = routed.value.roleId ?? request.role;
       const writerClass = (roleId ? deps.roles(spine).find((role) => role.roleId === roleId)?.writerClass : undefined) ?? "writer";
@@ -488,6 +524,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       try {
         workspace = await resolveWorkspace({ projects: spine.projects, workspaces: spine.workspaces, gitKind: spine.gitKind }, request.workspace,
           { writerClass, relatedHeadSha, previousWorkspaceId: redo?.value.run.workspaceId ?? null });
+        if (writerClass === "writer") notes = await notesFor(spine, workspace, request.brief.files ?? []);
       } catch (error) {
         if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
         throw error;
@@ -538,8 +575,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         const run = spine.runs.atomic(() => {
           const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
           const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() });
+          spine.chains.giveNotes(waiting.id, notes);
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, waiting.id);
-          const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}) };
+          const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}), ...(held ? { held: true as const } : {}) };
           spine.queue.enqueue({ kind: "run", ref: waiting.id, target: queueTarget, payload });
           return waiting;
         });
@@ -551,6 +589,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
           ...(target ? { botId: target.id, botName: target.name } : {}),
           position: spine.queue.position("run", run.id) ?? 1,
+          ...(held ? { heldUntil: new Date(held.until).toISOString() } : {}),
           approvalRequired: deps.approvalRequired(from, fromThreadId),
           ...(roomThreadId ? { resultCard: true } : {}),
         });
@@ -566,12 +605,13 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
           runRole = roleId;
           runId = spine.delegations.open({ ...runFields, botId: worker.id, threadId: task.threadId, ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() }).id;
+          spine.chains.giveNotes(runId, notes);
           // The worker's engine starts in the workspace, never its bot's folder.
           if (workspace) deps.pinWorkingFolder?.(worker.id, task.threadId, spine.gitKind.pathOf(workspace.id));
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
         },
         message: () => briefText(request, runId, canSubmit,
-          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksTestCommand(spine, workspace?.id)),
+          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksTestCommand(spine, workspace?.id), notesText(spine.chains.notesGiven([runId]))),
         ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
         onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
       });
@@ -593,7 +633,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const roles = deps.roles(spine);
     // A run waiting on a role is ahead of this bot only when the bot is one
     // of that role's usable bots for its requester (queuedRunCandidates).
-    return spine.queue.entries().some((entry) => entry.target.kind === target.kind && entry.target.id === target.id
+    // One held for a usage limit is behind whatever may start now.
+    return spine.queue.entries().some((entry) => heldBack(spine, entry) !== null ? false : entry.target.kind === target.kind && entry.target.id === target.id
       || (target.kind === "bot" && entry.target.kind === "role" && entry.kind === "run" && queuedRunCandidates(spine, entry, roles, queueAccess).bots.includes(target.id)));
   }
 
@@ -644,7 +685,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       },
       message: () => briefText(request, run.id, canSubmit,
         deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) ?? "",
-        lacksTestCommand(spine, run.workspaceId)),
+        lacksTestCommand(spine, run.workspaceId), notesText(spine.chains.notesGiven([run.id]))),
       ...(payload.roomThreadId ? { roomThreadStart: () => startLine(target.name, run.id) } : {}),
     });
     if (!opened.ok) {
@@ -748,7 +789,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       return taken;
     });
     if (!accepted.ok) return reply(409, { error: accepted.error });
-    return reply(200, { runId: accepted.value.id, status: result.status, ...(result.truncated ? { truncated: true } : {}), ...(result.checks ? { checked: result.checks.length } : {}) });
+    const endsTurn = await deps.handedIn?.(caller, result) === true;
+    return reply(200, { runId: accepted.value.id, status: result.status, ...(endsTurn ? { endsTurn } : {}), ...(result.truncated ? { truncated: true } : {}), ...(result.checks ? { checked: result.checks.length } : {}) });
   }
 
   /** run_checks: a worker checks its own run's workspace; a lead, the

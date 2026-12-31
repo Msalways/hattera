@@ -109,6 +109,15 @@ describe("a review chain's fields (slice 3a)", () => {
     ]);
   });
 
+  it("says the turn ends with a taken result only when the harness says so, in the same words either way", async () => {
+    const submit = (status: number, body: Record<string, unknown>) => callTool("submit_result", { status: "done", summary: "s" }, context({ client: { api: async () => ({}), apiResponse: async () => ({ ok: status === 200, status, body }) } }));
+    const taken = { runId: "r1", status: "done" };
+    const [ends, goesOn, refused] = [await submit(200, { ...taken, endsTurn: true }), await submit(200, taken), await submit(409, { error: "already submitted", endsTurn: true })];
+    expect(ends).toEqual({ ...goesOn, endsTurn: true });
+    expect(goesOn).toEqual({ text: expect.stringContaining("Result recorded for run r1 (done).") });
+    expect(refused).toEqual({ text: expect.stringContaining("already submitted"), isError: true });
+  });
+
   it("passes integrate's accept_review through, run by run", async () => {
     const { calls, client } = recording();
     await callTool("integrate", { runs: ["r1"], accept_review: [{ run_id: "r1", reason: "tracked separately" }] }, context({ client }));

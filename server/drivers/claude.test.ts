@@ -28,6 +28,7 @@ import {
   claudeCliSupports,
   claudeCliUpdate,
   claudeHookSettings,
+  claudeHooksRun,
   claudeLimitMessage,
   ClaudeDriver,
   claudeEnvironment,
@@ -117,14 +118,19 @@ it("behind a network proxy, still reaches what runs on this computer directly", 
 });
 
 describe("ClaudeDriver.decodeConfig", () => {
-  it("quotes hook paths as shell data rather than JSON strings", () => {
-    const settings = claudeHookSettings("/tmp/it's $OMB_HOOK_TEST `literal`/helper.ts") as { PostToolUse: Array<{ hooks: Array<{ command: string }> }> };
-    const command = settings.PostToolUse[0]!.hooks[0]!.command;
-    if (process.platform === "win32") {
-      expect(command).toBe('"%OMB_HOOK_NODE%" "%OMB_HOOK_HELPER%"');
-    } else {
-      expect(command).toContain("'/tmp/it'\\''s $OMB_HOOK_TEST `literal`/helper.ts'");
+  it("hands Claude Code the hook as a shell line outside Windows, its paths quoted as shell data", () => {
+    const hookOf = (...more: [([number, number, number] | null)?, NodeJS.Platform?]) =>
+      (claudeHookSettings("/tmp/it's $OMB_HOOK_TEST `literal`/helper.ts", ...more) as { PostToolUse: Array<{ hooks: unknown[] }> }).PostToolUse[0]!.hooks[0];
+    for (const platform of ["linux", "darwin"] as const) {
+      expect(hookOf([2, 1, 358], platform)).toEqual({ type: "command", command: expect.stringContaining("'/tmp/it'\\''s $OMB_HOOK_TEST `literal`/helper.ts'"), timeout: 5 });
+      expect(claudeHooksRun([2, 1, 100], platform)).toBe(true);
     }
+    // On Windows the CLI's shell is not one that could read such a line: the
+    // CLI starts the program itself, where it can.
+    const started = { type: "command", command: process.execPath, args: ["/tmp/it's $OMB_HOOK_TEST `literal`/helper.ts"], timeout: 5 };
+    expect([hookOf([2, 1, 139], "win32"), hookOf(null, "win32")]).toEqual([started, started]);
+    expect(hookOf([2, 1, 138], "win32")).toEqual({ type: "command", command: '"%OMB_HOOK_NODE%" "%OMB_HOOK_HELPER%"', timeout: 5 });
+    expect([claudeHooksRun([2, 1, 139], "win32"), claudeHooksRun(null, "win32"), claudeHooksRun([2, 1, 138], "win32")]).toEqual([true, true, false]);
   });
 
   it("keeps the per-turn hook token where workspace backups never look", () => {
@@ -2642,6 +2648,88 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     writeFileSync(gate, "finish");
     const replacement = await instance.adapter.sendTurn({ threadId, text: "replacement" });
     await recorder.until((event) => event.type === "turn.completed" && event.turnId === replacement.turnId);
+  });
+
+  describe("a turn that ends with the result it handed in", () => {
+    const tool = "mcp__agents__submit_result";
+    /** The harness's hook route: it ends the turn at the hand-in when asked to. */
+    const hookRoute = async (ends: () => boolean) => {
+      const events: string[] = [];
+      const server = createHttpServer(async (req, res) => {
+        let raw = "";
+        for await (const part of req) raw += part;
+        const body = JSON.parse(raw);
+        res.setHeader("content-type", "application/json");
+        if (req.url!.endsWith("/delegated-run/result")) {
+          events.push(`result: ${body.summary}`);
+          res.end(JSON.stringify({ runId: "r1", status: body.status, ...(ends() ? { endsTurn: true } : {}) }));
+          return;
+        }
+        events.push(body.event);
+        res.end(JSON.stringify({ ok: true, ...(body.event === "PostToolUse" && body.payload.tool_name === tool && ends() ? { endTurn: "The result is in." } : {}) }));
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      return { events, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => new Promise((resolve) => server.close(resolve)) };
+    };
+    const play = async (hooks: { url: string; token: string } | undefined) => {
+      await create(undefined, { FAKE_CLAUDE_HOOKS: "1", FAKE_CLAUDE_TOOL_CALLS: JSON.stringify([{ name: tool, input: { status: "done" }, output: "recorded" }]) });
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-hand-in", botId: "b", text: "build it", ...(hooks ? { integrations: { hooks } } : {}) });
+      const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      return { done, words: recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text").length };
+    };
+
+    it("ends well at the tool call when the harness says so, with its tokens and no closing words", async () => {
+      const route = await hookRoute(() => true);
+      try {
+        const { done, words } = await play({ url: route.url, token: "k" });
+        expect(done).toMatchObject({ ok: true, usage: { input: expect.any(Number), output: 5 } });
+        expect(words).toBe(0);
+        expect(route.events).toEqual(["PostToolUse"]);
+      } finally { await route.close(); }
+    }, 20_000);
+
+    it("hands the result in through its own agents server, and ends there", async () => {
+      const route = await hookRoute(() => true);
+      try {
+        await create(undefined, { FAKE_CLAUDE_HOOKS: "1", FAKE_CLAUDE_HANDS_IN: JSON.stringify({ status: "done", summary: "Built." }) });
+        const agents = { command: process.execPath, args: [join(dirname(FAKE_CLI), "../drivers/agents-proxy.ts")],
+          env: { OMB_HARNESS_URL: route.url, OMB_BOT_ID: "b", OMB_THREAD_ID: "t-hand-in", OMB_COMMS_TOKEN: "k", OMB_TURN_DEPTH: "2", OMB_DELEGATED_RUN: "1" } };
+        await instance.adapter.sendTurn({ threadId: "t-hand-in", botId: "b", text: "build it", integrations: { hooks: { url: route.url, token: "k" }, agents } });
+        expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+        expect(route.events).toEqual(["result: Built.", "PostToolUse"]);
+        const handedIn = recorder.events.find((e) => e.type === "item.completed" && e.itemType === "tool") as { ok?: boolean; output?: string } | undefined;
+        expect(handedIn).toMatchObject({ ok: true, output: expect.stringContaining("Result recorded for run r1") });
+        expect(recorder.events.some((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toBe(false);
+      } finally { await route.close(); }
+    }, 20_000);
+
+    it("goes on to its closing words when it does not", async () => {
+      const route = await hookRoute(() => false);
+      try {
+        const { done, words } = await play({ url: route.url, token: "k" });
+        expect(done).toMatchObject({ ok: true });
+        expect(words).toBe(1);
+        expect(route.events).toEqual(["PostToolUse", "Stop"]);
+      } finally { await route.close(); }
+    }, 20_000);
+
+    it("is offered only by a running turn that has hooks and no words still to read", async () => {
+      const finishGate = join(scratch, "hand-in-finish.gate");
+      await create("slow", { FAKE_CLAUDE_SLOW_FINISH_GATE: finishGate });
+      const adapter = instance.adapter;
+      const hooks = { url: "http://127.0.0.1:1/hooks", token: "k" };
+      expect(await adapter.finishTurn!("t-with")).toBe(false);
+      await adapter.sendTurn({ threadId: "t-without", text: "one" });
+      await adapter.sendTurn({ threadId: "t-with", botId: "b", text: "two", integrations: { hooks } });
+      await recorder.until((e) => e.type === "item.completed" && e.itemType === "tool" && e.threadId === "t-with");
+      expect(await adapter.finishTurn!("t-without")).toBe(false);
+      expect(await adapter.finishTurn!("t-with")).toBe(true);
+      await expect(adapter.steer!("t-with", "and the README")).resolves.toBe("steered");
+      expect(await adapter.finishTurn!("t-with")).toBe(false);
+      writeFileSync(finishGate, "finish");
+      for (const threadId of ["t-without", "t-with"]) await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId);
+      expect(await adapter.finishTurn!("t-with")).toBe(false);
+    }, 20_000);
   });
 
   it("a message sent mid-turn is steered into the running turn", async () => {

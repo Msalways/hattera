@@ -26,9 +26,11 @@
 //    group's first round (0083) reviews the integration workspace's head
 //    request_review named instead, and its bundle holds every covered
 //    slice's brief and result. The diff shown is of the commits under review
-//    (reviewedFrom), the ones the makers are read from. A checkout that cannot be made is one failed
-//    attempt of the round (chains.startFailed): retried by the recheck, and
-//    after MAX_REVIEW_ATTEMPTS the chain ends unreviewed with the error.
+//    (reviewedFrom), the ones the makers are read from, and of these only
+//    what no review has judged yet (judgedBefore). A checkout that cannot be
+//    made is one failed attempt of the round (chains.startFailed): retried by
+//    the recheck, and after MAX_REVIEW_ATTEMPTS the chain ends unreviewed
+//    with the error.
 // 4. In one transaction, checking again that the round still has no review:
 //    record the decision, open the review run as a queued delegation (a
 //    child of the reviewed run, so the same root; its brief is the bundle),
@@ -43,14 +45,17 @@
 // any queued delegation does, and is not started twice: step 4 checks the
 // chain's round again inside its transaction.
 import { DEFAULT_LEVEL, LEVELS, type Level, type RolePolicy } from "../../shared/routing.ts";
-import { groupBase } from "../workspaces/commit-makers.ts";
+import { groupBase, isBehind } from "../workspaces/commit-makers.ts";
+import type { WorkspaceStamp } from "../workspaces/delegated.ts";
+import { GitError } from "../workspaces/git.ts";
 import type { Workspace } from "../workspaces/workspaces.ts";
 import type { DelegateRequest } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { BUNDLE_DIFF_BYTES, MODEL_WAIT_MS, noReviewerWhy, reviewBundle, reviewPick, reviewRoleOf, SAMPLE_OWNER_WAIT_MS, selectionOf, stampOfWork, type BundleDiff, type NothingIndependent, type ReviewChain, type WaitingReason } from "./review-chain.ts";
+import { BUNDLE_DIFF_BYTES, MODEL_WAIT_MS, noReviewerWhy, openBlocking, reviewBundle, reviewPick, reviewRoleOf, SAMPLE_OWNER_WAIT_MS, selectionOf, stampOfWork, type BundleDiff, type NothingIndependent, type ChainStepRow, type ReviewChain, type WaitingReason } from "./review-chain.ts";
 import { botsOf, factsOf, someoneUnknown } from "./independence.ts";
 import type { RouterWorld } from "./router.ts";
-import type { Run } from "./runs.ts";
+import { notesOfWork } from "./notes.ts";
+import { runsBefore, type Run } from "./runs.ts";
 import type { RoutingSpine } from "./spine.ts";
 import { usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 
@@ -72,6 +77,9 @@ export type ReviewStartOutcome =
   | { kind: "waiting"; why: string }
   | { kind: "ended"; why: string }
   | { kind: "nothing"; why: string };
+
+/** The work under review, as its result says where it stands. */
+type Reviewed = Pick<WorkspaceStamp, "workspaceId" | "headSha" | "purpose" | "baseSha">;
 
 const UNFINISHED: readonly Run["status"][] = ["queued", "running", "waiting", "suspended", "paused_by_human"];
 const short = (sha: string) => sha.slice(0, 12);
@@ -148,11 +156,13 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     return spine.chains.get(chainId)?.state === "pending" ? { kind: "waiting", why } : { kind: "ended", why };
   };
   let base: string | undefined;
+  let judged: string | null = null;
   if (stamp && stamp.purpose !== "review") {
     // Nothing brings a workspace back: the work can never be reviewed.
     if (!spine.workspaces.get(stamp.workspaceId)) return end(spine, chainId, `the workspace of run ${work.id} (${stamp.workspaceId}) is gone, so its work cannot be reviewed`);
     try {
       base = await reviewedFrom(spine, chain!, stamp);
+      judged = base === undefined ? null : await judgedBefore(spine, chain!, stamp, base);
     } catch (error) {
       return failedTry(`the commits under review at ${short(stamp.headSha)} could not be read`, error);
     }
@@ -210,8 +220,10 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     const slice = spine.workspaces.get(stamp.workspaceId)!;
     try {
       checkout = await spine.gitKind.createReview({ projectId: slice.projectId, componentId: slice.componentId, sha: stamp.headSha, ...(slice.sliceKey ? { sliceKey: `${slice.sliceKey}-review` } : {}) });
-      const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES, ...(base ? { base } : {}) });
-      diff = { mergeBase: found.mergeBase, totals: found.totals, text: found.hunks?.text ?? "", truncated: found.hunks?.truncated ?? false };
+      const from = judged ?? base;
+      const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES, ...(from ? { base: from } : {}) });
+      diff = { mergeBase: found.mergeBase, totals: found.totals, text: found.hunks?.text ?? "", truncated: found.hunks?.truncated ?? false,
+        ...(judged && base ? { since: { judged, begin: base } } : {}) };
     } catch (error) {
       // A checkout made before the diff failed is not left behind.
       if (checkout) {
@@ -231,7 +243,7 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   // follows (a redo, a group's later head): shown with their quotes (A1).
   const carried = chain!.round === 1 ? spine.chains.carried(chainId) : [];
   const bundle = reviewBundle({ chain: chain!, work, diff, checkout: checkout ? { workspaceId: checkout.id, sha: stamp!.headSha } : null, earlier, reviewRole: role.roleId,
-    ...(carried.length ? { carried } : {}), ...(group ? { group } : {}) });
+    ...(carried.length ? { carried } : {}), notes: notesOfWork(spine.chains.notesGiven([work, ...runsBefore(spine.runs, work), ...(group?.members ?? [])].map((run) => run.id))), ...(group ? { group } : {}) });
   const title = (group ? `Review: group ${group.label}` : `Review: ${work.brief?.title ?? `run ${work.id}`}`).slice(0, 80);
   const request: DelegateRequest = {
     title,
@@ -266,11 +278,11 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
 }
 
 /** The commit the reviewed work begins at, undefined when it is not known.
- * Who made what in the work copies it came from is read first, up to now. A
- * slice's result says where its work begins (workspaceStamp, which recorded
- * its commits). A group's review covers what the integration holds from its
- * first slice on, reworks there too: its commits are recorded here. */
-async function reviewedFrom(spine: RoutingSpine, chain: ReviewChain, stamp: { workspaceId: string; headSha: string; purpose: Workspace["purpose"]; baseSha?: string }): Promise<string | undefined> {
+ * Who made what in the work copies it came from is read first, up to now. One
+ * job's work begins where beginningOf says. A group's review covers what the
+ * integration holds from its first slice on, reworks there too: its commits
+ * are recorded here. */
+async function reviewedFrom(spine: RoutingSpine, chain: ReviewChain, stamp: Reviewed): Promise<string | undefined> {
   const group = chain.groupId !== null && stamp.purpose === "integration";
   const covered = group ? spine.chains.covered(chain.id).flatMap((id) => {
     const run = spine.runs.get(id);
@@ -279,12 +291,75 @@ async function reviewedFrom(spine: RoutingSpine, chain: ReviewChain, stamp: { wo
   }) : [];
   const copies = [...new Set([stamp.workspaceId, ...covered.map((made) => made.workspaceId)])];
   for (const workspaceId of copies) await spine.gitKind.noteWriter(workspaceId);
-  if (!group) return stamp.purpose === "slice" ? stamp.baseSha : undefined;
+  if (!group) return beginningOf(spine, spine.runs.get(chain.workRunId)!, stamp);
   const slices = covered.map((made) => ({ head: made.headSha, base: made.baseSha ?? spine.workspaces.get(made.workspaceId)?.baseSha ?? null }));
   if (!slices.every((slice): slice is { head: string; base: string } => slice.base !== null)) return undefined;
   const base = await spine.gitKind.withGit(stamp.workspaceId, (git) => groupBase(git, stamp.headSha, slices));
   await spine.gitKind.noteWork(stamp.workspaceId, { id: chain.id, head: stamp.headSha, base, copies });
   return base === stamp.headSha ? undefined : base;
+}
+
+/** The commit one job's work begins at, undefined when it is not known. In a
+ * slice, the job's own work copy, its result says it (workspaceStamp, which
+ * recorded its commits). An integration work copy holds the work of many jobs:
+ * this one's begins where the first of its runs there did. */
+function beginningOf(spine: RoutingSpine, run: Run, stamp: Reviewed): string | undefined {
+  if (stamp.purpose !== "integration") return stamp.baseSha;
+  const first = runsBefore(spine.runs, run).filter((before) => before.workspaceId === stamp.workspaceId).at(-1);
+  return first ? spine.workspaces.runStarts(stamp.workspaceId).find((start) => start.runId === first.id)?.sha : stamp.baseSha;
+}
+
+/** The newest commit of the work under review that a review has judged: this
+ * one is shown what changed since. That is the last round's review, or in a
+ * chain's first round the review of an earlier job in the same work copy (work
+ * redone or carried on there). Null, and the whole work is shown, unless
+ * nothing is left unread or unsaid by that:
+ * - somebody known to be another than the makers gave that verdict, at no
+ *   lower risk;
+ * - it left nothing open, or this work redoes what it judged and this review
+ *   is given each blocking finding it left;
+ * - it judged the work from its beginning (`base`) or before;
+ * - the work went on from that commit, and its beginning did not move since:
+ *   others' work merged in later would show as a change of this one. */
+async function judgedBefore(spine: RoutingSpine, chain: ReviewChain, stamp: Reviewed, base: string): Promise<string | null> {
+  const { chains, runs } = spine;
+  const found: { judged: string; begin: string }[] = [];
+  const consider = (step: ChainStepRow, begin: string | undefined) => {
+    const judged = stampOfWork(runs.get(step.runId)!)?.headSha;
+    if (judged && begin && step.independence === "independent" && step.diversity?.met !== false) found.push({ judged, begin });
+  };
+  const verdicts = (id: string) => chains.steps(id).filter((step) => step.step === "review" && step.verdict !== null);
+  if (chain.round > 1) {
+    const last = verdicts(chain.id).filter((step) => step.round < chain.round).at(-1);
+    if (last) consider(last, base);
+  } else if (chain.groupId === null) {
+    const others = new Map(runs.list({ workspaceId: stamp.workspaceId }).flatMap((run) => chains.chainOfWork(run.id) ?? []).filter((other) => other.id !== chain.id).map((other) => [other.id, other]));
+    const given = new Set(chains.carried(chain.id).map((finding) => finding.id));
+    const redone = new Set(runsBefore(runs, runs.get(chain.workRunId)!).map((run) => run.id));
+    // The newest first (run ids sort by time): each took over what the ones
+    // before it had left open.
+    for (const step of [...others.keys()].flatMap(verdicts).sort((a, b) => (a.runId < b.runId ? 1 : -1))) {
+      const other = others.get(step.chainId)!;
+      const said = step.outcome === "passed" || (redone.has(step.reviewedRunId) && openBlocking(chains.findings(other.id)).every((finding) => given.has(finding.id)));
+      if (!said || other.groupId !== null) break;
+      const reviewed = runs.get(step.reviewedRunId);
+      const made = reviewed ? stampOfWork(reviewed) : null;
+      if (made?.workspaceId === stamp.workspaceId && (chain.risk !== "high" || other.risk === "high")) consider(step, beginningOf(spine, reviewed!, made));
+    }
+  }
+  if (!found.length) return null;
+  try {
+    return await spine.gitKind.withGit(stamp.workspaceId, async (git) => {
+      for (const { judged, begin } of found) {
+        if (await isBehind(git, begin, base) && await isBehind(git, base, judged) && await isBehind(git, judged, stamp.headSha)) return judged;
+      }
+      return null;
+    });
+  } catch (error) {
+    // One of the commits is gone.
+    if (error instanceof GitError) return null;
+    throw error;
+  }
 }
 
 /** A review checkout no review run works in is discarded; a failure is

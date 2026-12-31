@@ -24,6 +24,7 @@ import readline from "node:readline";
 import { availableTools, catalogProfileFromEnv } from "./agents-catalog.ts";
 import { callTool, capResult, toolCallContextFromEnv } from "./agents-call.ts";
 import type { Json } from "./agents-client.ts";
+import { ENDS_TURN_META } from "../routing/hand-in.ts";
 
 const AVAILABLE_TOOLS = availableTools(catalogProfileFromEnv(process.env));
 // A warm engine keeps this process across its turns; the harness keeps
@@ -33,8 +34,8 @@ const CONTEXT = toolCallContextFromEnv(process.env);
 const send = (msg: Json) => process.stdout.write(JSON.stringify(msg) + "\n");
 const ok = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result });
 const rpcErr = (id: unknown, code: number, message: string) => send({ jsonrpc: "2.0", id, error: { code, message } });
-const textResult = (id: unknown, text: string, isError = false) =>
-  ok(id, { content: [{ type: "text", text }], isError });
+const textResult = (id: unknown, text: string, isError = false, endsTurn = false) =>
+  ok(id, { content: [{ type: "text", text }], isError, ...(endsTurn ? { _meta: { [ENDS_TURN_META]: true } } : {}) });
 
 async function handle(msg: Json) {
   const id = msg.id;
@@ -62,9 +63,9 @@ async function handle(msg: Json) {
       const name = params.name as string;
       if (!AVAILABLE_TOOLS.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
       try {
-        const { text, isError, passthrough } = await callTool(name, (params.arguments ?? {}) as Json, CONTEXT);
+        const { text, isError, passthrough, endsTurn } = await callTool(name, (params.arguments ?? {}) as Json, CONTEXT);
         if (passthrough) ok(id, passthrough);
-        else textResult(id, name === "tool_result_read" ? text : await capResult(text, CONTEXT), isError);
+        else textResult(id, name === "tool_result_read" ? text : await capResult(text, CONTEXT), isError, endsTurn);
       } catch (e) {
         textResult(id, await capResult((e as Error).message, CONTEXT), true);
       }

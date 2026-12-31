@@ -1,0 +1,41 @@
+// A delegated worker's turn ends with its result, on the real server with the
+// gated fake Claude. The worker's engine hands the result in itself, through
+// the agents server it was launched with, and its hook then asks the harness
+// whether the turn is over. Its finish gate is never opened: a turn that went
+// on after the result would stay open, and its run would never end.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
+
+const SUMMARY = "The date helper is built and tested.";
+const QUESTION = "Should it accept a time zone?";
+
+describe("a worker's turn ends with its result", () => {
+  let h: SpineHarness;
+
+  beforeAll(async () => {
+    h = await startSpineHarness({ prefix: "omb-hand-in-", seededInstances: 1, instances: () => ({}),
+      env: { FAKE_CLAUDE_HOOKS: "1", FAKE_CLAUDE_HANDS_IN: JSON.stringify({ status: "done", summary: SUMMARY, open_questions: [QUESTION] }) } });
+  }, 60_000);
+
+  afterAll(async () => { await h?.stop(); });
+
+  it("ends the turn there, leaves the result as the worker's last words, and wakes the lead with it", async () => {
+    const { model } = (await h.usableModels())[0]!;
+    const lead = await h.createBot("Lead", "gated", model);
+    const worker = await h.createBot("Worker", "gated", model);
+    await h.holdLead(lead, "Build the date helper.");
+    const sent = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Date helper",
+      brief: { goal: "Build the date helper.", done_check: "its tests pass" }, selection: { instance_id: "gated", model }, reason: "the only engine here" });
+    expect(sent.isError, sent.text).toBe(false);
+    h.release(lead.threadId);
+
+    const run = () => h.query("SELECT status, thread_id, result_json FROM runs WHERE bot_id = ?", worker.id)[0];
+    await expect.poll(() => run()?.status, { timeout: 60_000 }).toBe("succeeded");
+    expect(JSON.parse(run().result_json)).toMatchObject({ status: "done", summary: SUMMARY, openQuestions: [QUESTION] });
+
+    const said = (await h.messages(run().thread_id)).filter((message) => message.role === "bot" && message.kind === "text" && message.text);
+    expect(said.map((message) => message.text)).toEqual([`${SUMMARY}\n\nOpen questions:\n- ${QUESTION}`]);
+    await expect.poll(async () => (await h.messages(lead.threadId)).some((message) => (message.text ?? "").includes(SUMMARY)), { timeout: 30_000 }).toBe(true);
+  }, 120_000);
+});

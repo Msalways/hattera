@@ -403,6 +403,15 @@ export interface ProviderAdapter {
    * the thread id when the turn was sent without one). Other sessions on
    * the same thread keep running. */
   interruptTurn(sessionKey: string, turnId?: TurnId): Promise<void>;
+  /** The turn running in this session has done what it was started for: end
+   * it well, before its next model call. Asked while the tool call that
+   * finished the work is still being answered. True: the engine ends it there
+   * by its own means, as a turn that completed (`ok`), every request it made
+   * counted, and a later turn in the same session finds the work done, not
+   * broken off. False: it cannot end one that way, another tool of the turn
+   * is still at work, or words sent into the turn may be unread; the turn
+   * goes on as if nobody had asked. Absent: always false. */
+  finishTurn?(sessionKey: string): Promise<boolean>;
   /** End this session's engine process now instead of at the driver's idle
    * timeout; a turn still running in it is stopped first. Resolves once the
    * close has started; the process then exits on its own or is killed after
