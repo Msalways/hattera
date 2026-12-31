@@ -75,7 +75,7 @@ describe("the organization library in the real renderer", () => {
     // No organization: Templates has no organization tab.
     await click("New or share");
     await click("Templates");
-    await expect.poll(snapshot, { timeout: 10_000 }).toContain("Community templates");
+    await expect.poll(snapshot, { timeout: 10_000 }).toContain("Bring your own team");
     expect(await snapshot()).not.toContain("From Customer Co");
     await press("Escape");
 

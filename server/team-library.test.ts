@@ -2,14 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  TEAM_LIBRARY_CATALOG_URL,
-  TEAM_LIBRARY_RAW_ROOT,
-  fetchGithubTeam,
-  fetchLibraryTeam,
-  githubManifestUrls,
-  parseTeamCatalog,
-} from "./team-library.ts";
+import { fetchGithubTeam, githubManifestUrls } from "./team-library.ts";
 
 const manifest = {
   format: "openmaus.team",
@@ -28,24 +21,6 @@ const manifest = {
   },
 };
 
-const catalog = {
-  format: "openmaus.catalog",
-  version: 1,
-  teams: [
-    {
-      slug: "engineering",
-      name: "Engineering Team",
-      summary: "Plan and ship software.",
-      category: "Engineering",
-      manifest: "teams/engineering/team.mausteam.json",
-      readme: "teams/engineering/README.md",
-      members: 1,
-      skills: ["teams/engineering/skills/release/SKILL.md"],
-      requires: { apps: ["GitHub"] },
-    },
-  ],
-};
-
 function response(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), {
     status,
@@ -54,30 +29,6 @@ function response(value: unknown, status = 200): Response {
 }
 
 describe("team library", () => {
-  it("validates catalog paths and adds the trusted repository URL", () => {
-    const parsed = parseTeamCatalog(catalog);
-    expect(parsed.repositoryUrl).toBe("https://github.com/milind-soni/openmausbot-teams");
-    expect(parsed.teams[0]).toMatchObject({ slug: "engineering", members: 1 });
-
-    const unsafe = structuredClone(catalog);
-    unsafe.teams[0]!.manifest = "../private.json";
-    expect(() => parseTeamCatalog(unsafe)).toThrow("safe catalog path");
-  });
-
-  it("loads only the manifest selected by the trusted catalog", async () => {
-    const fetcher = vi.fn(async (url: string | URL | Request) => {
-      const target = String(url);
-      if (target === TEAM_LIBRARY_CATALOG_URL) return response(catalog);
-      if (target === `${TEAM_LIBRARY_RAW_ROOT}/teams/engineering/team.mausteam.json`) return response(manifest);
-      return response({}, 404);
-    }) as unknown as typeof fetch;
-
-    const loaded = await fetchLibraryTeam("engineering", fetcher);
-    if (loaded.format !== "openmaus.team") throw new Error("expected a legacy team");
-    expect(loaded.team.name).toBe("Engineering");
-    expect(fetcher).toHaveBeenCalledTimes(2);
-  });
-
   it("normalizes public GitHub repository, blob, and raw links", () => {
     expect(githubManifestUrls("https://github.com/acme/team")).toEqual([
       "https://raw.githubusercontent.com/acme/team/main/botmrr.md",

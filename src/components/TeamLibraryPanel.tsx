@@ -20,7 +20,6 @@ import {
   Loader2,
   MessageSquare,
   Plug,
-  Search,
   Share2,
   UploadCloud,
   Users,
@@ -35,28 +34,6 @@ import { importSetupEmpty, type ImportSetupPlan } from "../../shared/import-setu
 import { OrgLibraryTab } from "./TeamLibraryPanelOrg";
 import { MAX_TEAM_BACKUP_BYTES, TEAM_BACKUP_EXCLUSIONS } from "../../shared/team-backup";
 import { takeImportName } from "../../shared/import-name";
-const COMMUNITY_TEAMS_REPOSITORY = "https://github.com/milind-soni/openmausbot-teams";
-
-interface TeamCatalogEntry {
-  slug: string;
-  name: string;
-  summary: string;
-  category: string;
-  outcome?: string;
-  setupMinutes?: number;
-  featured?: boolean;
-  package?: string;
-  manifest: string;
-  readme: string;
-  members: number;
-  skills: string[];
-  requires: { apps: string[] };
-}
-
-interface TeamCatalog {
-  repositoryUrl: string;
-  teams: TeamCatalogEntry[];
-}
 
 export interface TeamImportResult {
   name: string;
@@ -67,8 +44,8 @@ export interface TeamImportResult {
   connections?: number;
 }
 
-type ImportSource = "library" | "file" | "github";
-type TeamTab = "org" | "explore" | "import" | "scout" | "share";
+type ImportSource = "file" | "github";
+type TeamTab = "org" | "import" | "scout" | "share";
 
 /** the scout endpoint's answer, as far as this panel renders it — the
  * manifest itself stays opaque and goes back to the server verbatim */
@@ -250,18 +227,13 @@ export function TeamLibraryPanel({
   const { state, dispatch } = useStore();
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [tab, setTab] = useState<TeamTab>("explore");
-  const [catalog, setCatalog] = useState<TeamCatalog | null>(null);
-  const [catalogLoading, setCatalogLoading] = useState(true);
-  const [catalogError, setCatalogError] = useState("");
-  const [busySlug, setBusySlug] = useState<string | null>(null);
+  const [tab, setTab] = useState<TeamTab>("import");
   const [pending, setPending] = useState<PendingTeamImport | null>(null);
   const [source, setSource] = useState<ImportSource>("file");
   const [githubUrl, setGithubUrl] = useState("");
   const [githubLoading, setGithubLoading] = useState(false);
   const [importing, setImporting] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [scoutFolder, setScoutFolder] = useState("");
   const [scouting, setScouting] = useState(false);
@@ -296,23 +268,6 @@ export function TeamLibraryPanel({
   const shareableTeams = shareableTeamList(state.sections ?? [], state.bots);
   const takenNames = new Set(state.bots.map((bot) => bot.name.trim().toLowerCase()));
   const importedNames = pending?.members.map((member) => takeImportName(member.name, takenNames)) ?? [];
-
-  const loadCatalog = useCallback(async () => {
-    setCatalogLoading(true);
-    setCatalogError("");
-    try {
-      // SAFETY: this endpoint is owned by the app and returns TeamCatalog.
-      setCatalog((await api("/api/team-library/catalog")) as TeamCatalog);
-    } catch (cause) {
-      setCatalogError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setCatalogLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadCatalog();
-  }, [loadCatalog]);
 
   const loadOrgLibrary = useCallback(async () => {
     try {
@@ -390,18 +345,6 @@ export function TeamLibraryPanel({
       }
     }
     previewManifest(teamImportPreview(manifest), "file");
-  };
-
-  const loadLibraryTeam = async (entry: TeamCatalogEntry) => {
-    setBusySlug(entry.slug);
-    setError("");
-    try {
-      previewManifest(teamImportPreview(await api(`/api/team-library/teams/${entry.slug}`)), "library");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusySlug(null);
-    }
   };
 
   const loadGithubTeam = async () => {
@@ -623,14 +566,6 @@ export function TeamLibraryPanel({
     }
   };
 
-  const normalizedSearch = search.trim().toLowerCase();
-  const visibleTeams = (catalog?.teams ?? []).filter((entry) => {
-    if (!normalizedSearch) return true;
-    return `${entry.name} ${entry.summary} ${entry.category} ${entry.skills.join(" ")} ${entry.requires.apps.join(" ")}`
-      .toLowerCase()
-      .includes(normalizedSearch);
-  });
-
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px] sm:p-6"
@@ -676,21 +611,10 @@ export function TeamLibraryPanel({
                       ? t("teamImport.sharedTeam", { count: pending.members.length })
                       : `${pending.members.length} bots · portable Markdown playbook`
                     : `${pending.members.length} ready-to-load bots`
-                  : "Start with a complete playbook or bring your own."}
+                  : "Import a team, start one from a folder, or share yours."}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            {!pending && (
-              <button
-                onClick={() => void openExternal(catalog?.repositoryUrl ?? COMMUNITY_TEAMS_REPOSITORY)}
-                className="flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink"
-                title="Open the community templates repository"
-              >
-                <Github size={16} />
-                <span className="max-sm:hidden">Community repo</span>
-                <ExternalLink size={12} />
-              </button>
-            )}
             <button
               onClick={onClose}
               disabled={importing}
@@ -771,21 +695,6 @@ export function TeamLibraryPanel({
                 )}
                 <button
                   role="tab"
-                  aria-selected={tab === "explore"}
-                  onClick={() => {
-                    tabChosen.current = true;
-                    setTab("explore");
-                    setError("");
-                  }}
-                  className={cn(
-                    "rounded-lg px-4 py-2 text-[13.5px] transition-colors",
-                    tab === "explore" ? "bg-card text-ink shadow-sm" : "text-ink-secondary hover:text-ink",
-                  )}
-                >
-                  Explore
-                </button>
-                <button
-                  role="tab"
                   aria-selected={tab === "import"}
                   onClick={() => {
                     tabChosen.current = true;
@@ -830,18 +739,6 @@ export function TeamLibraryPanel({
                   {t("teamLibrary.shareTab")}
                 </button>
               </div>
-              {tab === "explore" && (
-                <label className="flex h-11 w-full items-center gap-2.5 rounded-xl bg-raised/70 px-3.5 sm:w-[320px]">
-                  <Search size={17} className="shrink-0 text-ink-secondary" />
-                  <input
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Search templates"
-                    aria-label="Search templates"
-                    className="min-w-0 flex-1 bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
-                  />
-                </label>
-              )}
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-7 pt-5 sm:px-8">
@@ -855,57 +752,6 @@ export function TeamLibraryPanel({
                   onDetails={(entry) => void loadOrgDetails(entry)}
                 />
               )}
-              {tab === "explore" && (
-                <div>
-                  <div className="mb-3 text-[12px] font-medium text-ink-secondary">
-                    {search ? "Search results" : "Community templates"}
-                  </div>
-                  {catalogLoading && (
-                    <div className="flex items-center justify-center gap-2 py-24 text-[13px] text-ink-secondary">
-                      <Loader2 size={16} className="animate-spin" /> Loading templates…
-                    </div>
-                  )}
-                  {!catalogLoading && catalogError && (
-                    <div className="rounded-xl bg-danger/10 p-4 text-[13px] text-danger">
-                      <p>{catalogError}</p>
-                      <button onClick={() => void loadCatalog()} className="mt-3 rounded-full bg-raised px-3.5 py-2 text-ink hover:bg-raised-hover">Try again</button>
-                    </div>
-                  )}
-                  {!catalogLoading && catalog && (
-                    <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2">
-                      {visibleTeams.map((entry, index) => (
-                        <article key={entry.slug} className="flex min-h-[104px] items-center gap-3 border-b border-hairline/35 px-1 py-4">
-                          <TeamGlyph index={index} />
-                          <div className="min-w-0 flex-1">
-                            <h3 className="truncate text-[14px] font-medium text-ink">{entry.name}</h3>
-                            <p className="mt-0.5 truncate text-[12.5px] text-ink-secondary">{entry.outcome ?? entry.summary}</p>
-                            <p className="mt-1 truncate text-[11.5px] text-ink-tertiary">
-                              {entry.members} bots · {entry.skills.length} playbooks
-                              {entry.requires.apps.length > 0 && ` · ${entry.requires.apps.join(", ")}`}
-                              {entry.setupMinutes && ` · ~${entry.setupMinutes} min`}
-                            </p>
-                          </div>
-                          <button
-                            onClick={() => void loadLibraryTeam(entry)}
-                            disabled={busySlug !== null}
-                            className="flex min-w-[72px] items-center justify-center gap-1.5 rounded-full bg-raised px-3.5 py-2 text-[12.5px] text-ink hover:bg-raised-hover disabled:opacity-40"
-                          >
-                            {busySlug === entry.slug && <Loader2 size={13} className="animate-spin" />}
-                            {busySlug === entry.slug ? "Loading" : "Load"}
-                          </button>
-                        </article>
-                      ))}
-                    </div>
-                  )}
-                  {!catalogLoading && catalog && visibleTeams.length === 0 && (
-                    <div className="flex min-h-56 flex-col items-center justify-center text-center">
-                      <div className="text-[14px] font-medium text-ink">No templates found</div>
-                      <div className="mt-1 text-[12.5px] text-ink-secondary">Try a different search.</div>
-                    </div>
-                  )}
-                </div>
-              )}
-
               {tab === "import" && (
                 <div>
                   <input
