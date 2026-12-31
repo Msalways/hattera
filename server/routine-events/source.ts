@@ -78,7 +78,8 @@ export interface EventSource {
   stop(watch: Watch, signal: AbortSignal): Promise<void>;
   /** What is new since the bookmark. It may tell again what it told before. */
   catchUp(watch: Watch, bookmark: string | undefined, signal: AbortSignal): Promise<Look>;
-  /** What is wrong with a watch whose events arrive by themselves, or null. */
+  /** What is wrong with a watch whose events arrive by themselves, or null. For
+   * every source: "gone" when it can tell that without asking. */
   health(watch: Watch): WatchTrouble | null;
   /** What this start would have seen lately, for a person who is choosing it.
    * It only reads: nothing is watched or remembered from it. Left out where

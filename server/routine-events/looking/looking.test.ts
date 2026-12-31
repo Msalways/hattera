@@ -12,6 +12,8 @@ import type { RoutineInput } from "../../../shared/routines.ts";
 import { onlyReads } from "../../connections/gateway.ts";
 import { ConnectionCallError, NotLooked } from "../../connections/types.ts";
 import type { McpServerSpec } from "../../contracts.ts";
+import { customMcpServers } from "../../config.ts";
+import { ManagedDesktopPolicy, type ManagedPolicy } from "../../managed-policy.ts";
 import { openHdb } from "../../hdb/open.ts";
 import { RoutineManager } from "../../routines.ts";
 import { RoutineEventStore } from "../store.ts";
@@ -32,6 +34,8 @@ const ROWS: ListRow[] = [
   { ...PULLS, start: "opened", words: "a request is opened", fixed: { sort: "made" }, name: [["id"]], time: ["made"], own: { by: ["by"], tool: "get_me", me: ["login"] } },
   { ...PULLS, start: "ready", words: "a request is ready", fixed: { sort: "changed" }, name: [["id"]], time: ["changed"], only: { at: ["draft"], is: false }, allAtFirst: true },
   { ...base, host: "tasks.example.test", app: "tasks", appName: "Tasks", start: "added", words: "a task is added", tool: "find-activity", fixed: {}, kind: "range", from: "since", to: "until",
+    next: { cursor: "cursor", named: ["more"] }, items: ["events"], name: [["id"]], time: ["made"], reachDays: 7 },
+  { ...base, host: "tasks.example.test", app: "tasks", appName: "Tasks", start: "noted", words: "a note is added", settings: [{ key: "list", words: "List", kind: "text", required: false }], tool: "find-activity", fixed: { what: "notes" }, kind: "range", from: "since", to: "until",
     next: { cursor: "cursor", named: ["more"] }, items: ["events"], name: [["id"]], time: ["made"], reachDays: 7 },
   { ...base, host: "shelf.example.test", app: "shelf", appName: "Shelf", start: "put", words: "a book is put there", tool: "list_books", fixed: {}, kind: "whole", next: { page: "page" }, items: ["books"], name: [["id"]], time: ["made"] },
 ];
@@ -60,12 +64,12 @@ function harness() {
     },
     open() {
       const source = new LookingSource({
-        rows: ROWS, now: () => h.now, servers: () => h.servers,
+        rows: ROWS, now: () => h.now, servers: () => h.servers, mostMs: 300,
         look: async (connection, tool, _signal, work) => {
           if (!h.servers[connection]) throw new NotLooked("gone");
           return work(async (args) => {
             h.calls.push({ connection, tool, args, at: h.now });
-            const other = h.instead?.({ connection, tool, args, nth: h.calls.length });
+            const other = await h.instead?.({ connection, tool, args, nth: h.calls.length });
             if (other !== undefined) return JSON.stringify(other);
             return JSON.stringify(answer(h.things[connection]!, connection, tool, args));
           }, () => { h.brought++; });
@@ -307,6 +311,25 @@ describe("a look", () => {
     expect(h.manager.listRuns()).toHaveLength(1);
   });
 
+  it.each(["gets a comment", "slips to the page before"])("does not take an old item for a new one when it %s while the first look reads", async (what) => {
+    const h = harness();
+    h.add("code", 250, start - 90 * DAY, HOUR);
+    const [slips] = h.things.code!.slice(149), old = what === "gets a comment" ? h.things.code![100]! : slips!;
+    let moved = false;
+    h.instead = ({ args }) => {
+      if (args.page !== 2 || moved) return undefined;
+      moved = true;
+      if (old === slips) h.things.code!.pop();
+      else old.changed = h.now;
+      return undefined;
+    };
+    const id = await h.on(becameReady);
+    await h.go(10 * SECOND, 10 * SECOND);
+    if (old === slips) old.changed = h.now;
+    await h.go(10 * MINUTE);
+    expect([moved, h.keys(id), h.manager.listRuns()]).toEqual([true, [], []]);
+  });
+
   it("does not take an old item for a new one when nothing was heard of it for months", async () => {
     const h = harness();
     h.add("code", 150, start - 300 * DAY, HOUR);
@@ -461,11 +484,18 @@ describe("a look", () => {
     expect(h.things.code!.every((thing) => known.has(thing.id))).toBe(true);
   });
 
-  it.each(["off", "deleted", "not allowed"])("makes no call for an app that is %s, says it once, and catches up when it is there again", async () => {
+  it.each(["off", "deleted", "not allowed"])("makes no call for an app that is %s, says it once, and catches up when it is there again", async (what) => {
     const h = harness();
     const id = await h.on(tasks);
     const { tasks: its } = h.servers;
-    delete h.servers.tasks;
+    // As the settings and the company's rules give them (server/runtime.ts).
+    const entry = { ...its!, enabled: what !== "off" }, company = new ManagedDesktopPolicy();
+    undo.push(() => company.close());
+    company.apply({ organizationId: "11111111-1111-4111-8111-111111111111", organizationName: "Fixture Agency", expiresAt: Date.now() + 60_000, version: 3, companyModelsOnly: false, allowedEngines: "all",
+      mcp: { allowCustom: what !== "not allowed", allowlist: ["another"] }, computers: { thisComputer: true, localVm: true, box: true, vps: true }, remoteAccess: true } satisfies ManagedPolicy);
+    const servers = company.filterMcp(customMcpServers({ mcpServers: what === "deleted" ? {} : { tasks: entry } }, ["tasks"]));
+    expect(servers).toEqual({});
+    h.servers = servers;
     const calls = h.calls.length;
     h.add("tasks", 2, h.now + MINUTE, MINUTE);
     await h.go(3 * HOUR);
@@ -474,6 +504,23 @@ describe("a look", () => {
     await h.go(HOUR);
     every(h, id, "tasks", 0);
     expect(h.one(id).notWatching).toBeUndefined();
+  });
+
+  it("starts nothing from what still waits once the connection is off, and goes on when it is there again", async () => {
+    const h = harness();
+    await h.on(tasks, { perHour: 2 });
+    h.add("tasks", 6, h.now, SECOND);
+    while (!h.manager.listRuns().length) await h.go(10 * SECOND, 10 * SECOND);
+    const { tasks: its } = h.servers;
+    await h.go(HOUR - 10 * SECOND, 10 * SECOND);
+    delete h.servers.tasks;
+    await h.go(MINUTE, 10 * SECOND);
+    expect(h.manager.listRuns()).toHaveLength(2);
+    await h.go(3 * HOUR);
+    expect(h.manager.listRuns()).toHaveLength(2);
+    h.servers.tasks = its!;
+    await h.go(4 * HOUR);
+    expect(h.manager.listRuns()).toHaveLength(6);
   });
 
   it("does not go to another app that got the connection's name", async () => {
@@ -493,6 +540,32 @@ describe("a look", () => {
     h.add("code", 1, h.now + MINUTE);
     await h.go(6 * MINUTE);
     expect([h.outcome(id, "code-0"), h.outcome(id, "code-1")]).toEqual(["own", "started"]);
+  });
+});
+
+describe("whose account it is", () => {
+  it("is asked anew when something came, so that a new sign-in is noticed", async () => {
+    const h = harness();
+    const id = await h.on(opened);
+    let me = "me";
+    h.instead = ({ tool }) => (tool === "get_me" ? { content: [{ type: "text", text: JSON.stringify({ login: me }) }] } : undefined);
+    h.add("code", 1, h.now, 0, { by: "me" });
+    await h.go(6 * MINUTE);
+    me = "eve";
+    h.add("code", 1, h.now, 0, { by: "me" });
+    h.add("code", 1, h.now, 0, { by: "eve" });
+    await h.go(6 * MINUTE);
+    expect(["code-0", "code-1", "code-2"].map((key) => h.outcome(id, key))).toEqual(["own", "started", "own"]);
+    const calls = h.calls.length;
+    await h.go(30 * MINUTE);
+    expect(h.calls.length - calls).toBeLessThanOrEqual(6);
+  });
+
+  it("has to be known before a routine goes on, also when nothing is there yet", async () => {
+    const h = harness();
+    h.instead = ({ tool }) => { if (tool === "get_me") throw new NotLooked("gone"); return undefined; };
+    await h.on(opened);
+    expect(h.refused).toEqual(["Code Host: gone"]);
   });
 });
 
@@ -520,6 +593,91 @@ describe("something that goes wrong in the middle of a look", () => {
     every(h, other, "tasks", 0);
   });
 
+  /** An app that never answers these questions. A look as a whole has a second. */
+  const silent = (h: ReturnType<typeof harness>, which: (args: Record<string, unknown>) => boolean) => {
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => { const end = new AbortController(); setTimeout(() => end.abort(), 1_000); return end.signal; });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    h.instead = ({ args }) => (which(args) ? new Promise(() => {}) : undefined);
+  };
+
+  it("keeps what is new when an older question is never answered, and asks that one again only an hour later", async () => {
+    const h = harness();
+    h.add("tasks", 1, start - HOUR);
+    const id = await h.on(tasks);
+    silent(h, (args) => args.until !== undefined);
+    await h.go(58 * MINUTE);
+    h.add("tasks", 1, h.now);
+    await h.go(10 * MINUTE);
+    expect(h.outcome(id, "tasks-1")).toBe("started");
+    await h.go(45 * MINUTE);
+    expect(h.calls.filter(({ args }) => args.until !== undefined)).toHaveLength(1);
+    expect(h.told).toEqual([]);
+  });
+
+  it("does so where it has to know whose account it is, too", async () => {
+    const h = harness();
+    h.add("code", 150, start - 10 * HOUR, MINUTE);
+    const id = await h.on(opened);
+    h.instead = ({ args }) => (args.page === 2 ? busy() : undefined);
+    await h.go(58 * MINUTE);
+    h.add("code", 1, h.now);
+    h.add("code", 1, h.now, 0, { by: "me" });
+    await h.go(10 * MINUTE);
+    expect(h.calls.some(({ args }) => args.page === 2)).toBe(true);
+    expect([h.outcome(id, "code-150"), h.outcome(id, "code-151")]).toEqual(["started", "own"]);
+  });
+
+  it("goes on through a burst at an app that allows only four calls for each look", async () => {
+    const h = harness();
+    const id = await h.on(tasks);
+    await h.go(3 * MINUTE);
+    h.add("tasks", 1_200, h.now, 100);
+    h.instead = ({ nth }) => (h.calls.filter(({ at }) => at > h.now - MINUTE).length > 4 && nth ? busy() : undefined);
+    await h.go(4 * HOUR);
+    every(h, id, "tasks", 0);
+    expect(h.missed(id)).toBeUndefined();
+  });
+
+  it("is waited for once when an app does not answer at all, not by each routine there", async () => {
+    const h = harness();
+    const ids: string[] = [];
+    for (let n = 0; n < 6; n++) ids.push(await h.on({ ...on("tasks", "noted", "connection:tasks"), settings: { list: `list ${n}` } }, { name: `R${n}` }));
+    await h.go(5 * MINUTE + 10 * SECOND);
+    silent(h, () => true);
+    const calls = h.calls.length;
+    await h.go(5 * MINUTE);
+    // Four look at once. The others hear it from them.
+    expect(h.calls.length - calls).toBe(4);
+    h.instead = undefined;
+    h.add("tasks", 1, h.now);
+    await h.go(15 * MINUTE);
+    for (const id of ids) expect(h.keys(id)).toEqual(["tasks-0"]);
+  });
+
+  it("has every routine read what is new when only older questions are not answered, and does not have each wait for that", async () => {
+    const h = harness();
+    h.add("tasks", 1, start - HOUR);
+    const ids: string[] = [];
+    for (let n = 0; n < 6; n++) ids.push(await h.on({ ...on("tasks", "noted", "connection:tasks"), settings: { list: `list ${n}` } }, { name: `R${n}` }));
+    silent(h, (args) => args.until !== undefined);
+    await h.go(56 * MINUTE);
+    h.add("tasks", 1, h.now);
+    while (!h.calls.some(({ args }) => args.until !== undefined)) await h.go(10 * SECOND, 10 * SECOND);
+    for (const id of ids) expect(h.keys(id)).toEqual(["tasks-1"]);
+    expect(h.calls.filter(({ args }) => args.until !== undefined)).toHaveLength(4);
+  });
+
+  it("keeps what is new when the app does not even open for the older question", async () => {
+    let openings = 0;
+    const made = new Date(start - 2 * MINUTE).toISOString(), page = JSON.stringify({ content: [], structuredContent: { events: [{ id: "a", made }] } });
+    const source = new LookingSource({ rows: ROWS, now: () => start, mostMs: 100, servers: () => ({ tasks: app("tasks.example.test") }), look: async (_, __, ___, work) => (++openings > 1 ? new Promise(() => {}) : work(async () => page, () => {})) });
+    const look = (at: number) => source.catchUp({ routineId: "r", key: "k", start: tasks }, JSON.stringify({ T: start - 10 * MINUTE, at, floor: 0 }), new AbortController().signal);
+    await look(start - 1);
+    // Its first part is answered already, and its last look was in another hour.
+    expect(await look(start - HOUR)).toMatchObject({ events: [{ key: "a" }], trouble: { why: "unreachable" } });
+    expect(openings).toBe(2);
+  });
+
   it("does so too in the part for the day before", async () => {
     const h = harness();
     h.add("tasks", 1, start - HOUR);
@@ -539,6 +697,20 @@ describe("something that goes wrong in the middle of a look", () => {
     const calls = h.calls.length;
     await h.on(tasks, { name: "Other" });
     expect([h.refused, (await h.watcher.past(tasks)).trouble?.why, h.calls.length]).toEqual([["Tasks: busy"], "busy", calls]);
+  });
+
+  it("counts several refusals at one moment as one", async () => {
+    const h = harness();
+    await h.on(tasks);
+    await h.on(on("tasks", "noted", "connection:tasks"), { name: "Other" });
+    h.instead = async () => { await new Promise((later) => setTimeout(later, 20)); throw new ConnectionCallError("unavailable", -32603, "no", { status: 429 }); };
+    const before = h.calls.length;
+    while (h.calls.length === before) await h.go(10 * SECOND, 10 * SECOND);
+    const calls = h.calls.length;
+    expect(calls - before).toBe(2);
+    h.instead = undefined;
+    await h.go(5 * MINUTE + 20 * SECOND);
+    expect(h.calls.length).toBeGreaterThan(calls);
   });
 
   it("asks less and less often when the service does not say how long to wait, and is told once", async () => {
@@ -731,7 +903,7 @@ describe("the rows", () => {
   it("read the answers of their apps as their published code writes them", async () => {
     const asked: { tool: string; args: Record<string, unknown> }[] = [];
     const pull = { number: 7, title: "Fix it", body: "Why", state: "open", draft: false, merged: false, html_url: "https://code.example.test/7", user: { login: "eve" }, labels: ["bug"], base: { ref: "main", sha: "0" }, created_at: "2026-12-01T07:00:00Z", updated_at: "2026-12-01T07:30:00Z" };
-    const done = { id: "91", objectType: "task", objectId: "t1", eventType: "completed", eventDate: "2026-12-01T07:00:00.000Z", parentProjectId: "p1", initiatorId: "u1", extraData: { content: "Buy milk" } };
+    let done: Record<string, unknown> & { eventDate: string } = { id: "91", objectType: "task", objectId: "t1", eventType: "completed", eventDate: "2026-12-01T07:00:00.000Z", parentProjectId: "p1", initiatorId: "u1", extraData: { content: "Buy milk" } };
     const source = new LookingSource({
       rows: LIST_ROWS, now: () => start, servers: () => ({ work: app("api.githubcopilot.com"), list: app("ai.todoist.net") }),
       look: async (_, tool, __, work) => work(async (args) => {
@@ -744,6 +916,10 @@ describe("the rows", () => {
       fields: { number: 7, title: "Fix it", text: "Why", by: ["eve"], draft: false, labels: ["bug"], into: "main", link: pull.html_url } }]);
     expect(asked.find(({ tool }) => tool === "list_pull_requests")!.args).toEqual({ state: "all", sort: "created", direction: "desc", perPage: 100, owner: "team", repo: "web" });
     expect(await past("todoist", "task-completed")).toEqual([{ key: "91", at: Date.parse(done.eventDate), fields: { text: "Buy milk", task: "t1", project: "p1", by: "u1" } }]);
+    done = { ...done, id: "92", objectType: "comment", objectId: "c1", eventType: "added", extraData: { content: "Two litres" }, parentItemId: "t1" };
+    expect((await past("todoist", "task-commented")).map(({ fields }) => fields)).toEqual([{ text: "Two litres", task: "t1", project: "p1", by: "u1" }]);
+    expect(asked.pop()!.args).toMatchObject({ objectType: "comment", eventType: "added" });
+    asked.pop();
     expect(asked.at(-1)!.args).toMatchObject({ objectType: "task", eventType: "completed", limit: 100, dateFrom: expect.stringMatching(/^2026-11-30T/) });
   });
 });

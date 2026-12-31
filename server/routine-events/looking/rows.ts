@@ -71,11 +71,12 @@ const TODOIST = {
   host: "ai.todoist.net", app: "todoist", appName: "Todoist", settings: [],
   tool: "find-activity", kind: "range", from: "dateFrom", to: "dateTo", next: { cursor: "cursor", named: ["nextCursor"] }, size: 100, items: ["events"],
   name: [["id"]], time: ["eventDate"], reachDays: 7,
-  fields: [
-    { key: "text", words: "Text", kind: "text", at: ["extraData", "content"] }, { key: "task", words: "Task", kind: "text", at: ["objectId"], identifier: true },
-    { key: "project", words: "Project", kind: "text", at: ["parentProjectId"], identifier: true }, { key: "by", words: "Done by", kind: "text", at: ["initiatorId"], identifier: true },
-  ],
 } satisfies Partial<ListRow>;
+/** `task`: where the task's own id stands. Of a comment, `objectId` is the comment. */
+const activity = (task: Path): ListRow["fields"] => [
+  { key: "text", words: "Text", kind: "text", at: ["extraData", "content"] }, { key: "task", words: "Task", kind: "text", at: task, identifier: true },
+  { key: "project", words: "Project", kind: "text", at: ["parentProjectId"], identifier: true }, { key: "by", words: "Done by", kind: "text", at: ["initiatorId"], identifier: true },
+];
 
 export const LIST_ROWS: readonly ListRow[] = [
   { ...GITHUB, start: "pull-request-opened", words: "a pull request is opened", fixed: { state: "all", sort: "created", direction: "desc", perPage: 100 }, name: [["number"]], time: ["created_at"] },
@@ -83,7 +84,7 @@ export const LIST_ROWS: readonly ListRow[] = [
     ...GITHUB, start: "pull-request-ready", words: "a pull request is ready for review", fixed: { state: "open", sort: "updated", direction: "desc", perPage: 100 }, name: [["number"]], time: ["updated_at"],
     only: { at: ["draft"], is: false }, allAtFirst: true,
   },
-  { ...TODOIST, start: "task-added", words: "a task is added", fixed: { objectType: "task", eventType: "added", limit: 100 } },
-  { ...TODOIST, start: "task-completed", words: "a task is completed", fixed: { objectType: "task", eventType: "completed", limit: 100 } },
-  { ...TODOIST, start: "task-commented", words: "a comment is added to a task", fixed: { objectType: "comment", eventType: "added", limit: 100 } },
+  { ...TODOIST, start: "task-added", words: "a task is added", fixed: { objectType: "task", eventType: "added", limit: 100 }, fields: activity(["objectId"]) },
+  { ...TODOIST, start: "task-completed", words: "a task is completed", fixed: { objectType: "task", eventType: "completed", limit: 100 }, fields: activity(["objectId"]) },
+  { ...TODOIST, start: "task-commented", words: "a comment is added to a task", fixed: { objectType: "comment", eventType: "added", limit: 100 }, fields: activity(["parentItemId"]) },
 ];

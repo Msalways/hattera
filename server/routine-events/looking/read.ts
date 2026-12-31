@@ -173,6 +173,10 @@ export interface Read {
   /** It holds something that was not there at the look before. */
   news: boolean;
 }
+/** Waits for an answer only so long that what was read by then can still be
+ * kept, and throws a WatchProblem after that. `older`: it is about what is not
+ * new, which is left out while the app is slow. */
+export type InTime = (reading: () => Promise<number>, older: boolean) => Promise<number>;
 
 /** The first look: what is there now, and what came since the routine went on.
  * It holds the row against two answers of the app as well. */
@@ -181,11 +185,14 @@ export async function readFirst(row: ListRow, settings: Readonly<Record<string, 
   const from = Math.max(Math.min(now - DAY, since), list.reach);
   const pages = list.pages(from), again = list.pages(from);
   await pages.read(MOST_PAGES, all ? -Infinity : from);
-  await again.read(1, -Infinity);
+  // Where every item counts, all is read twice and taken together: while pages
+  // are read, one can move out of those that are still to come.
+  await again.read(row.allAtFirst ? MOST_PAGES : 1, -Infinity);
   hold(row, pages.first!, again.first!);
-  if (pages.broken) throw new WatchProblem("changed");
-  if (all && !pages.ended) throw new WatchProblem("unavailable");
-  const mark: Mark = { T: list.newest(pages.items, now - DAY), at: clock(), floor: all ? 0 : pages.ended && row.kind === "newest" ? 0 : from };
+  if (pages.broken || again.broken) throw new WatchProblem("changed");
+  if (all && !(pages.ended && (again.ended || !row.allAtFirst))) throw new WatchProblem("unavailable");
+  const items = row.allAtFirst ? [...pages.items, ...again.items] : pages.items;
+  const mark: Mark = { T: list.newest(items, now - DAY), at: clock(), floor: all ? 0 : pages.ended && row.kind === "newest" ? 0 : from };
   let more = false;
   if (!pages.ended && pages.oldest > from) {
     mark.floor = pages.oldest;
@@ -195,8 +202,8 @@ export async function readFirst(row: ListRow, settings: Readonly<Record<string, 
       if (left.open) Object.assign(mark, { open: left.open, floor: left.open.from });
     }
   }
-  const events = list.events(pages.items, mark.floor);
-  return { look: { events, ...(more ? { more } : {}) }, mark, raws: list.raws(pages.items), news: events.length > 0 };
+  const events = list.events(items, mark.floor);
+  return { look: { events, ...(more ? { more } : {}) }, mark, raws: list.raws(items), news: events.length > 0 };
 }
 /** The same names in both answers, none twice, and the newest first: without
  * that nothing can be told apart, and the row is not true for this app now. */
@@ -214,13 +221,23 @@ export async function readLately(row: ListRow, settings: Readonly<Record<string,
 
 /** A later look, in three parts: what is new, the stretch that is still open,
  * and once an hour the day before, for what comes in late. What goes wrong
- * after the first part takes nothing from what was read by then. */
-export async function readNext(row: ListRow, settings: Readonly<Record<string, unknown>>, ask: () => Promise<AskPage>, now: number, before: Mark, clock: () => number): Promise<Read> {
+ * takes nothing from what was read by then, as long as the rest can still be
+ * asked for. */
+export async function readNext(row: ListRow, settings: Readonly<Record<string, unknown>>, ask: () => Promise<AskPage>, now: number, before: Mark, clock: () => number, inTime: InTime, account: () => Promise<void>): Promise<Read> {
   const list = new List(row, settings, ask, now), { T, floor } = before, last = Math.min(before.at, now);
   const whole = row.kind === "whole", canAskBack = row.kind === "range";
   let { open } = before, more = row.reachDays !== undefined && last < now - row.reachDays * DAY, trouble: WatchProblem | undefined;
   const fresh = list.pages(T - CLOCK_SLACK_MS), items = fresh.items;
-  let left = MOST_PAGES - await fresh.read(MOST_PAGES, whole ? -Infinity : T);
+  let left = MOST_PAGES;
+  const failed = (error: unknown) => {
+    if (!(error instanceof WatchProblem)) throw error;
+    trouble = error;
+  };
+  try { left -= await inTime(() => fresh.read(MOST_PAGES, whole ? -Infinity : T), false); }
+  catch (error) {
+    if (!canAskBack || !fresh.items.length) throw error;
+    failed(error);
+  }
   if (fresh.unreadable) throw new WatchProblem("changed");
   more ||= fresh.broken > 0;
   const mark: Mark = { T: list.newest(items, T), at: now, floor };
@@ -235,34 +252,36 @@ export async function readNext(row: ListRow, settings: Readonly<Record<string, u
     more = true;
   }
   let news = items.some((item) => item.at > T);
+  const day = row.allAtFirst ? -Infinity : Math.max(last - DAY, floor);
+  const back = !whole && T > day && Math.floor(before.at / HOUR) !== Math.floor(now / HOUR);
+  // Before anything else can go wrong: without it nothing can be kept.
+  if (news || open || back) await account();
   try {
-    if (open && left) {
+    if (open && left && !trouble) {
       const older = list.pages(open.from, open.to);
-      if (list.within(open.from, open.to)) left -= await older.read(left, open.from);
-      else older.ended = true;
+      if (list.within(open.from, open.to)) {
+        try { left -= await inTime(() => older.read(left, open!.from), true); }
+        catch (error) { failed(error); }
+      } else older.ended = true;
       if (older.unreadable) throw new WatchProblem("changed");
       items.push(...older.items);
       news ||= older.items.length > 0;
       more ||= older.broken > 0;
       if (older.ended || older.oldest <= open.from) open = undefined;
       else if (older.oldest < open.to) open = { ...open, to: older.oldest };
-      else {
+      else if (!trouble) {
         // More at one and the same time than one look reads: on below it.
         more = true;
         open = { ...open, to: open.to - 1 };
       }
     }
-    const day = row.allAtFirst ? -Infinity : Math.max(last - DAY, floor);
-    if (left && !whole && T > day && Math.floor(before.at / HOUR) !== Math.floor(now / HOUR)) {
+    if (left && !trouble && back) {
       // A list that cannot be asked for a stretch is read on from where it is.
-      const late = canAskBack ? list.pages(day, T) : fresh, known = canAskBack ? 0 : items.length;
-      if (!canAskBack || list.within(day, T)) await late.read(left, day);
-      if (canAskBack) items.push(...late.items.slice(known));
+      const older = canAskBack ? list.pages(day, T) : fresh;
+      try { if (!canAskBack || list.within(day, T)) await inTime(() => older.read(left, day), true); }
+      finally { if (canAskBack) items.push(...older.items); }
     }
-  } catch (error) {
-    if (!(error instanceof WatchProblem)) throw error;
-    trouble = error;
-  }
+  } catch (error) { failed(error); }
   if (open) mark.open = open;
   mark.at = clock();
   return { look: { events: list.events(items, floor), ...(more ? { more } : {}), ...(trouble ? { trouble } : {}) }, mark, raws: list.raws(items), news };

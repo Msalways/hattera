@@ -627,6 +627,8 @@ export class RoutineWatcher {
         store.settle(event.id, "late", now);
         continue;
       }
+      // Its app was switched off or taken away, which a look finds out later.
+      if (sourceOf(this.options.sources, watch.start)?.health(watch) === "gone") continue;
       let { fields, cut, unreadable } = event;
       if (event.dueAt !== undefined) {
         const again = await this.stillSo(store, watch, event);
