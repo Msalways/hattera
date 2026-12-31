@@ -465,6 +465,17 @@ export const CLAUDE_FLAG_FLOORS = {
 const withWhy = (refusal: string, why: string | undefined) => why ? `${refusal} ${why}` : refusal;
 
 export const GUEST_CLAUDE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "WebSearch"] as const;
+/** Claude Code's own tools that cannot do their work in a bot's turn, where
+ * Hattera has its own for the same. Each costs a full definition at every
+ * step, and is worse than useless when a model picks it:
+ * - a wake-up or a cron job lives in this process and ends with it, so work
+ *   asked for "every Monday" is lost without a word: Hattera has routines;
+ * - ListAgents names other Claude sessions on this computer, not teammates;
+ * - ReportFindings fills a screen Hattera has not;
+ * - a Workflow starts agents that Hattera neither shows nor checks.
+ * Off when Hattera's tools are mounted and the instance does not name its
+ * tools itself (ClaudeConfig.tools). */
+export const REPLACED_CLAUDE_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "ListAgents", "ReportFindings", "Workflow"] as const;
 /** In a conversation that holds text from outside (SendTurnInput.outsideText)
  * no web search either: a search phrase goes to an outside service. And no
  * file is written: each write is asked for, and a request ends the run. */
@@ -1972,9 +1983,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }
       if (turn.guestConfined) args.push("--restricted", "--tools", (turn.outsideText ? OUTSIDE_CLAUDE_TOOLS : GUEST_CLAUDE_TOOLS).join(","));
       else if (config.tools !== undefined) args.push("--tools", config.tools.join(","));
-      if (config.disallowedTools?.length) {
-        args.push("--disallowedTools", config.disallowedTools.join(","));
-      }
+      const replaced = !turn.guestConfined && config.tools === undefined && turn.integrations?.agents ? REPLACED_CLAUDE_TOOLS : [];
+      const disallowed = [...new Set([...(config.disallowedTools ?? []), ...replaced])];
+      if (disallowed.length) args.push("--disallowedTools", disallowed.join(","));
       const turnEnvironment = environment();
       // The flags below follow the binary this turn starts, not the one a
       // snapshot last read (an update or downgrade since).
