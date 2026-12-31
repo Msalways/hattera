@@ -8,6 +8,7 @@ import { launchVerificationServer, runControlOmb, verificationServerEnvironment 
 import { handleToolCall, request } from "../scripts/mcp-server.ts";
 import { PEER_ACCESS_HELP } from "./peer-roster.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { menuNames } from "./testing/menu-names.ts";
 
 /** Exercise the real coordination proxy in disposable rooms with a scripted
  * provider. With `asDesktop` the server runs as the desktop app runs it, and
@@ -498,7 +499,7 @@ it("consults multiple existing members and returns once, with no discussion prer
   const tools = listed.map((t: any) => t.name);
   expect(tools).toContain("coordinate_bots");
   // One of the tools that wait until one is needed (drivers/more-tools.ts).
-  expect(listed.find((t: any) => t.name === "more_tools").inputSchema.properties.name.enum).toContain("request_credential");
+  expect(menuNames(listed.find((t: any) => t.name === "more_tools").description)).toContain("request_credential");
   for (const old of ["discuss_room", "assign_room_member", "delegate_bot", "ask_bot", "start_thread"]) expect(tools).not.toContain(old);
 }), 45_000);
 
