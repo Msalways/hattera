@@ -1008,7 +1008,7 @@ function handle(msg: any) {
           writeFileSync(redelegateFile, "1");
           void driveMcp(agentsMcp, [
             { name: "list_bots", args: () => ({}) },
-            { name: "delegate_bot", args: (list) => ({ bot_id: /id: ([\w-]+)/.exec(list)?.[1] ?? "", message: "second delegated task" }) },
+            { name: "delegate_bot", args: (list) => ({ bot_id: /id: ([\w-]+)/.exec(list)?.[1] ?? "", message: "second delegated task", decisions: [] }) },
           ])
             .then((reply) => {
               out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: `delegated again: ${reply}` } } } });
@@ -1097,6 +1097,7 @@ function handle(msg: any) {
             args: (list) => ({
               bot_id: /id: ([\w-]+)/.exec(list)?.[1] ?? "",
               message: "long delegated task",
+              decisions: [],
               reason: "background assignment",
             }),
           },
@@ -1168,7 +1169,7 @@ function handle(msg: any) {
             args: (created) => {
               const id = /id: ([\w-]+)/.exec(created)?.[1] ?? /^- Pixel\b.*?\[id: ([\w-]+)/m.exec(listed)?.[1] ?? "";
               const message = "Review the new onboarding flow.";
-              return listed.includes("coordinate_bots") ? { bot_ids: [id], message } : { bot_id: id, message, reason: "design review" };
+              return listed.includes("coordinate_bots") ? { bot_ids: [id], message, decisions: [] } : { bot_id: id, message, decisions: [], reason: "design review" };
             },
           },
         ])
@@ -1220,6 +1221,7 @@ function handle(msg: any) {
             args: (list) => ({
               bot_id: /id: ([\w-]+)/.exec(list)?.[1] ?? "",
               message: "delegated task",
+              decisions: [],
               reason: "followup",
             }),
           },

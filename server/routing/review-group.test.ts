@@ -281,7 +281,7 @@ describe("request_review: one chain of the integration head", () => {
     expect(spine.chains.steps(asked.chain.id).filter((found) => found.step === "rework")).toHaveLength(1);
   });
 
-  it("says the owner's Needs you item alone holds a group whose finding breaks a member brief (L6): integrate does not wait for it", async () => {
+  it.each(["normal", "high"] as const)("holds the slices of a %s-risk group whose finding breaks a member brief: the lead decides, or the owner at high risk", async (risk) => {
     const spine = openSpine();
     bindReviewer(spine);
     const project = await spineProject(spine);
@@ -290,21 +290,30 @@ describe("request_review: one chain of the integration head", () => {
     const merged = await merge(spine, project, [a, b]);
     const asked = await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId });
     if (!asked.ok) throw new Error(asked.error);
-    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(asked.chain.id);
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0, risk = ? WHERE id = ?").run(risk, asked.chain.id);
     const first = await ensureReview(spine, context, asked.chain.id);
     const breaks = "every record in the shared record format";
     runQueued(spine, (first as { runId: string }).runId, "rev-bot", result({ summary: "no", review: { verdict: "approve", findings: [{ severity: "minor", text: "part a writes its own format", evidence: "a.txt:1", breaks }] } }));
     const blockedA = spine.runs.get(a.id)!;
     expect(blockedA.reviewState).toBe("blocked");
+    if (risk === "normal") {
+      expect(spine.chains.integrateRefusal(blockedA)).toContain("you decide: redo it with previous_run");
+      expect(spine.chains.ownerAcceptState(blockedA)).toMatchObject({ due: false, breaks: [] });
+      expect((JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report.split("\n")[0]).toContain("or accept the slices with accept_review and a reason; until then integrate refuses them");
+      expect(spine.chains.acceptReview(a.id, "the format is agreed for later", "lead")).toEqual({ ok: true });
+      expect(spine.chains.integrateRefusal(spine.runs.get(a.id)!)).toBeNull();
+      return;
+    }
     // Integrate holds the slices by lineage until the owner accepts or a review answers it.
     expect(spine.chains.integrateRefusal(blockedA)).toContain("only the owner can accept it, in Needs you");
     expect(spine.chains.ownerAcceptDue(blockedA)).toBe(true);
     expect(spine.chains.ownerAcceptBreaks(blockedA)).toEqual([breaks]);
     const wake = JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake;
-    expect(wake.report.split("\n")[0]).toContain("only the owner can accept it, in Needs you; until then integrate refuses the group's slices");
+    expect(wake.report.split("\n")[0]).toContain("at high risk only the owner can accept it, in Needs you");
   });
 
   it("reviews a grouped redo of a slice whose group review found a break; its fix closes the break for that redo only, and the group's integration keeps it", async () => {
+    // At high risk, where the owner is asked, so what they are shown is checked too.
     const spine = openSpine();
     bindReviewer(spine);
     const project = await spineProject(spine);
@@ -313,7 +322,7 @@ describe("request_review: one chain of the integration head", () => {
     const merged = await merge(spine, project, [a, b]);
     const asked = await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId });
     if (!asked.ok) throw new Error(asked.error);
-    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(asked.chain.id);
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0, risk = 'high' WHERE id = ?").run(asked.chain.id);
     const breaks = "every record in the shared record format";
     const first = await ensureReview(spine, context, asked.chain.id);
     runQueued(spine, (first as { runId: string }).runId, "rev-bot", result({ summary: "no", review: { verdict: "changes", findings: [{ severity: "blocking", text: "part a writes its own format", evidence: "a.txt:1", breaks }] } }));
@@ -338,7 +347,7 @@ describe("request_review: one chain of the integration head", () => {
     expect(spine.chains.ownerAcceptState(spine.runs.get(a.id)!)).toMatchObject({ due: true, breaks: [breaks] });
   });
 
-  it("carries a group's open break to the review of its later head, and the slices wait on the owner until that review answers it", async () => {
+  it("carries a group's open break to the review of its later head, and the slices of a high-risk group wait on the owner until that review answers it", async () => {
     const spine = openSpine();
     bindReviewer(spine);
     const project = await spineProject(spine);
@@ -347,7 +356,7 @@ describe("request_review: one chain of the integration head", () => {
     const merged = await merge(spine, project, [a, b]);
     const first = await requestReview(deps(spine), LEAD, { group: "feature", workspaceId: merged.workspaceId });
     if (!first.ok) throw new Error(first.error);
-    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(first.chain.id);
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0, risk = 'high' WHERE id = ?").run(first.chain.id);
     const breaks = "every record in the shared record format";
     const review1 = await ensureReview(spine, context, first.chain.id);
     runQueued(spine, (review1 as { runId: string }).runId, "rev-bot", result({ summary: "no", review: { verdict: "changes", findings: [{ severity: "blocking", text: "part a writes its own format", evidence: "a.txt:1", breaks }] } }));

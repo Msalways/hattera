@@ -9,6 +9,7 @@ import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { sealedNodePath } from "./testing/sealed-path.ts";
+import { handoffArgs } from "./testing/handoff-args.ts";
 
 it("applies requested Full Access workflows through MCP without duplicate approvals, while exact Ask tasks still wait", async () => {
   const fixture = await launchVerificationServer({}, undefined, undefined, undefined, undefined, { scripted: true });
@@ -34,7 +35,7 @@ it("applies requested Full Access workflows through MCP without duplicate approv
   const bots = async () => (await api("GET", "/api/bots")).bots as any[];
   const messages = async (threadId: string) => (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).messages as any[];
   const unanswered = async (threadId: string) => (await messages(threadId)).filter(message => message.card && !message.card.answered && !message.card.dismissed);
-  const step = (tool: string, args: unknown, expectError = false) => ({ tool, arguments: args, expectError });
+  const step = (tool: string, args: unknown, expectError = false) => ({ tool, arguments: handoffArgs(tool, args), expectError });
   const run = async (bot: any, threadId: string, text: string, steps: any[], options: { pending?: boolean; resumeReply?: string;
     /** Follow the request by its send id. The person's own line, unless `guarded`: a line an external interface relays. */
     tracked?: boolean; guarded?: "ask" | "full" } = {}) => {

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { EngineCapability, RolePolicy } from "../../shared/routing.ts";
+import type { EngineCapability, Level, RolePolicy } from "../../shared/routing.ts";
 import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import {
   briefText, checkSelection, checkTarget, createDelegations, fixTargetRefusal, holdsLeadWake, leadReport, nameless, parseDelegateRequest, parseSubmittedResult,
@@ -14,7 +14,7 @@ import {
 } from "./delegate.ts";
 import { candidateId, leadLabel, modelMentions } from "./lead-routing.ts";
 import { HIGH_RISK_ALIAS_REASON } from "./risk.ts";
-import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
+import { UNKNOWN_HEADROOM, type RelatedRun, type RouterWorld } from "./router.ts";
 import { willBeJudged } from "./judged.ts";
 import { createRunStore, type Run } from "./runs.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
@@ -47,6 +47,8 @@ describe("delegate input (P1-08)", () => {
     expect(parseDelegateRequest({ title: "", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
     expect(parseDelegateRequest({ title: "T", brief: { goal: "g" } })).toMatchObject({ ok: false, error: expect.stringContaining("done_check") });
     expect(parseDelegateRequest({ title: "T\nT", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
+    expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d", decisions: [{ open: "o", decided: "x" }] } })).toMatchObject({ ok: true, value: { brief: { decisions: [{ open: "o", decided: "x" }] } } });
+    expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d", decisions: [{ open: "o" }] } })).toMatchObject({ ok: false, error: expect.stringContaining("each decision needs open") });
     expect(parseDelegateRequest({ title: "T", toBotId: "w", brief: { goal: "g", doneCheck: "d", files: ["a.ts"] }, selection: { instanceId: "i", model: "m" }, reason: "why" }))
       .toEqual({ ok: true, value: { title: "T", toBotId: "w", brief: { goal: "g", doneCheck: "d", files: ["a.ts"] }, selection: { instanceId: "i", model: "m" }, reason: "why" } });
     // P1-14: a candidate id, a tier and a high-risk mark. Slice 2: the old
@@ -207,9 +209,36 @@ describe("routing a delegated run (P1-14)", () => {
   it("a run outside any role is judged by the project's tests, which Hattera runs on what it writes, and by nothing else", () => {
     const spine = (kind: string) => ({ workspaces: { get: () => null }, projects: { list: () => [], get: () => ({ id: "shop", name: "Shop", components: [{ componentId: "web", commands: [{ kind, gate: true, lastTry: null }] }] }) } }) as unknown as Parameters<typeof willBeJudged>[0];
     const ask = { toBotId: "other", workspace: { project: "shop", purpose: "slice" } } as unknown as Parameters<typeof willBeJudged>[1];
-    expect(willBeJudged(spine("test"), ask, world, roles, "lead", () => null)).toBe(true);
-    expect(willBeJudged(spine("lint"), ask, world, roles, "lead", () => null)).toBe(false);
-    expect(willBeJudged(spine("test"), { toBotId: "other" }, world, roles, "lead", () => null)).toBe(false);
+    expect(willBeJudged(spine("test"), ask, roles, "lead", () => null)).toBe(true);
+    expect(willBeJudged(spine("lint"), ask, roles, "lead", () => null)).toBe(false);
+    expect(willBeJudged(spine("test"), { toBotId: "other" }, roles, "lead", () => null)).toBe(false);
+  });
+
+  it("a role's work is judged when a bot that did not do it can review it, on any model", () => {
+    const spine = { workspaces: { get: () => null }, projects: { list: () => [], get: () => null } } as unknown as Parameters<typeof willBeJudged>[0];
+    const judged = (reviewers: string[], more: Partial<Parameters<typeof willBeJudged>[1]> = {}, refused: string[] = []) => {
+      const all = [{ ...policy("builder", ["worker", "second"]), assurance: { ...DOING_ASSURANCE, normal: { ...DOING_ASSURANCE.normal, review: "always" as const } } }, { ...policy("verifier", reviewers), writerClass: "reader" as const }];
+      return willBeJudged(spine, { role: "builder", ...more }, all, "lead", (botId) => (refused.includes(botId) ? "hidden" : null));
+    };
+    expect(judged(["checker"])).toBe(true);
+    // Whichever bot takes the work, the other can review it.
+    expect(judged(["worker", "second"])).toBe(true);
+    expect(judged(["worker"])).toBe(false);
+    expect(judged(["worker"], { toBotId: "second" })).toBe(true);
+    expect(judged(["worker"], { toBotId: "worker" })).toBe(false);
+    expect(judged(["checker"], {}, ["checker"])).toBe(false);
+    expect(judged([])).toBe(false);
+  });
+
+  it("a check the lead hands out is as hard as the work it is about, and goes to another model of that level first", () => {
+    const verifier = { ...policy("verifier", ["checker"]), writerClass: "reader" as const };
+    const related = (level: Level, model: string, instanceId: string): RelatedRun => ({ roleId: "builder", instanceId, model, vendor: null, made: { bots: ["worker"], models: [{ instanceId, model }], level, makers: [] } });
+    const check = (made: RelatedRun, difficulty?: Level) => routeSelection({ ...request({ selection: undefined, toBotId: "checker", role: "verifier", ...(difficulty ? { difficulty, difficultyReason: "a look" } : {}) }), judged: true }, world, [...roles, verifier], lead, facts, undefined, made);
+    expect(check(related("hard", "top-a", "engine-a"))).toMatchObject({ ok: true, value: { selection: { model: "top-a" }, decision: { level: "hard", why: expect.stringContaining("on another bot in a chat of its own") } } });
+    // Called easy, it still is no lower than the work; called harder, it is that.
+    expect(check(related("hard", "top-a", "engine-a"), "easy")).toMatchObject({ ok: true, value: { selection: { model: "top-a" } } });
+    expect(check(related("normal", "mid-a", "engine-a"))).toMatchObject({ ok: true, value: { selection: { model: "mid-b" } } });
+    expect(check(related("normal", "mid-a", "engine-a"), "hard")).toMatchObject({ ok: true, value: { selection: { model: "top-a" } } });
   });
 
   it("high-risk work starts at hard, for any role; low and normal risk change nothing", () => {
@@ -271,6 +300,10 @@ describe("results (P1-08)", () => {
   it("tells the worker to submit only when its engine can mount the tool", () => {
     expect(briefText(request(), "RUN", true)).toContain("call submit_result");
     expect(briefText(request(), "RUN", false)).not.toContain("submit_result");
+    // A worker never settles an open point in silence; a checker settles none.
+    expect(briefText(request(), "RUN", true)).toContain("do not choose silently: name it in open_questions with the reading you took");
+    expect(briefText(request(), "RUN", false)).toContain("do not choose silently: name it in your summary");
+    expect(briefText({ ...request(), chain: { step: "review", text: "judge it" } }, "RUN", true)).not.toContain("do not choose silently");
     for (const canSubmit of [true, false]) expect(briefText(request(), "RUN", canSubmit)).toContain("A script fed to an interpreter or a shell");
     // K-12: the run's knowledge section sits after the brief, before how to report.
     const withKnowledge = briefText(request(), "RUN", true, "Knowledge for this run (...):\n[f:1] fact");

@@ -319,8 +319,7 @@ export function startRoutingSpine(options: {
       return standingRulesShown(hdb.db, { kind: "run", id: runId, role: run.roleId ?? WORKER_ROLE, botId: run.botId, audience, ...(project ? { project } : {}), asOf: (options.now ?? Date.now)() })
         .map((rule) => rule.text);
     };
-    let tokensOf: Delegations["tokensOf"] = () => null;
-    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, projectLine, rulesShown, spent: (runId) => tokensOf(runId), ...(options.now ? { now: options.now } : {}) });
+    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, projectLine, rulesShown, ...(options.now ? { now: options.now } : {}) });
     // R5: a sampled chain's wait for the owner reached its deadline; the
     // chain store decides, so it needs nothing the runtime holds.
     const chainStore = chains;
@@ -438,7 +437,6 @@ export function startRoutingSpine(options: {
       chainReview: (runId) => chainStore.stepOf(runId)?.step === "review",
       ...(options.engineNames ? { engineNames: options.engineNames } : {}),
     }, projectLine, checkStates);
-    tokensOf = delegations.tokensOf;
     const roomAsks = createRoomAsks(hdb.db, routeDecisions, options.now);
     const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });

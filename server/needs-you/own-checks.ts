@@ -61,7 +61,7 @@ function pieceOf(spine: Spine, runId: string): Run[] {
 
 /** Why the owner looks at it, or null when a review does, did, or need not. */
 function unreviewed(spine: Spine, run: Run): string | null {
-  if (spine.runs.independentlyReviewed(run)) return null;
+  if (spine.runs.reviewedByAnother(run)) return null;
   const merged = spine.runs.mergeOf(run.id) !== null;
   // Held at the merge gate, it has a blocking item of its own (runs.ts).
   if (spine.chains.ownerAcceptDue(run)) return null;

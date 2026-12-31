@@ -11,7 +11,7 @@
 import { leadModelLine, RESULT_SUMMARY_LIMIT, type DelegatedResult } from "./delegate.ts";
 import type { CheckState } from "../../shared/check-state.ts";
 import { checkStateLine, checkStateShort } from "../workspaces/check-state.ts";
-import { NOT_KNOWN_INDEPENDENT } from "./independence.ts";
+import { NOT_KNOWN_ANOTHER } from "./independence.ts";
 import { riskLine } from "./risk.ts";
 import type { Run, RunStatus } from "./runs.ts";
 import type { Segment } from "./segments.ts";
@@ -83,7 +83,7 @@ const resultOf = (run: Run) => (run.result ?? null) as DelegatedResult | null;
 const reviewText = (run: Run, view: RunsView) => (run.reviewState === "none" ? ""
   : run.reviewState === "pending" ? " · in review"
     : run.reviewState === "grouped" ? " · unreviewed: deferred to its review group (awaits request_review)"
-      : ` · review ${run.reviewState}${run.reviewState === "passed" && view.independentlyReviewed?.(run) === false ? `, ${NOT_KNOWN_INDEPENDENT}` : ""}`);
+      : ` · review ${run.reviewState}${run.reviewState === "passed" && view.reviewedByAnother?.(run) === false ? `, ${NOT_KNOWN_ANOTHER}` : ""}`);
 
 /** A result Hattera took without the worker's word (C12): the lead sees
  * it was checked by Hattera, not reported done. */
@@ -100,8 +100,8 @@ export interface RunsView {
   /** How a run's work was checked (check-gate.ts), or null. A list
    * line names the state alone; a detailed answer, all of it. */
   checkState?: (run: Run) => CheckState | null;
-  /** Whether a passed review of the run's work is stored as independent. */
-  independentlyReviewed?: (run: Run) => boolean;
+  /** Whether a passed review of the run's work is stored as another bot's. */
+  reviewedByAnother?: (run: Run) => boolean;
   /** list_runs' first line: the asker's runs per project. */
   counts?: string;
 }

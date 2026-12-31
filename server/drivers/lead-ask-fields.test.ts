@@ -63,11 +63,11 @@ describe("coordinate_bots for a lead's ask (1b-04)", () => {
         apiResponse: async () => { throw new Error("unused"); },
       },
     };
-    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Weigh in", difficulty: "hard", difficulty_reason: "two parts meet", reason: "small", selection: { id: "k3f9a" } }, ctx);
-    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Weigh in" }, ctx);
+    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Weigh in", decisions: [], difficulty: "hard", difficulty_reason: "two parts meet", reason: "small", selection: { id: "k3f9a" } }, ctx);
+    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Weigh in", decisions: [] }, ctx);
     expect(calls.map((call) => call.body)).toEqual([
-      { botIds: ["b"], message: "Weigh in", difficulty: "hard", difficultyReason: "two parts meet", reason: "small", selection: { id: "k3f9a" } },
-      { botIds: ["b"], message: "Weigh in" },
+      { botIds: ["b"], message: "Weigh in", decisions: [], difficulty: "hard", difficultyReason: "two parts meet", reason: "small", selection: { id: "k3f9a" } },
+      { botIds: ["b"], message: "Weigh in", decisions: [] },
     ]);
   });
 });

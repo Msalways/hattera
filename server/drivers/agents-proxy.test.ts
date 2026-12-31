@@ -1091,6 +1091,7 @@ describe("agents-proxy MCP surface", () => {
     const res = await callTool("delegate_bot", {
       bot_id: "bot-helper",
       message: "take this",
+      decisions: [{ open: "Which one", decided: "The first" }],
       reason: "follow-up",
     });
     expect(res.result.content[0].text).toContain("Delegation queued");
@@ -1099,14 +1100,23 @@ describe("agents-proxy MCP surface", () => {
       fromThreadId: "thread-asker-routine",
       toBotId: "bot-helper",
       message: "take this",
+      decisions: [{ open: "Which one", decided: "The first" }],
       reason: "follow-up",
       depth: 0,
     });
   });
 
+  it("does not hand work out before the sender says what is open in it", async () => {
+    lastDelegateBody = null;
+    const res = await callTool("delegate_bot", { bot_id: "bot-helper", message: "take this" });
+    expect(res.result.isError).toBe(true);
+    expect(res.result.content[0].text).toContain("When nothing is open, send an empty list");
+    expect(lastDelegateBody).toBeNull();
+  });
+
   it("returns queue refusal guidance to the agent as a tool error", async () => {
     delegateResponse = { error: "delegation chains are limited to one hop — do this one yourself" };
-    const res = await callTool("delegate_bot", { bot_id: "bot-helper", message: "take this" });
+    const res = await callTool("delegate_bot", { bot_id: "bot-helper", message: "take this", decisions: [] });
     expect(res.result.isError).toBe(true);
     expect(res.result.content[0].text).toContain("do this one yourself");
   });
@@ -1119,7 +1129,7 @@ describe("agents-proxy MCP surface", () => {
         detail: "the teammate's turn runs after your current turn finishes",
       },
     };
-    const res = await callTool("delegate_bot", { bot_id: "bot-helper", message: "take this" });
+    const res = await callTool("delegate_bot", { bot_id: "bot-helper", message: "take this", decisions: [] });
     const text = res.result.content[0].text;
     expect(text).toContain("Delegation queued");
     expect(text).toContain("Delivery to Helper: queued — the teammate's turn runs after your current turn finishes");
@@ -1280,7 +1290,7 @@ describe("agents-proxy MCP surface", () => {
       taskId: "task-abc123",
       message: "Delegation queued — @Helper will pick it up after your current turn finishes.",
     };
-    const res = await callTool("delegate_bot", { bot_id: "bot-helper", message: "do the thing" });
+    const res = await callTool("delegate_bot", { bot_id: "bot-helper", message: "do the thing", decisions: [] });
     expect(res.result.content[0].text).toContain("Task id: task-abc123");
     expect(res.result.content[0].text).toContain("delivered to this conversation automatically");
     expect(res.result.content[0].text).toContain("Do not check or wait for it in this turn");
@@ -2166,7 +2176,7 @@ describe("standing external runtime", () => {
   it("checks and waits for a newly delegated task in the same standing process", async () => {
     delegateResponse = { queued: true, taskId: "external-task-123", message: "Delegated — @Helper is picking it up now." };
     try {
-      const result = await externalCall("delegate_bot", { bot_id: "bot-helper", message: "A standing assignment" });
+      const result = await externalCall("delegate_bot", { bot_id: "bot-helper", message: "A standing assignment", decisions: [] });
       expect(result.result.content[0].text).toContain("check_delegation or wait_delegation");
       expect(result.result.content[0].text).not.toContain("finish your turn");
       for (const name of ["check_delegation", "wait_delegation"]) {
@@ -2351,7 +2361,7 @@ describe("coordinate_bots arguments (room turn)", () => {
 
   it("maps camelCase aliases onto the canonical snake_case fields", async () => {
     const res = await roomRpc("tools/call", { name: "coordinate_bots", arguments: {
-      botIds: ["bot-helper"], message: "please review the patch",
+      botIds: ["bot-helper"], message: "please review the patch", decisions: [],
     } });
     expect(res.result.isError).toBeFalsy();
     expect(lastCoordinateBody).toMatchObject({
@@ -2367,7 +2377,7 @@ describe("coordinate_bots arguments (room turn)", () => {
     threadResponse = { threadId: "thread-sent", title: "Ship it", botId: "bot-helper", botName: "Helper", self: false };
     try {
       const result = await roomRpc("tools/call", { name: "send_to_bot", arguments: {
-        bot_id: "bot-helper", title: "Ship it", message: "Ship the reviewed patch.",
+        bot_id: "bot-helper", title: "Ship it", message: "Ship the reviewed patch.", decisions: [],
       } });
       expect(result.result.isError).toBeFalsy();
       expect(lastThreadBody).toMatchObject({
@@ -2387,7 +2397,7 @@ describe("coordinate_bots arguments (room turn)", () => {
     };
     try {
       const result = await roomRpc("tools/call", { name: "send_to_bot", arguments: {
-        bot_id: "bot-helper", title: "Ship it", message: "Ship the reviewed patch.",
+        bot_id: "bot-helper", title: "Ship it", message: "Ship the reviewed patch.", decisions: [],
       } });
       expect(result.result.isError).toBeFalsy();
       expect(result.result.content[0].text).toContain("pending approval");
@@ -2410,7 +2420,7 @@ describe("coordinate_bots arguments (room turn)", () => {
   it("keeps the documented snake_case key when both spellings arrive", async () => {
     const res = await roomRpc("tools/call", { name: "coordinate_bots", arguments: {
       bot_ids: ["bot-helper"], botIds: ["bot-other"], group_id: "room-right", groupId: "room-wrong",
-      message: "m", request_key: "from an older tool list", label: "from an older tool list",
+      message: "m", decisions: [], request_key: "from an older tool list", label: "from an older tool list",
     } });
     expect(res.result.isError).toBeFalsy();
     expect(lastCoordinateBody).toMatchObject({

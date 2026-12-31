@@ -119,6 +119,9 @@ export interface WorkspaceDiff {
   totals: { files: number; added: number; removed: number };
   /** Only when asked for, cut at the byte bound. */
   hunks?: { text: string; truncated: boolean };
+  /** Files with changes of line endings that were left out as asked; one with
+   * no other change is in no list above. */
+  lineEndings?: string[];
 }
 
 export interface NewReviewCheckout {
@@ -235,8 +238,9 @@ export interface GitKind {
   /** Against the merge base with the default branch, the worktree as it is
    * now (uncommitted and untracked files too). `path` limits the hunks to
    * one file (the Changes tab's branch diff, UI-40). `base`: against that
-   * commit instead (work-base.ts). */
-  diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number; path?: string; base?: string }): Promise<WorkspaceDiff>;
+   * commit instead (work-base.ts). `leaveOutLineEndings`: a line whose ending
+   * alone changed is no change, and `lineEndings` names the files. */
+  diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number; path?: string; base?: string; leaveOutLineEndings?: boolean }): Promise<WorkspaceDiff>;
   /** A throwaway review checkout, detached at `sha` (P2-20, A4): a clone
    * of its own that borrows the repository's objects, so tools may write
    * there and nothing they do reaches the repository's branches, config
@@ -1379,7 +1383,8 @@ export function createGitKind(deps: GitKindDeps): GitKind {
           if (!(error instanceof GitError) || !located.workspace.baseSha) throw error;
           mergeBase = located.workspace.baseSha;
         }
-        const numstat = lines(await runGit(admin, ["diff", "--cached", "--no-renames", "--numstat", "-z", mergeBase], git));
+        const compared = ["diff", "--cached", "--no-renames", ...(options.leaveOutLineEndings ? ["--ignore-cr-at-eol"] : [])];
+        const numstat = lines(await runGit(admin, [...compared, "--numstat", "-z", mergeBase], git));
         const nameStatus = lines(await runGit(admin, ["diff", "--cached", "--no-renames", "--name-status", "-z", mergeBase], git));
         const statusOf = new Map<string, string>();
         for (let at = 0; at + 1 < nameStatus.length; at += 2) statusOf.set(nameStatus[at + 1]!, nameStatus[at]!);
@@ -1392,11 +1397,12 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         const result: WorkspaceDiff = {
           mergeBase,
           files,
+          ...(options.leaveOutLineEndings ? { lineEndings: lines(await runGit(admin, ["diff", "--cached", "--no-renames", "--numstat", "-z", mergeBase], git)).filter((entry) => !numstat.includes(entry)).map((entry) => entry.split("\t").slice(2).join("\t")) } : {}),
           totals: { files: files.length, added: files.reduce((sum, file) => sum + (file.added ?? 0), 0), removed: files.reduce((sum, file) => sum + (file.removed ?? 0), 0) },
         };
         if (options.hunks) {
           const limit = options.maxHunkBytes ?? DEFAULT_HUNK_BYTES;
-          const text = await runGit(admin, ["diff", "--cached", "--no-renames", mergeBase, ...(options.path ? ["--", `:(literal)${options.path}`] : [])], git);
+          const text = await runGit(admin, [...compared, mergeBase, ...(options.path ? ["--", `:(literal)${options.path}`] : [])], git);
           const bytes = Buffer.from(text, "utf8");
           result.hunks = bytes.length > limit ? { text: bytes.subarray(0, limit).toString("utf8"), truncated: true } : { text, truncated: false };
         }

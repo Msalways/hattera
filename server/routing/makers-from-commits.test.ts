@@ -136,7 +136,7 @@ describe("a slice", () => {
     expect(at.makers(run.id)).toEqual(["a-bot"]);
     at.reviewed((review as { id: string }).id, "rev-bot", approve);
     expect(at.spine.chains.steps(run.id)[0]).toMatchObject({ independence: "independent", verdict: "approve" });
-    expect(at.spine.runs.independentlyReviewed(at.spine.runs.get(run.id)!)).toBe(true);
+    expect(at.spine.runs.reviewedByAnother(at.spine.runs.get(run.id)!)).toBe(true);
     expect(at.credit(run.id)).toEqual(OWN);
   });
 

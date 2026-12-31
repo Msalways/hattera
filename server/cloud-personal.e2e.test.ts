@@ -20,6 +20,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { cloudPairingSignature } from "./cloud-home.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { handoffArgs } from "./testing/handoff-args.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const HOST = "omb-t-0123456789ab.fly.dev";
@@ -284,7 +285,7 @@ async function agentTools() {
     proxy.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
   });
   await request("initialize", { protocolVersion: "2024-11-05" });
-  return (name: string, args: unknown) => request("tools/call", { name, arguments: args });
+  return (name: string, args: unknown) => request("tools/call", { name, arguments: handoffArgs(name, args) });
 }
 
 afterAll(async () => {

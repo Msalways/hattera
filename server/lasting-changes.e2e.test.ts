@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
+import { handoffArgs } from "./testing/handoff-args.ts";
 
 const ASK_ME = "Ask me with a new message in our own chat.";
 
@@ -24,7 +25,7 @@ it("lets the person's own turn change a routine, saves one from a mixed turn swi
     return result;
   };
   const cli = (...args: string[]) => runControlOmb([...args, "--url", url]) as Promise<any>;
-  const step = (tool: string, args: unknown, expectError = false) => ({ tool, arguments: args, expectError });
+  const step = (tool: string, args: unknown, expectError = false) => ({ tool, arguments: handoffArgs(tool, args), expectError });
   try {
     const lena = (await cli("new-bot", "--name", "Lena", "--section", "Team")).bot;
     const nova = (await cli("new-bot", "--name", "Nova", "--section", "Team")).bot;

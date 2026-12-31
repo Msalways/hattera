@@ -144,7 +144,7 @@ describe("a new job while every model that may do it is at its limit", () => {
   });
 
   it("the lead reads once when it starts, and is told not to look, wait or do it itself", async () => {
-    const said = await callTool("delegate", { title: "T", role: "builder", brief: { goal: "g", done_check: "d" } }, { client: {
+    const said = await callTool("delegate", { title: "T", role: "builder", brief: { goal: "g", done_check: "d", decisions: [] } }, { client: {
       apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", modelId: "m1", state: "waiting", waitingOn: { role: "builder" }, position: 1, heldUntil: "2026-01-01T10:00:00.000Z" } }),
     } } as never);
     expect(said.isError).not.toBe(true);

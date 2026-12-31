@@ -32,6 +32,11 @@ may allow that on their own computer: see
 Results go to `evals/reports/runs/token-bench/` (not in git): a line per run in
 `results.jsonl`, the finished apps, each server's log and its databases.
 
+In setups C to E each bot has instructions for its role, and in D and E Haiku 5.5
+stands at "very easy" (`ROLES` and `CLAUDE_LEVELS` in `hattera.ts`). A round is
+compared only with one run on the same setup. The results below are from before
+that: their bots had a title and nothing more, and Haiku stood at "easy".
+
 ## Results
 
 29 December 2026, Windows 11, one run of each. All of it is from before the
@@ -101,6 +106,9 @@ D's ten jobs, in order, with the model Hattera picked. The Chief ran on Sonnet.
 | Read again | 717,208 | 9,901,513 | 5,687,753 |
 | Written | 55,675 | 213,290 | 200,045 |
 | All tokens | 865,928 | 10,751,661 | 6,636,567 |
+
+D's run of `trip` ended with two checks still waiting, which the benchmark did not
+count as open work then, so its real figure is higher.
 
 One chat uses far fewer tokens than a team on apps of this size: D used 7.7 times
 as many as A here, and 5.5 times as many on `trip`.

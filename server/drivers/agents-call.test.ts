@@ -148,7 +148,7 @@ describe("delegate", () => {
         return { ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" } } };
       },
     };
-    const args = { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d" } };
+    const args = { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d", decisions: [] } };
     expect((await callTool("delegate", { ...args, wake: "each" }, context({ client }))).isError).toBeFalsy();
     await callTool("delegate", args, context({ client }));
     expect(calls.map((call) => [call.path, call.body.wake])).toEqual([["/api/internal/delegate", "each"], ["/api/internal/delegate", undefined]]);
@@ -164,7 +164,7 @@ describe("delegate", () => {
         return { ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" }, risk } };
       },
     };
-    const args = { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d", files: ["server/billing/a.ts"] } };
+    const args = { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d", files: ["server/billing/a.ts"], decisions: [] } };
     const plain = await callTool("delegate", { ...args, risk: "low", risk_reason: "a typo" }, context({ client }));
     expect(plain.text).not.toContain("Its risk is");
     risk = { level: "high", source: "area", reason: "the brief names server/billing/a.ts, in risk area server/billing/** (high)" };
@@ -183,8 +183,8 @@ describe("a fix mark (0084)", () => {
       return { ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" } } };
     };
     const client: ToolCallContext["client"] = { api: async (path, init) => (await record(path, init)).body, apiResponse: record };
-    await callTool("delegate", { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d" }, related_run: "r0", fixes_related: true }, context({ client }));
-    await callTool("coordinate_bots", { bot_ids: ["w"], message: "fix it", related_run: "r0", fixes_related: true }, context({ client }));
+    await callTool("delegate", { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d", decisions: [] }, related_run: "r0", fixes_related: true }, context({ client }));
+    await callTool("coordinate_bots", { bot_ids: ["w"], message: "fix it", decisions: [], related_run: "r0", fixes_related: true }, context({ client }));
     expect(calls.map((call) => [call.path, call.body.relatedRun, call.body.fixesRelated])).toEqual([
       ["/api/internal/delegate", "r0", true], ["/api/internal/coordinate-bots", "r0", true],
     ]);
@@ -198,7 +198,7 @@ describe("delegate's manual QA note (slice 3b, D7)", () => {
       api: async () => ({}),
       apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Checker", threadId: "t1", requested: { instanceId: "i", model: "m" }, ...(note ? { reviewNote: note } : {}) } }),
     };
-    const args = { title: "T", role: "verifier", related_run: "r0", brief: { goal: "check r0", done_check: "a verdict" } };
+    const args = { title: "T", role: "verifier", related_run: "r0", brief: { goal: "check r0", done_check: "a verdict", decisions: [] } };
     const noted = await callTool("delegate", args, context({ client }));
     expect(noted.isError).toBeFalsy();
     expect(noted.text).toContain(` ${note}`);
@@ -216,7 +216,7 @@ describe("delegate's no-reviewer note (reviewer lookup 4.4)", () => {
         apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Builder", threadId: "t1", requested: { instanceId: "i", model: "m" }, reviewerNote: note,
           ...(waiting ? { state: "waiting", waitingOn: { role: "builder" }, position: 1 } : {}) } }),
       };
-      const delegated = await callTool("delegate", { title: "T", role: "builder", brief: { goal: "build it", done_check: "tests pass" } }, context({ client }));
+      const delegated = await callTool("delegate", { title: "T", role: "builder", brief: { goal: "build it", done_check: "tests pass", decisions: [] } }, context({ client }));
       expect(delegated.text).toContain(` ${note}`);
     }
   });
@@ -237,7 +237,7 @@ describe("review groups (slice 3b, C3)", () => {
 
   it("passes delegate's review_group through and says the slice's review waits for request_review", async () => {
     const { calls, client } = recording({ runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" }, reviewGroup: "checkout" });
-    const done = await callTool("delegate", { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d" }, review_group: "checkout" }, context({ client }));
+    const done = await callTool("delegate", { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d", decisions: [] }, review_group: "checkout" }, context({ client }));
     expect(calls[0]!.body.reviewGroup).toBe("checkout");
     expect(done.text).toContain('It is in review group "checkout": its review waits for request_review');
   });
@@ -271,8 +271,8 @@ describe("coordinate_bots", () => {
       },
       apiResponse: async () => ({ ok: true, status: 200, body: {} }),
     };
-    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Add trains.", thread_id: "job-1", job: true, difficulty: "easy", difficulty_reason: "one line" }, context({ client }));
-    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Which one?" }, context({ client }));
+    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Add trains.", decisions: [], thread_id: "job-1", job: true, difficulty: "easy", difficulty_reason: "one line" }, context({ client }));
+    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Which one?", decisions: [] }, context({ client }));
     expect(bodies[0]).toMatchObject({ botIds: ["b"], roomThreadId: "job-1", job: true, difficulty: "easy", difficultyReason: "one line" });
     expect(bodies[1]).not.toHaveProperty("job");
   });
@@ -286,7 +286,7 @@ describe("coordinate_bots", () => {
       },
       apiResponse: async () => ({ ok: true, status: 200, body: {} }),
     };
-    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Check the refund path.", risk: "high", risk_reason: "refunds" }, context({ client }));
+    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Check the refund path.", decisions: [], risk: "high", risk_reason: "refunds" }, context({ client }));
     expect(calls).toEqual([expect.objectContaining({ path: "/api/internal/coordinate-bots", body: expect.objectContaining({ risk: "high", riskReason: "refunds" }) })]);
   });
 });
@@ -487,7 +487,7 @@ describe("a run's project in the lead's views (rnd/project-scope-plan.md 4.2, 4.
       apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" },
         project: "project: shop (this thread's project)" } }),
     };
-    const reply = await callTool("delegate", { title: "T", bot_id: "w", project: "shop", brief: { goal: "g", done_check: "d" } }, context({ client }));
+    const reply = await callTool("delegate", { title: "T", bot_id: "w", project: "shop", brief: { goal: "g", done_check: "d", decisions: [] } }, context({ client }));
     expect(reply.text).toContain("[thread id: t1]. Its project: shop (this thread's project).");
   });
 

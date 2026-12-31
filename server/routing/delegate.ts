@@ -20,6 +20,7 @@
 // (role-target.ts, P1-15).
 import { classifyError } from "../drivers/retry.ts";
 import { QUOTE_RULE } from "./brief-quote.ts";
+import { decisionLines, FOR_LEAD, sentDecisions, type Decision, type ForLead } from "./decisions.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { isLevel, type Level, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
@@ -32,9 +33,9 @@ import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { placeName } from "./levels.ts";
-import { asOwnerSaid, asSaidBefore, type WorkSoFar } from "./work-so-far.ts";
+import { asRatedNow, asOwnerSaid, asSaidBefore, type WorkSoFar } from "./work-so-far.ts";
 import { GENERAL_ROLE } from "./roles.ts";
-import { decide, levelOf, type DecideRequest, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { checkOf, decide, levelOf, type DecideRequest, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { deliveredWork } from "./assurance.ts";
 import { decideOnceReset, holdable } from "./hold.ts";
 import { SCRIPT_NOTE } from "../lead-review/script-note.ts";
@@ -67,6 +68,10 @@ export interface DelegateBrief {
   scopeOut?: string;
   files?: string[];
   doneCheck: string;
+  /** What the request left open and the lead settled (decisions.ts), as
+   * binding for the checker as for the worker. The tools ask for it with
+   * every hand-off; absent when nothing was open. */
+  decisions?: Decision[];
   /** Facts from the lead's memory the run should know, by id (`f:12`, or a
    * short id of the lead's session such as `f3`), never by text (knowledge
    * R7): the run's envelope turns them into text under its own audience. */
@@ -146,6 +151,8 @@ export interface SubmittedFinding {
   evidence: string;
   /** An earlier finding (its id) this one says still holds. */
   repeats?: string;
+  /** Why the lead has to decide on it, not the worker (FOR_LEAD). */
+  forLead?: ForLead;
   /** The brief line the finding says the work violates, quoted, or null
    * when the reviewer said `none` (A1). Required in submit_result; review
    * chains verify the quote against the brief (brief-quote.ts). A result
@@ -271,6 +278,8 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   const facts = list(briefRaw.facts, "brief.facts");
   if (!facts.ok) return facts;
   if (facts.value.some((ref) => !/^f:?[1-9]\d*$/.test(ref))) return { ok: false, error: "brief.facts names facts by id only, such as f:12 or f3" };
+  const decisions = sentDecisions(briefRaw.decisions);
+  if (!decisions.ok) return decisions;
   // A registered project's id or name; delegate resolves it to the id
   // (run-project.ts resolveProject).
   const project = text(raw.project);
@@ -309,7 +318,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
     value: {
       title,
       brief: { goal, doneCheck, ...(scopeIn ? { scopeIn } : {}), ...(scopeOut ? { scopeOut } : {}), ...(files.value.length ? { files: files.value } : {}),
-        ...(facts.value.length ? { facts: [...new Set(facts.value)] } : {}) },
+        ...(decisions.value.length ? { decisions: decisions.value } : {}), ...(facts.value.length ? { facts: [...new Set(facts.value)] } : {}) },
       ...(project ? { project } : {}),
       ...(selection ? { selection } : {}),
       ...(text(raw.toBotId) ? { toBotId: text(raw.toBotId) } : {}),
@@ -418,7 +427,7 @@ function freeze(chosen: { instanceId: string; model: string; variant?: string },
 /** What routing reads of a request: a delegate's, or a lead's room ask
  * (room-asks.ts), which has no title or brief. */
 export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "risk" | "difficulty" | "difficultyReason" | "effort" | "reason"> & {
-  /** Something independent will judge the result (willBeJudged). */
+  /** Something other than the model will judge the result (willBeJudged). */
   judged?: boolean;
 };
 
@@ -443,9 +452,6 @@ export interface RouteRequesterInfo {
   /** The accounts of the runs it handed out that have not ended, one for
    * each: the next one is shared over the others (router.ts). */
   alongside?: readonly string[];
-  /** The models kept free to review the work (keep-reviewer.ts): left out
-   * while another can do it. */
-  keep?: readonly PoolKey[];
 }
 
 /** A re-delegation of an ended run (P1-16), with what the checks of its work
@@ -496,13 +502,15 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     const { instanceId, model, variant } = entryOf(world.pool, { instanceId: pick.instanceId, model: pick.model })!;
     pick = { instanceId, model, variant };
   }
-  const { alongside, keep } = requester;
-  const { ownerLevel, said, ...checks } = redo?.soFar ?? {};
+  const { alongside } = requester;
+  const { ownerLevel, said, ...checks } = redo ? asRatedNow(redo.soFar, request.difficulty) : {};
+  const profile = asOwnerSaid(asSaidBefore(profileOf(request), said), ownerLevel);
+  const check = checkOf(related, profile.level);
   const asked: DecideRequest = {
     role: role!,
-    profile: asOwnerSaid(asSaidBefore(profileOf(request), said), ownerLevel),
-    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...checks,
-      ...(alongside?.length ? { alongside } : {}), ...(keep?.length ? { keep } : {}) },
+    profile,
+    constraints: { ...(check ? { review: check } : {}), ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...checks,
+      ...(alongside?.length ? { alongside } : {}) },
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
     ...(pick ? { pick } : {}),
@@ -534,6 +542,11 @@ export const profileOf = (request: Pick<RouteRequest, "risk" | "difficulty" | "d
  * "" for none. `request` is the run's brief when one is kept. */
 export type RunKnowledge = (run: Run, request: DelegateRequest | null) => string;
 
+/** What a worker does with a point nobody settled: it never picks a reading
+ * in silence, since whoever checks the work may pick the other. */
+const openPointRule = (canSubmit: boolean): string =>
+  `If something else that changes the result can be read two ways, do not choose silently: ${canSubmit ? "name it in open_questions with the reading you took, or, when a wrong guess would waste the work, stop and submit blocked with the question" : "name it in your summary with the reading you took, or, when a wrong guess would waste the work, stop and ask it there"}.`;
+
 /** The worker's first message: the brief, the run's knowledge section when
  * it has one (knowledge K-12, frozen with this message), and how to report
  * back when the worker's engine can mount the tool. `noTestCommand`:
@@ -550,6 +563,8 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     ...(brief.scopeOut ? [`Out of scope: ${brief.scopeOut}`] : []),
     ...(brief.files?.length ? [`Files: ${brief.files.join(", ")}`] : []),
     `Done when: ${brief.doneCheck}`,
+    ...decisionLines(brief.decisions),
+    ...(request.chain?.step === "review" ? [] : [openPointRule(canSubmit)]),
     // C8: integrate merges a slice's committed head only, the one its result
     // was stamped with; a worker that left its work uncommitted had its
     // slice refused. A review checkout is thrown away: nothing to commit.
@@ -586,7 +601,7 @@ export function redoHandover(request: Pick<DelegateRequest, "previousRun" | "cha
 
 /** What a chain step's worker adds to submit_result. */
 function chainSubmitText(step: ChainStep | undefined): string {
-  if (step === "review") return ` As the reviewer, also give verdict (approve or changes) and findings: each with severity (blocking or minor), the text, the evidence that shows it (a path and line, a test, a trace or a quote), and breaks: the brief line it violates, quoted, or none; repeats names an earlier finding's id that still holds. Each known break of the brief you were given needs an answer: repeat it as a finding, or list it in breaks_fixed with the evidence that the work no longer breaks that line; one left out is sent back to you, and never counts as fixed. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever its severity; a quote that does not verify is sent back to you. The review passes only with no blocking finding open.`;
+  if (step === "review") return ` As the reviewer, also give verdict (approve or changes) and findings: each with severity (blocking or minor), the text, the evidence that shows it (a path and line, a test, a trace or a quote), and breaks: the brief line it violates, quoted, or none; repeats names an earlier finding's id that still holds, and for_lead marks a blocking one the lead has to settle. Each known break of the brief you were given needs an answer: repeat it as a finding, or list it in breaks_fixed with the evidence that the work no longer breaks that line; one left out is sent back to you, and never counts as fixed. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever its severity; a quote that does not verify is sent back to you. The review passes only with no blocking finding open.`;
   if (step === "rework") return " Also give finding_responses: for each finding above, its finding_id, response fixed or disputed, and evidence. A dispute needs evidence (a test, a trace or a quote) or it is refused.";
   return "";
 }
@@ -618,7 +633,9 @@ function parseReview(raw: Record<string, unknown>): Parsed<NonNullable<Delegated
     if (!breaks) return { ok: false, error: `each finding needs breaks: a quote of the brief line it violates (its goal, scope or done check), or ${BREAKS_NONE}` };
     if (breaks.length > MAX_FINDING_TEXT) return { ok: false, error: `a finding's breaks is at most ${MAX_FINDING_TEXT} characters` };
     const repeats = text(finding.repeats);
-    findings.push({ severity, text: words, evidence, breaks: breaks.toLowerCase() === BREAKS_NONE ? null : breaks, ...(repeats ? { repeats } : {}) });
+    const forLead = finding.forLead ?? undefined;
+    if (forLead !== undefined && !FOR_LEAD.includes(forLead as ForLead)) return { ok: false, error: `a finding's for_lead is ${FOR_LEAD.join(" or ")}, or left out` };
+    findings.push({ severity, text: words, evidence, breaks: breaks.toLowerCase() === BREAKS_NONE ? null : breaks, ...(repeats ? { repeats } : {}), ...(forLead !== undefined ? { forLead: forLead as ForLead } : {}) });
   }
   // An approve that carries a blocking finding is taken as it is: the
   // chain's end follows the stored findings, not the verdict word (A1), so

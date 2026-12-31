@@ -32,7 +32,8 @@ import { migration0088FindingBreaks } from "../hdb/migrations/0088_finding_break
 import { usableRoleBots } from "./role-target.ts";
 import { RoleEditError } from "./roles.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./review-start.ts";
-import { manualQaNote } from "./delegate-internal.ts";
+import { manualQaNote, settledForRedo } from "./delegate-internal.ts";
+import { matchOutcome, readMatchFacts } from "./match-record.ts";
 import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouReviewItem } from "../../shared/api/needs-you.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { listRunsText } from "./run-tools.ts";
@@ -271,7 +272,7 @@ describe("when a chain starts (D3, C10)", () => {
   });
 });
 
-describe("the reviewer's model: known to be another, at the work's level or above, another maker's first (rule 9)", () => {
+describe("the reviewer's model: at the work's level or above, and among those another than the work's where there is one", () => {
   const reviewed = { instanceId: "acct-a", model: "alpha-1", vendor: "vendor-a" };
   /** The work's one maker, on this model. An id's first word is its maker. */
   const madeBy = ({ instanceId, model, vendor }: typeof reviewed) => [{ runId: "work", botId: "builder-bot", requested: { instanceId, model }, turns: [{ instanceId, model, identity: known(model) }], vendor }];
@@ -293,19 +294,38 @@ describe("the reviewer's model: known to be another, at the work's level or abov
     expect(chosen(pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-b", "alpha-9", "vendor-b", "standard"), entry("acct-a", "gamma-1", "vendor-a", "standard")]))).toBe("acct-a/gamma-1");
   });
 
-  it("the level is the work's: hard work is reviewed in hard, and lower only when nothing there or above can", () => {
+  it("the level is the work's: hard work is reviewed in hard, by the model that did it before a weaker one of another maker", () => {
     expect(chosen(pick(FULL_POOL, { level: "hard" }))).toBe("acct-b/beta-2");
-    const lower = pick([entry("acct-a", "alpha-1", "vendor-a", "premium"), entry("acct-b", "beta-1", "vendor-b", "standard")], { level: "hard" });
-    expect(lower).toMatchObject({ ok: true, decision: { level: "hard", chosen: { model: "beta-1", level: "normal" }, concerns: ["fallback"], why: expect.stringContaining("Nothing in hard or above is known to be another model and can run now.") } });
+    const same = pick([entry("acct-a", "alpha-1", "vendor-a", "premium"), entry("acct-b", "beta-1", "vendor-b", "standard")], { level: "hard" });
+    expect(same).toMatchObject({ ok: true, diversity: { step: 4, met: false }, decision: { level: "hard", chosen: { model: "alpha-1", level: "hard" }, concerns: [], why: "It reviews work that was hard. No other model can, so the model that did the work checks it, on another bot in a chat of its own.",
+      excluded: [expect.objectContaining({ key: expect.objectContaining({ model: "beta-1" }), code: "too-easy" })] } });
+  });
+
+  it("never below normal: easy work is reviewed in normal or above", () => {
+    const pool = [entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-b", "beta-0", "vendor-b", "economy")];
+    for (const level of ["easy", "very_easy"] as const) expect(chosen(pick(pool, { level }))).toBe("acct-a/alpha-1");
+  });
+
+  it("a level nothing can do reads as the nearest above, else the nearest below; one whose models are only at their limit does not", () => {
+    const refusing = (...accounts: string[]): Partial<RouterWorld> => ({ quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key), ...(accounts.includes(key.instanceId) ? { refusal: { reason: "limit" as const, until: null } } : {}) }), snapshotAt: () => null } });
+    const pool = [entry("acct-a", "alpha-1", "vendor-a", "standard"), entry("acct-b", "beta-2", "vendor-b", "premium")];
+    expect(chosen(pick([pool[0]!], { level: "hard" }))).toBe("acct-a/alpha-1");
+    // Signed out: only the owner brings it back, so the level has nothing.
+    const signedOut = { engines: [capability("acct-a"), { ...capability("acct-b"), state: "signed-out" as const }] };
+    expect(pick(pool, { level: "hard" }, signedOut)).toMatchObject({ ok: true, decision: { level: "normal", chosen: { model: "alpha-1" }, why: expect.stringContaining("Nothing in hard or above can do it, so it looks in normal.") } });
+    // At its limit: the check waits for it.
+    expect(pick(pool, { level: "hard" }, refusing("acct-b"))).toMatchObject({ ok: false, reason: "no_model", passing: true });
+    expect(chosen(pick([...pool, entry("acct-c", "gamma-3", "vendor-c", "extra_hard")], { level: "hard" }, refusing("acct-b")))).toBe("acct-c/gamma-3");
   });
 
   it("high-risk work: in hard or above, else normal, never lower, and the refusal says when the limit ends", () => {
     expect(chosen(pick(FULL_POOL, { risk: "high", diversity: "required" }))).toBe("acct-b/beta-2");
     const maker = { ...reviewed, model: "alpha-2" };
     const pool = [entry("acct-a", "alpha-2", "vendor-a", "premium"), entry("acct-b", "beta-1", "vendor-b", "standard"), entry("acct-c", "gamma-0", "vendor-c", "economy")];
-    expect(chosen(pick(pool, { risk: "high", level: "hard", model: maker }))).toBe("acct-b/beta-1");
+    expect(chosen(pick(pool, { risk: "high", level: "hard", model: maker }))).toBe("acct-a/alpha-2");
+    expect(chosen(pick(pool.slice(1), { risk: "high", level: "hard", model: maker }))).toBe("acct-b/beta-1");
     const until = world(pool).now + 3_600_000;
-    const refused = pick(pool, { risk: "high", level: "hard", model: maker }, { quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key), ...(key.instanceId === "acct-b" ? { refusal: { reason: "limit" as const, until } } : {}) }), snapshotAt: () => null } });
+    const refused = pick(pool, { risk: "high", level: "hard", model: maker }, { quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key), ...(key.instanceId === "acct-c" ? {} : { refusal: { reason: "limit" as const, until } }) }), snapshotAt: () => null } });
     expect(refused).toMatchObject({ ok: false, passing: true });
     if (refused.ok) throw new Error("a reviewer was found");
     expect(refused.error).toContain(`(too-easy). The first limit ends at ${new Date(until).toISOString()}.`);
@@ -313,42 +333,49 @@ describe("the reviewer's model: known to be another, at the work's level or abov
     for (const name of ["acct-", "alpha", "beta", "gamma", "vendor"]) expect(refused.error).not.toContain(name);
   });
 
-  it("never the same model, in another program or account either, nor one not known to be another", () => {
-    const pool = [entry("acct-a", "alpha-1", "vendor-a", "standard"), { ...entry("acct-b", "short", "vendor-b", "standard"), identity: known("alpha-1") }, { ...entry("acct-b", "beta-1", "vendor-b", "standard"), identity: notKnown("maker-unknown") }];
-    for (const diversity of ["preferred", "required"] as const) expect(pick(pool, { diversity })).toMatchObject({ ok: false, reason: "no_independent_model", passing: false });
-    expect(pick(FULL_POOL, { diversity: "required" })).toMatchObject({ diversity: { step: 1, met: true } });
+  it("of the same level: another maker's, another, one not known to be another, then the one that did the work, in whatever program or account it runs", () => {
+    const own = entry("acct-a", "alpha-1", "vendor-a", "standard");
+    const elsewhere = { ...entry("acct-b", "short", "vendor-b", "standard"), identity: known("alpha-1") };
+    const unknown = { ...entry("acct-b", "beta-1", "vendor-b", "standard"), identity: notKnown("maker-unknown") };
+    const another = entry("acct-a", "alpha-9", "vendor-a", "standard");
+    const maker = entry("acct-c", "gamma-1", "vendor-c", "standard");
+    expect([[own, elsewhere, unknown, another, maker], [own, elsewhere, unknown, another], [own, elsewhere, unknown], [own, elsewhere]].map((pool) => {
+      const picked = pick(pool, { diversity: "required" });
+      return [chosen(picked), picked.ok && picked.diversity.step, picked.ok && picked.diversity.met];
+    })).toEqual([["acct-c/gamma-1", 1, true], ["acct-a/alpha-9", 2, true], ["acct-b/beta-1", 4, false], ["acct-a/alpha-1", 4, false]]);
   });
 
-  it("an older version reviews only when nothing current differs", () => {
+  it("an older version reviews only while its newer one cannot", () => {
     const older = { ...entry("acct-b", "beta-0", "vendor-b", "standard"), olderThan: { instanceId: "acct-b", model: "beta-1", variant: "" } };
     const newer = entry("acct-b", "beta-1", "vendor-b", "standard");
     const same = entry("acct-a", "alpha-9", "vendor-a", "standard");
     const maker = { instanceId: "acct-b", model: "beta-1", vendor: "vendor-b" };
     // The newer one did the work: another model beside it comes first.
     expect(chosen(pick([newer, older, same], { model: maker }))).toBe("acct-a/alpha-9");
-    const last = pick([newer, older], { model: maker });
-    expect(last).toMatchObject({ ok: true, decision: { chosen: { model: "beta-0" }, why: expect.stringContaining("Only an older version differs from what did the work.") } });
+    expect(chosen(pick([newer, older], { model: maker }))).toBe("acct-b/beta-1");
+    const last = pick([{ ...newer, available: false }, older], { model: maker });
+    expect(last).toMatchObject({ ok: true, decision: { chosen: { model: "beta-0" }, why: expect.stringContaining("Only an older version can run now.") } });
   });
 
   it("one whose review of this round failed is asked again only when no other is left", () => {
     const failed = [{ instanceId: "acct-b", model: "beta-1" }];
     expect(chosen(pick([...FULL_POOL.slice(0, 2), entry("acct-a", "alpha-9", "vendor-a", "standard")], { failed }))).toBe("acct-a/alpha-9");
-    expect(chosen(pick(FULL_POOL.slice(0, 2), { failed }))).toBe("acct-b/beta-1");
+    expect(chosen(pick(FULL_POOL.slice(0, 2), { failed }))).toBe("acct-a/alpha-1");
+    expect(chosen(pick([FULL_POOL[1]!], { failed }))).toBe("acct-b/beta-1");
   });
 
-  it("a model that stands in no level reviews when nothing at the work's level or above can", () => {
+  it("a model that stands in no level reviews only when no level has any that can", () => {
     const loose = { ...entry("acct-b", "beta-1", "vendor-b", "standard"), tier: null };
-    expect(chosen(pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), loose]))).toBe("acct-b/beta-1");
-    expect(chosen(pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), loose, entry("acct-a", "alpha-0", "vendor-a", "economy")]))).toBe("acct-b/beta-1");
+    expect(chosen(pick([entry("acct-a", "alpha-1", "vendor-a", "standard"), loose]))).toBe("acct-a/alpha-1");
+    expect(pick([loose])).toMatchObject({ ok: true, decision: { chosen: { model: "beta-1", level: null }, concerns: ["fallback"] } });
   });
 
   it("never takes the lead's reserved quota share: an account kept for the lead is no candidate", () => {
     const pool = FULL_POOL.filter((found) => found.model !== "alpha-2");
     const picked = pick(pool, {}, { quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key),
       ...(key.instanceId === "acct-b" ? { refusal: { reason: "lead-reserve" as const, until: null } } : {}) }), snapshotAt: () => null } });
-    // Only the maker's model is left: the share is never bought for the
-    // review, and the quota may come back, so the review is waited for.
-    expect(picked).toMatchObject({ ok: false, reason: "no_independent_model", passing: true, exists: true });
+    // The share is never bought for the review: the model that did the work does it.
+    expect(chosen(picked)).toBe("acct-a/alpha-1");
   });
 
   it("is keyed to the model the reviewed run actually ran, not its role or its request", () => {
@@ -467,7 +494,7 @@ describe("starting the review", () => {
     const work = { id: "w", risk: highRisk, brief: { title: "T", brief: REQUEST.brief }, result: result({ workspace: STAMP }), workspaceId: "ws-1" } as unknown as Run;
     const text = reviewBundle({ chain, work, diff: { mergeBase: "b".repeat(40), totals: STAMP.diff, text: "+ a line", truncated: true }, checkout: { workspaceId: "ws-r", sha: STAMP.headSha }, reviewRole: "verifier",
       earlier: [{ id: "f1", chainId: "c", reviewRunId: "r", reviewedRunId: "w0", round: 1, severity: "blocking", reviewerSeverity: "blocking", text: "wrong", evidence: "x:1", repeats: null,
-        breaks: null, breaksVerified: false, fate: "open", fateReason: null, createdAt: 1, response: "disputed", responseEvidence: "test y passes", responseRunId: "w", givenRunId: null }] });
+        breaks: null, breaksVerified: false, forLead: null, fate: "open", fateReason: null, createdAt: 1, response: "disputed", responseEvidence: "test y passes", responseRunId: "w", givenRunId: null }] });
     expect(text).toContain("cut at 40000 bytes; read the rest with git diff bbbbbbbbbbbb");
     // A4: the checkout is a clone of the reviewer's own to run tools in,
     // thrown away at the end, HEAD kept detached at the reviewed commit; it
@@ -482,6 +509,11 @@ describe("starting the review", () => {
     expect(text).not.toMatch(/read-only/);
     expect(text).toContain("round 2 of at most 3");
     expect(text).toContain("[f1] blocking: wrong (evidence: x:1) -> rework: disputed (evidence: test y passes)");
+    // Lines whose ending alone changed are left out, and the reviewer is told.
+    const endings = reviewBundle({ chain, work, diff: { mergeBase: "b".repeat(40), totals: STAMP.diff, text: "+ a line", truncated: true, lineEndings: ["a.txt", "b.txt"] }, checkout: null, reviewRole: "verifier", earlier: [] });
+    expect(endings).toContain("read the rest with git diff --ignore-cr-at-eol bbbbbbbbbbbb");
+    expect(endings).toContain("Line endings changed as well, which the diff leaves out: a.txt, b.txt.");
+    expect(text).not.toContain("Line endings");
   });
 });
 
@@ -514,6 +546,119 @@ describe("findings and their evidence", () => {
       .toMatchObject({ ok: false, error: expect.stringContaining("the dispute of finding f1 has no evidence") });
     expect(parseSubmittedResult({ ...base, findingResponses: [{ findingId: "f1", response: "fixed" }] }, "rework")).toMatchObject({ ok: true, value: { findingResponses: [{ findingId: "f1", response: "fixed", evidence: "" }] } });
     expect(parseSubmittedResult({ ...base, findingResponses: [{ findingId: "f1", response: "fixed" }] })).toMatchObject({ ok: false });
+  });
+});
+
+describe("a recheck, and how often one job is checked", () => {
+  type Found = NonNullable<DelegatedResult["review"]>["findings"][number];
+  const FAULT: Found = { severity: "blocking", text: "a race between two saves", evidence: "src/save.ts:4", breaks: null };
+  const OUTSIDE: Found = { severity: "blocking", text: "an old file is never closed", evidence: "src/old.ts:9", breaks: null, forLead: "outside" };
+  const SETTLED = { open: "Which save wins", decided: "The later one", example: "Two saves in one second keep the second" };
+  /** A check of the chain, with these findings: what it was given to read. */
+  const check = async (spine: RoutingSpine, chainId: string, findings: Found[]): Promise<string> => {
+    const review = await queuedReview(spine, chainId);
+    const text = queuedRequest(spine, review.id)!.chain!.text!;
+    runQueued(spine, review.id, "rev-bot", findings.length ? changes(findings) : approve());
+    return text;
+  };
+  const reworks = (spine: RoutingSpine, chainId: string) => spine.chains.steps(chainId).filter((step) => step.step === "rework");
+  const rework = (spine: RoutingSpine, chainId: string): string => {
+    const { runId } = reworks(spine, chainId).at(-1)!;
+    const text = queuedRequest(spine, runId)!.chain!.text!;
+    runQueued(spine, runId, "builder-bot", result({ summary: "another try" }));
+    return text;
+  };
+  const start = (rounds?: number, previousRunId?: string, spine = open()) => {
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, ...(previousRunId ? { previousRunId } : {}) });
+    if (rounds !== undefined) spine.hdb.db.prepare("UPDATE review_chains SET rounds = ? WHERE id = ?").run(rounds, run.id);
+    return { spine, run };
+  };
+  const reportOf = (spine: RoutingSpine) => (JSON.parse(chainEnds(spine).at(-1)!.payload_json) as ChainEndWake).report;
+
+  it("reads all of the work the first time, and after that whether each finding is gone and what the fix broke", async () => {
+    const { spine, run } = start();
+    expect(await check(spine, run.id, [FAULT])).not.toContain("This is a recheck");
+    rework(spine, run.id);
+    const again = await check(spine, run.id, []);
+    expect(again).toContain("This is a recheck: the review before yours judged the result given below. Say for each finding below whether it is gone");
+    // Work with no commits: the two results show what changed.
+    expect(again).toContain("Summary: another try");
+    expect(again).toContain("Summary: fixed the parser");
+    expect(again).toContain("gets for_lead outside");
+    expect(again).toContain(FAULT.text);
+    expect(spine.chains.get(run.id)!.state).toBe("passed");
+  });
+
+  it("leaves what a recheck noticed beside the fix to the lead: it is not lost, and it costs no round", async () => {
+    const { spine, run } = start();
+    await check(spine, run.id, [FAULT]);
+    rework(spine, run.id);
+    await check(spine, run.id, [OUTSIDE]);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked", round: 2, endReason: expect.stringContaining("beside what the recheck was for") });
+    expect(reworks(spine, run.id)).toHaveLength(1);
+    expect(reportOf(spine)).toContain("there before the last change, and beside what this recheck was for");
+    expect(reportOf(spine)).toContain(OUTSIDE.text);
+    // What a redo of it is checked for first.
+    const next = start(undefined, run.id, spine);
+    const text = await check(spine, next.run.id, []);
+    expect(text).toContain("Other findings the check before left open");
+    expect(text).toContain(OUTSIDE.text);
+    expect(text).not.toContain(FAULT.text);
+  });
+
+  it("sends the worker back for what still fails alone, and tells the lead of the rest once that is right", async () => {
+    const { spine, run } = start();
+    await check(spine, run.id, [FAULT]);
+    rework(spine, run.id);
+    const [first] = spine.chains.findings(run.id);
+    await check(spine, run.id, [{ ...FAULT, repeats: first!.id }, OUTSIDE]);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending" });
+    const asked = rework(spine, run.id);
+    expect(asked).toContain(FAULT.text);
+    expect(asked).not.toContain(OUTSIDE.text);
+    expect(await check(spine, run.id, [])).not.toContain(OUTSIDE.text);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked" });
+    expect(spine.chains.findings(run.id).filter((found) => found.fate === "open").map((found) => found.text)).toEqual([OUTSIDE.text]);
+  });
+
+  it("a first check has nothing before it, so what it finds is the work's own", async () => {
+    const { spine, run } = start();
+    await check(spine, run.id, [OUTSIDE]);
+    expect(spine.chains.findings(run.id)[0]).toMatchObject({ forLead: null });
+    expect(reworks(spine, run.id)).toHaveLength(1);
+  });
+
+  it("counts the checks of one job over the lead's redos too: after three the lead decides how it goes on", async () => {
+    const { spine, run } = start(1);
+    await check(spine, run.id, [FAULT]);
+    rework(spine, run.id);
+    await check(spine, run.id, [{ ...FAULT, repeats: spine.chains.findings(run.id)[0]!.id }]);
+    expect(spine.chains.get(run.id)!.state).toBe("blocked");
+    expect(spine.chains.failedChecks(run.id)).toEqual({ count: 2, spent: false });
+    expect(settledForRedo(spine, spine.runs.get(run.id)!, [])).toMatchObject({ ok: true });
+
+    // Two reworks of its own are allowed, and none is used: it is the third.
+    const redo = start(undefined, run.id, spine).run;
+    expect(await check(spine, redo.id, [FAULT])).toContain("This is a recheck");
+    expect(spine.chains.get(redo.id)).toMatchObject({ state: "blocked", round: 1, endReason: expect.stringContaining("3 checks in a row found this job not ready") });
+    expect(reworks(spine, redo.id)).toHaveLength(0);
+    expect(reportOf(spine)).toContain("3 checks in a row found this job not ready, so another round of the same will not help");
+    expect(reportOf(spine)).not.toContain("have it fixed in a redo");
+    const last = spine.runs.get(redo.id)!;
+    expect(settledForRedo(spine, last, [])).toMatchObject({ ok: false, error: expect.stringContaining("so the same is not sent once more") });
+    expect(settledForRedo(spine, last, [SETTLED])).toEqual({ ok: true, value: [SETTLED] });
+  });
+
+  it("starts the count again once a check let the work through", async () => {
+    const { spine, run } = start();
+    await check(spine, run.id, [FAULT]);
+    rework(spine, run.id);
+    await check(spine, run.id, []);
+    expect(spine.chains.failedChecks(run.id)).toEqual({ count: 0, spent: false });
+    const next = start(undefined, run.id, spine).run;
+    expect(await check(spine, next.id, [FAULT])).not.toContain("This is a recheck");
+    expect(reworks(spine, next.id)).toHaveLength(1);
   });
 });
 
@@ -559,7 +704,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(chainEnds(spine)).toEqual([]);
   });
 
-  it("ends blocked, never passed, when the rounds run out on an approve that breaks the brief, and says so in the lead's report", async () => {
+  it("ends blocked, never passed, when the rounds run out on an approve that breaks the brief, and says so in the lead's report: the lead decides", async () => {
     const spine = open();
     bindReviewer(spine);
     const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
@@ -569,7 +714,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     runQueued(spine, review.id, "rev-bot", submitted("approve", [STALE]));
     expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked" });
     const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
-    expect(report.split("\n")[0]).toContain("only the owner can accept it, in Needs you");
+    expect(report.split("\n")[0]).toContain("or accept it at integrate with accept_review and a reason");
     expect(report).toContain(`[breaks the brief: "${STALE.breaks}" (verified; the reviewer said minor)]`);
   });
 
@@ -582,7 +727,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(spine.chains.findings(run.id)).toEqual([expect.objectContaining({ severity: "minor", reviewerSeverity: "minor", breaks: null, breaksVerified: false })]);
     // Work in no work copy: no later job can be known to hold it, and none is promised.
     const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
-    expect(report).toContain(`findings: none\nnotes (they hold nothing up, and nothing has to be done about them):\n- [${spine.chains.findings(run.id)[0]!.id}] round 1: ${NOTE.text}`);
+    expect(report).toContain(`start no job for one, and tell the person those they would want to know. One that shows something the person asked for is missing or does not work is no note: redo it with previous_run ${run.id}):\n- [${spine.chains.findings(run.id)[0]!.id}] round 1: ${NOTE.text}`);
   });
 
   it("keeps the label of a finding whose quote is not in the brief, or is under 5 words, and marks it unverified; the submission is taken", async () => {
@@ -615,17 +760,40 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(spine.chains.findings(run.id)[0]).toMatchObject({ severity: "blocking", reviewerSeverity: "minor", breaksVerified: true });
   });
 
-  it("refuses the lead's accept_review at normal risk while a verified finding is open; the owner's accept works and needs a reason", async () => {
-    const spine = open();
+  /** Work blocked by one verified break of its brief, at this risk. */
+  function broken(spine: RoutingSpine, risk?: RunRisk) {
     bindReviewer(spine);
-    const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
+    const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST, ...(risk ? { risk } : {}) });
     spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
     const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "beta-1" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
     spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
     runQueued(spine, review.id, "rev-bot", submitted("changes", [STALE]));
+    return run;
+  }
+
+  it("below high risk the lead, who wrote the brief, decides about work that breaks it: it accepts with a reason, and the owner is not asked", () => {
+    const spine = open();
+    const run = broken(spine);
     const blocked = spine.runs.get(run.id)!;
     expect(blocked.reviewState).toBe("blocked");
-    expect(spine.chains.acceptReview(run.id, "good enough", "lead")).toMatchObject({ ok: false, error: expect.stringContaining("only the owner can accept that, with Accept in Needs you") });
+    expect(spine.chains.integrateRefusal(blocked)).toContain("you decide: redo it with previous_run, settling in decisions what the line means when it can be read two ways, or accept it with accept_review and a reason");
+    expect(spine.chains.ownerAcceptState(blocked)).toMatchObject({ due: false, breaks: [] });
+    expect(spine.chains.acceptReview(run.id, " ", "lead")).toMatchObject({ ok: false });
+    expect(spine.chains.integrateRefusal(blocked)).not.toBeNull();
+    expect(spine.chains.acceptReview(run.id, "the second wake is harmless here", "lead")).toEqual({ ok: true });
+    expect(spine.chains.findings(run.id)[0]!.fate).toBe("accepted-open");
+    expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
+    // It is no open break for work that goes on from it either.
+    const { run: next } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST, previousRunId: run.id });
+    expect(spine.chains.carried(next.id)).toEqual([]);
+  });
+
+  it("refuses the lead's accept_review at high risk; the owner's accept works and needs a reason", async () => {
+    const spine = open();
+    const run = broken(spine, highRisk);
+    const blocked = spine.runs.get(run.id)!;
+    expect(blocked.reviewState).toBe("blocked");
+    expect(spine.chains.acceptReview(run.id, "good enough", "lead")).toMatchObject({ ok: false, error: expect.stringContaining("only the owner can accept its review, not the lead") });
     expect(spine.chains.findings(run.id)[0]!.fate).toBe("open");
     expect(spine.chains.integrateRefusal(blocked)).toContain("only the owner can accept it, in Needs you");
     expect(spine.chains.ownerAcceptDue(blocked)).toBe(true);
@@ -639,6 +807,87 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(spine.chains.findings(run.id)[0]!.fate).toBe("accepted-open");
     expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
     expect(spine.chains.ownerAcceptDue(spine.runs.get(run.id)!)).toBe(false);
+  });
+
+  describe("a brief that can be read two ways", () => {
+    const UNCLEAR = { severity: "blocking" as const, text: "\"once\" is read as once per release; it can also mean once per day", evidence: "src/release.ts:88 wakes on every release", breaks: STALE.breaks, for_lead: "unclear" };
+    const asSent = ({ for_lead: forLead, ...finding }: typeof UNCLEAR) => ({ ...finding, forLead });
+    const SETTLED = { open: "How often is \"once\"", decided: "Once per release", example: "Two releases on one day wake the lead twice" };
+    const stopped = async (spine: RoutingSpine, findings: unknown[], options: { risk?: RunRisk } = {}) => {
+      bindReviewer(spine);
+      const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST, ...options });
+      const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "beta-1" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+      spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
+      runQueued(spine, review.id, "rev-bot", submitted("changes", findings));
+      return spine.runs.get(run.id)!;
+    };
+    const reportOf = (spine: RoutingSpine) => (JSON.parse(chainEnds(spine).at(-1)!.payload_json) as ChainEndWake).report;
+
+    it("goes to the lead at once, with rounds left and beside a real fault: a rework would guess again", async () => {
+      for (const found of [[asSent(UNCLEAR)], [asSent(UNCLEAR), { ...NOTE, severity: "blocking", text: "a race" }]]) {
+        const spine = open();
+        const run = await stopped(spine, found);
+        expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked", round: 1 });
+        expect(spine.chains.steps(run.id).some((step) => step.step === "rework")).toBe(false);
+        const [unclear] = spine.chains.findings(run.id);
+        expect(unclear).toMatchObject({ forLead: "unclear", severity: "blocking", breaksVerified: true });
+        expect(reportOf(spine)).toContain(`${unclear!.id}: the brief can be read two ways here. Decide which reading holds.`);
+        expect(reportOf(spine)).toContain("[for the lead: unclear]");
+        expect(reportOf(spine)).not.toContain("start no job for one");
+        stopRoutingSpine();
+      }
+    });
+
+    it("a redo of it settles the line, or is refused; what is settled is carried and the next check reads it", async () => {
+      const spine = open();
+      const run = await stopped(spine, [asSent(UNCLEAR)]);
+      expect(settledForRedo(spine, run, [])).toMatchObject({ ok: false, error: expect.stringContaining("nobody has settled which reading holds") });
+      expect(settledForRedo(spine, run, [SETTLED])).toEqual({ ok: true, value: [SETTLED] });
+      const { run: redo } = executor(spine, result(), { request: { ...WAKE_REQUEST, brief: { ...WAKE_REQUEST.brief, decisions: [SETTLED] } }, previousRunId: run.id });
+      const bundle = queuedRequest(spine, (await queuedReview(spine, redo.id)).id)!.chain!.text;
+      expect(bundle).toContain("Decided: Once per release. Example: Two releases on one day wake the lead twice.");
+      // Another run of the job settles nothing anew: there is nothing open.
+      expect(settledForRedo(spine, redo, [])).toEqual({ ok: true, value: [SETTLED] });
+    });
+
+    it("the lead, who wrote the brief, may also say the work fits: at high risk too, but not for a rule of the owner's or beside a real fault", async () => {
+      const spine = open();
+      const run = await stopped(spine, [asSent(UNCLEAR)], { risk: highRisk });
+      expect(spine.chains.ownerAcceptDue(run)).toBe(false);
+      expect(spine.chains.integrateRefusal(run)).toContain("you decide");
+      expect(spine.chains.acceptReview(run.id, "once means once per release", "lead")).toEqual({ ok: true });
+      expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
+      stopRoutingSpine();
+      const mixed = open();
+      const both = await stopped(mixed, [asSent(UNCLEAR), { ...NOTE, severity: "blocking", text: "a race" }], { risk: highRisk });
+      expect(mixed.chains.acceptReview(both.id, "fine", "lead")).toMatchObject({ ok: false, error: expect.stringContaining("only the owner can accept") });
+      expect(mixed.chains.ownerAcceptDue(both)).toBe(true);
+    });
+
+    it("is no failure of the work: neither its level nor the model's record moves", async () => {
+      const spine = open();
+      const run = await stopped(spine, [asSent(UNCLEAR)]);
+      expect(workSoFar(spine, run)).toEqual({});
+      expect(matchOutcome(run, readMatchFacts(spine.hdb.db))).toMatchObject({ outcome: "not_counted" });
+      stopRoutingSpine();
+      const real = open();
+      const wrong = await stopped(real, [asSent(UNCLEAR), { ...NOTE, severity: "blocking", text: "a race" }]);
+      expect(workSoFar(real, wrong).evidence).toMatchObject({ runId: wrong.id });
+      expect(matchOutcome(wrong, readMatchFacts(real.hdb.db))).toMatchObject({ outcome: "review_blocked" });
+    });
+
+    it("a minor one is a note, with nothing in it for the lead to settle, and only the words the tool offers are taken", async () => {
+      const spine = open();
+      // The lead decides on these words alone: a note cut before its second reading reads as an open question.
+      const both = `Two changes at one place: ${"the first reading, and why it may be meant. ".repeat(12)}The second reading, which the work does.`;
+      const run = await stopped(spine, [{ ...asSent(UNCLEAR), severity: "minor", breaks: "none", text: both }]);
+      expect(spine.chains.get(run.id)!.state).toBe("passed");
+      expect(spine.chains.findings(run.id)[0]).toMatchObject({ severity: "minor", forLead: null });
+      expect(reportOf(spine)).not.toContain("for the lead");
+      expect(reportOf(spine)).toContain(`round 1: ${both}`);
+      expect(settledForRedo(spine, run, [])).toMatchObject({ ok: true });
+      expect(parseSubmittedResult({ status: "done", summary: "s", verdict: "approve", findings: [{ ...asSent(UNCLEAR), forLead: "maybe" }] }, "review")).toMatchObject({ ok: false, error: expect.stringContaining("for_lead is unclear") });
+    });
   });
 
   it("still lets the lead accept at normal risk when the open findings break no brief line", async () => {
@@ -694,7 +943,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(spine.chains.get(run.id)!.state).not.toBe("passed");
   });
 
-  it("asks the owner again when a verified finding lands after the lead accepted a pending review", async () => {
+  it("asks the lead again when a verified finding lands after it accepted a pending review", async () => {
     const spine = open();
     bindReviewer(spine);
     const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
@@ -706,16 +955,13 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     runQueued(spine, review.id, "rev-bot", submitted("approve", [STALE]));
     const blocked = spine.runs.get(run.id)!;
     expect(blocked.reviewState).toBe("blocked");
-    expect(spine.chains.integrateRefusal(blocked)).toContain("only the owner can accept it, in Needs you");
-    expect(spine.chains.ownerAcceptDue(blocked)).toBe(true);
-    expect(spine.chains.ownerAcceptBreaks(blocked)).toEqual([STALE.breaks]);
-    expect(spine.chains.acceptReview(run.id, "again", "lead")).toMatchObject({ ok: false });
-    expect(spine.chains.ownerAccept(run.id, "a second wake is fine here")).toMatchObject({ ok: true });
+    expect(spine.chains.integrateRefusal(blocked)).toContain("you decide");
+    expect(spine.chains.ownerAcceptDue(blocked)).toBe(false);
+    expect(spine.chains.acceptReview(run.id, "a second wake is fine here", "lead")).toEqual({ ok: true });
     expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
-    expect(spine.chains.ownerAcceptBreaks(spine.runs.get(run.id)!)).toEqual([]);
   });
 
-  it("reads an acceptance's cover by fate, not time: a verified finding in the same millisecond as the lead's accept still asks the owner", () => {
+  it("reads an acceptance's cover by fate, not time: a verified finding in the same millisecond as the lead's accept still asks it again", () => {
     const spine = open(() => NOW);
     bindReviewer(spine);
     const { run } = executor(spine, result({ workspace: STAMP }), { request: WAKE_REQUEST });
@@ -727,8 +973,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     runQueued(spine, review.id, "rev-bot", submitted("approve", [STALE]));
     expect(spine.chains.findings(run.id)[0]!.createdAt).toBe(NOW);
     const blocked = spine.runs.get(run.id)!;
-    expect(spine.chains.integrateRefusal(blocked)).toContain("only the owner can accept it, in Needs you");
-    expect(spine.chains.ownerAcceptDue(blocked)).toBe(true);
+    expect(spine.chains.integrateRefusal(blocked)).toContain("you decide");
   });
 
   it("asks the owner again when a verified finding lands after the owner accepted a pending review early", async () => {
@@ -1126,6 +1371,23 @@ describe("the owner's standing rules in the reviewer's brief (benchmark fix F2c)
     ]);
   });
 
+  it("only the owner accepts work that breaks a rule of theirs, whatever its risk; the lead decides about its own brief", () => {
+    const spine = open();
+    bindReviewer(spine);
+    plantRule(spine, OWNER_RULE);
+    const { run } = executor(spine, result({ workspace: STAMP }));
+    briefWork(spine, run);
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(run.id);
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "beta-1" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: run.id });
+    spine.chains.recordReview({ chainId: run.id, round: 1, runId: review.id, reviewedRunId: run.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
+    runQueued(spine, review.id, "rev-bot", submitted([TESTED]));
+    const blocked = spine.runs.get(run.id)!;
+    expect(blocked).toMatchObject({ reviewState: "blocked", risk: { level: "normal" } });
+    expect(spine.chains.acceptReview(run.id, "it was tested by hand", "lead")).toMatchObject({ ok: false, error: expect.stringContaining("only the owner can accept that") });
+    expect(spine.chains.ownerAcceptState(blocked)).toMatchObject({ due: true, breaks: [OWNER_RULE] });
+    expect(spine.chains.ownerAccept(run.id, "it was tested by hand")).toMatchObject({ ok: true });
+  });
+
   it("checks a quote against the rules the work was given: one recorded after the work's brief does not verify, even when the reviewer was shown it", async () => {
     const spine = open();
     bindReviewer(spine);
@@ -1234,20 +1496,21 @@ describe("rounds: rework, the next review, and the chain's end", () => {
       expect(await reasonOf(() => world(LEVELS_POOL.filter((found) => found.tier === "normal").map((found) => ({ ...found, identity: notKnown("maker-unknown") }))))).toContain("It stays on its model: nothing in normal is known to be another model, and nothing above it can run now.");
     });
 
-    it("at the top, to another provider's model there that is known to be another one, while a third can review it", async () => {
+    it("at the top, to another provider's model there that is known to be another one", async () => {
       const top = [["acct-a", "alpha-1", "vendor-a"], ["acct-b", "beta-1", "vendor-b"], ["acct-c", "gamma-1", "vendor-c"]].map(([account, model, vendor]) => ({ ...entry(account!, model!, vendor!, "normal"), identity: known(model!) }));
       const { made, decisions } = await reworks(() => world(top));
       expect(made[0]!.requested).toMatchObject({ instanceId: "acct-b", model: "beta-1" });
       expect(decisions[0]).toMatchObject({ level: "normal", concerns: ["moved-up"], why: expect.stringContaining("Another model there takes it.") });
     });
 
-    it("stays on its model when the only other one is needed to review it again", async () => {
+    it("moves up to the only other model too: the next review has a model of that level, on another bot", async () => {
       const two = [["acct-a", "alpha-1", "vendor-a", "normal"], ["acct-b", "beta-2", "vendor-b", "hard"]].map(([account, model, vendor, level]) => ({ ...entry(account!, model!, vendor!, level!), identity: known(model!) }));
       const { spine, run, made } = await reworks(() => world(two));
-      expect(made[0]!.requested).toMatchObject({ instanceId: "acct-a", model: "alpha-1" });
-      expect(spine.runs.transitions(made[0]!.id)[0]!.reason).toContain("the only other model that could do it is kept free to review it");
+      expect(made[0]!.requested).toMatchObject({ instanceId: "acct-b", model: "beta-2" });
       runQueued(spine, made[0]!.id, "builder-bot", result({ summary: "fixed" }));
-      expect(await ensureReview(spine, context(two), run.id)).toMatchObject({ kind: "queued" });
+      const next = await ensureReview(spine, context(two), run.id);
+      expect(next).toMatchObject({ kind: "queued" });
+      expect(spine.runs.get((next as { runId: string }).runId)!.requested.model).toBe("beta-2");
     });
   });
 

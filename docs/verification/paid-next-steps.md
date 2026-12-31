@@ -23,15 +23,64 @@ resets, instead of failing.
 A limit with no known end, or one further off than six hours, is refused as
 before.
 
-## Somebody left to review high-risk work
+## What is open is settled before the work starts
 
-High-risk work is reviewed by a model that made none of it. Before a run of
-such work is routed, Hattera asks its own reviewer choice who could review it.
-If only one model is left, that model is kept out of the run
-(`server/routing/keep-reviewer.ts`), and out of a rework of it. A review group
-counts all its slices. Nothing is kept when two or more could review, or when
-the lead or the owner named the model. The run's reason says when a model was
-kept free.
+Whoever hands out work says with it what the request leaves open, what they
+decided about each point, and an example (`decisions`, in
+`server/routing/decisions.ts`). `delegate`, `coordinate_bots`, `delegate_bot` and
+`send_to_bot` refuse a hand-off without the list. An empty list is an answer, and
+five points are the most: with more open, the work is not ready to hand out. The
+sender decides, and asks the person first only when a wrong choice would be
+serious. This holds with routing on and off.
+
+- The bot that does the work and the one that checks it read the same lines, and
+  a checker can quote one like any line of the brief.
+- A bot that finds another open point says so, with the reading it took, or
+  stops and asks when a wrong guess would waste the work.
+- A checker that finds the brief can be read two ways, where the other reading
+  would make the work wrong for the person who asked, marks the blocking finding
+  `for_lead: unclear`. No rework is asked, because it could only guess again. The
+  lead redoes the work and settles the line, or accepts the work because it
+  already does what was meant. A redo that settles nothing is refused
+  (`settledForRedo` in `server/routing/delegate-internal.ts`).
+- What is settled stays with the job. Its later runs carry it, and a point
+  settled again replaces its earlier answer.
+- Such a check says nothing about the work, so it neither raises the level nor
+  counts in the record of how well a model does.
+
+## Who checks work
+
+A check gets the level of the work it checks, never below normal, and at least
+hard for high-risk work (`reviewOrder` in `server/routing/router.ts`). Among the
+models of that level or above, one of another maker comes first, then any other
+model, then one Hattera cannot tell apart, then the model that did the work. A
+weaker model never takes the check while the level has one that can run, or one
+that comes back from a limit on its own. Ordinary work waits 30 minutes for
+that, then goes on and says it was not checked. High-risk work waits as long as
+it takes.
+
+A bot never checks its own work. The same model on another bot, in a chat of its
+own, does count, and the result says exactly that: "by another bot on the model
+that did the work". The record of how well each model does counts only a review
+by a model known to be another.
+
+A check that a lead hands out itself, with `related_run`, follows the same order.
+
+## Whose word lets work through that a check found wrong
+
+Below high risk the lead decides, with `accept_review` and a reason that it tells
+the person it works for. It can redo the work instead. For high-risk work, and
+for work that breaks one of the owner's own standing rules, only the owner can
+accept. When all that stopped the work is that its brief can be read two ways,
+the lead that wrote the brief says which reading holds, at any risk.
+
+## A follow-up starts at its own level
+
+Work that failed a check moves up a level, and its next try stays there. A
+follow-up starts at the level the lead gives it when the work it follows stands,
+or when the lead calls it easier than before (`asRatedNow` in
+`server/routing/work-so-far.ts`). It counts its own failures from then on. The
+owner's word on the level stands over both.
 
 ## What a review reads
 
@@ -48,24 +97,68 @@ judged already (`beginningOf` and `judgedBefore` in
 
 The commits come from Hattera's own records and from git, not from what a bot
 says. What blocks is the same as in every review. The reviewer has the whole
-work in its checkout, is told how to show all of it, and is told that a fault
-it finds in the rest still counts.
+work in its checkout and is told how to show all of it.
+
+Lines whose ending alone changed are left out of what a review is given
+(`leaveOutLineEndings` in `server/workspaces/git-kind.ts`). The reviewer is told
+which files they are in.
 
 The whole work is given again whenever that would leave something unread or
 unsaid:
 
 - the review before was not by the reviewer its work asked for, or judged it at
   a lower risk
-- it left a fault open that this review is not given
+- it left a fault open that this review is not given, such as one of another job
+  in the same work copy
 - the work does not go on from the commit it judged
 - others' work was merged in since
 
+## A recheck looks at the fix
+
+The first check of a job reads all of its work. A check after one that found the
+job not ready is a recheck, also when the lead sent the job out again itself
+(`checkBefore` in `server/routing/review-chain.ts`). It is given every fault the
+check before left open. It says for each whether it is gone, and whether what
+changed since broke anything. For work with no commits it is given the result the
+check before read, to compare.
+
+Where Hattera cannot show what changed, it is a full check: the redo began in a
+work copy of its own, or the check before does not count for this work.
+
+A fault that was there at the last check, which did not name it, is marked
+`for_lead: outside`. It is not lost and it starts no round of its own: once the
+rest is right, the lead has it fixed, makes it a job of its own, or has the work
+accepted as it is. A first check has nothing before it, so the mark means nothing
+there.
+
+## How often one job is checked
+
+Checks that found a job not ready are counted over all of its runs, the lead's
+redos too (`failedChecks`). After three in a row (`JOB_CHECKS`; more only where the
+role's own policy allows more reworks) Hattera asks for no further rework, and the
+lead decides how the job goes on: settle what keeps failing, split the work, have
+it accepted as it is, or ask the person. Sending the same out again is refused. A
+check that lets the work through, or work accepted as it is, starts the count
+again.
+
 ## The notes of a review
 
-A review can pass with notes: minor findings that hold nothing up. The lead is
-told that nothing has to be done about them. Each is given to one later job
-that works on that code anyway (`server/routing/notes.ts`), so that none needs
-a job and a review of its own.
+A review can pass with notes: minor findings that hold nothing up. They are for
+the lead to know and not to do. No job is started for one, and the lead tells the
+person those they would want to know. Each is given to one later job that works
+on that code anyway (`server/routing/notes.ts`).
+
+- A finding is one or the other. What makes the work wrong for the person who
+  asked is blocking, also when the brief can be read two ways, and is settled
+  before the work goes on. The rest is a note, which says what the work does and
+  asks nothing: `for_lead` is not kept on one.
+- The lead reads a finding whole. Half of one reads as an open question, and a
+  lead then looks into it and starts work.
+- A lead that sees something the person asked for missing in a note redoes the
+  same work with `previous_run`. Its check then reads only what changed.
+- With routing off there is no review of this kind, and the same rule is in the
+  reply that wakes a lead (`buildDelegationRevivalPrompt`): more work only for
+  what the person asked for and does not have yet.
 
 - The job's work copy has to hold the commit the note is about, as git says.
 - When both the note and the job's brief name files, they have to share one. A
@@ -121,7 +214,7 @@ reviewer checks.
 ```sh
 pnpm exec vitest run server/routing/hand-in.test.ts server/lead-review/script-note.test.ts server/hooks/hattera-hook.test.ts server/drivers/pi-mcp-extension.test.ts
 pnpm exec vitest run server/drivers/claude.test.ts server/drivers/codex.test.ts server/drivers/pi.test.ts server/drivers/openai-chat-tools.test.ts -t "ends with the result it handed in|end with its result"
-pnpm exec vitest run server/routing/hold.test.ts server/routing/keep-reviewer.test.ts server/routing/second-review.test.ts server/routing/notes.test.ts
+pnpm exec vitest run server/routing/hold.test.ts server/routing/second-review.test.ts server/routing/notes.test.ts
 pnpm exec vitest run server/routing/review-chain.test.ts server/routing/review-group.test.ts server/routing/failures.test.ts server/routing/queue.test.ts
 ```
 

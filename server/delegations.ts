@@ -1041,7 +1041,7 @@ export function buildDelegationRevivalPrompt(targetName: string): string {
   return [
     "[A delegated task just completed]",
     `The task you delegated to @${targetName} has finished, and their reply is now in this conversation.`,
-    "Pick the work back up: review the reply, then answer the user with the outcome — lead with the concrete result and say what happens next. Do not re-delegate the same task.",
+    "Pick the work back up: review the reply, then answer the user with the outcome — lead with the concrete result and say what happens next. Hand out more work only for what the user asked for and does not have yet; what goes beyond that, tell them, and they decide. Do not re-delegate the same task.",
   ].join("\n\n");
 }
 

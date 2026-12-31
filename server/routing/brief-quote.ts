@@ -3,8 +3,9 @@
 // claim auditable, and Hattera, not the reviewer, decides whether it holds.
 //
 // The quote is matched only against what the work was asked to do: each
-// brief's goal, in scope, out of scope and done check (for a review
-// group, every member brief), and each owner's standing rule the reviewed
+// brief's goal, in scope, out of scope, done check and what was settled
+// with it (decisions.ts; for a review group, every member brief), and each
+// owner's standing rule the reviewed
 // work was given with its brief (benchmark fix F2c). Never against the
 // result text or the diff, which the reviewed work wrote itself. Each field is matched on its own,
 // so a quote never verifies by joining the end of one field to the start
@@ -20,6 +21,7 @@
 // one clause of at least QUOTE_MIN_WORDS words that ends where the clause
 // ends and drops no negation, since a few common words are found in almost
 // any brief and a cut-off fragment drops what the line requires.
+import { decisionLine } from "./decisions.ts";
 import type { DelegateBrief } from "./delegate.ts";
 
 /** The fewest words the tail of a clause verifies with. */
@@ -67,17 +69,19 @@ function trimUnit(value: string): string {
 /** The quote as it is matched: normalised and trimmed. */
 const quoteCore = (quote: string): string => trimUnit(normaliseQuote(quote));
 
-/** What a quote is checked against: a brief's goal, scope and done check. */
-export type QuoteBrief = Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck">;
+/** What a quote is checked against: a brief's goal, scope, done check and
+ * decisions. */
+export type QuoteBrief = Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck" | "decisions">;
 
 /** An owner's standing rule the reviewed work's brief carried (benchmark
  * fix F2c), checked as one whole field of its own: a reviewer quotes it as
  * it quotes a line of the brief. */
 export const ruleQuoteBrief = (rule: string): QuoteBrief => ({ goal: rule, doneCheck: "" });
 
-/** The brief fields a quote may come from. */
+/** The brief fields a quote may come from; a decision's line, and what was
+ * decided and its example on their own. */
 export const quoteTargets = (brief: QuoteBrief): string[] =>
-  [brief.goal, brief.scopeIn, brief.scopeOut, brief.doneCheck].filter((field): field is string => typeof field === "string" && field.trim().length > 0);
+  [brief.goal, brief.scopeIn, brief.scopeOut, brief.doneCheck, ...(brief.decisions ?? []).flatMap((found) => [decisionLine(found), found.decided, found.example])].filter((field): field is string => typeof field === "string" && field.trim().length > 0);
 
 /** A line that starts a list item, a heading or a block quote. */
 const ITEM_LINE = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/;
@@ -91,7 +95,7 @@ const NEGATION = /(?:^|\s)(?:not|no|never|without|cannot|only|none|nor|neither|u
 /** The verification rule in words, the same in every text a reviewer
  * reads (the tool schema, the submit_result guidance, the review bundle
  * and a refusal), so the guidance says exactly what the matcher does. */
-export const QUOTE_RULE = "A breaks quote is checked against the brief's goal, scope and done check, and each of the owner's standing rules the work was given (as listed with your own brief, unless recorded since), ignoring case, spacing, line breaks, quote marks, dashes, backticks and markdown. "
+export const QUOTE_RULE = "A breaks quote is checked against the brief's goal, scope, done check and decisions, and each of the owner's standing rules the work was given (as listed with your own brief, unless recorded since), ignoring case, spacing, line breaks, quote marks, dashes, backticks and markdown. "
   + "It verifies when it is: a whole field, list item or sentence, at any length (a whole sentence always verifies); "
   + "a whole run of adjacent clauses of one sentence, of at least 3 words (clauses split at a comma, semicolon or colon, a dash between spaces, and a parenthetical); "
   + "or the last 5 or more words of one clause, ending where the clause ends, that drop no negation from the clause's front "

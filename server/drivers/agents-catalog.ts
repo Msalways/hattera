@@ -16,6 +16,7 @@ import { agentToolAnnotations } from "../agent-tool-policy.ts";
 import { outsideToolAllowed } from "../outside-text.ts";
 import { roomThreadTools } from "./room-thread-tools.ts";
 import { QUOTE_RULE } from "../routing/brief-quote.ts";
+import { FOR_LEAD, MAX_DECISIONS } from "../routing/decisions.ts";
 import { levelInstruction, levelsFromEnv, LEVEL_TEXT, type OfferedLevels } from "../routing/levels.ts";
 import { LEVELS } from "../../shared/routing.ts";
 
@@ -30,6 +31,19 @@ import { LEVELS } from "../../shared/routing.ts";
 const difficultyProperty = (levels: OfferedLevels) => ({ type: "string", enum: LEVELS.filter((level) => levels[level] !== undefined), description: levelInstruction(levels) });
 const sameDifficulty = (levels: OfferedLevels) => ({ ...difficultyProperty(levels), description: "As delegate's difficulty." });
 const DIFFICULTY_PROPERTY = difficultyProperty(LEVEL_TEXT);
+/** What every tool that hands out work asks for (server/routing/decisions.ts). */
+const decisionsProperty = (description: string) => ({
+  type: "array",
+  maxItems: MAX_DECISIONS,
+  description,
+  items: {
+    type: "object",
+    additionalProperties: false,
+    properties: { open: { type: "string" }, decided: { type: "string" }, example: { type: "string", description: "A case and its result that the other reading would not give." } },
+    required: ["open", "decided"],
+  },
+});
+const DECISIONS_PROPERTY = decisionsProperty("What the request leaves open that changes the result, and what you decided: the one who does it and the one who checks it are held to that. Ask the person first only when a wrong choice would be serious. [] when nothing is open.");
 const DIFFICULTY_REASON_PROPERTY = { type: "string", description: "One sentence on why it is that hard." } as const;
 
 /** The slice's task risk, shared by route_preview, delegate and a lead's
@@ -333,9 +347,10 @@ const toolDefinitions = (externalRuntime: boolean) => [
       job: { type: "boolean", description: "True for a new job to a teammate that just finished one, and in a room for longer work that continues no earlier job: it gets its own thread and reports here. Your own id: you do it." },
       bot_ids: { type: "array", items: { type: "string", description: "A teammate's id exactly as list_bots or your roster prints it ([id: …]). A teammate's unique display name also resolves; a name shared by two reachable teammates is refused." }, minItems: 1, maxItems: 4, uniqueItems: true },
       message: { type: "string", minLength: 1, maxLength: 4000, description: "Question or task. Send separate jobs separately." },
+      decisions: DECISIONS_PROPERTY,
       rework: { type: "boolean", description: "True only to send concrete work again to someone whose request already finished or failed: a correction, a re-check or a retry." },
       role: { type: "string", description: "The routing role served, if the teammate has several." },
-    }, required: ["bot_ids", "message"] },
+    }, required: ["bot_ids", "message", "decisions"] },
   },
   {
     name: "send_to_bot",
@@ -344,8 +359,9 @@ const toolDefinitions = (externalRuntime: boolean) => [
       bot_id: { type: "string", description: "One reachable teammate id from list_bots or list_room_targets." },
       title: { type: "string", description: "A short one-line title, at most 80 characters." },
       message: { type: "string", description: "Complete instructions; the recipient does not inherit this conversation." },
+      decisions: decisionsProperty("As for coordinate_bots."),
       role: { type: "string", description: "The routing role served, if the teammate has several." },
-    }, required: ["bot_id", "title", "message"] },
+    }, required: ["bot_id", "title", "message", "decisions"] },
   },
   {
     name: "list_bots",
@@ -386,10 +402,11 @@ const toolDefinitions = (externalRuntime: boolean) => [
       properties: {
         bot_id: { type: "string", description: "The target bot's id (from list_bots or your roster); a unique teammate name also resolves." },
         message: { type: "string", description: "What the peer should do / answer." },
+        decisions: DECISIONS_PROPERTY,
         reason: { type: "string", description: "Optional one-line reason for the delegation (shown to the user as a chip)." },
         role: { type: "string", description: "The routing role served, if the teammate has several." },
       },
-      required: ["bot_id", "message"],
+      required: ["bot_id", "message", "decisions"],
     },
   },
   {
@@ -496,9 +513,10 @@ const toolDefinitions = (externalRuntime: boolean) => [
             scope_out: { type: "string", description: "What must not be touched." },
             files: { type: "array", items: { type: "string" }, description: "Files and interfaces involved." },
             done_check: { type: "string", description: "How to check it is done: the tests or command that must pass." },
+            decisions: DECISIONS_PROPERTY,
             facts: { type: "array", items: { type: "string" }, description: "Facts from your memory the run needs, by id only (f:12 or f3); the run gets their text under its own audience." },
           },
-          required: ["goal", "done_check"],
+          required: ["goal", "done_check", "decisions"],
         },
         selection: {
           type: "object",
@@ -534,7 +552,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
             sha: { type: "string", description: "review: the commit to review." },
           },
         },
-        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When Hattera's tests or an independent review found that run's result wrong, the redo starts one level higher. The worker's own word (failed, too_big, blocked) moves nothing." },
+        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When Hattera's tests or its review found that run's result wrong, the redo starts one level higher. A follow-up you rate easier than that work, or a change to work that stands, starts at the difficulty you give. The worker's own word (failed, too_big, blocked) moves nothing." },
         on_parent_cancel: { type: "string", enum: ["cancel", "detach"], description: "What happens to the run when your request is stopped: cancel (the default) stops it too; detach keeps it running on its own. Use detach only for work that must finish either way." },
         wake: { type: "string", enum: ["all", "each"], description: "When this run's end wakes you: all (the default) holds a done result until your other runs from this conversation end, then wakes you once to read them all; each wakes you as soon as this run ends. A failure or a question wakes you at once either way." },
         review_group: { type: "string", description: "Optional, for split work: a short label of your own (letters, digits, . - _) for slices reviewed together. A grouped slice is not reviewed at its own end (unless it is high risk); integrate merges it without waiting; once the group's slices have ended and are integrated, call request_review for the group, once per component. Leave it out to have each slice reviewed at its own end." },
@@ -650,7 +668,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         workspace_id: { type: "string", description: "Optional: the integration workspace to merge into, from an earlier integrate result. Left out, the component's integration branch, else this task's own." },
         accept_review: {
           type: "array",
-          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Below high risk only (normal, or a sampled low-risk review); a high-risk run's review, or one with an open finding that breaks the run's brief (its quote verified), only the owner can accept, in Needs you. Its open findings are recorded as accepted.",
+          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Below high risk only (normal, or a sampled low-risk review); a high-risk run's review, or one with an open finding that breaks a rule of the owner's, only the owner can accept, in Needs you. Its open findings are recorded as accepted.",
           items: { type: "object", additionalProperties: false, properties: { run_id: { type: "string" }, reason: { type: "string" } }, required: ["run_id", "reason"] },
         },
       },
@@ -1359,6 +1377,7 @@ const REVIEW_RESULT_FIELDS = {
         text: { type: "string" },
         evidence: { type: "string", description: "A path and line, a failing test, a trace or a quote." },
         repeats: { type: "string", description: "An earlier finding's id that still holds." },
+        for_lead: { type: "string", enum: [...FOR_LEAD], description: "Only with blocking; leave out for what the worker has to fix. unclear: the brief can be read two ways, and which one holds decides whether the work is right; give both readings, and the lead settles it. outside: in a recheck, a fault that was there at the last check, which did not name it; the lead decides on it." },
         breaks: { type: "string", description: `The line of the brief this finding shows the work violates, quoted, or none. ${QUOTE_RULE} A quote that verifies makes the finding blocking; one that does not is sent back to you.` },
       },
       required: ["severity", "text", "evidence", "breaks"],

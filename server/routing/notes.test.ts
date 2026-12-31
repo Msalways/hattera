@@ -124,12 +124,12 @@ async function open() {
 }
 
 describe("the notes of a review that passed", { timeout: 120_000 }, () => {
-  it("need nothing of the lead, and go to one later job on that code, whose reviewer knows", async () => {
+  it("are for the lead to know and not to do, and go to one later job on that code, whose reviewer knows", async () => {
     const at = await open();
     const work = await at.reviewed({ "first.txt": "one\n", "second.txt": "two\n" }, [note("the first is loose", "first.txt:1"), note("the second is long", "second.txt:1")]);
     const report = at.lastWake();
     expect(report).toContain("Review passed");
-    expect(report).toContain("findings: none\nnotes (they hold nothing up, and nothing has to be done about them; Hattera gives each to the next job that works on that code, so none needs a job and a review of its own):\n- [");
+    expect(report).toContain("findings: none\nnotes (the check let the work through with these in view, and it stands as it is. They are to know, not to do: start no job for one, and tell the person those they would want to know. Hattera gives each to the next job that works on that code. One that shows something the person asked for is missing or does not work is no note: redo it with previous_run ");
     expect(report).toContain("round 1: the first is loose");
     expect(report).not.toContain("minor, open");
 

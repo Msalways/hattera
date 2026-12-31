@@ -1,5 +1,5 @@
 // The sampled review of low-risk work (assurance-routing plan, section 7,
-// L7; owner decision D6). Low risk buys no independent review (section 4.2),
+// L7; owner decision D6). Low risk buys no review (section 4.2),
 // so a lead that marks risky work low would never be found out. A share of
 // low-risk lasting results is reviewed anyway, as a control: findings there
 // mean low risk is under-checked, and the routing report shows them apart

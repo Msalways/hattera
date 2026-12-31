@@ -168,6 +168,31 @@
             "type": "string",
             "description": "What the peer should do / answer."
           },
+          "decisions": {
+            "type": "array",
+            "maxItems": 5,
+            "description": "What the request leaves open that changes the result, and what you decided: the one who does it and the one who checks it are held to that. Ask the person first only when a wrong choice would be serious. [] when nothing is open.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "open": {
+                  "type": "string"
+                },
+                "decided": {
+                  "type": "string"
+                },
+                "example": {
+                  "type": "string",
+                  "description": "A case and its result that the other reading would not give."
+                }
+              },
+              "required": [
+                "open",
+                "decided"
+              ]
+            }
+          },
           "reason": {
             "type": "string",
             "description": "Optional one-line reason for the delegation (shown to the user as a chip)."
@@ -179,7 +204,8 @@
         },
         "required": [
           "bot_id",
-          "message"
+          "message",
+          "decisions"
         ]
       }
     },

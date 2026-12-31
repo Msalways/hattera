@@ -20,6 +20,7 @@ import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
 import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
 import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
+import { handoffArgs } from "../testing/handoff-args.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
 import { candidateId, leadLabel } from "./lead-routing.ts";
 
@@ -81,7 +82,7 @@ const proxyCall = async (threadId: string, name: string, args: Record<string, un
           if (response.error) { reject(new Error(JSON.stringify(response.error))); return; }
           if (response.id === 1) {
             proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
-            proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }) + "\n");
+            proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: handoffArgs(name, args) } }) + "\n");
           }
           if (response.id === 2) resolve(response.result);
         } catch { reject(new Error("Mounted proxy returned malformed JSON")); }
@@ -502,7 +503,7 @@ posixOnly("route_preview and routing by role or level (P1-14)", () => {
     const easier = idOf("opencode", alpha);
     const below = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "designer", title: "Pick", brief: brief("x"), selection: { id: easier }, reason: "it is a small one" });
     expect(below.isError).toBe(true);
-    expect(below.text).toContain(`id ${easier} is in easy, below normal: work runs there only when a check of the project's or an independent review will judge the result`);
+    expect(below.text).toContain(`id ${easier} is in easy, below normal: work runs there only when a check of the project's or a review by another bot will judge the result`);
     // A candidate of the work's level that is not the top needs a reason; no refusal names a brand.
     const other = /^2 ([0-9a-z]{5}) /m.exec(preview.text)?.[1];
     expect(other, preview.text).toBeTruthy();
@@ -536,11 +537,12 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     const builderRequested = runsOf(worker.id).find((run) => run.id === builderRun)!.requested;
     expect(builderRequested.instanceId).not.toBe("opencode");
     // An older version is a candidate only while its newer one cannot take the
-    // work (the levels brief, rule 15a): here, where that one is the builder's.
-    const behindOneThatCan = (entry: PoolResponse["entries"][number]) => entry.olderThan !== null && entry.olderThan.model !== builderRequested.model;
-    const sameAccount = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.usable && entry.model !== builderRequested.model);
-    expect(sameAccount.some(behindOneThatCan)).toBe(true);
-    const sameAccountIds = sameAccount.filter((entry) => !behindOneThatCan(entry)).map((entry) => candidateId(entry));
+    // work (the levels brief, rule 15a). The builder's own model can take the
+    // check, on another bot, so its older version stays behind it too.
+    const sameAccount = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.usable);
+    expect(sameAccount.some((entry) => entry.olderThan !== null)).toBe(true);
+    const sameAccountIds = sameAccount.filter((entry) => entry.olderThan === null).map((entry) => candidateId(entry));
+    expect(sameAccountIds).toContain(candidateId({ ...builderRequested, variant: "" }));
     expect(sameAccountIds.length).toBeGreaterThan(0);
     const marked = (text: string) => text.split("\n").filter((line) => /^\d+ /.test(line) && line.split(" ").includes("diversity")).map((line) => line.split(" ")[1]);
 
@@ -552,8 +554,7 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     const unknown = await proxyCall(lead.threadId, "route_preview", { candidates: true, role: "verifier", related_run: "no-such-run" });
     expect(unknown).toMatchObject({ isError: true, text: expect.stringContaining("There is no delegated run no-such-run") });
 
-    // Nobody checks their own work: the builder's bot is refused, and its
-    // model is no candidate above.
+    // Nobody checks their own work: the builder's bot is refused.
     const own = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "verifier", title: "Verify", brief: brief("Verify it."), related_run: builderRun });
     expect(own).toMatchObject({ isError: true, text: expect.stringContaining("nobody checks their own work") });
     const verify = await proxyCall(lead.threadId, "delegate", { bot_id: checker.id, role: "verifier", title: "Verify", brief: brief("Verify it."), related_run: builderRun });

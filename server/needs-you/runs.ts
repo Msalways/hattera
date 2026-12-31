@@ -70,11 +70,11 @@ export interface RunAcceptState {
   due: boolean;
   breaks: string[];
   awaits: "new_head" | "review" | null;
-  /** Nothing independent could review the work, and why. */
+  /** Nobody else could review the work, and why. */
   unreviewedFor?: NeedsYouReviewWait | null;
   /** The work changed the checks it started with (risk.ts changedChecks). */
   changedChecks?: NeedsYouChangedChecks | null;
-  /** Its review passed, and is not known to be independent. */
+  /** Its review passed, and is not known to be another bot's. */
   reviewerUnknown?: boolean;
 }
 const NO_ACCEPT: RunAcceptState = { due: false, breaks: [], awaits: null };

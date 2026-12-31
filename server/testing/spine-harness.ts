@@ -20,6 +20,7 @@ import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
 import { placeEveryModel } from "./pool-admission.ts";
 import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
 import { freePortBlock } from "./ports.ts";
+import { handoffArgs } from "./handoff-args.ts";
 import { waitForServerReady } from "./server-ready.ts";
 import { assertMayStartServer } from "../../scripts/testing/may-start-servers.mjs";
 
@@ -231,7 +232,7 @@ export async function startSpineHarness(options: {
             if (response.error) { reject(new Error(JSON.stringify(response.error))); return; }
             if (response.id === 1) {
               proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
-              proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }) + "\n");
+              proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: handoffArgs(name, args) } }) + "\n");
             }
             if (response.id === 2) resolve(response.result);
           } catch { reject(new Error("Mounted proxy returned malformed JSON")); }

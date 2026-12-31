@@ -1,26 +1,33 @@
 // Who made a piece of work, and whether a reviewer is somebody else (owner
-// decision A13, rules 2 and 3: a result counts only when something the work
-// could not change checked it, and a reviewer is always a different model).
+// decision A13, rule 2: a result counts only when something the work could not
+// change checked it; and of 2026-12-29: the bot, its role and its fresh chat
+// make a second look, so the model that did the work may check it on another
+// bot, when no other model of the work's level can).
 //
 // - A maker is every run that made a commit of what is reviewed, wherever it
 //   made it, the run that delivered it, and those linked to them
-//   (makers.ts). Its bot and its model never review that work.
+//   (makers.ts). Its bot never reviews that work (byAnotherBot), and its model
+//   only when no other can (router.ts reviewOrder).
+// - Two facts are kept of each review, and never told as one: whether another
+//   bot did it, which is what its verdict counts on, and whether that ran
+//   another model (Independence).
 // - Models are compared by their one identity (model-identity.ts): what a run
 //   ran on is the identity stored for each of its turns when its engine
 //   reported (0101), and what a name
 //   would run is what its last run ran on and what the pool says it stands
 //   for.
-// - A reviewer is somebody else only when `sameModel` answers "no" against
-//   every maker. "not-known" never counts as another model, and is kept apart
-//   from "same", so a person reads which of the two it was.
+// - A reviewer ran another model only when `sameModel` answers "no" against
+//   every maker. "not-known" is kept apart from "same", so a person reads which
+//   of the two it was.
 import type { DatabaseSync } from "node:sqlite";
 
 import type { ModelIdentity, PoolEntry } from "../../shared/routing.ts";
 import { hasColumn } from "../hdb/sql.ts";
 import { notKnown, readIdentity, reportedAs, sameModel, type NameStandsFor, type SameModel } from "./model-identity.ts";
 
-/** Whether a review was done by somebody else than the work's makers.
- * `unconfirmed`: not known, which never counts as independent. */
+/** Whether a review was done by another bot on another model than the work's
+ * makers. `same`: the bot or the model that did the work did it (byAnotherBot
+ * says which); `unconfirmed`: not known. */
 export type Independence = "independent" | "same" | "unconfirmed";
 
 export interface ModelName {
@@ -105,7 +112,12 @@ function sharedModel(makers: readonly Pick<ReviewSide, "turns">[], identities: r
   return answers.has("not-known") || identities.length === 0 || makers.length === 0 || makers.some((maker) => maker.turns.length === 0) ? "not-known" : "no";
 }
 
-/** The one rule. Independent only when every bot is known and the reviewer's
+/** Whether another bot did the review: every maker's bot is known, and none is
+ * the reviewer's. */
+export const byAnotherBot = (makers: readonly Pick<ReviewSide, "botId">[], review: Pick<ReviewSide, "botId">): boolean =>
+  review.botId !== null && makers.length > 0 && makers.every((maker) => maker.botId !== null && maker.botId !== review.botId);
+
+/** The one rule on the model. Independent only when every bot is known and the reviewer's
  * is none of the makers', and `sameModel` says of every turn of them all that
  * the models differ; when it cannot tell, `unconfirmed`. The pick's own
  * "diversity met" (review_runs.diversity_json) compares names, so it is not
@@ -135,9 +147,9 @@ export interface NamesSeen {
 
 export const NOTHING_SEEN: NamesSeen = { lastRanAs: () => null, reports: () => true };
 
-/** How a passed review that was not independent, as far as is known, reads to
- * a person. */
-export const NOT_KNOWN_INDEPENDENT = "not known to be independent";
+/** How a passed review that another bot did not do, as far as is known, reads
+ * to a person. */
+export const NOT_KNOWN_ANOTHER = "not known to be by another bot";
 
 /** Whether each of these pool entries would run another model than the
  * makers', as far as is known before it runs: by what the name last ran and
@@ -169,12 +181,17 @@ export function ranByMaker(entry: EntryModel, makers: readonly Maker[]): boolean
   });
 }
 
-/** What a run that checks this work must keep out (RelatedRun.made), each
- * model with whether it is the makers' or only not known to be another. */
-export const madeBy = (entries: readonly EntryModel[], makers: readonly Maker[], standing: (name: ModelName) => Independence, barred: (entry: EntryModel) => boolean): { bots: string[]; models: (ModelName & { unsure?: true })[] } => ({
+/** What a run that checks this work is told of who made it
+ * (RelatedRun.made): the bots, and each model not known to be another, with
+ * whether it is the makers' or only not known to be another. */
+export const madeBy = (entries: readonly EntryModel[], makers: readonly Maker[], standing: (name: ModelName) => Independence): { bots: string[]; models: (ModelName & { unsure?: true })[] } => ({
   bots: botsOf(makers),
-  models: entries.filter(barred).map((entry) => ({ instanceId: entry.instanceId, model: entry.model, ...(standing(entry) === "same" || ranByMaker(entry, makers) ? {} : { unsure: true as const }) })),
+  models: entries.filter((entry) => standing(entry) !== "independent" || ranByMaker(entry, makers)).map((entry) => ({ instanceId: entry.instanceId, model: entry.model, ...(standing(entry) === "same" || ranByMaker(entry, makers) ? {} : { unsure: true as const }) })),
 });
+
+/** The makers of the models that did the work, as far as they are known. */
+export const makerNamesOf = (makers: readonly Pick<Maker, "turns">[]): string[] =>
+  [...new Set(makers.flatMap((maker) => maker.turns.flatMap(({ identity }) => (identity.known ? [identity.maker] : []))))];
 
 export const factsOf = (world: { pool: { entries: readonly EntryModel[] } }): NameFacts => ({
   vendorOf: (name) => world.pool.entries.find((entry) => sameName(entry, name))?.vendor ?? null,

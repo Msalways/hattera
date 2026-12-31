@@ -231,8 +231,8 @@ export function ownChecksRaise(current: Risk, own: OwnChecks | null): RunRisk | 
 /** What a check state says of work that changed what judges it and was not
  * shown to pass the checks it started with: it does not pass them (`failed`),
  * or nothing told (`no_verdict`, also when it is not known whether it changed
- * any). Null when it left them alone or passed them. Such work waits for an
- * independent review or the owner under every policy
+ * any). Null when it left them alone or passed them. Such work waits for a
+ * review by another bot or the owner under every policy
  * (review-chain.ts heldForChecks). */
 export type ChangedChecks = "failed" | "no_verdict";
 export const changedChecks = (state: CheckState | null | undefined): ChangedChecks | null =>

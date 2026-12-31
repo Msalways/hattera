@@ -14,6 +14,7 @@ import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { BotRecord } from "../store.ts";
 import { DOING_ASSURANCE } from "./assurance.ts";
+import type { Decision } from "./decisions.ts";
 import { createDelegateInternal, HANDOFF_NOT_ROUTABLE } from "./delegate-internal.ts";
 import { continuedRun, externalRoutedRefusal, HANDOFF_DONE_CHECK, handoffRequest, handoffRoleFor, liveDuplicateText, mentionNotFollowedText, splitMentionHandoffs, reworkNothingText, reworkTarget, routingRolesOf } from "./handoffs.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
@@ -163,8 +164,8 @@ function setUp(entries: FixtureEntry[], world: () => Promise<RouterWorld> = asyn
   };
   const internal = createDelegateInternal(deps as never);
   const sender = { id: SENDER, name: "Lead" } as BotRecord;
-  const handOff = (message: string, routing: Parameters<typeof handoffRequest>[0]["routing"] = null, previousRun?: string) =>
-    internal.handOff({ threadId: SENDER_THREAD, depth: 0, openedThreads: 0 }, sender, handoffRequest({ botId: "worker", roleId: "builder", title: "Hand-off", message, routing, ...(previousRun ? { previousRun } : {}) }));
+  const handOff = (message: string, routing: Parameters<typeof handoffRequest>[0]["routing"] = null, previousRun?: string, decisions?: Decision[]) =>
+    internal.handOff({ threadId: SENDER_THREAD, depth: 0, openedThreads: 0 }, sender, handoffRequest({ botId: "worker", roleId: "builder", title: "Hand-off", message, routing, ...(decisions ? { decisions } : {}), ...(previousRun ? { previousRun } : {}) }));
   return { spine, opened, briefs, handOff, internal };
 }
 
@@ -186,6 +187,20 @@ describe("a hand-off outside a room is a routed run (F1)", () => {
     expect((spine.hdb.db.prepare("SELECT assurance_json FROM runs WHERE id = ?").get(run.id) as { assurance_json: string | null }).assurance_json).not.toBeNull();
     // The brief is the message, with the hand-off's done check.
     expect(run.brief).toEqual({ title: "Hand-off", brief: { goal: "Is the export column order stable?", doneCheck: HANDOFF_DONE_CHECK } });
+  });
+
+  it("carries what was settled in the run's brief, and keeps it for a redo unless it is settled anew", async () => {
+    const { spine, briefs, handOff } = setUp([entry("a-mid", "standard")]);
+    const ties = { open: "What happens when two rows tie", decided: "The older one goes first", example: "Two rows of 3 May: the one added at 9:00" };
+    const first = await handOff("Sort the export.", null, undefined, [ties, { open: "Which dates", decided: "The day it was paid" }]);
+    const runId = String(first.body.runId);
+    expect(spine.runs.get(runId)!.brief!.brief).toEqual({ goal: "Sort the export.", doneCheck: HANDOFF_DONE_CHECK, decisions: [ties, { open: "Which dates", decided: "The day it was paid" }] });
+    expect(briefs.at(-1)).toContain("- What happens when two rows tie. Decided: The older one goes first. Example: Two rows of 3 May: the one added at 9:00.");
+    spine.runs.transition(runId, "running");
+    spine.runs.transition(runId, "failed");
+    const again = await handOff("Sort it again.", null, runId, [{ open: "which  dates", decided: "The day it was ordered" }]);
+    expect(again.status, JSON.stringify(again.body)).toBe(201);
+    expect(spine.runs.get(String(again.body.runId))!.brief!.brief.decisions).toEqual([ties, { open: "which  dates", decided: "The day it was ordered" }]);
   });
 
   it("tells a run sent again what the run before it was asked and what came of it", async () => {

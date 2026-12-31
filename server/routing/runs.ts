@@ -25,7 +25,7 @@ import type { CheckState } from "../../shared/check-state.ts";
 import type { AssurancePolicy, ModelIdentity } from "../../shared/routing.ts";
 import type { ActualModel } from "./actual-model.ts";
 import { parseAssurance } from "./assurance.ts";
-import { independentlyReviewed } from "./makers.ts";
+import { reviewedByAnother } from "./makers.ts";
 import { readIdentity } from "./model-identity.ts";
 import type { DelegateBrief } from "./delegate.ts";
 import { changedChecks, DEFAULT_RISK, riskAbove, type ChangedChecks, type RunRisk } from "./risk.ts";
@@ -47,7 +47,7 @@ export type WaitKind = "decision" | "quota" | "budget" | "schedule" | "lease" | 
 export type InterruptReason = "crash" | "upgrade" | "restored" | "computer_lost" | "place_changed" | "workspace_missing";
 /** What a run does when its parent is cancelled (P2-13). */
 export type OnParentCancel = "cancel" | "finish" | "detach";
-/** Where the independent review of a run's work stands (0082,
+/** Where the review of a run's work stands (0082,
  * review-chain.ts): none asked, pending (a chain is live), passed, blocked
  * (blocking findings survived the rounds), or unreviewed (the review was
  * cancelled, interrupted or gave no verdict). Stored on the run. */
@@ -357,9 +357,9 @@ export interface RunStore {
   /** Records the run's low-risk sampling decision (D6), once: a second
    * call leaves the first decision as it is and returns it. */
   recordSample(id: string, sample: RunSample): RunSample;
-  /** Whether a review of the run's work passed that was somebody else's than
-   * its makers' (0099): the one answer for work that changed its own checks. */
-  independentlyReviewed(run: Pick<Run, "id" | "reviewState">): boolean;
+  /** Whether a review of the run's work passed that another bot than its
+   * makers did (0110): the one answer for work that changed its own checks. */
+  reviewedByAnother(run: Pick<Run, "id" | "reviewState">): boolean;
   /** Whether the run's work changed the checks it started with (risk.ts
    * changedChecks), as its result or a merge of it showed. */
   changedChecks(run: Pick<Run, "id" | "result" | "workspaceId">): ChangedChecks | null;
@@ -920,7 +920,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         return announce(id);
       });
     },
-    independentlyReviewed: (run) => independentlyReviewed(db, store, run),
+    reviewedByAnother: (run) => reviewedByAnother(db, store, run),
     changedChecks(run) {
       const own = changedChecks((run.result as { checkState?: CheckState } | null)?.checkState);
       if (own !== null) return own;
