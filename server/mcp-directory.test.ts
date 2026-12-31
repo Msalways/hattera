@@ -17,6 +17,8 @@ import {
   directoryCallTarget,
   inputSignature,
   schemaText,
+  LISTED_TOGETHER_CHARS_MAX,
+  searchedTogether,
   searchesCatalog,
   stem,
   terms,
@@ -31,6 +33,25 @@ const text = (result: DirectoryResult) => result.content[0].text;
 const matches = async (directory: ToolDirectory, args: unknown) =>
   (JSON.parse(text(await directory.search(args))) as { matches: Array<{ name: string; description: string; input: string; readOnly?: true; destructive?: true }> }).matches;
 const tool = (name: string, description = "", inputSchema: unknown = { type: "object" }): CatalogTool => ({ name, description, inputSchema });
+
+describe("what a bot's servers may show together", () => {
+  const size = (tools: number, chars: number) => ({ tools, chars });
+
+  it("searches servers that are each small enough, once they are too much together", () => {
+    const three = [["sales", size(30, 21_000)], ["stock", size(30, 21_000)], ["staff", size(30, 21_000)]] as const;
+    expect(searchedTogether(new Map(three))).toEqual(["staff", "stock"]);
+    // The answer hangs on the servers, not on which one came first.
+    expect(searchedTogether(new Map([...three].reverse()))).toEqual(["staff", "stock"]);
+  });
+
+  it("lists what fits, and keeps a small server listed beside a big one", () => {
+    expect(searchedTogether(new Map())).toEqual([]);
+    expect(searchedTogether(new Map([["a", size(20, LISTED_TOGETHER_CHARS_MAX / 2)], ["b", size(20, LISTED_TOGETHER_CHARS_MAX / 2)]]))).toEqual([]);
+    expect(searchedTogether(new Map([["shop", size(425, 1_200_000)], ["notes", size(5, 2_000)]]))).toEqual(["shop"]);
+    // Many tools with little text are too many as well.
+    expect(searchedTogether(new Map([["a", size(25, 1_000)], ["b", size(25, 1_100)]]))).toEqual(["b"]);
+  });
+});
 
 describe("when a catalog is searched", () => {
   it("lists up to forty small tools and searches one more", () => {

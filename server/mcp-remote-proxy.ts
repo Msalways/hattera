@@ -42,7 +42,7 @@ import {
   remoteMcpSpec,
 } from "./mcp-http.ts";
 import { awakeSignal } from "./awake-limit.ts";
-import { EDITION_HEADER, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE } from "./connections/types.ts";
+import { EDITION_HEADER, NOT_PERFORMED_CODE, OUTCOME_UNKNOWN_CODE, SEARCHED_HEADER } from "./connections/types.ts";
 import { CREDENTIALS_REFUSED, addressProblem, remoteErrorCleaner } from "./mcp-remote-errors.ts";
 import { NEGOTIATED_TOOL_CALL_FIELDS, idValue, mcpLine, misspellsToolMethod, readMcpMessage, type McpRequest } from "./mcp-frame.ts";
 import { lenientToolValidator, schemaProblems } from "./mcp-schema-validator.ts";
@@ -131,9 +131,10 @@ const CATALOG_MS = 120_000;
 let catalog: Catalog | undefined;
 let loading: Promise<Catalog> | undefined;
 let generation = 0;
-/** Once searched, always searched in this process: the engine was handed
- * call_tool, and a tool it found must stay reachable through it. */
-let searching = false;
+/** From the start when the bot's servers are too much to list together
+ * (SEARCHED_HEADER). Once searched, always searched in this process: the engine
+ * was handed call_tool, and a tool it found must stay reachable through it. */
+let searching = spec.headers[SEARCHED_HEADER] !== undefined;
 const context: DirectoryContext = { server: directory?.server ?? "" };
 
 const closed = new AbortController();

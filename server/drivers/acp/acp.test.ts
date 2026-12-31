@@ -32,6 +32,7 @@ import { KimiAgentDriver } from "./kimi.ts";
 import { DroidAgentDriver } from "./droid.ts";
 import { CursorAgentDriver } from "./cursor.ts";
 import { QwenAgentDriver } from "./qwen.ts";
+import { OpenCodeGoDriver } from "./opencode-go.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 import { startFakeHttpMcp } from "../../testing/fake-http-mcp-server.ts";
 import * as procs from "../../procs.ts";
@@ -1015,12 +1016,65 @@ describe("ACP turns (fake CLI)", () => {
       expect(docs.args.join(" ")).toContain("mcp-remote-proxy");
       expect(docs.args.join(" ")).not.toContain("tok-docs");
       expect(proxied(docs)).toEqual(remoteServers.docs);
-      // the agent searches tools itself: the catalog passes through
+      // Grok searches tools itself: the catalog passes through
       expect(docs.env.some((entry: { name: string }) => entry.name === "OMB_REMOTE_MCP_DIRECTORY")).toBe(false);
       expect(proxied(seen.mcpServers.find((server: { name: string }) => server.name === "legacy"))).toEqual(remoteServers.legacy);
     } finally {
       delete process.env.FAKE_ACP_MCP_TRANSPORTS;
     }
+  });
+
+  it.each([
+    // The fake CLI says it is version 1.0.0.
+    ["Gemini", GeminiAgentDriver, true], ["Kimi", KimiAgentDriver, true], ["OpenCode 1", OpenCodeGoDriver, true],
+    ["Qwen", QwenAgentDriver, false], ["Cursor", CursorAgentDriver, false], ["Grok", GrokAgentDriver, false],
+  ])("searches the tools of a url server for %s: only for an agent that is not known to do so", async (_name, driver, hattera) => {
+    await create(driver as typeof GrokAgentDriver);
+    await instance.snapshot();
+    expect(instance.adapter.capabilities.searchesTools).toBe(!hattera);
+  });
+
+  describe("a plugin whose tools Hattera searches", () => {
+    const ONCE = [{ optionId: "tool", kind: "allow_always", name: "Always allow this tool" }, { optionId: "once", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }];
+    const asks = async (threadId: string, toolCall: unknown, turn: Record<string, unknown> = {}) => {
+      process.env.FAKE_ACP_PERMISSION_OPTIONS = JSON.stringify(ONCE);
+      process.env.FAKE_ACP_PERMISSION_TOOL_CALL = JSON.stringify(toolCall);
+      const answer = process.env.FAKE_ACP_PERMISSION_ANSWER = join(scratch, `${threadId}-answer.txt`);
+      const dump = process.env.FAKE_ACP_DUMP = join(scratch, `${threadId}-dump.json`);
+      await create(GeminiAgentDriver, "permission");
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "go", approvalMode: "ask", integrations: { custom: remoteServers }, ...turn });
+      return { turnId, answer, dump };
+    };
+
+    it("is mounted with the search, and asked about as the tool that runs, without the agent's own lasting yes", async () => {
+      const { turnId, answer, dump } = await asks("t-searched-call", { kind: "other", title: "call_tool (docs MCP Server)", rawInput: { name: "list_pages", arguments: { space: "team" } } });
+      const opened = await recorder.until((event) => event.type === "request.opened" && event.turnId === turnId);
+      expect(opened).toMatchObject({ tool: "list_pages", summary: 'list_pages {"space":"team"}', lastingAllows: [THIS_ACTION] });
+      expect(await instance.adapter.respondToRequest("t-searched-call", opened.requestId!, { behavior: "allow" })).toBe("allowed-once");
+      await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+      expect(readFileSync(answer, "utf8")).toBe("once");
+      const mounted = JSON.parse(readFileSync(dump, "utf8")).mcpServers as Array<{ name: string; env: Array<{ name: string; value: string }> }>;
+      const directory = (name: string) => mounted.find((server) => server.name === name)!.env.find((entry) => entry.name === "OMB_REMOTE_MCP_DIRECTORY")?.value;
+      expect(directory("docs")).toBe(JSON.stringify({ name: "docs" }));
+      expect(directory("notes")).toBeUndefined();
+    });
+
+    it("lets the agent look at its list without a card", async () => {
+      const { turnId, answer } = await asks("t-searched-look", { kind: "other", title: "search_tools (docs)", rawInput: { query: "pages" } });
+      await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+      expect(recorder.events.some((event) => event.type === "request.opened")).toBe(false);
+      expect(readFileSync(answer, "utf8")).toBe("once");
+    });
+
+    it("is searched inside the gate when the bot has a tool selection", async () => {
+      const { turnId, dump } = await asks("t-searched-scope", { kind: "other", title: "search_tools (docs)", rawInput: {} }, { toolScope: { allow: ["native:*", "mcp:docs:list_pages"] } });
+      await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+      const mounted = JSON.parse(readFileSync(dump, "utf8")).mcpServers as Array<{ name: string; env: Array<{ name: string; value: string }> }>;
+      expect(mounted.map((server) => server.name)).toEqual(["docs"]);
+      const env = Object.fromEntries(mounted[0]!.env.map(({ name, value }) => [name, value]));
+      expect(env.OMB_GATE_DIRECTORY).toBe("1");
+      expect(JSON.parse(JSON.parse(env.OMB_GATE_UPSTREAM!).env.OMB_REMOTE_MCP_DIRECTORY)).toEqual({ name: "docs", toolScope: { allow: ["native:*", "mcp:docs:list_pages"] } });
+    });
   });
 
   // A server that deserializes initialize strictly (a Voluum server:

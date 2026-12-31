@@ -3382,6 +3382,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           builtInTools: true,
           agentsMcp: true,
         customMcp: true,
+          // Tool search is on by default, over every server together.
+          searchesTools: true,
           computerMcp: true,
           composioMcp: true,
           phoneMcp: true,

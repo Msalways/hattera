@@ -35,6 +35,38 @@ each engine follows it, also when its process has closed and starts again:
 
 A new engine has to follow both rules, with a test of its own.
 
+## The tools of a bot's plugins
+
+A model reads the definition of every listed tool at every step. So the tools of
+all of a bot's plugins are counted together, before the engine starts
+(`listed` in `server/connections/gateway.ts`). Up to 40 tools and about 10,000
+tokens they are listed. Above that the smallest plugins stay listed for as long
+as they fit, and the others are searched with `search_tools`, `describe_tool`
+and `call_tool` (`server/mcp-directory.ts`). The same plugins always get the
+same answer, so a conversation's tool list stays as it was.
+
+This is only for engines that do not search tools themselves. Each one says so
+with `searchesTools`; leave it out when it is not known.
+
+| Engine | Searches tools itself | Known from |
+|---|---|---|
+| Claude Code | Yes | Its documentation |
+| Codex, own login or Company | Yes | Its hosted `tool_search` |
+| Codex on a ChatGPT plan | No | `chatgptPlanCodexArgs` |
+| Cursor | Yes | Its publisher's description |
+| Grok | Yes | Its `search_tool` and `use_tool` |
+| OpenCode | From version 2 | Its documentation (`codemode`) |
+| Qwen | From 0.15.11 | Its code |
+| Hermes | From 0.16.0 | Its code |
+| Gemini | No | Measured with version 0.1.11: all 90 tools of three plugins were sent |
+| Kimi, Cline, Droid, Antigravity, custom | Not known, so Hattera searches | |
+| Pi, API engines | No | They list what they are given |
+
+With the search on, an engine asks before `call_tool`. The card, a kept answer and
+the rule for sends all see the tool that it runs. On ACP the agent's own "always
+allow" is not offered for it, because it would cover every tool of the plugin
+(`server/drivers/acp/searched-call.ts`).
+
 ## When Claude gets fresh instructions
 
 A Claude process closes after ten quiet minutes. The next one repeats the last
@@ -57,10 +89,11 @@ after it does.
 ```sh
 pnpm exec vitest run server/drivers/prompt-split.test.ts server/drivers/claude.test.ts server/drivers/agents-catalog-wire.test.ts server/drivers/more-tools.test.ts
 pnpm exec vitest run server/drivers/codex.test.ts server/drivers/codex-instructions.test.ts server/drivers/pi.test.ts server/drivers/acp/acp.test.ts server/drivers/openai-compat.test.ts
+pnpm exec vitest run server/mcp-directory.test.ts server/mcp-remote-proxy.test.ts server/connections/gateway.test.ts server/drivers/acp/searched-call.test.ts
 pnpm exec vitest run server/direct-coordination.e2e.test.ts
 ```
 
-The first two lines use fake engines and start no server. The third starts
+The first three lines use fake engines and start no server. The fourth starts
 isolated ones: see [docs/ci.md](../ci.md#tests-and-scripts-that-start-a-server).
 None of them proves what a real provider stores. For that, compare the
 **Processed** column of the [token benchmark](../../evals/live/token-bench/README.md)

@@ -2786,6 +2786,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         composioMcp: true,
         agentsMcp: true,
       customMcp: true,
+        // Its hosted tool_search, which a ChatGPT plan turn has not.
+        searchesTools: !plan,
         phoneMcp: true,
         browserMcp: true,
         dataMcp: true,

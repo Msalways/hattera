@@ -393,6 +393,7 @@ export function classifyCursorError(error: unknown): ProviderErrorCode | undefin
 
 const support = (run: typeof execCli): AcpSupport => ({
   driverKind: "cursorAgent",
+  searchesTools: true,
   displayName: "Cursor",
   models: STATIC_CURSOR_MODELS,
   // Cursor and other coding agents can both install a generic `agent` shim.

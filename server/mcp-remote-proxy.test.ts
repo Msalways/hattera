@@ -10,7 +10,7 @@ import { build } from "esbuild";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { CALL_TOOL, DESCRIBE_TOOL, INSTRUCTIONS_CHARS, SEARCH_TOOL, SIGNATURE_CHARS } from "./mcp-directory.ts";
-import { EDITION_HEADER, NOT_PERFORMED_CODE, NOT_PERFORMED_HEADER, OUTCOME_UNKNOWN_CODE } from "./connections/types.ts";
+import { EDITION_HEADER, NOT_PERFORMED_CODE, NOT_PERFORMED_HEADER, OUTCOME_UNKNOWN_CODE, SEARCHED_HEADER } from "./connections/types.ts";
 import { gateServer, mcpStdioServer } from "./mcp-gate-config.ts";
 import { SERVER_ROOT } from "./proxy-paths.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -601,6 +601,19 @@ describe("remote MCP tool directory", () => {
     await initialize();
     expect((await request("tools/list")).result).toEqual({ tools: small });
     expect((await call("payments_list", { company_id: "biz_1" })).result.content[0].text).toBe("remote execution recorded");
+  });
+
+  it("searches a small catalog when the bot's servers are too much together, but only for an engine that cannot itself", async () => {
+    const small = whopLikeCatalog(10);
+    fake = await startFakeHttpMcp({ tools: small });
+    const marked = { ...spec(fake.url), headers: { ...spec(fake.url).headers, [SEARCHED_HEADER]: "1" } };
+    start(mcpStdioServer(marked, { directory: { name: "whop" } })!);
+    await initialize();
+    expect((await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name)).toEqual([SEARCH_TOOL, DESCRIBE_TOOL, CALL_TOOL]);
+    expect((await call(CALL_TOOL, { name: "payments_list", arguments: { company_id: "biz_1" } })).result.content[0].text).toBe("remote execution recorded");
+    start(mcpStdioServer(marked)!);
+    await initialize();
+    expect((await request("tools/list")).result).toEqual({ tools: small });
   });
 
   it("lists a big catalog whole when the engine searches tools itself", async () => {

@@ -103,6 +103,7 @@ import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQu
 import { appendNative } from "../native.ts";
 import { stableJson } from "../action-key.ts";
 import { acpOwnShell, acpToolNames } from "./tool-name.ts";
+import { searchedCall } from "./searched-call.ts";
 import { KeptAnswers, type AskedAction } from "../../kept-answers.ts";
 import { acpPermissionCommand, permissionLaunchCwd } from "../permission-command.ts";
 import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
@@ -179,6 +180,8 @@ interface AcpTurn {
   turn: SendTurnInput;
   turnConfig: AcpConfig;
   controlsHost: boolean;
+  /** The bot's servers whose tools Hattera may search for this agent. */
+  searched: ReadonlySet<string>;
   state: {
     settled: boolean; promptSent: boolean; text: string; producedItem: boolean; startupActivity: boolean; stopped: boolean;
     /** Compaction detection: peak and last reported context size, and
@@ -312,6 +315,11 @@ export interface AcpSupport {
   /** The live catalog reads Hattera's models.dev catalog (ProviderDriver
    * metadata.readsModelCatalog). */
   readsModelCatalog?: boolean;
+  /** The agent holds back the tools of its MCP servers itself and searches
+   * them: always, or from this version on. Leave it out unless that is known
+   * from its documentation, its code or a measurement. Hattera then searches
+   * for it; an agent that also does would have to search twice. */
+  searchesTools?: true | VersionTriple;
   /** A slow CLI may need longer than the default 8 seconds to report its version. */
   versionProbeTimeoutMs?: number;
   /** Optional live model catalog. A failed lookup keeps the last usable catalog.
@@ -795,6 +803,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       };
       /** The last sign-in reading; undefined before the first. */
       let signIn: SignInReading | undefined;
+      /** The version the last look at the CLI gave. */
+      let installed: VersionTriple | null = null;
+      const searchesTools = (): boolean => support.searchesTools === true
+        || (support.searchesTools !== undefined && installed !== null && versionAtLeast(installed, support.searchesTools));
       const readSignIn = async (env: Record<string, string | undefined>, activeConfig: AcpConfig): Promise<SignInReading> =>
         (signIn = await support.isAuthenticated(env, activeConfig, instanceId));
       const usesOwnSignIn = (model: string): boolean => support.access !== "custom" && !skipSubscriptionAuthForLocalInject(model)
@@ -977,9 +989,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // capabilities.extensions; rmcp 3.2, which it links, can add
       // elicitation.form.schemaValidation, the field a Voluum
       // server named before every tool came back "Tool not found"). The
-      // catalog passes through whole: the agent searches tools itself.
+      // catalog passes through whole only for an agent that searches tools
+      // itself (AcpSupport.searchesTools).
       type AcpMcpServer = { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> };
-      const acpMcpServers = (turn: SendTurnInput) => {
+      const searchedServers = (turn: SendTurnInput): ReadonlySet<string> =>
+        new Set(searchesTools() ? [] : Object.entries(turn.integrations?.custom ?? {}).filter(([, server]) => "url" in server).map(([name]) => name));
+      const acpMcpServers = (turn: SendTurnInput, searched: ReadonlySet<string>) => {
         const servers: AcpMcpServer[] = [];
         const acpEnv = (env: Record<string, string>) =>
           Object.entries(env).map(([name, value]) => ({ name, value: String(value) }));
@@ -1021,15 +1036,20 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // config boundary; this is defense in depth).
         for (const [name, server] of Object.entries(turn.integrations?.custom ?? {})) {
           if (servers.some((existing) => existing.name === name)) continue;
-          const stdio = "url" in server ? mcpStdioServer(server, { nodeEnv: { ELECTRON_RUN_AS_NODE: "1" } }) : server;
+          const stdio = "url" in server
+            ? mcpStdioServer(server, { nodeEnv: { ELECTRON_RUN_AS_NODE: "1" },
+              ...(searched.has(name) ? { directory: { name, ...(turn.toolScope === undefined ? {} : { toolScope: turn.toolScope }) } } : {}) })
+            : server;
           if (!stdio) continue;
           servers.push({ name, command: stdio.command, args: stdio.args ?? [], env: acpEnv(stdio.env ?? {}) });
         }
         if (turn.toolScope === undefined) return servers;
         return servers.filter((server) => canUseMcpServer(turn.toolScope, server.name)).map((server) => {
           const original = { command: server.command, args: server.args, env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])) };
-          const gated = gateServer({ name: server.name, server: original, threadId: turn.threadId, budget: 0,
-            toolScope: turn.toolScope, nodeEnv: { ELECTRON_RUN_AS_NODE: "1" } });
+          // The gate then checks call_tool by the tool it runs.
+          const custom = searched.has(server.name) ? turn.integrations?.custom?.[server.name] : undefined;
+          const gated = gateServer({ name: server.name, server: custom ?? original, threadId: turn.threadId, budget: 0,
+            toolScope: turn.toolScope, nodeEnv: { ELECTRON_RUN_AS_NODE: "1" }, ...(custom ? { directory: true } : {}) });
           if (!gated) throw new Error("Tool selection requires an MCP gate.");
           return { name: server.name, command: gated.command, args: gated.args, env: acpEnv(gated.env) };
         });
@@ -1397,21 +1417,33 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
             return;
           }
+          // A plugin whose tools Hattera searches for this agent: a look at its
+          // list runs nothing and needs no card, as the tools/list it replaces
+          // needed none, and call_tool is shown as the tool it runs.
+          const search = isQuestion ? null : searchedCall(toolCall, current.searched);
+          if (search?.kind === "reads" && allowOnceId) {
+            return send({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: allowOnceId } } });
+          }
+          const runs = search?.kind === "runs" ? search : undefined;
           const kind = String(toolCall.kind ?? "");
           // an earlier "Always allow this session" on this exact operation
           const operationKey = isQuestion || current.controlsHost ? null : sessionOperationKey(toolCall);
-          const tool = kind === "execute" ? "shell" : kind === "edit" ? "edit" : kind || "tool";
-          const rawSummary = String(toolCall.rawInput?.command ?? toolCall.title ?? tool);
+          const tool = runs?.tool ?? (kind === "execute" ? "shell" : kind === "edit" ? "edit" : kind || "tool");
+          const rawSummary = runs?.tool
+            ? `${runs.tool} ${JSON.stringify(runs.input)}`
+            : String(toolCall.rawInput?.command ?? toolCall.title ?? tool);
           const summary = rawSummary.slice(0, isQuestion ? MAX_QUESTION_TEXT : 200);
+          // The agent's own lasting yes for call_tool would be one for every tool
+          // of the plugin, so none is offered; one for this exact call can be.
           const isLasting = (o: (typeof options)[number]) =>
-            typeof o.optionId === "string" && o.kind !== "allow_once" && String(o.kind ?? "").startsWith("allow");
+            !runs && typeof o.optionId === "string" && o.kind !== "allow_once" && String(o.kind ?? "").startsWith("allow");
           // An option the agent keeps, picked for this very operation. An agent
           // that asks about it again gets the same answer, not a second card.
           const pickKey = (o: (typeof options)[number]) => stableJson([operationKey, o.optionId, o.kind, o.name]);
-          const isShellCommand = !isQuestion && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
+          const isShellCommand = !isQuestion && !runs && kind === "execute" && !/^mcp(?:__|[.:])/i.test(String(toolCall.title ?? ""));
           const command = isShellCommand ? acpPermissionCommand(toolCall.rawInput, commandCwd) : undefined;
           const asked: AskedAction = {
-            tool, summary, names: acpToolNames(toolCall), ...(acpOwnShell(toolCall) ? { server: null } : {}),
+            tool, summary, names: runs ? runs.names : acpToolNames(toolCall), ...(acpOwnShell(toolCall) ? { server: null } : {}),
             input: toolCall.rawInput && typeof toolCall.rawInput === "object" ? toolCall.rawInput : {},
             paths: acpLocations(toolCall),
             folder: commandCwd,
@@ -1611,6 +1643,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               current.flushAssistantText();
               trackRunningTool(current, u, "pending");
               const itemId = (typeof u.toolCallId === "string" && u.toolCallId) ? u.toolCallId : nextUnkeyedToolId(current);
+              const called = searchedCall(u, current.searched);
               const tool = acpToolFacts(u);
               current.commandCalls.started(itemId, tool);
               emit({
@@ -1618,7 +1651,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 type: "item.started",
                 itemType: "tool",
                 itemId,
-                title: String(u.rawInput?.command ?? u.title ?? "tool").slice(0, 80),
+                title: String(called?.kind === "runs" && called.tool ? called.tool : u.rawInput?.command ?? u.title ?? "tool").slice(0, 80),
                 summary: commandSummary(u.rawInput),
                 input: toolDetailPreview(u.rawInput),
                 tool,
@@ -1811,7 +1844,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           return end(false, "auth_required");
         }
         const resolvedModel = support.resolveTurnModel?.(turn.model, env);
-        const mcpServers = acpMcpServers(turn);
+        const searched = searchedServers(turn);
+        const mcpServers = acpMcpServers(turn, searched);
         support.applyTurnEnv?.(env, {
           model: resolvedModel, requestedModel: turn.model, fullAuto: turnConfig.fullAuto === true, botId: turn.botId, cwd, toolScope: turn.toolScope,
           sessionKey: key, mcpServers,
@@ -1990,6 +2024,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           turn: cliTurn,
           turnConfig,
           controlsHost,
+          searched,
           state,
           acknowledge,
           asks,
@@ -2572,6 +2607,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const env = childEnv();
         if (support.snapshot) {
           const value = await support.snapshot(env, config, instanceId);
+          installed = parseVersionTriple(value.version ?? "");
           if (value.authenticated !== undefined) signIn = value.authenticated || (value.unconfirmed ? null : false);
           return value;
         }
@@ -2599,6 +2635,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             resolve(version ? { version } : { reason: `\`${ran} returned no version. Check the configured executable with --version, then try again.` });
           });
         });
+        installed = parseVersionTriple(probe.version ?? "");
         if (!probe.version) return { state: "unavailable", reason: probe.reason, ...(probe.timedOut ? { unconfirmed: "no-answer" as const } : {}) };
         const reading = await readSignIn(env, config);
         return { state: "available", version: probe.version, authenticated: reading === true, ...(reading === null ? { unconfirmed: "no-answer" as const } : {}) };
@@ -2703,6 +2740,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             builtInTools: true,
             agentsMcp: true,
         customMcp: true,
+            get searchesTools() { return searchesTools(); },
             computerMcp: true,
             composioMcp: true,
             browserMcp: true,
