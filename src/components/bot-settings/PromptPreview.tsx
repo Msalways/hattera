@@ -8,6 +8,9 @@ import { cn } from "@/lib/cn";
 
 export interface PromptPreviewData {
   sections: Array<{ id: string; label: string; text: string; bytes: number }>;
+  /** Hattera's own tools; absent from a server older than the app. */
+  tools?: { listed: Array<{ name: string; bytes: number }>; waiting: string[]; bytes: number };
+  /** The sections and the tools together. */
   totalBytes: number;
   approxTokens: number;
   note: string;
@@ -59,6 +62,18 @@ export function PromptPreview({
               </pre>
             </details>
           ))}
+          {data.tools && data.tools.listed.length > 0 && (
+            <details className="rounded-lg border border-hairline/40 bg-inset px-3 py-2">
+              <summary className="flex cursor-pointer items-center justify-between gap-3 text-[13px] text-ink">
+                <span>Hattera’s tools ({data.tools.listed.length})</span>
+                <span className="shrink-0 tabular-nums text-ink-secondary">{data.tools.bytes.toLocaleString()} bytes</span>
+              </summary>
+              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-ink">
+                {data.tools.listed.map((tool) => `${tool.name}  ${tool.bytes.toLocaleString()} bytes`).join("\n")}
+                {data.tools.waiting.length > 0 && `\n\nOpened when needed: ${data.tools.waiting.join(", ")}`}
+              </pre>
+            </details>
+          )}
           {data.note && <div className="text-[11px] text-ink-secondary">{data.note}</div>}
         </div>
       )}

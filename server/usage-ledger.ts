@@ -32,6 +32,9 @@ export type UsageTrigger =
 export interface PromptBytes {
   stable: number;
   volatile: number;
+  /** Hattera's own tools as the engine was shown them. An engine's tools and
+   * those of connected servers are not in here. */
+  tools?: number;
   turn?: number;
   stableHash?: string;
   /** Per stable section: "<bytes>:<8-hex hash>", so a turn whose stable half
