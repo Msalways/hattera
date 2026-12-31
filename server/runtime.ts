@@ -816,6 +816,7 @@ import type { SetupFacts } from "./needs-you/setup-notices.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { outsideRunPrompt } from "./routine-events/prompt.ts";
+import { LookingSource } from "./routine-events/looking/source.ts";
 import { routineEventStore } from "./routine-events/store.ts";
 import { watchTroubleWords } from "./routine-events/trouble.ts";
 import { RoutineWatcher } from "./routine-events/watcher.ts";
@@ -15846,10 +15847,10 @@ function tellRoutineTrouble(routine: Routine, words: string): void {
   const bot = store.bot(routine.botId);
   if (bot) notify(buildNotification("routine-failed", bot, routine.resultsThreadId ?? bot.threadId, `${redactSecretsInText(routine.name)}: ${words}`));
 }
-/** Watches apps for the routines that start from one. What tells it what is
- * new there is a source, and there is none yet. */
+/** Watches apps for the routines that start from one. Hattera looks into them
+ * itself, over the connections that are on and that the company allows. */
 const routineWatcher = new RoutineWatcher({
-  sources: [],
+  sources: [new LookingSource({ look: connections.look, servers: () => managedPolicy.filterMcp(customMcpServers(cfg, Object.keys(cfg.mcpServers ?? {}))) })],
   store: routineEventStore,
   storeFailure: () => storeFailure()?.error,
   onStoreUse: (error) => void recordStoreUse("events of apps", error === null ? null : isDamage(error) ? DAMAGED : error instanceof Error ? error.message : String(error), Date.now()),

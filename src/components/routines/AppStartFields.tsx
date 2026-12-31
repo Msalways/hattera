@@ -37,7 +37,7 @@ export function SettingField({ setting: { words, kind, required, choices }, valu
     onChange={(event) => onChange(event.target.value === "" ? undefined : kind === "number" ? Number(event.target.value) : event.target.value)} className={fieldClass} /></Field>;
 }
 
-export function AppStartFields({ start, offers: { offers, asked, askAgain }, onChange, onRemove }: { start: AppStart; offers: Offers; onChange: (next: AppStart) => void; onRemove: () => void }) {
+export function AppStartFields({ start, bot, offers: { offers, asked, askAgain }, onChange, onRemove }: { start: AppStart; /** The name of who gets it. */ bot: string | undefined; offers: Offers; onChange: (next: AppStart) => void; onRemove: () => void }) {
   const offer = offerOf(offers, start);
   const connections = offers.filter((one, at) => offers.findIndex(({ connection }) => connection === one.connection) === at);
   const here = offers.filter(({ connection }) => connection === start.connection);
@@ -82,6 +82,7 @@ export function AppStartFields({ start, offers: { offers, asked, askAgain }, onC
       {offer.settings.map((setting) => <SettingField key={`${offer.connection}/${offer.start}/${setting.key}`} setting={setting} value={start.settings?.[setting.key]} onChange={(value) => set(setting.key, value)} />)}
       {offer.looks && <Field label={t("routines.start.every")}><input type="number" min={LOOK_MINUTES.min} max={LOOK_MINUTES.max} step={1} value={start.everyMinutes ?? LOOK_MINUTES.usual} onChange={(event) => onChange({ ...start, everyMinutes: Number(event.target.value) })} className={`${fieldClass} w-28 tabular-nums`} /></Field>}
     </div>}
+    {offer && bot && <p className="text-[12px] text-ink-secondary">{t("routines.start.whose", { bot, app: connectionName(offer) })}</p>}
     {lost && asked === "asking" && <p className="text-[12px] text-ink-secondary">{t("routines.start.asking")}</p>}
     {lost && asked === "yes" && <p className="text-[12px] text-warning">{t(elsewhere ? "routines.start.connect" : "routines.watch.unavailable", { app: offers.find(({ app }) => app === start.app)?.appName ?? start.app })}</p>}
     {lost && asked === "failed" && <p className="text-[12px] text-warning">{t("routines.start.notAsked")} <button type="button" onClick={askAgain} className="text-accent-text hover:underline">{t("routines.lately.again")}</button></p>}

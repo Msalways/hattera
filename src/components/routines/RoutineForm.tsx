@@ -241,7 +241,7 @@ export function RoutineForm({ routine: given, at: pointedAt, botId, bots, locked
               when: next,
               ...(!live && !limitTouched && next.repeat !== draft.when.repeat ? { timeoutMinutes: next.repeat === "interval" ? INTERVAL_LIMIT_MINUTES : null } : {}),
             })} />}
-            {starts.map((start) => <AppStartFields key={start.id} start={start} offers={offered} onChange={(next) => change({ starts: starts.map((one) => one.id === start.id ? next : one) })} onRemove={() => change(withoutStart(draft, start.id))} />)}
+            {starts.map((start) => <AppStartFields key={start.id} start={start} bot={bot?.name} offers={offered} onChange={(next) => change({ starts: starts.map((one) => one.id === start.id ? next : one) })} onRemove={() => change(withoutStart(draft, start.id))} />)}
             {(fromApp || offers.length > 0) && <div className="flex flex-wrap items-center gap-2">
               {offers.length > 0 && draft.groupId === null && starts.length + (draft.timed ? 1 : 0) < MAX_STARTS && <button type="button" className={add} disabled={!canPin(draft)} onClick={() => change(withStart(draft, draft.timed && (Boolean(live) || fromApp || pointedAt !== undefined || draft.when !== firstWhen)))}>{t("routines.start.add")}</button>}
               {fromApp && !draft.timed && starts.length < MAX_STARTS && <button type="button" className={add} disabled={!canPin(draft)} onClick={() => change(withTime(draft))}>{t("routines.start.addTime")}</button>}

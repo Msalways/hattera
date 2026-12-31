@@ -4482,6 +4482,7 @@
   "routines.when.choose": "Choose when",
   "routines.when.app": "When something new happens in {app}",
   "routines.start.words": "{app}: {what}",
+  "routines.start.whose": "@{bot} gets what is new in {app}.",
   "routines.start.choose": "Choose an app and what has to happen there.",
   "routines.start.add": "Start from an app",
   "routines.start.addTime": "Add a time",

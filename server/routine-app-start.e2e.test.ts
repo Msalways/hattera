@@ -28,7 +28,14 @@ it.skipIf(!process.env.CI)("keeps a routine that starts from an app off without 
     const home = (await wire()).threadId as string;
     await api("PATCH", "/api/config", { features: { routinesInConversation: true } });
 
-    // No app here can start a routine or be read for one yet, so none is offered.
+    // An app Hattera can look into is offered while its connection is on.
+    // Offering asks the app nothing, and no bot has this connection.
+    const offered = async () => (await api("GET", "/api/routines/starts")).starts.map((one: any) => `${one.connection} ${one.start}`);
+    await api("POST", "/api/mcp/servers", { name: "lists", type: "http", url: "https://ai.todoist.net/mcp", headers: {}, bots: [] }, 201);
+    expect(await offered()).toEqual([]);
+    await api("PATCH", "/api/mcp/servers/lists", { enabled: true });
+    expect(await offered()).toEqual(["connection:lists task-added", "connection:lists task-completed", "connection:lists task-commented"]);
+    await api("DELETE", "/api/mcp/servers/lists");
     expect(await api("GET", "/api/routines/starts")).toEqual({ starts: [] });
     expect(await api("GET", "/api/routines/reads")).toEqual({ reads: [] });
     const starts = [{ kind: "app", app: "postbox", start: "mail-arrived", connection: "invented:mine" }];
