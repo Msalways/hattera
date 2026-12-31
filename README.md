@@ -193,7 +193,7 @@ With it on, a lead can:
 
 - **Delegate** a piece of work by saying how hard it is. Hattera picks the model, and records which one was asked for and which one ran.
 - **Run checks** from project test commands, set on the project page in Settings, and report each result as passed, failed, not run or unchecked.
-- **Request a risk-based review** that can send blocking findings back for rework. A bot never reviews its own work, and a review counts only from a model known to be another one.
+- **Request a risk-based review** that can send blocking findings back for rework. A bot never reviews its own work. The check goes to a model at least as strong as the work needs: another maker's first, then another model, and the same model on another bot only when no other can. The result says when that happened.
 - **Merge** its finished pieces: Hattera itself merges the slice worktrees and runs the project's checks after each merge.
 - **Go on at a limit.** When an account reaches its limit, the next model in the level takes over, also from another provider. Work that fails a check moves up a level.
 
@@ -203,6 +203,7 @@ There are five levels: very easy, easy, normal, hard and extra hard. Each is an 
 
 - **Hattera drafts the levels** from the models your accounts offer. You accept the draft or move models under **Settings, Model routing**. What you placed is never moved.
 - **The lead says how hard the work is,** not which model. The first model of that level that can run now gets it.
+- **Only models in your levels get work.** When all of them are at a limit that ends within six hours, the work waits. You can still pick any model yourself for a conversation, also one in no level.
 - **The two easy levels are used only when something will check the result,** and high-risk work never goes below normal.
 - **An account that charges for each use** waits for your yes first, once per account.
 - **New models** join a level with a notice and Undo, or wait for you if you prefer to be asked.
@@ -211,23 +212,23 @@ Hattera counts a result as good only when a check or another bot's review passed
 
 ### Measured: the same team, with and without routing
 
-A team of three bots (Chief, Builder, Verifier) built a web app of seven modules and a server from a spec, then changed it on request. Hidden checks scored both results. Without routing, every bot ran on Sonnet 5.6. With routing, Hattera picked the model for each of ten jobs: Sonnet 5.6 built the app and the change and did one review, Opus 5.6 did two reviews and two rounds of fixes, and Haiku 5.5 did one fix and two reviews.
+**The same app, with up to 67% fewer tokens.** A team of three bots (Chief, Builder, Verifier) built a web app of seven modules and a server from a spec, then changed it on request. Hidden checks scored both results. Without routing, every bot ran on Sonnet 5.6. With routing, Hattera picked the model for each job: Sonnet 5.6 or Opus 5.6 for the building, by how hard it was, and Opus 5.6 for every check.
 
-| | Routing off | Routing on |
-| --- | --- | --- |
-| Hidden checks passed, build and change | 27 of 27, 37 of 37 | 27 of 27, 37 of 37 |
-| **All tokens** | **10.75M** | **6.64M (38% fewer)** |
-| Read again from the engine's cache | 9.90M | 5.69M |
-| New to the engine | 0.64M | 0.75M |
-| Written by the models | 0.21M | 0.20M |
+| | Routing off | Routing on, best run | Routing on, other run |
+| --- | --- | --- | --- |
+| Hidden checks passed, build and change | 27 of 27, 37 of 37 | 27 of 27, 37 of 37 | 27 of 27, 37 of 37 |
+| **All tokens** | **10.75M** | **3.51M (67% fewer)** | **6.55M (39% fewer)** |
+| Read again from the engine's cache | 9.90M | 2.73M | 5.40M |
+| New to the engine | 0.64M | 0.59M | 0.89M |
+| Written by the models | 0.21M | 0.19M | 0.26M |
 
-The saving is in text read again: a routed piece of work starts in a fresh chat, so each step carries about 37% less.
+A routed piece of work starts in a fresh chat, so each step reads about 30% less. In the other run the lead also sent out two extra jobs over harmless review notes, 3.03M tokens. A change made since is meant to stop that. No run has measured it yet.
 
-**What the reviews caught.** In the routed run the Builder reported the change as done, with all 63 of its tests passing. The Verifier then found two defects. One silently duplicated a line when two people had edited the same page. After the fix, the next review found a case where it still happened and sent it back again. The third review passed.
+**What the reviews caught.** In both routed runs the Builder handed in the change as done, and the check sent it back over faults in merging two people's edits. After the fixes, neither finished app gave a silently wrong result in 124,096 generated merges.
 
-**Fewer tokens is not a lower price here.** Opus used 28% of the routed run's tokens, and they cost twice as much as Sonnet's. At Anthropic's list prices of that day the routed run comes to 11 to 16% more, not less.
+**Shorter tool lists.** A bot with three plugins of 30 tools each read about 13,600 tokens of tool definitions at every step on Gemini CLI. It now reads about 5,200 (61% fewer): Hattera lists what fits and lets the bot search the rest. This is estimated from the size of recorded requests.
 
-**What this does not show:** it is one run of each, on 29 December 2026, with Claude models only. It does not separate the effect of fresh chats from that of the models chosen. This compares the team with itself, not with Claude Code alone. [The method, all figures, and how to run it yourself](evals/live/token-bench/README.md#results)
+**What this does not show.** Fewer tokens is not a lower price here: at Anthropic's list prices the routed runs come to about 1.5 and 2 times the run without routing, because Opus does the hard work and the checks. These are two runs with routing (30 and 31 December 2026) and one without (29 December, on an earlier version whose bots had shorter instructions), with Claude models only. Every setup passes all hidden checks, so they do not show which does better work. This compares the team with itself, not with Claude Code alone. [The method, all figures, and how to run it yourself](evals/live/token-bench/README.md#results)
 
 <details>
 <summary>How a delegated result moves through checks and review</summary>
