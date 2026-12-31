@@ -10,6 +10,7 @@ import { waitForExit } from "../testing/cleanup.ts";
 import { childEnv } from "../testing/hattera-env.ts";
 import { PACKS, packOfTool, ROUTINE_PROMPT, shownPacks, type PackReader } from "../packs.ts";
 import { availableTools, catalogProfileFromEnv, shownFrom } from "./agents-catalog.ts";
+import { menuNames } from "../testing/menu-names.ts";
 import { listedTools as list, MORE_TOOLS, openTool as openIn } from "./more-tools.ts";
 
 type Listed = { name: string; description: string; inputSchema: { properties: Record<string, { enum?: string[] }>; required?: string[] } };
@@ -35,7 +36,7 @@ describe("the menu", () => {
       expect(listed(env).slice(0, -1)).toEqual(all.filter((tool) => !waiting.includes(tool.name)));
       const menu = listed(env).at(-1)!;
       expect(menu.name).toBe(MORE_TOOLS);
-      const said = menu.description.split("\n").filter((line) => line.startsWith("- ")).flatMap((line) => line.slice(line.lastIndexOf(": ") + 2).split(", "));
+      const said = menuNames(menu.description);
       expect(said.sort()).toEqual([...waiting].sort());
     }
     // A bot is never told of a tool it does not have.
