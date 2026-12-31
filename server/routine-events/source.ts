@@ -63,6 +63,9 @@ export interface SourceListener {
   arrived(watch: Pick<Watch, "routineId" | "key">, events: FoundEvent[]): void;
   /** The line was broken, or may have been: catch up on every watch. */
   interrupted(): void;
+  /** Somebody changed this connection, or it cannot be said which: what is in
+   * trouble there may be right again. */
+  changed(connection?: string): void;
 }
 
 export interface EventSource {

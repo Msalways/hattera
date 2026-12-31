@@ -2469,7 +2469,10 @@ const mcpOAuth = new McpOAuthManager({
     const parsed = raw === undefined ? null : parseStoredMcpServer(name, raw);
     return parsed?.ok && isRemoteMcpServer(parsed.server) && parsed.server.url === url ? parsed.server.oauth : undefined;
   },
-  onChange: (name) => connections.signInChanged(name),
+  onChange: (name) => {
+    connections.signInChanged(name);
+    lookedInto.changed(name);
+  },
 });
 /** The apps bots are connected to, all through this server
  * (server/connections/gateway.ts). */
@@ -2488,6 +2491,9 @@ const connections = createConnectionGateway({
   working: ({ threadId }) => activeInternalGenerationByThread.has(threadId),
   log: { db: () => currentStore()?.hdb.db ?? null, keepDays: () => boundRetentionDays() },
 });
+/** The apps Hattera looks into itself for the routines that start from them,
+ * over the connections that are on and that the company allows. */
+const lookedInto = new LookingSource({ look: connections.look, servers: () => managedPolicy.filterMcp(customMcpServers(cfg, Object.keys(cfg.mcpServers ?? {}))) });
 // OpenCode reads provider keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) from
 // its environment, as it does in a terminal, but only where that environment
 // is the person's own shell (openCodeProviderKeysAllowed). Wired before the
@@ -2655,6 +2661,7 @@ const companyRuntimeStarted = new Promise<void>(resolve => { companyRuntimeReady
  * inert (null) unless Electron's enrolled parent sends one. */
 const managedPolicy = new ManagedDesktopPolicy({ onChange: () => {
   connections.recheck();
+  lookedInto.changed();
   broadcast({ kind: "config", ...configStatus() });
   resyncOpenCodeProviderKeys();
 } });
@@ -15847,10 +15854,9 @@ function tellRoutineTrouble(routine: Routine, words: string): void {
   const bot = store.bot(routine.botId);
   if (bot) notify(buildNotification("routine-failed", bot, routine.resultsThreadId ?? bot.threadId, `${redactSecretsInText(routine.name)}: ${words}`));
 }
-/** Watches apps for the routines that start from one. Hattera looks into them
- * itself, over the connections that are on and that the company allows. */
+/** Watches apps for the routines that start from one. */
 const routineWatcher = new RoutineWatcher({
-  sources: [new LookingSource({ look: connections.look, servers: () => managedPolicy.filterMcp(customMcpServers(cfg, Object.keys(cfg.mcpServers ?? {}))) })],
+  sources: [lookedInto],
   store: routineEventStore,
   storeFailure: () => storeFailure()?.error,
   onStoreUse: (error) => void recordStoreUse("events of apps", error === null ? null : isDamage(error) ? DAMAGED : error instanceof Error ? error.message : String(error), Date.now()),
@@ -20972,6 +20978,7 @@ function persistMcpServers(next: Record<string, unknown>, botIds: readonly strin
   // when an empty section is omitted by an older config file.
   cfg.mcpServers = next;
   connections.recheck();
+  for (const name of new Set([...Object.keys(before), ...Object.keys(next)])) if (JSON.stringify(before[name]) !== JSON.stringify(next[name])) lookedInto.changed(name);
   store.assignMcpServers(removed, []);
   store.assignMcpServers(added, botIds);
 }

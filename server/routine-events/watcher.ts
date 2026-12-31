@@ -97,7 +97,10 @@ export class RoutineWatcher {
     for (const source of options.sources) {
       source.listen?.({
         arrived: (watch, events) => this.arrived(watch, events),
-        interrupted: () => this.catchUpOn(source),
+        interrupted: () => this.catchUpOn((row) => row.broken || sourceOf([source], row.start) !== undefined),
+        // Only what is in trouble, and only once it can be looked at again.
+        changed: (connection) => this.catchUpOn((row) => !row.broken && row.failures > 0 && sourceOf([source], row.start) !== undefined
+          && (connection === undefined || row.start.connection === connection) && source.health(row) === null),
       });
     }
   }
@@ -521,8 +524,11 @@ export class RoutineWatcher {
   }
 
   private lookFailed(store: RoutineEventStore, watch: WantedWatch, row: WatchRow, { why, retryAfterMs }: WatchProblem): void {
-    const now = this.now();
-    const failed = store.failed(watch, why, now, now + Math.max(waitAfter(row.failures + 1, sourceOf(this.options.sources, watch.start)?.arrives(watch.start) ? MINUTE : everyOf(watch)), retryAfterMs ?? 0));
+    const now = this.now(), noted = store.watch(watch)?.nextLookAt;
+    // Something said to look again while this look was under way. It may have
+    // seen only what was before, so that still counts.
+    const again = why !== "busy" && noted !== undefined && noted !== row.nextLookAt;
+    const failed = store.failed(watch, why, now, again ? now : now + Math.max(waitAfter(row.failures + 1, sourceOf(this.options.sources, watch.start)?.arrives(watch.start) ? MINUTE : everyOf(watch)), retryAfterMs ?? 0));
     if (!failed) return;
     const certain = !PASSES.has(why) || failed.failures >= TOLD_AFTER_LOOKS || now - failed.failingSince! >= TOLD_AFTER_MS;
     if (!certain) return;
@@ -565,13 +571,14 @@ export class RoutineWatcher {
     }
     void this.startWaiting(store, row.routineId);
   }
-  private catchUpOn(source: EventSource): void {
+  /** Never where the app asked to be left alone for a while. */
+  private catchUpOn(which: (row: WatchRow) => boolean): void {
     const store = this.options.store();
     if (!store || this.halted) return;
     let rows: WatchRow[];
     try { rows = store.watches(); }
     catch (error) { return this.lookEverywhere(error); }
-    this.lookAgain(store, rows.filter((row) => (row.broken || sourceOf([source], row.start)) && row.failure !== "busy"));
+    this.lookAgain(store, rows.filter((row) => row.failure !== "busy" && which(row)));
   }
   private lookAgain(store: RoutineEventStore, rows: WatchRow[]): void {
     try { for (const row of rows) store.lookSoon(row, this.now()); }

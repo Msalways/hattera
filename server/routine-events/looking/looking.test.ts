@@ -57,13 +57,13 @@ function harness(rows: readonly ListRow[] = ROWS) {
     /** Throws in place of an answer, or answers itself. */
     instead: undefined as ((call: { connection: string; tool: string; args: Record<string, unknown>; nth: number }) => unknown) | undefined,
     told: [] as string[], refused: [] as string[], store: new RoutineEventStore(db), db,
-    manager: undefined as unknown as RoutineManager, watcher: undefined as unknown as RoutineWatcher,
+    manager: undefined as unknown as RoutineManager, watcher: undefined as unknown as RoutineWatcher, source: undefined as unknown as LookingSource,
     add(name: string, count: number, at: number, every = 0, more: Partial<Thing> = {}) {
       const list = h.things[name]!;
       for (let n = 0; n < count; n++) list.push({ id: `${name}-${list.length}`, made: at + h.ahead + n * every, ...more });
     },
     open() {
-      const source = new LookingSource({
+      const source = h.source = new LookingSource({
         rows, now: () => h.now, servers: () => h.servers, mostMs: 300,
         look: async (connection, tool, _signal, work) => {
           if (!h.servers[connection]) throw new NotLooked("gone");
@@ -520,6 +520,87 @@ describe("a look", () => {
     h.servers.tasks = its!;
     await h.go(4 * HOUR);
     expect(h.manager.listRuns()).toHaveLength(6);
+  });
+
+  describe("when the connection is there again after three hours", () => {
+    /** The next round is due ten seconds later, long before the pause is over. */
+    const again = async (h: ReturnType<typeof harness>, id: string, name?: string) => {
+      const calls = h.calls.length;
+      h.source.changed(name);
+      await h.go(10 * SECOND, 10 * SECOND);
+      expect(h.calls.length).toBeGreaterThan(calls);
+      expect(h.one(id).notWatching ?? null).toBeNull();
+      expect(h.outcome(id, "tasks-0")).toBe("started");
+    };
+    it.each([["it was switched off", "tasks"], ["the company's policy did not allow it", undefined]])("looks at once: %s", async (_, name) => {
+      const h = harness(), id = await h.on(tasks), its = h.servers.tasks!;
+      delete h.servers.tasks;
+      await h.go(3 * HOUR);
+      h.add("tasks", 1, h.now - MINUTE);
+      h.servers.tasks = its;
+      await again(h, id, name);
+    });
+    it("looks at once after a new sign-in, though the app said no a moment ago", async () => {
+      const h = harness(), id = await h.on(tasks);
+      h.instead = () => { throw new NotLooked("signed-out"); };
+      await h.go(3 * HOUR);
+      const calls = h.calls.length;
+      while (h.calls.length === calls) await h.go(10 * SECOND, 10 * SECOND);
+      h.add("tasks", 1, h.now - MINUTE);
+      h.instead = undefined;
+      await again(h, id, "tasks");
+    });
+    it("looks once more when it is there again while a look still fails", async () => {
+      const h = harness(), id = await h.on(tasks);
+      h.instead = () => { throw new NotLooked("signed-out"); };
+      await h.go(3 * HOUR);
+      h.add("tasks", 1, h.now - MINUTE);
+      let there = false;
+      h.instead = () => {
+        if (there) return undefined;
+        there = true;
+        h.source.changed("tasks");
+        throw new NotLooked("signed-out");
+      };
+      while (!there) await h.go(7 * SECOND, 7 * SECOND);
+      await h.go(10 * SECOND, 10 * SECOND);
+      expect(h.outcome(id, "tasks-0")).toBe("started");
+    });
+    it("does not look for a routine that is well, for another connection, for an app that asked for the wait, or while it is still off", async () => {
+      const h = harness();
+      await h.on(tasks);
+      let calls = h.calls.length;
+      while (h.calls.length === calls) await h.go(10 * SECOND, 10 * SECOND);
+      calls = h.calls.length;
+      h.source.changed("tasks");
+      await h.go(20 * SECOND, 10 * SECOND);
+      expect(h.calls).toHaveLength(calls);
+      h.instead = () => { throw new NotLooked("signed-out"); };
+      await h.go(HOUR);
+      const failed = h.calls.length;
+      h.source.changed("code");
+      await h.go(20 * SECOND, 10 * SECOND);
+      expect(h.calls).toHaveLength(failed);
+
+      const busy = harness();
+      await busy.on(tasks);
+      busy.instead = () => { throw new ConnectionCallError("unavailable", -32603, "no", { status: 429, retryAfterMs: 2 * HOUR }); };
+      await busy.go(6 * MINUTE);
+      const asked = busy.calls.length, { failures: waits } = busy.store.watches()[0]!;
+      busy.source.changed("tasks");
+      await busy.go(20 * SECOND, 10 * SECOND);
+      expect(busy.calls).toHaveLength(asked);
+      expect(busy.store.watches()[0]!.failures).toBe(waits);
+
+      const off = harness();
+      await off.on(tasks);
+      delete off.servers.tasks;
+      await off.go(HOUR);
+      const { failures } = off.store.watches()[0]!;
+      off.source.changed("tasks");
+      await off.go(20 * SECOND, 10 * SECOND);
+      expect(off.store.watches()[0]!.failures).toBe(failures);
+    });
   });
 
   it("does not go to another app that got the connection's name", async () => {

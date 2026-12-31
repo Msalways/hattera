@@ -7,7 +7,7 @@ import { LOOK_MINUTES, type AppStart, type OfferedStart } from "../../../shared/
 import type { AskApp, ConnectionGateway } from "../../connections/gateway.ts";
 import { ConnectionCallError, NotLooked } from "../../connections/types.ts";
 import type { McpServerSpec } from "../../contracts.ts";
-import { type EventSource, type Look, type Watch, WatchProblem } from "../source.ts";
+import { type EventSource, type Look, type SourceListener, type Watch, WatchProblem } from "../source.ts";
 import { type AskPage, type InTime, type Read, readFirst, readLately, readMark, readNext } from "./read.ts";
 import { LIST_ROWS, type ListRow } from "./rows.ts";
 
@@ -46,6 +46,8 @@ export class LookingSource implements EventSource {
    * routine there waits for it: to nothing at all, or only to what is older. */
   private readonly silent = new Map<string, { until: number; wholly: boolean }>();
 
+  private listener: SourceListener | undefined;
+
   constructor(options: LookingOptions) {
     this.options = options;
     this.rows = options.rows ?? LIST_ROWS;
@@ -63,6 +65,16 @@ export class LookingSource implements EventSource {
   /** Known without asking: it is off, gone or not allowed, or its name is
    * another app's now. */
   health({ start }: Watch): "gone" | null { return this.place(start) ? null : "gone"; }
+  listen(listener: SourceListener): void { this.listener = listener; }
+  /** This connection was switched on or off, edited or signed in to anew, or,
+   * without a name, what the company allows changed. What it said before says
+   * nothing any more; only a wait that the app asked for stays. */
+  changed(name?: string): void {
+    this.answers.clear();
+    if (name === undefined) this.silent.clear();
+    else this.silent.delete(name);
+    this.listener?.changed(name === undefined ? undefined : `${this.id}:${name}`);
+  }
   async stop(): Promise<void> { /* Nothing was set up there. */ }
 
   begin(watch: Watch, signal: AbortSignal): Promise<Look> {
