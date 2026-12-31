@@ -214,7 +214,7 @@ reviewer checks.
 ```sh
 pnpm exec vitest run server/routing/hand-in.test.ts server/lead-review/script-note.test.ts server/hooks/hattera-hook.test.ts server/drivers/pi-mcp-extension.test.ts
 pnpm exec vitest run server/drivers/claude.test.ts server/drivers/codex.test.ts server/drivers/pi.test.ts server/drivers/openai-chat-tools.test.ts -t "ends with the result it handed in|end with its result"
-pnpm exec vitest run server/routing/hold.test.ts server/routing/keep-reviewer.test.ts server/routing/second-review.test.ts server/routing/notes.test.ts
+pnpm exec vitest run server/routing/hold.test.ts server/routing/second-review.test.ts server/routing/notes.test.ts
 pnpm exec vitest run server/routing/review-chain.test.ts server/routing/review-group.test.ts server/routing/failures.test.ts server/routing/queue.test.ts
 ```
 
