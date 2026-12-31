@@ -9,6 +9,8 @@ import type { HdbMigration } from "../migrate.ts";
 export const migration0110ReviewedByAnotherBot: HdbMigration = {
   number: 110,
   name: "0110_reviewed_by_another_bot",
+  additive: true,
+  refill: "UPDATE review_runs SET other_bot = 1 WHERE independence = 'independent' AND other_bot IS NULL",
   sql: `
     ALTER TABLE review_runs ADD COLUMN other_bot INTEGER
       CHECK (other_bot IS NULL OR (step = 'review' AND other_bot IN (0, 1)));

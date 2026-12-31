@@ -4,7 +4,8 @@
 // commit with FULL. Before any pending migration on an existing database a
 // VACUUM INTO copy goes to backups/, once for an update that fails at every
 // start. A database newer than the code is
-// refused before anything is written. Each open records a boot; close marks
+// refused before anything is written, unless a later Hattera only added to it
+// (migrate.ts, `additive`). Each open records a boot; close marks
 // it clean.
 //
 // node:sqlite facts this relies on (rnd/spikes/SP-1-node-sqlite.md): foreign
@@ -17,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { migrationCopyOf, migrationCopyStem, pruneMigrationCopies, vacuumInto } from "./backup.ts";
 import { COPY_TAKEN, DAMAGED, isDamage } from "./damage.ts";
-import { applyPending, checkMigrationList, HdbOpenError, pendingMigrations, schemaVersion, verifyApplied, type HdbMigration } from "./migrate.ts";
+import { applyPending, checkMigrationList, HdbOpenError, needsUpdate, refill, schemaVersion, verifyApplied, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { assertRoom, NEW_STORE } from "./room.ts";
 import { ulid } from "./ulid.ts";
@@ -79,7 +80,7 @@ export function openHdb(options: OpenHdbOptions): Hdb {
     } catch {
       // Permissions are best effort on file systems that do not keep them.
     }
-    const updates = applied.size > 0 && pendingMigrations(migrations, applied).length > 0;
+    const updates = applied.size > 0 && needsUpdate(db, migrations, applied);
     let backupFile: string | null = null;
     if (updates) {
       backupFile = migrationCopyOf(db, options.dataDir);
@@ -97,6 +98,7 @@ export function openHdb(options: OpenHdbOptions): Hdb {
       if (!backupFile || !(error instanceof HdbOpenError)) throw error;
       throw new HdbOpenError(error.code, `${error.message} ${COPY_TAKEN} ${backupFile}.`, { cause: error.cause, backupFile });
     }
+    refill(db, migrations);
     if (backupFile) pruneMigrationCopies(options.dataDir, backupFile);
     const startedAt = now().getTime();
     const bootId = ulid(startedAt);

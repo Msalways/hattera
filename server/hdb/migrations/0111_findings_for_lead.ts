@@ -8,6 +8,7 @@ import type { HdbMigration } from "../migrate.ts";
 export const migration0111FindingsForLead: HdbMigration = {
   number: 111,
   name: "0111_findings_for_lead",
+  additive: true,
   sql: `
     ALTER TABLE review_findings ADD COLUMN for_lead TEXT CHECK (for_lead IS NULL OR for_lead IN ('unclear', 'outside'));
   `,

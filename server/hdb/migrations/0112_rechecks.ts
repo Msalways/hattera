@@ -8,6 +8,7 @@ import type { HdbMigration } from "../migrate.ts";
 export const migration0112Rechecks: HdbMigration = {
   number: 112,
   name: "0112_rechecks",
+  additive: true,
   sql: `
     ALTER TABLE review_runs ADD COLUMN recheck INTEGER NOT NULL DEFAULT 0
       CHECK (recheck = 0 OR (step = 'review' AND recheck = 1));

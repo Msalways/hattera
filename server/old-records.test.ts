@@ -136,6 +136,6 @@ it("fits a database that has either of the last two changes and not the other", 
     const { db, timers } = opened(dataDir);
     expect(timers.pending({ kind: "run_resume", ref: "run-1" })).toHaveLength(1);
     for (const kind of TIMER_KINDS) timers.schedule(kind, "each", start);
-    expect(db.prepare("SELECT max(number) AS latest FROM migrations").get()).toEqual({ latest: HDB_MIGRATIONS.at(-1)!.number });
+    expect(db.prepare("SELECT max(number) AS latest FROM (SELECT number FROM migrations UNION ALL SELECT number FROM added_migrations)").get()).toEqual({ latest: HDB_MIGRATIONS.at(-1)!.number });
   }
 });

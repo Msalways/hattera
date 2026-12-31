@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { appendOnlySql, HdbOpenError, openHdb, type Hdb } from "./open.ts";
-import type { HdbMigration } from "./migrate.ts";
+import { sharedVersion, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { createRunStore } from "../routing/runs.ts";
 
@@ -62,8 +62,8 @@ describe("hattera.db open and migrate (P1-01)", () => {
     expect(hdb.file).toBe(join(dataDir, "hattera.db"));
     expect(existsSync(hdb.file)).toBe(true);
     expect(hdb.schemaVersion).toBe(latest);
-    expect(Number((hdb.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version)).toBe(latest);
-    const rows = hdb.db.prepare("SELECT number, name, checksum, app_version FROM migrations ORDER BY number").all();
+    expect(Number((hdb.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version)).toBe(sharedVersion(HDB_MIGRATIONS));
+    const rows = hdb.db.prepare("SELECT number, name, checksum, app_version FROM (SELECT * FROM migrations UNION ALL SELECT * FROM added_migrations) ORDER BY number").all();
     expect(rows.map((row) => row.number)).toEqual(HDB_MIGRATIONS.map((migration) => migration.number));
     expect(rows.every((row) => row.app_version === "9.9.9" && typeof row.checksum === "string" && row.checksum.length === 64)).toBe(true);
     const boots = hdb.db.prepare("SELECT id, app_version, clean_exit FROM boots").all();
@@ -96,7 +96,7 @@ describe("hattera.db open and migrate (P1-01)", () => {
     runs.setReviewState([old], "passed");
     before.close();
     const after = open(dataDir);
-    expect(after.db.prepare("SELECT max(number) AS latest, count(*) FILTER (WHERE number = 99) AS found FROM migrations").get()).toEqual({ latest: Math.max(...HDB_MIGRATIONS.map((migration) => migration.number)), found: 1 });
+    expect(after.db.prepare("SELECT max(number) AS latest, count(*) FILTER (WHERE number = 99) AS found FROM migrations").get()).toEqual({ latest: sharedVersion(HDB_MIGRATIONS), found: 1 });
     const columns = (table: string) => (after.db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((row) => row.name);
     expect(columns("review_runs")).toContain("independence");
     expect(columns("runs")).toEqual(expect.arrayContaining(["merged_at", "merged_into", "model_identity_json"]));
