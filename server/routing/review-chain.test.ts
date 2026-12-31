@@ -876,7 +876,7 @@ describe("a finding that breaks the brief (A1, L6)", () => {
       stopRoutingSpine();
       const real = open();
       const wrong = await stopped(real, [asSent(UNCLEAR), { ...NOTE, severity: "blocking", text: "a race" }]);
-      expect(workSoFar(real, wrong).evidence).toMatchObject({ runId: wrong.id });
+      expect(workSoFar(real, wrong).fix).toMatchObject({ runId: wrong.id });
       expect(matchOutcome(wrong, readMatchFacts(real.hdb.db))).toMatchObject({ outcome: "review_blocked" });
     });
 
@@ -1456,7 +1456,7 @@ describe("rounds: rework, the next review, and the chain's end", () => {
     for (const id of [run.id, reworkRun.id]) expect(spine.runs.get(id)!.reviewState).toBe("passed");
   });
 
-  describe("the rework is work whose result failed a check: it moves up a level", () => {
+  describe("the model that did the work fixes it first; a second failed check moves it up a level", () => {
     const LEVELS_POOL = [entry("acct-a", "alpha-1", "vendor-a", "normal"), entry("acct-b", "beta-1", "vendor-b", "normal"), entry("acct-b", "beta-2", "vendor-b", "hard"), entry("acct-a", "alpha-3", "vendor-a", "extra_hard")];
     /** One rework of high-risk work, and a second one when the first is refused too. */
     async function reworks(at: () => RouterWorld, rounds = 1) {
@@ -1472,25 +1472,52 @@ describe("rounds: rework, the next review, and the chain's end", () => {
       return { spine, run, made, decisions: made.map((rework) => (rework.routeDecisionId ? spine.routeDecisions.get(rework.routeDecisionId) : null)) };
     }
 
-    it("once per failure, to whichever provider stands there, with the decision and the change recorded", async () => {
+    const waitsFor = (spine: RoutingSpine, rework: Run) => {
+      const found = spine.queue.get("run", rework.id);
+      return { target: found?.target, ownChat: (found?.payload as { ownChat?: true } | undefined)?.ownChat };
+    };
+
+    it("first the same model, on the bot that did it, in its own chat: nothing is recorded as a change", async () => {
+      const { spine, run, made } = await reworks(() => world(LEVELS_POOL));
+      expect(made[0]).toMatchObject({ requested: run.requested, selectionSource: run.selectionSource, routeDecisionId: run.routeDecisionId, threadId: null });
+      expect(waitsFor(spine, made[0]!)).toEqual({ target: { kind: "role", id: "builder" }, ownChat: true });
+      expect(spine.modelChanges.list({ scope: "run", scopeId: run.rootRunId })).toEqual([]);
+      expect(spine.runs.transitions(made[0]!.id)[0]!.reason).toContain("It stays on its model: the model that did the work fixes it first.");
+    });
+
+    it("then once per level, to whichever provider stands there, on any bot of the role in a new chat, with the decision and the change recorded", async () => {
       const { spine, run, made, decisions } = await reworks(() => world(LEVELS_POOL), 2);
-      expect(made.map((rework) => [rework.requested.instanceId, rework.requested.model, rework.selectionSource])).toEqual([["acct-b", "beta-2", "recovery"], ["acct-a", "alpha-3", "recovery"]]);
-      expect(decisions).toEqual([
-        expect.objectContaining({ level: "hard", concerns: ["moved-up"], requestedBy: { kind: "system", component: "review-chain" }, constraints: expect.objectContaining({ evidence: expect.objectContaining({ runId: run.id, failed: { instanceId: "acct-a", model: "alpha-1", variant: "" }, level: "normal" }) }) }),
-        expect.objectContaining({ level: "extra_hard", constraints: expect.objectContaining({ evidence: expect.objectContaining({ runId: made[0]!.id, level: "hard" }) }) }),
-      ]);
-      expect(spine.modelChanges.list({ scope: "run", scopeId: run.rootRunId }).map((change) => [change.source, change.from?.model, change.to?.model, change.runId]).sort()).toEqual([
-        ["recovery", "alpha-1", "beta-2", made[0]!.id], ["recovery", "beta-2", "alpha-3", made[1]!.id],
-      ].sort());
-      expect(spine.runs.transitions(made[0]!.id)[0]!.reason).toContain(`Run ${run.id} failed a check at normal, so the work moves up to hard.`);
+      expect(made.map((rework) => [rework.requested.instanceId, rework.requested.model])).toEqual([["acct-a", "alpha-1"], ["acct-b", "beta-2"]]);
+      expect(made[1]!.selectionSource).toBe("recovery");
+      expect(waitsFor(spine, made[1]!)).toEqual({ target: { kind: "role", id: "builder" }, ownChat: undefined });
+      expect(decisions[1]).toMatchObject({ level: "hard", concerns: ["moved-up"], requestedBy: { kind: "system", component: "review-chain" }, constraints: { evidence: { runId: made[0]!.id, failed: { instanceId: "acct-a", model: "alpha-1", variant: "" }, level: "normal" } } });
+      expect(spine.modelChanges.list({ scope: "run", scopeId: run.rootRunId }).map((change) => [change.source, change.from?.model, change.to?.model, change.runId])).toEqual([["recovery", "alpha-1", "beta-2", made[1]!.id]]);
+      expect(spine.runs.transitions(made[1]!.id)[0]!.reason).toContain(`Run ${made[0]!.id} failed a check at normal, so the work moves up to hard.`);
+    });
+
+    it("the model above has its own fix before the work moves again", async () => {
+      const { spine, run, made } = await reworks(() => world(LEVELS_POOL), 2);
+      runQueued(spine, made[1]!.id, "builder-bot", result({ summary: "try 2" }));
+      runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", changes([{ ...BLOCKING, text: "problem 3" }]));
+      expect(workSoFar(spine, spine.runs.get(made[1]!.id)!)).toMatchObject({ fix: { runId: made[1]!.id, level: "hard" }, reached: "hard" });
+    });
+
+    it("another model of the level takes the first fix while the one that did it cannot run, and its failure is the second", async () => {
+      const without = () => ({ ...world(LEVELS_POOL), pool: poolOf(LEVELS_POOL.map((found) => (found.model === "alpha-1" ? { ...found, usable: false, whyNot: "needs-yes" as const } : found))) });
+      const { made, decisions } = await reworks(without, 2);
+      expect(made.map((rework) => rework.requested.model)).toEqual(["beta-1", "beta-2"]);
+      expect(decisions[0]).toMatchObject({ level: "normal", concerns: [] });
+      expect(decisions[1]).toMatchObject({ level: "hard", concerns: ["moved-up"] });
     });
 
     it("stays where it is, saying why: Hattera's own levels, nothing above that can run, no known other model at the top", async () => {
       const reasonOf = async (at: () => RouterWorld) => {
-        const { spine, run, made } = await reworks(at);
-        expect(made[0]).toMatchObject({ requested: run.requested, selectionSource: run.selectionSource, routeDecisionId: run.routeDecisionId });
+        const { spine, run, made } = await reworks(at, 2);
+        expect(made[1]).toMatchObject({ requested: run.requested, selectionSource: run.selectionSource, routeDecisionId: run.routeDecisionId });
+        // Going on in that chat failed once: the second try starts a new one.
+        expect(waitsFor(spine, made[1]!)).toEqual({ target: { kind: "role", id: "builder" }, ownChat: undefined });
         expect(spine.modelChanges.list({ scope: "run", scopeId: run.rootRunId })).toEqual([]);
-        const { reason } = spine.runs.transitions(made[0]!.id)[0]!;
+        const { reason } = spine.runs.transitions(made[1]!.id)[0]!;
         stopRoutingSpine();
         return reason;
       };
@@ -1502,16 +1529,16 @@ describe("rounds: rework, the next review, and the chain's end", () => {
 
     it("at the top, to another provider's model there that is known to be another one", async () => {
       const top = [["acct-a", "alpha-1", "vendor-a"], ["acct-b", "beta-1", "vendor-b"], ["acct-c", "gamma-1", "vendor-c"]].map(([account, model, vendor]) => ({ ...entry(account!, model!, vendor!, "normal"), identity: known(model!) }));
-      const { made, decisions } = await reworks(() => world(top));
-      expect(made[0]!.requested).toMatchObject({ instanceId: "acct-b", model: "beta-1" });
-      expect(decisions[0]).toMatchObject({ level: "normal", concerns: ["moved-up"], why: expect.stringContaining("Another model there takes it.") });
+      const { made, decisions } = await reworks(() => world(top), 2);
+      expect(made[1]!.requested).toMatchObject({ instanceId: "acct-b", model: "beta-1" });
+      expect(decisions[1]).toMatchObject({ level: "normal", concerns: ["moved-up"], why: expect.stringContaining("Another model there takes it.") });
     });
 
     it("moves up to the only other model too: the next review has a model of that level, on another bot", async () => {
       const two = [["acct-a", "alpha-1", "vendor-a", "normal"], ["acct-b", "beta-2", "vendor-b", "hard"]].map(([account, model, vendor, level]) => ({ ...entry(account!, model!, vendor!, level!), identity: known(model!) }));
-      const { spine, run, made } = await reworks(() => world(two));
-      expect(made[0]!.requested).toMatchObject({ instanceId: "acct-b", model: "beta-2" });
-      runQueued(spine, made[0]!.id, "builder-bot", result({ summary: "fixed" }));
+      const { spine, run, made } = await reworks(() => world(two), 2);
+      expect(made[1]!.requested).toMatchObject({ instanceId: "acct-b", model: "beta-2" });
+      runQueued(spine, made[1]!.id, "builder-bot", result({ summary: "fixed" }));
       const next = await ensureReview(spine, context(two), run.id);
       expect(next).toMatchObject({ kind: "queued" });
       expect(spine.runs.get((next as { runId: string }).runId)!.requested.model).toBe("beta-2");

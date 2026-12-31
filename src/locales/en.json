@@ -1225,7 +1225,7 @@
   "settings.routing.models.nothingRunsHow": "Sign in to an account under Model providers, or answer the question about money below if there is one.",
   "settings.routing.models.byHattera": "Below is Hattera's draft. Your bots already work without it. Accept it, or move a model and it becomes yours.",
   "settings.routing.models.accept": "Use this setup",
-  "settings.routing.models.accepted": "This setup is yours now. Work that fails a check moves up a level.",
+  "settings.routing.models.accepted": "This setup is yours now. The model that did the work fixes what a check finds; when that fails a check too, the work moves up a level.",
   "settings.routing.models.none": "No models yet. Sign in to an account, and its models show here.",
   "settings.routing.models.allRemoved": "You removed every model. Restore one below.",
   "settings.routing.models.openAccounts": "Open Model providers",
@@ -6428,6 +6428,6 @@
   "settings.alwaysAllowed.removeThreadTool": "Remove {key} from what the conversation {title} may always do",
   "settings.routing.lead.needsYes": "waits for your yes to spend money",
   "settings.routing.report.byRole": "Runs by role",
-  "settings.routing.models.how": "The words in quotes are what a bot reads to judge how hard work is before it hands it out. In a level, the next model takes over when one is at its limit. Work that fails a check moves up a level.",
+  "settings.routing.models.how": "The words in quotes are what a bot reads to judge how hard work is before it hands it out. In a level, the next model takes over when one is at its limit. The model that did the work fixes what a check finds; when that fails a check too, the work moves up a level.",
   "settings.routing.models.howDraft": "The words in quotes are what a bot reads to judge how hard work is before it hands it out. In a level, the next model takes over when one is at its limit."
 }

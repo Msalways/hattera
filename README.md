@@ -195,7 +195,7 @@ With it on, a lead can:
 - **Run checks** from project test commands, set on the project page in Settings, and report each result as passed, failed, not run or unchecked.
 - **Request a risk-based review** that can send blocking findings back for rework. A bot never reviews its own work. The check goes to a model at least as strong as the work needs: another maker's first, then another model, and the same model on another bot only when no other can. The result says when that happened.
 - **Merge** its finished pieces: Hattera itself merges the slice worktrees and runs the project's checks after each merge.
-- **Go on at a limit.** When an account reaches its limit, the next model in the level takes over, also from another provider. Work that fails a check moves up a level.
+- **Go on at a limit.** When an account reaches its limit, the next model in the level takes over, also from another provider. The model that did the work fixes what a check finds; when that fails a check too, the work moves up a level.
 
 ### How Hattera picks a model
 

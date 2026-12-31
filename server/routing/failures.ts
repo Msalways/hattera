@@ -23,8 +23,9 @@
 // - `checks_failed` (unstructured.ts, C12): a worker that ended without
 //   submit_result left commits, and the project's tests Hattera ran on that
 //   committed head did not pass: what a refused "done" is for a worker that
-//   cannot call submit_result. Back to the lead with the check output. Its
-//   work moves up a level when it is handed out again (router.ts).
+//   cannot call submit_result. Back to the lead with the check output. The
+//   model that did it fixes it when it is handed out again, and the work moves
+//   up a level when that fails too (router.ts).
 // - `review_blocked` (review-chain.ts): the run succeeded, but blocking
 //   review findings survived the chain's rework rounds. It is an outcome
 //   class, not a status: the run keeps its result and reads review state

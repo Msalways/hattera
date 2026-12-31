@@ -329,7 +329,7 @@ describe("delegated run failures (P1-16)", () => {
     expect(checkRedo("no-such-run", spine.runs, () => ({})).ok).toBe(false);
   });
 
-  it("a result that failed Hattera's own tests moves the redo one level up; a worker that only says it failed moves nothing", () => {
+  it("a result that failed Hattera's own tests is fixed by the model that did it, and a second failure moves the redo one level up; a worker that only says it failed counts for nothing", () => {
     const spine = spineWithPool();
     const lead = { botId: "lead" };
     const redoOf = (runId: string) => {
@@ -339,8 +339,11 @@ describe("delegated run failures (P1-16)", () => {
     };
     const again = (runId: string, more: Partial<DelegateRequest> = {}) => routeSelection(brief({ previousRun: runId, ...more }), world(spine), roles(spine), lead, facts, redoOf(runId));
     const FAILED_TESTS = { kind: "failed", sha: "a".repeat(40), command: "test", exitCode: 1 } as never;
-    const ended = (instanceId: string, threadId: string, said: "tests" | "worker", request = brief()) => {
-      const run = delegated(spine, instanceId, threadId, request);
+    const ended = (instanceId: string, threadId: string, said: "tests" | "worker", request = brief(), previousRunId?: string) => {
+      const run = previousRunId
+        ? spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId, requested: { instanceId, model: "model-x" }, selectionSource: "router_top", request, previousRunId, requester: { botId: "lead", threadId: "lead-thread" } })
+        : delegated(spine, instanceId, threadId, request);
+      if (previousRunId) spine.delegations.starting(threadId);
       if (said === "worker") {
         spine.delegations.submit(threadId, "worker", { status: "failed", summary: "The types would not line up.", artifacts: [], openQuestions: [], proposedSplit: [] });
         settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" });
@@ -353,14 +356,20 @@ describe("delegated run failures (P1-16)", () => {
     expect(spine.runs.get(word)).toMatchObject({ status: "failed", failureClass: "worker_reported" });
     expect(again(word)).toMatchObject({ ok: true, value: { decision: { chosen: { level: "normal" }, concerns: [] } } });
 
-    const tested = ended("acct-a", "thread-2", "tests");
+    const once = ended("acct-a", "thread-2", "tests");
+    expect(again(once)).toMatchObject({ ok: true, value: { selection: { instanceId: "acct-a" }, decision: { level: "normal", concerns: [], constraints: { fix: { runId: once, failed: keyOf("acct-a"), level: "normal" } },
+      why: expect.stringContaining(`Run ${once} failed a check, so the model that did it fixes it`) } } });
+    // A stronger one needs the second failure, and the refusal says so.
+    expect(again(once, { selection: { instanceId: "acct-p", model: "model-x" }, reason: "to be safe" })).toMatchObject({ ok: false, error: expect.stringContaining(`The model that did run ${once} fixes it first`) });
+
+    const tested = ended("acct-a", "thread-2b", "tests", brief(), once);
     expect(again(tested)).toMatchObject({ ok: true, value: { selection: { instanceId: "acct-p" }, decision: {
-      level: "hard", concerns: ["moved-up"], reason: null, constraints: { failed: [{ key: keyOf("acct-a") }], evidence: { runId: tested, failed: keyOf("acct-a"), level: "normal" } }, why: expect.stringContaining(`Run ${tested} failed a check at normal, so the work moves up to hard.`),
+      level: "hard", concerns: ["moved-up"], reason: null, constraints: { failed: [{ key: keyOf("acct-a") }, { key: keyOf("acct-a") }], evidence: { runId: tested, failed: keyOf("acct-a"), level: "normal" } }, why: expect.stringContaining(`Run ${tested} failed a check at normal, so the work moves up to hard.`),
     } } });
     // The lead may still name an entry below the level it moved to.
     expect(again(tested, { selection: { instanceId: "acct-b", model: "model-x" }, reason: "the brief is sharper now" })).toMatchObject({ ok: true, value: { decision: { chosen: { level: "normal" } } } });
     // Easy work that failed goes one level up, not two.
-    const easy = ended("acct-c", "thread-3", "tests", brief({ difficulty: "easy" }));
+    const easy = ended("acct-c", "thread-3b", "tests", brief({ difficulty: "easy" }), ended("acct-c", "thread-3", "tests", brief({ difficulty: "easy" })));
     expect(again(easy, { difficulty: "easy" })).toMatchObject({ ok: true, value: { decision: { level: "normal" } } });
   });
 
@@ -486,22 +495,36 @@ describe("delegated run failures (P1-16)", () => {
         return { id: run.id, decision: routed.value.decision! };
       };
       const first = handOut("normal", null, "failed");
-      const again = handOut("normal", first.id, "done");
-      expect(again.decision).toMatchObject({ level: "hard", concerns: ["moved-up"], constraints: { evidence: { runId: first.id } } });
+      const fixed = handOut("normal", first.id, "failed");
+      expect(fixed.decision).toMatchObject({ level: "normal", chosen: { instanceId: "acct-a" }, concerns: [], constraints: { fix: { runId: first.id } } });
+      const again = handOut("normal", fixed.id, "done");
+      expect(again.decision).toMatchObject({ level: "hard", concerns: ["moved-up"], constraints: { evidence: { runId: fixed.id } } });
       // The work stands: what follows is a change to it, as hard as the lead says.
       const wording = handOut("easy", again.id, "failed");
       expect(wording.decision).toMatchObject({ level: "easy", chosen: { instanceId: "acct-c" }, concerns: [], constraints: { anew: true } });
       for (const old of ["evidence", "failed", "reached"]) expect(wording.decision.constraints).not.toHaveProperty(old);
       // It counts its own failures from there.
-      const redone = handOut("easy", wording.id, "failed");
-      expect(redone.decision).toMatchObject({ level: "normal", concerns: ["moved-up"], constraints: { evidence: { runId: wording.id }, failed: [{ key: keyOf("acct-c") }] } });
+      const mended = handOut("easy", wording.id, "failed");
+      expect(mended.decision).toMatchObject({ level: "easy", concerns: [], constraints: { fix: { runId: wording.id } } });
+      const redone = handOut("easy", mended.id, "failed");
+      expect(redone.decision).toMatchObject({ level: "normal", concerns: ["moved-up"], constraints: { evidence: { runId: mended.id }, failed: [{ key: keyOf("acct-c") }, { key: keyOf("acct-c") }] } });
       // A smaller piece of work that failed starts at its own level too.
       expect(handOut("very_easy", redone.id, "done").decision).toMatchObject({ constraints: { anew: true }, concerns: ["fallback"] });
-      // As hard as before after a failure, or without a word: another try, which moves up.
+      // As hard as before after a failure, or without a word: the model that did it fixes it, and a second failure moves up. Said to be harder, it goes there.
       for (const said of ["normal", "hard", undefined] as const) {
         const other = handOut("normal", null, "failed");
-        expect(handOut(said, other.id, "done").decision.constraints).toMatchObject({ evidence: { runId: other.id } });
+        const mend = handOut(said, other.id, "failed");
+        expect(mend.decision).toMatchObject({ level: said ?? "normal", constraints: { fix: { runId: other.id } } });
+        expect(handOut(said, mend.id, "done").decision).toMatchObject({ level: said === "hard" ? "extra_hard" : "hard", constraints: { evidence: { runId: mend.id } } });
       }
+      // A fix that stands is over: what follows without a word stays there, and is no fix of the old failure.
+      const passed = handOut("normal", handOut("normal", null, "failed").id, "done");
+      const next = handOut(undefined, passed.id, "done").decision;
+      expect(next).toMatchObject({ level: "normal", concerns: [] });
+      for (const old of ["fix", "evidence", "failed"]) expect(next.constraints).not.toHaveProperty(old);
+      // Nor does the old failure count when what follows fails for the first time.
+      const follow = handOut(undefined, handOut("normal", handOut("normal", null, "failed").id, "done").id, "failed");
+      expect(handOut(undefined, follow.id, "done").decision).toMatchObject({ level: "normal", constraints: { fix: { runId: follow.id } } });
     });
 
     it("what the lead reads of a failure and of a refused recovery names no model and no account; a screen is told which model each id is", () => {

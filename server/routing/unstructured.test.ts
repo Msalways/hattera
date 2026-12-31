@@ -98,7 +98,7 @@ describe("an engine with no submit_result that left commits (C12)", () => {
     const ended = spine.runs.get(run.id)!;
     expect(ended).toMatchObject({ status: "failed", failureClass: CHECKS_FAILED_CLASS, reviewState: "none" });
     expect(ended.result).toMatchObject({ status: "unstructured", checks: [{ kind: "test", passed: false }] });
-    expect(workSoFar(spine, ended)).toMatchObject({ evidence: { runId: run.id, level: "normal" }, failed: [{ key: { instanceId: ended.requested.instanceId } }] });
+    expect(workSoFar(spine, ended)).toMatchObject({ fix: { runId: run.id, level: "normal", failed: { instanceId: ended.requested.instanceId } } });
     expect(spine.chains.get(run.id)).toBeNull();
     expect(settled).toMatchObject({ ok: false, failure: expect.stringContaining(`Delegated run failed (${CHECKS_FAILED_CLASS})`) });
     expect(settled!.failure).toContain("test: failed (exit 1)");
