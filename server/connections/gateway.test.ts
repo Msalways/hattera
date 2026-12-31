@@ -16,6 +16,7 @@ import { openHdb } from "../hdb/open.ts";
 import { RemoteMcpClient } from "../mcp-http.ts";
 import { McpOAuthManager } from "../mcp-oauth.ts";
 import { setCliWorkspaceEnv } from "../procs.ts";
+import { LookingSource } from "../routine-events/looking/source.ts";
 import type { BotRecord } from "../store.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { startFakeHttpMcp, type FakeHttpMcp, type FakeHttpMcpOptions } from "../testing/fake-http-mcp-server.ts";
@@ -733,6 +734,30 @@ describe("a look of Hattera's own", () => {
     expect(onlyReads("code", at("https://api.githubcopilot.com/mcp"), { name: "list_pull_requests", ...marked })).toBe(true);
     // On a reviewed list the list decides, not the name.
     expect(onlyReads("code", at("https://api.githubcopilot.com/mcp"), { name: "list_everything", ...marked })).toBe(false);
+  });
+
+  it("feeds the routines that start from an app: one listing and one call for all of them, and the reason when it fails", async () => {
+    const time = Date.now() - 60_000, item = (id: string, minutes: number) => ({ id, made: new Date(time - minutes * 60_000).toISOString() });
+    let notes: unknown = [item("b", 1), item("a", 2)], refusal: { code: number; message: string } | undefined;
+    const docs = await wiki([READS], { callResult: () => ({ content: [], structuredContent: { notes } }), callError: () => refusal });
+    const source = new LookingSource({ look: gateway.look, servers: () => configured, rows: [{
+      host: new URL(docs.url).host, app: "wiki", appName: "Wiki", start: "written", words: "a note is written", settings: [], tool: "list_notes", fixed: { sort: "made" },
+      kind: "newest", next: { page: "page" }, size: 100, items: ["notes"], name: [["id"]], time: ["made"], fields: [],
+    }] });
+    const [offer] = await source.starts();
+    expect([offer?.connection, docs.initializes]).toEqual(["connection:docs", []]);
+    const watch = { routineId: "r", key: "k", start: { kind: "app" as const, id: "s", app: "wiki", connection: "connection:docs", start: "written" } };
+    const { events, bookmark } = await source.begin(watch, soon());
+    expect(events.map(({ key }) => key)).toEqual(["b", "a"]);
+    notes = [item("c", 0), item("b", 1), item("a", 2)];
+    const before = { calls: docs.calls.length, lists: docs.toolsLists };
+    const looks = await Promise.all([1, 2, 3].map(() => source.catchUp(watch, bookmark, soon())));
+    expect(looks.map(({ events: found }) => found.map(({ key }) => key))).toEqual(Array(3).fill(["c", "b", "a"]));
+    expect([docs.calls.length - before.calls, docs.toolsLists - before.lists]).toEqual([1, 1]);
+    refusal = { code: -32000, message: "no" };
+    await expect(source.begin(watch, soon())).rejects.toMatchObject({ why: "error" });
+    configured = {};
+    await expect(source.begin(watch, soon())).rejects.toMatchObject({ why: "gone" });
   });
 
   it("does not go on with another app that got the name in the middle of it", async () => {

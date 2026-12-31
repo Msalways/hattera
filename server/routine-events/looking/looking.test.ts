@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AppStart } from "../../../shared/routine-starts.ts";
 import type { RoutineInput } from "../../../shared/routines.ts";
+import { onlyReads } from "../../connections/gateway.ts";
 import { ConnectionCallError, NotLooked } from "../../connections/types.ts";
 import type { McpServerSpec } from "../../contracts.ts";
 import { openHdb } from "../../hdb/open.ts";
@@ -153,9 +154,10 @@ describe("a burst that one look cannot read", () => {
   it("and a second one while the first is still open make one open stretch, and all of both is read", async () => {
     const h = harness();
     const id = await h.on(tasks);
-    await h.go(MINUTE);
-    h.add("tasks", 900, h.now, 50);
+    await h.go(6 * MINUTE);
+    h.add("tasks", 900, h.now - 5 * MINUTE, 330);
     await h.go(5 * MINUTE);
+    expect(h.mark().open).toBeDefined();
     h.add("tasks", 900, h.now, 50);
     await h.go(40 * MINUTE);
     every(h, id, "tasks", 0);
@@ -183,6 +185,20 @@ describe("a burst that one look cannot read", () => {
     await h.go(25 * MINUTE);
     every(h, id, "tasks", 0);
     expect(h.missed(id)).toBeUndefined();
+  });
+
+  it("goes on with what is open while 450 new ones come between every two looks", async () => {
+    const h = harness();
+    const id = await h.on(tasks);
+    await h.go(6 * MINUTE);
+    h.add("tasks", 700, h.now, 100);
+    await h.go(5 * MINUTE);
+    const { open } = h.mark();
+    h.add("tasks", 450, h.now, 100);
+    await h.go(5 * MINUTE);
+    expect(h.mark().open).toEqual(open);
+    await h.go(5 * MINUTE);
+    every(h, id, "tasks", 0);
   });
 
   it("at one and the same time is said, and what is older is still read", async () => {
@@ -243,13 +259,15 @@ describe("a look", () => {
   it.each([["tasks", tasks], ["code", opened]] as const)("finds within the hour what comes in late, up to a day (%s)", async (name, first) => {
     const h = harness();
     const id = await h.on(first);
-    await h.go(23 * HOUR, 50 * SECOND);
+    await h.go(21 * HOUR, 50 * SECOND);
+    h.add(name, 1, h.now, 0, { id: "x-4" });
+    await h.go(6 * MINUTE);
     h.add(name, 1, h.now - 20 * HOUR, 0, { id: "x-1" });
     h.add(name, 1, h.now - 3 * HOUR, 0, { id: "x-2" });
     h.add(name, 1, start - 30 * MINUTE, 0, { id: "x-3" });
     await h.go(HOUR + 5 * MINUTE);
     expect([h.outcome(id, "x-1"), h.outcome(id, "x-2"), h.outcome(id, "x-3")]).toEqual(["late", "started", "before"]);
-    expect(h.store.list(id, 10)).toHaveLength(3);
+    expect(h.store.list(id, 10)).toHaveLength(4);
   });
 
   it("says nothing of a day before that is too long for one look", async () => {
@@ -323,6 +341,15 @@ describe("a look", () => {
     every(h, id, name, 0);
     expect(h.store.list(id, 100).filter(({ outcome }) => outcome === "started")).toHaveLength(12);
     expect(h.missed(id)).toBeUndefined();
+  });
+
+  it("says so when more came during a sleep than can still start something", async () => {
+    const h = harness();
+    const id = await h.on(tasks);
+    h.add("tasks", 1_500, start + HOUR, 3 * MINUTE);
+    await h.at(start + 76 * HOUR);
+    expect(h.missed(id)).toBe(h.now);
+    expect(h.mark().open).toBeUndefined();
   });
 
   it("never asks beyond what the service gives, and says so only when it was not looked for that long", async () => {
@@ -504,6 +531,16 @@ describe("something that goes wrong in the middle of a look", () => {
     expect(h.outcome(id, "tasks-1")).toBe("started");
   });
 
+  it("does not call the app for a routine that goes on, or for the form, while it waits", async () => {
+    const h = harness();
+    await h.on(tasks);
+    h.instead = busy;
+    await h.go(5 * MINUTE + 10 * SECOND);
+    const calls = h.calls.length;
+    await h.on(tasks, { name: "Other" });
+    expect([h.refused, (await h.watcher.past(tasks)).trouble?.why, h.calls.length]).toEqual([["Tasks: busy"], "busy", calls]);
+  });
+
   it("asks less and less often when the service does not say how long to wait, and is told once", async () => {
     const h = harness();
     const id = await h.on(tasks);
@@ -559,10 +596,12 @@ describe("a clock of this Mac that is wrong", () => {
       every(h, id, name, 0);
     });
   }
-  it("does not believe a time far ahead", async () => {
+  it.each([["hours", 5 * HOUR], ["days", 40 * DAY]])("does not let an item dated %s ahead hide what comes after it", async (_, ahead) => {
     const h = harness();
+    if (ahead > DAY) h.ahead = -10 * MINUTE;
     const id = await h.on(tasks);
-    h.add("tasks", 1, h.now + 40 * DAY);
+    await h.go(15 * MINUTE);
+    h.add("tasks", 1, h.now + ahead);
     await h.go(6 * MINUTE);
     h.add("tasks", 1, h.now);
     await h.go(6 * MINUTE);
@@ -681,6 +720,12 @@ describe("the rows", () => {
       "connection:list task-added", "connection:list task-completed", "connection:list task-commented",
     ]);
     expect(offers[0]).toMatchObject({ appName: "GitHub", account: "work", looks: true });
+  });
+
+  it("ask only tools that are known to read, in the app they name", () => {
+    for (const { host, tool, own } of LIST_ROWS) for (const name of [tool, ...(own ? [own.tool] : [])]) {
+      expect([name, onlyReads("mine", app(host), { name, annotations: { readOnlyHint: true } })]).toEqual([name, true]);
+    }
   });
 
   it("read the answers of their apps as their published code writes them", async () => {

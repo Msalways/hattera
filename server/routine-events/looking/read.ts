@@ -220,7 +220,7 @@ export async function readNext(row: ListRow, settings: Readonly<Record<string, u
   const whole = row.kind === "whole", canAskBack = row.kind === "range";
   let { open } = before, more = row.reachDays !== undefined && last < now - row.reachDays * DAY, trouble: WatchProblem | undefined;
   const fresh = list.pages(T - CLOCK_SLACK_MS), items = fresh.items;
-  let left = MOST_PAGES - await fresh.read(open ? MOST_PAGES - 1 : MOST_PAGES, whole ? -Infinity : T);
+  let left = MOST_PAGES - await fresh.read(MOST_PAGES, whole ? -Infinity : T);
   if (fresh.unreadable) throw new WatchProblem("changed");
   more ||= fresh.broken > 0;
   const mark: Mark = { T: list.newest(items, T), at: now, floor };

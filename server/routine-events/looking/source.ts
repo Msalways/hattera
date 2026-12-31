@@ -101,7 +101,7 @@ export class LookingSource implements EventSource {
     const now = this.now();
     for (const [key, { asked }] of this.answers) if (now - asked >= SHARED_MS || asked > now) this.answers.delete(key);
     const known = this.answers.get(question);
-    if (known && known.asked > after) return known.answer;
+    if (known && known.asked >= after) return known.answer;
     const answer = ask();
     answer.catch(() => {});
     this.answers.set(question, { asked: now, answer });
