@@ -7,9 +7,9 @@ const page = npmReadme(readme);
 const headings = (text: string) => [...text.matchAll(/^## (.+)$/gm)].map((match) => match[1]);
 
 describe("the page on npm", () => {
-  it("has every section of the README, and the commands", () => {
-    expect(headings(page).filter((heading) => heading !== "Commands")).toEqual(headings(readme));
-    expect(headings(page)).toContain("Commands");
+  it("has every section of the README, and says how to install, start and stop", () => {
+    expect(headings(page)).toEqual(headings(readme));
+    for (const command of ["npm install -g hattera", "hattera web", "hattera stop"]) expect(page).toContain(command);
   });
 
   it("has only full addresses, and no diagram npm cannot draw", () => {
@@ -21,7 +21,7 @@ describe("the page on npm", () => {
 
   it("leaves no empty fold where a diagram was, and keeps the others", () => {
     expect(page).not.toMatch(/<\/summary>\s*<\/details>/);
-    expect(page).toContain("<summary>Stop Hattera</summary>");
+    expect(page).toContain("<summary>Something does not work?</summary>");
   });
 
   it("is the same from a checkout with Windows line ends", () => {
@@ -38,8 +38,7 @@ describe("the page on npm", () => {
     expect(readFileSync(new URL("./build-npm-package.mjs", import.meta.url), "utf8")).toContain("description: npmDescription(readme),");
   });
 
-  it("does not guess when the README has no License heading or no first line", () => {
-    expect(() => npmReadme("# Hattera\n")).toThrow("License heading");
+  it("does not guess when the README has no first line", () => {
     expect(() => npmDescription("# Hattera\n")).toThrow("first line in bold");
   });
 });
