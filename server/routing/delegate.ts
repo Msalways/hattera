@@ -20,6 +20,7 @@
 // (role-target.ts, P1-15).
 import { classifyError } from "../drivers/retry.ts";
 import { QUOTE_RULE } from "./brief-quote.ts";
+import { matterLines, parseMatters } from "./matters.ts";
 import { decisionLines, FOR_LEAD, sentDecisions, type Decision, type ForLead } from "./decisions.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { isLevel, type Level, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
@@ -72,6 +73,10 @@ export interface DelegateBrief {
    * binding for the checker as for the worker. The tools ask for it with
    * every hand-off; absent when nothing was open. */
   decisions?: Decision[];
+  /** What would make the work wrong for the person though its tests pass
+   * (matters.ts), at most three lines; absent when the done check says it
+   * all. */
+  matters?: string[];
   /** Facts from the lead's memory the run should know, by id (`f:12`, or a
    * short id of the lead's session such as `f3`), never by text (knowledge
    * R7): the run's envelope turns them into text under its own audience. */
@@ -280,6 +285,8 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   if (facts.value.some((ref) => !/^f:?[1-9]\d*$/.test(ref))) return { ok: false, error: "brief.facts names facts by id only, such as f:12 or f3" };
   const decisions = sentDecisions(briefRaw.decisions);
   if (!decisions.ok) return decisions;
+  const matters = parseMatters(briefRaw.matters);
+  if (!matters.ok) return matters;
   // A registered project's id or name; delegate resolves it to the id
   // (run-project.ts resolveProject).
   const project = text(raw.project);
@@ -318,7 +325,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
     value: {
       title,
       brief: { goal, doneCheck, ...(scopeIn ? { scopeIn } : {}), ...(scopeOut ? { scopeOut } : {}), ...(files.value.length ? { files: files.value } : {}),
-        ...(decisions.value.length ? { decisions: decisions.value } : {}), ...(facts.value.length ? { facts: [...new Set(facts.value)] } : {}) },
+        ...(matters.value.length ? { matters: matters.value } : {}), ...(decisions.value.length ? { decisions: decisions.value } : {}), ...(facts.value.length ? { facts: [...new Set(facts.value)] } : {}) },
       ...(project ? { project } : {}),
       ...(selection ? { selection } : {}),
       ...(text(raw.toBotId) ? { toBotId: text(raw.toBotId) } : {}),
@@ -563,6 +570,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     ...(brief.scopeOut ? [`Out of scope: ${brief.scopeOut}`] : []),
     ...(brief.files?.length ? [`Files: ${brief.files.join(", ")}`] : []),
     `Done when: ${brief.doneCheck}`,
+    ...matterLines(brief.matters),
     ...decisionLines(brief.decisions),
     ...(request.chain?.step === "review" ? [] : [openPointRule(canSubmit)]),
     // C8: integrate merges a slice's committed head only, the one its result

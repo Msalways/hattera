@@ -1963,6 +1963,18 @@ describe("easy work that the lead reads itself", () => {
     expect(settled?.reply).toContain("easy work that the lead could read itself: sampled for review");
   });
 
+  it("shows the lead what it said matters, and tells a checker to look at that first", () => {
+    const spine = openPassed();
+    const request = { ...REQUEST, brief: { ...REQUEST.brief, matters: ["Old files still open"] } };
+    writeSampleRate(spine.hdb.db, 0);
+    expect(executor(spine, shown, { level: "easy", request }).settled?.reply).toContain("- Old files still open");
+    const { run } = executor(spine, shown, { level: "normal", request });
+    const bundle = (work: Run) => reviewBundle({ chain: spine.chains.get(run.id)!, work, diff: null, checkout: null, earlier: [], reviewRole: "verifier" } as never);
+    expect(bundle(run)).toContain("- Old files still open");
+    expect(bundle(run)).toContain("Look at what matters first");
+    expect(bundle({ ...run, brief: REQUEST })).not.toContain("what matters first");
+  });
+
   it("sends a second bot when only the worker says that the tests passed", () => {
     const spine = open();
     writeSampleRate(spine.hdb.db, 0);

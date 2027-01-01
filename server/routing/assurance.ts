@@ -30,6 +30,7 @@
 //   lead reads it).
 import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, type AssurancePolicy, type AssuranceStep, type Level, type WriterClass } from "../../shared/routing.ts";
 import type { DelegatedResult } from "./delegate.ts";
+import { matterLines } from "./matters.ts";
 import type { Risk } from "./risk.ts";
 import type { Run } from "./runs.ts";
 
@@ -131,5 +132,7 @@ export function leadReads(run: Pick<Run, "botId" | "requester" | "previousRunId"
 }
 
 /** What the lead is told of work it is the reader of. */
-export const leadReadsLine = (runId: string): string =>
-  `No second bot reads this work: it was easy, the project's tests passed on its commit, and the whole change is in this report. You are its reader. Compare the change with what you asked before you pass it on. If it is not that, redo it with previous_run ${runId}; if you cannot tell, have a reviewer look at it with related_run ${runId}.`;
+export const leadReadsLine = (runId: string, matters?: readonly string[]): string => [
+  `No second bot reads this work: it was easy, the project's tests passed on its commit, and the whole change is in this report. You are its reader. Compare the change with what you asked before you pass it on. If it is not that, redo it with previous_run ${runId}; if you cannot tell, have a reviewer look at it with related_run ${runId}.`,
+  ...matterLines(matters),
+].join("\n");

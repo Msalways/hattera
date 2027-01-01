@@ -147,6 +147,7 @@ import { isLevel } from "../../shared/routing.ts";
 import { deliveredWork, isLasting, leadReads, leadReadsLine, reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
+import { matterLines } from "./matters.ts";
 import { carriedOver, decisionLines, type Decision, type ForLead } from "./decisions.ts";
 import { leadModelLine, RESULT_SUMMARY_LIMIT, splitLine, statusNote, type ChainStep, type DelegatedResult, type DelegateRequest, type FindingSeverity, type SubmittedFinding } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
@@ -1615,7 +1616,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const breaks = breaksOfRun(run.id).length;
         const asked = reviewDue({ policy: root?.assurance ?? null, risk: run.risk.level, result: resultOf(run) });
         const easy = asked !== null && !breaks && leadReads(run, resultOf(run), asked.step, levelOf(run)) ? sampleOf(run) : null;
-        if (easy && !easy.sampled) return { kind: "lead_reads" as const, line: leadReadsLine(run.id) };
+        if (easy && !easy.sampled) return { kind: "lead_reads" as const, line: leadReadsLine(run.id, run.brief?.brief.matters) };
         const due = (asked && easy ? { ...asked, sampled: true as const, why: `easy work that the lead could read itself: sampled for review, as ${rateText(easy.rate)} such results are` } : asked) ?? breaksDue(run, root?.assurance ?? null, breaks) ?? sampleDue(run, root?.assurance ?? null);
         if (!due) return null;
         const sampled = "sampled" in due;
@@ -1976,12 +1977,14 @@ const bounded = (text: string) => (text.length > BRIEF_FIELD ? `${text.slice(0, 
  * for them. */
 export function groupBrief(label: string, members: readonly Pick<Run, "id" | "brief">[]): RunBrief {
   const decisions = members.reduce<Decision[]>((settled, member) => carriedOver(settled, member.brief?.brief.decisions), []);
+  const matters = [...new Set(members.flatMap((member) => member.brief?.brief.matters ?? []))];
   return {
     title: `Review group ${label}`.slice(0, 80),
     brief: {
       goal: bounded(`The integrated work of review group "${label}", ${members.length} slice(s): ${members.map((member) => `run ${member.id}: ${member.brief?.title ?? "untitled"}: ${member.brief?.brief.goal ?? "(brief not kept)"}`).join(" | ")}`),
       doneCheck: bounded(members.map((member) => member.brief?.brief.doneCheck).filter(Boolean).join(" | ") || "the group's slices do what their briefs asked, together"),
       ...(decisions.length ? { decisions } : {}),
+      ...(matters.length ? { matters } : {}),
     },
   };
 }
@@ -2099,6 +2102,7 @@ function briefLines(brief: RunBrief | null): string[] {
     ...(b.scopeOut ? [`Out of scope: ${b.scopeOut}`] : []),
     ...(b.files?.length ? [`Files: ${b.files.join(", ")}`] : []),
     `Done when: ${b.doneCheck}`,
+    ...matterLines(b.matters),
     ...decisionLines(b.decisions),
   ];
 }
@@ -2308,8 +2312,9 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
     lines.push("", "Other findings the check before left open. Give one that still holds again with repeats set to its id; one you leave out is taken as gone:");
     for (const finding of input.leftOpen) lines.push(findingLine(finding));
   }
+  const matters = (group ? group.members : [work]).some((run) => run.brief?.brief.matters?.length);
   lines.push("",
-    `Report with submit_result, status done: verdict approve or changes, and your findings. A finding is blocking when the work must not go on as it is (a defect, a missed part of the done check, a broken test), minor otherwise. Each needs its evidence: a path and line, a failing test, a trace or a quote. Each also needs breaks: when the finding shows the work does not do what the brief above asks, or does what it rules out, or breaks one of the owner's rules the work was given, quote that line of the brief or that rule; otherwise breaks is none. What the brief leaves open is not yours to decide, and what is settled above stays settled. Where a line can be read two ways and the work does one of them, ask what the other would change. If the work would then be wrong in a way that matters to the person who asked, the finding is blocking, with for_lead unclear and both readings, and the lead settles it before the work goes on. If not, the reading the work took stands. A minor finding is a note: say what the work does and when, not what somebody should decide, for nobody has to act on it. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever severity you give it; a quote that does not verify is sent back to you to fix. The review passes only with no blocking finding open, whatever your verdict. Check the claims in the result against the work itself; do not trust the summary. Do not re-run checks Hattera already ran unless you doubt them.`);
+    `Report with submit_result, status done: verdict approve or changes, and your findings. A finding is blocking when the work must not go on as it is (a defect, a missed part of the done check, a broken test${matters ? ", a line of what matters that does not hold" : ""}), minor otherwise: what you would only have done another way is never blocking.${matters ? " Look at what matters first, each line of it." : ""} Each needs its evidence: a path and line, a failing test, a trace or a quote. Each also needs breaks: when the finding shows the work does not do what the brief above asks, or does what it rules out, or breaks one of the owner's rules the work was given, quote that line of the brief or that rule; otherwise breaks is none. What the brief leaves open is not yours to decide, and what is settled above stays settled. Where a line can be read two ways and the work does one of them, ask what the other would change. If the work would then be wrong in a way that matters to the person who asked, the finding is blocking, with for_lead unclear and both readings, and the lead settles it before the work goes on. If not, the reading the work took stands. A minor finding is a note: say what the work does and when, not what somebody should decide, for nobody has to act on it. ${QUOTE_RULE} A finding whose quote verifies is blocking whatever severity you give it; a quote that does not verify is sent back to you to fix. The review passes only with no blocking finding open, whatever your verdict. Check the claims in the result against the work itself; do not trust the summary. Do not re-run checks Hattera already ran unless you doubt them.`);
   return lines.join("\n");
 }
 

@@ -20,6 +20,7 @@ import { outsideToolAllowed } from "../outside-text.ts";
 import { roomThreadTools } from "./room-thread-tools.ts";
 import { QUOTE_RULE } from "../routing/brief-quote.ts";
 import { FOR_LEAD, MAX_DECISIONS } from "../routing/decisions.ts";
+import { MAX_MATTER_TEXT, MAX_MATTERS } from "../routing/matters.ts";
 import { levelInstruction, levelsFromEnv, LEVEL_TEXT, type OfferedLevels } from "../routing/levels.ts";
 import { HELPER_TASKS_MAX, HELPERS_AT_ONCE } from "../../shared/helpers.ts";
 import { LEVELS } from "../../shared/routing.ts";
@@ -572,6 +573,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
             scope_out: { type: "string", description: "What must not be touched." },
             files: { type: "array", items: { type: "string" }, description: "Files and interfaces involved." },
             done_check: { type: "string", description: "How to check it is done: the tests or command that must pass." },
+            matters: { type: "array", maxItems: MAX_MATTERS, items: { type: "string", maxLength: MAX_MATTER_TEXT }, description: "What would make this wrong for the person though the done check passes, from what they said: the checker holds the work to each line. Leave it out when the done check says it all." },
             decisions: DECISIONS_PROPERTY,
             facts: { type: "array", items: { type: "string" }, description: "Facts from your memory the run needs, by id only (f:12 or f3); the run gets their text under its own audience." },
           },
