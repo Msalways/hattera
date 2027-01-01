@@ -268,19 +268,16 @@ describe("a thread that not every engine can work in", () => {
     expect(jobLevelOf("job-1", "bot-1")).toBeNull();
     expect(hasSessionModel("job-1", "bot-1")).toBe(false);
     expect(chooseJobModel("job-1", "bot-1", { level: "hard", judged: true }, both)).toEqual({ selection: { instanceId: "first", model: "model-first" }, picked: true });
-    expect(jobLevelOf("job-1", "bot-1")).toEqual({ said: "hard", counted: "hard" });
+    expect(jobLevelOf("job-1", "bot-1")).toBe("hard");
     expect(hasSessionModel("job-1", "bot-1")).toBe(true);
     expect(chooseSessionModel("job-1", "bot-1", both)).toMatchObject({ picked: false, selection: { instanceId: "first" } });
     // Said again, it keeps its model; chosen again, it is still hard work.
     expect(chooseJobModel("job-1", "bot-1", { level: "easy", judged: true }, both)).toMatchObject({ picked: false });
     expect(chosen("job-1", fittingRoute(both, limits))).toBe("second");
-    expect(jobLevelOf("job-1", "bot-1")).toEqual({ said: "hard", counted: "hard" });
+    expect(jobLevelOf("job-1", "bot-1")).toBe("hard");
     // Nobody said: normal. A person's own choice has no level.
     chooseJobModel("job-2", "bot-1", { judged: true }, both);
-    expect(jobLevelOf("job-2", "bot-1")).toEqual({ said: "normal", counted: "normal" });
-    // With points left open it counts as normal, and stays said to be easy.
-    chooseJobModel("job-4", "bot-1", { level: "easy", openPoints: 1, judged: true }, both);
-    expect(jobLevelOf("job-4", "bot-1")).toEqual({ said: "easy", counted: "normal" });
+    expect(jobLevelOf("job-2", "bot-1")).toBe("normal");
     setSessionModel("job-2", "bot-1", selection, "person");
     expect(jobLevelOf("job-2", "bot-1")).toBeNull();
     expect(() => chooseJobModel("job-3", "bot-1", { level: "hard" }, route)).toThrow(RouteRefusedError);

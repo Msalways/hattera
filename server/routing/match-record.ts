@@ -135,7 +135,7 @@ export interface MatchFacts {
   /** The level each run's work was at, by its decision. */
   levels: ReadonlyMap<string, Level>;
   /** Where results started a run's work at a harder level, by its decision. */
-  learnedRaises: ReadonlyMap<string, Extract<LevelRaise, { because: "results" }>>;
+  learnedRaises: ReadonlyMap<string, LevelRaise>;
   /** Runs whose own review has a blocking finding that held: not taken back
    * after the worker disputed it, not accepted as it is, and about the work,
    * not about its brief. */
@@ -458,7 +458,7 @@ function readLevels(db: DatabaseSync): Map<string, Level> {
 function readLearnedRaises(db: DatabaseSync): MatchFacts["learnedRaises"] {
   if (!hasColumn(db, "route_decisions", "raised_json")) return new Map();
   const rows = db.prepare("SELECT r.id, d.raised_json AS raised FROM runs r JOIN route_decisions d ON d.id = r.route_decision_id WHERE d.raised_json IS NOT NULL").all() as Array<{ id: string; raised: string }>;
-  return new Map(rows.flatMap((row) => (JSON.parse(row.raised) as LevelRaise[]).flatMap((raise) => (raise.because === "results" ? [[row.id, raise] as const] : []))));
+  return new Map(rows.flatMap((row) => (JSON.parse(row.raised) as LevelRaise[]).map((raise) => [row.id, raise] as const)));
 }
 
 /** A group's chain is left out: whose part was at fault is not known. */

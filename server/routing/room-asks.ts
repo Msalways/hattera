@@ -39,7 +39,6 @@ import { difficultyOf, FIX_NEEDS_RELATED, routeSelection, type EngineFacts, type
 import { handoffRoleFor, routingRolesOf } from "./handoffs.ts";
 import { leadLabel, type PickInput } from "./lead-routing.ts";
 import { parseRiskAsk, type RiskAsk, type RunRisk } from "./risk.ts";
-import type { Decision } from "./decisions.ts";
 import type { RouteDecisionStore } from "./route-decisions.ts";
 import type { RouteDecisionDraft, RouterWorld } from "./router.ts";
 import type { LeadAsk } from "./room-turns.ts";
@@ -266,7 +265,7 @@ export type FactsOf = (instanceId: string, model: string) => EngineFacts | null;
 
 /** Every asked bot routed, or the first refusal, written for the lead. */
 export function routeAsk(bots: ReadonlyArray<{ id: string; name: string }>, routing: AskRouting | null, world: RouterWorld, roles: readonly RolePolicy[],
-  requester: RouteRequesterInfo, facts: FactsOf, decisions: readonly Decision[] = []): Parsed<RoutedAsk[]> {
+  requester: RouteRequesterInfo, facts: FactsOf): Parsed<RoutedAsk[]> {
   const routed: RoutedAsk[] = [];
   // Bots asked together share the accounts of the level (router.ts).
   const alongside = [...(requester.alongside ?? [])];
@@ -280,7 +279,7 @@ export function routeAsk(bots: ReadonlyArray<{ id: string; name: string }>, rout
       return { ok: false, error: `${bot.name} serves no routing role, so Hattera cannot route the ask: pass a selection, or ask the owner to bind ${bot.name} to a role.` };
     }
     const result = routeSelection({ toBotId: bot.id, ...(role ? { role: role.roleId } : {}), ...(routing?.difficulty ? { difficulty: routing.difficulty } : {}), ...(routing?.difficultyReason ? { difficultyReason: routing.difficultyReason } : {}), ...(routing?.selection ? { selection: routing.selection } : {}),
-      ...(routing?.reason ? { reason: routing.reason } : {}), ...(routing?.risk ? { risk: routing.risk.risk } : {}), ...(decisions.length ? { brief: { decisions: [...decisions] } } : {}) }, world, roles, { ...requester, alongside }, facts);
+      ...(routing?.reason ? { reason: routing.reason } : {}), ...(routing?.risk ? { risk: routing.risk.risk } : {}) }, world, roles, { ...requester, alongside }, facts);
     if (!result.ok) return { ok: false, error: `Asking ${bot.name}: ${result.error}` };
     alongside.push(result.value.selection.instanceId);
     routed.push({ botId: bot.id, selection: result.value.selection, source: result.value.source === "router_top" ? "router_top" : "lead", decision: result.value.decision,
@@ -307,8 +306,6 @@ export interface LeadAskInput {
   leadBots: readonly string[] | null;
   bots: ReadonlyArray<{ id: string; name: string }>;
   routing: AskRouting | null;
-  /** The open points the ask settles. */
-  decisions?: readonly Decision[];
   /** The router's world, read only once the sender may ask. */
   world: () => Promise<RouterWorld>;
   roles: readonly RolePolicy[];
@@ -347,7 +344,7 @@ export async function admitLeadAsk(input: LeadAskInput): Promise<{ ok: true; val
   if (!bots.length) return { ok: true, value: [] };
   const world = await input.world();
   // From here to the hold nothing waits, so no other call chooses in between.
-  const routed = routeAsk(bots, input.routing, world, input.roles, { ...input.requester, alongside: input.sharing?.alongside() ?? [] }, input.facts, input.decisions);
+  const routed = routeAsk(bots, input.routing, world, input.roles, { ...input.requester, alongside: input.sharing?.alongside() ?? [] }, input.facts);
   if (!routed.ok) return { ok: false, status: 409, error: routed.error };
   input.sharing?.hold(routed.value.map((ask) => ask.selection.instanceId));
   if (input.leadBots) input.discussion.accepted();

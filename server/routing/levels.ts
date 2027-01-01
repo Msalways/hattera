@@ -17,27 +17,20 @@ export const levelName = (level: Level): string => level.replace("_", " ");
 /** Where an entry stands, in words. */
 export const placeName = (level: Level | null): string => (level === null ? "in no level" : levelName(level));
 
-const at = (level: Level) => LEVELS.indexOf(level);
-/** The harder of two levels. */
-export const harder = (a: Level, b: Level): Level => (at(a) <= at(b) ? a : b);
-
-/** How hard work counts that leaves points open: normal at least, whatever it
- * was said to be. Whoever hands it out had to decide something, so whoever does
- * it can get that wrong. */
-export const withOpenPoints = (level: Level, points: number): Level => (points > 0 ? harder(level, DEFAULT_LEVEL) : level);
-
-/** One time Hattera started work at a harder level than it was given at. */
-export type LevelRaise = { from: Level; to: Level } & (
-  /** Its brief settles this many open points. */
-  | { because: "open-points"; points: number }
-  /** Of the last `of` checked results of such work on the model `key` names,
-   * `misses` were wrong (learned-levels.ts). */
-  | { because: "results"; key: PoolKey; misses: number; of: number });
+/** One time Hattera started work at a harder level than it was given at: of
+ * the last `of` checked results of such work on the model `key` names,
+ * `misses` were wrong (learned-levels.ts). */
+export interface LevelRaise {
+  from: Level;
+  to: Level;
+  because: "results";
+  key: PoolKey;
+  misses: number;
+  of: number;
+}
 
 /** Why, as a part of a sentence. It names no model. */
-export const raiseReason = (raise: LevelRaise): string => (raise.because === "open-points"
-  ? `its brief settles ${raise.points === 1 ? "an open point" : `${raise.points} open points`}`
-  : `${raise.misses} of the last ${raise.of} checked results of such work were wrong`);
+export const raiseReason = (raise: LevelRaise): string => `${raise.misses} of the last ${raise.of} checked results of such work were wrong`;
 
 /** What whoever handed the work out is told of it; "" when nothing was raised,
  * so that an answer then is what it always was. */

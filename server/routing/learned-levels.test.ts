@@ -1,7 +1,7 @@
-// What Hattera changes by itself about how hard work counts: open points make
-// it normal at least, and results start it higher and let it come back. The
-// rules over plain records, then the same through the delegate route on a real
-// hattera.db. No engine, server or keychain.
+// What Hattera learns from results about how hard work counts: too many wrong
+// ones start such work higher, good ones let it come back. The rules over plain
+// records, then the same through the delegate route on a real hattera.db. No
+// engine, server or keychain.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -100,12 +100,6 @@ describe("what results teach", () => {
     expect(held(sentBack(["r0", "r1"]))).toBeNull();
   });
 
-  it("does not hold against easy work what was given as easy with points left open", () => {
-    const brief = (decisions: unknown[]) => () => ({ brief: { title: "T", brief: { goal: "g", doneCheck: "d", decisions } } }) as never;
-    expect(held(made(times(3, "wrong"), { level: "easy", run: brief([{ open: "o", decided: "d" }]) }), [], KEY, "easy")).toBeNull();
-    expect(held(made(times(3, "wrong"), { level: "easy", run: brief([]) }), [], KEY, "easy")).not.toBeNull();
-  });
-
   it("an undo ends it, and only results from after it count again", () => {
     const undone = (at: number): Undone[] => [{ roleId: "builder", level: "normal", key: KEY, at }];
     expect(held(made(times(3, "wrong")), undone(3))).toBeNull();
@@ -125,7 +119,6 @@ const entry = (instanceId: string, tier: string): FixtureEntry => ({
 }) as FixtureEntry;
 const engine = (instanceId: string): EngineCapability => ({ instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
   effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {} });
-const OPEN = [{ open: "What is an empty query?", decided: "It finds nothing." }, { open: "Are accents kept?", decided: "No." }];
 
 function setUp(groupsBy: "owner" | "hattera" = "owner", more: FixtureEntry[] = []) {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-learned-")), appVersion: "9.9.9" });
@@ -172,58 +165,6 @@ function setUp(groupsBy: "owner" | "hattera" = "owner", more: FixtureEntry[] = [
   };
   return { spine, send, ends, several, messages, learned, pool, roles, world };
 }
-
-describe("open points at the hand-off", () => {
-  it("make easy work normal, and the answer says so in one line", async () => {
-    const at = setUp();
-    const { run, note, decision } = await at.send({ difficulty: "easy" }, OPEN);
-    expect(run.requested.instanceId).toBe("middle");
-    expect(decision).toMatchObject({ level: "normal", profile: { level: "easy", openPoints: 2 }, raised: [{ from: "easy", to: "normal", because: "open-points", points: 2 }] });
-    expect(note).toBe("It counts as normal, not easy: its brief settles 2 open points.");
-    expect(decision.why).toContain("Its brief settles 2 open points, so it counts as normal.");
-  });
-
-  it("change nothing for work that is normal or harder, and none open changes nothing", async () => {
-    const at = setUp();
-    for (const [body, decisions, where] of [[{ difficulty: "easy" }, [], "small"], [{ difficulty: "normal" }, OPEN, "middle"], [{ difficulty: "hard" }, OPEN, "large"], [{}, OPEN, "middle"]] as const) {
-      const { run, body: reply, decision } = await at.send(body, [...decisions]);
-      expect(run.requested.instanceId).toBe(where);
-      expect(decision.raised).toBeUndefined();
-      expect(Object.keys(reply)).not.toContain("levelNote");
-    }
-  });
-
-  it("never refuse a pick that was right for the easier level: the first choice takes it, and a reason keeps it", async () => {
-    const at = setUp();
-    const selection = { instanceId: "small", model: "small-model" };
-    const { run, decision } = await at.send({ difficulty: "easy", selection }, OPEN);
-    expect(run.requested.instanceId).toBe("middle");
-    expect(decision).toMatchObject({ chosenBy: "router-top", why: expect.stringContaining("came with no reason") });
-    expect((await at.send({ difficulty: "easy", selection, reason: "it knows this code" }, OPEN)).run.requested.instanceId).toBe("small");
-  });
-
-  it("the first fix stays with the model and the chat that did the work, also when a point is settled for it", async () => {
-    const at = setUp();
-    const { run } = await at.send({ difficulty: "easy" });
-    expect(run.requested.instanceId).toBe("small");
-    at.ends(run, false);
-    const fix = await at.send({ previousRun: run.id, difficulty: "easy" }, OPEN);
-    expect(fix.run).toMatchObject({ threadId: run.threadId, requested: { instanceId: "small" } });
-    expect(fix.note).toBeUndefined();
-  });
-
-  it("stay with the same work sent again, and only new ones count for a new piece of it", async () => {
-    const at = setUp();
-    const first = await at.send({ difficulty: "easy" }, OPEN);
-    at.spine.runs.transition(first.run.id, "cancelled");
-    const again = await at.send({ previousRun: first.run.id });
-    expect(again.run.requested.instanceId).toBe("middle");
-    at.ends(again.run, true);
-    expect((await at.send({ previousRun: again.run.id, difficulty: "easy" })).run.requested.instanceId).toBe("small");
-    const more = await at.send({ previousRun: again.run.id, difficulty: "easy" }, [{ open: "Which order?", decided: "Newest first." }]);
-    expect(more.run.requested.instanceId).toBe("middle");
-  });
-});
 
 describe("results at the hand-off", () => {
   it("start work higher after enough wrong results, say so, and bring it back after good ones", async () => {
@@ -281,15 +222,35 @@ describe("results at the hand-off", () => {
     expect((await at.send()).run.requested.instanceId).toBe("large");
   });
 
-  it("and open points leave alone what the owner chose the level of, and Hattera's own small calls", async () => {
+  it("never refuse a pick that was right for the easier level: the first choice takes it, and a reason keeps it", async () => {
     const at = setUp();
-    await at.several(3, false);
+    await at.several(3, false, { difficulty: "easy" });
+    const selection = { instanceId: "small", model: "small-model" };
+    const { run, decision } = await at.send({ difficulty: "easy", selection });
+    expect(run.requested.instanceId).toBe("middle");
+    expect(decision).toMatchObject({ chosenBy: "router-top", why: expect.stringContaining("came with no reason") });
+    expect((await at.send({ difficulty: "easy", selection, reason: "it knows this code" })).run.requested.instanceId).toBe("small");
+  });
+
+  it("count work the same however many open points its brief settles", async () => {
+    const at = setUp();
+    const open = [{ open: "Which order?", decided: "Newest first." }, { open: "Are accents kept?", decided: "No." }];
+    const { run, note, decision } = await at.send({ difficulty: "easy" }, open);
+    expect([run.requested.instanceId, note, decision.raised]).toEqual(["small", undefined, undefined]);
+    at.ends(run, false);
+    for (let index = 0; index < 2; index += 1) at.ends((await at.send({ difficulty: "easy" }, open)).run, false);
+    expect((await at.send({ difficulty: "easy" })).run.requested.instanceId).toBe("middle");
+  });
+
+  it("leave alone what the owner chose the level of, and Hattera's own small calls", async () => {
+    const at = setUp();
+    for (const difficulty of ["easy", "normal"]) await at.several(3, false, { difficulty });
     const role = at.roles().find((found) => found.roleId === "builder")!;
     const levelOf = (profile: RouteProfile) => {
-      const decided = decide(at.world(), { role, profile: { judged: true, openPoints: 2, ...profile }, requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: null });
+      const decided = decide(at.world(), { role, profile: { judged: true, ...profile }, requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: null });
       return decided.ok ? [decided.decision.level, decided.decision.raised?.length ?? 0] : decided.error;
     };
-    expect(levelOf({ level: "easy" })).toEqual(["hard", 2]);
+    expect([levelOf({ level: "easy" }), levelOf({ level: "normal" })]).toEqual([["normal", 1], ["hard", 1]]);
     for (const level of ["easy", "normal"] as const) for (const how of [{ levelBy: "owner" }, { only: true }, { ownWork: true }] as const) expect(levelOf({ level, ...how } as RouteProfile)).toEqual([level, 0]);
     // High-risk work starts at hard for its risk, and says that alone.
     expect(levelOf({ level: "easy", highRisk: true })).toEqual(["hard", 0]);
