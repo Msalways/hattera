@@ -121,9 +121,6 @@ export function learnedFrom(runs: readonly Run[], record: readonly MatchEntry[],
     const raise = facts.learnedRaises.get(entry.runId);
     const level = raise?.from ?? facts.levels.get(entry.runId);
     if (!found || !level || !entry.roleId || triedBefore(run)) continue;
-    // Given below normal with open points, before those were counted: it says
-    // nothing of work that leaves nothing open.
-    if (LEVELS.indexOf(level) > LEVELS.indexOf("normal") && run.brief?.brief.decisions?.length) continue;
     const at = kind(entry.roleId, level);
     kinds.set(at, [...(kinds.get(at) ?? []), { entry, level, raisedFrom: raise?.key ?? null, wrong: found === "wrong" }]);
   }

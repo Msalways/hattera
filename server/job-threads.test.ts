@@ -2,7 +2,7 @@
 // a job moves to a new one, what that one is told, and which jobs wait.
 import { describe, expect, it } from "vitest";
 
-import { askedLevel, handoverText, heldByOtherJob, JOB_LINES_MAX, jobMove, jobsPrompt, jobThreadOf, levelSaid, type JobLine } from "./job-threads.ts";
+import { handoverText, heldByOtherJob, JOB_LINES_MAX, jobMove, jobsPrompt, jobThreadOf, levelSaid, type JobLine } from "./job-threads.ts";
 
 describe("the thread a request goes into", () => {
   const sent = [{ text: "Draft the travel policy", threadId: "policy" }, { text: "Scan the login service", threadId: "scan" }];
@@ -54,28 +54,6 @@ describe("when a job moves to a new thread", () => {
   it("counts work nobody rated as normal", () => {
     expect(levelSaid(undefined)).toBe("normal");
     expect(levelSaid("hard")).toBe("hard");
-  });
-});
-
-describe("how hard a request for a job counts", () => {
-  const easy = { said: "easy", counted: "easy" } as const;
-  const raised = { said: "easy", counted: "normal" } as const;
-
-  it("is what was said when it leaves nothing open", () => {
-    expect(askedLevel({ level: "hard", openPoints: 0, rework: false }, easy)).toBe("hard");
-    expect(askedLevel({ openPoints: 0, rework: false }, easy)).toBeUndefined();
-  });
-
-  it("is normal at least with open points, also when nobody said how hard it is", () => {
-    expect(askedLevel({ level: "easy", openPoints: 1, rework: false }, null)).toBe("normal");
-    expect(askedLevel({ openPoints: 1, rework: false }, easy)).toBe("normal");
-    expect(askedLevel({ level: "hard", openPoints: 3, rework: false }, null)).toBe("hard");
-  });
-
-  it("keeps a job where it is when it is sent back, and when it is said to be as hard as before", () => {
-    expect(askedLevel({ level: "easy", openPoints: 2, rework: true }, easy)).toBe("easy");
-    expect(askedLevel({ openPoints: 2, rework: true }, easy)).toBeUndefined();
-    expect(askedLevel({ level: "easy", openPoints: 0, rework: false }, raised)).toBe("normal");
   });
 });
 
