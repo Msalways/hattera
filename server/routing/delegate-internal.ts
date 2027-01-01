@@ -51,6 +51,7 @@ import { reviewPossible } from "./assurance.ts";
 import { willBeJudged } from "./judged.ts";
 import { heldBack } from "./hold.ts";
 import { notesFor, notesText } from "./notes.ts";
+import { raisedText } from "./levels.ts";
 import { levelOfRuns, workSoFar } from "./work-so-far.ts";
 import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
@@ -605,6 +606,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       // with the run that first names it.
       const groupOf = () => (request.reviewGroup ? { reviewGroupId: spine.chains.ensureGroup({ botId: from.id, threadId: fromThreadId }, request.reviewGroup).id } : {});
       const groupBody = request.reviewGroup ? { reviewGroup: request.reviewGroup } : {};
+      // Only when Hattera raised the level: the answer says so in one line.
+      const raised = raisedText(routed.value.decision?.raised);
+      const raisedBody = raised ? { levelNote: raised.trim() } : {};
       if (waitOn) {
         const queueTarget = waitOn;
         // The run, its decision, its room thread link and its place in line
@@ -622,7 +626,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         deps.queueChanged();
         const reviewerNote = noReviewerNote(run, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
         return reply(201, {
-          runId: run.id, title: request.title, requested: selection, modelId: candidateId(modelKey), state: "waiting", risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [run.id]).get(run.id)!, ...(reviewNote ? { reviewNote } : {}), ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
+          runId: run.id, title: request.title, requested: selection, modelId: candidateId(modelKey), state: "waiting", risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [run.id]).get(run.id)!, ...(reviewNote ? { reviewNote } : {}), ...(reviewerNote ? { reviewerNote } : {}), ...raisedBody, ...groupBody,
           waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
           ...(target ? { botId: target.id, botName: target.name } : {}),
           position: spine.queue.position("run", run.id) ?? 1,
@@ -657,7 +661,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
       const reviewerNote = opened.status === 201 ? noReviewerNote(spine.runs.get(runId), deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId))) : null;
       return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, modelId: candidateId(modelKey), risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [runId]).get(runId)!, ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
-        ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
+        ...(reviewerNote ? { reviewerNote } : {}), ...raisedBody, ...groupBody,
         ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
     } finally {
       if (madeReview && spine.runs.list({ workspaceId: madeReview }).length === 0) await discardUnused(spine, madeReview);

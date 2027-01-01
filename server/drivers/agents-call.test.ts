@@ -191,6 +191,21 @@ describe("a fix mark (0084)", () => {
   });
 });
 
+describe("delegate's note on a level Hattera raised", () => {
+  it("is one line when it raised it, and nothing else otherwise", async () => {
+    const levelNote = "It counts as normal, not easy: 3 of the last 4 checked results of such work were wrong.";
+    const args = { title: "T", role: "builder", brief: { goal: "g", done_check: "d", decisions: [] } };
+    const reply = async (more: Record<string, unknown>) => (await callTool("delegate", args, context({ client: { api: async () => ({}),
+      apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" }, ...more } }) } }))).text;
+    for (const more of [{}, { state: "waiting" }]) {
+      const plain = await reply(more);
+      const noted = await reply({ ...more, levelNote });
+      expect(noted).toContain(levelNote);
+      expect(noted.replace(` ${levelNote}`, "")).toBe(plain);
+    }
+  });
+});
+
 describe("delegate's manual QA note (slice 3b, D7)", () => {
   it("adds the server's one line when Hattera already reviews the work, and nothing otherwise", async () => {
     let note: string | undefined = "Hattera already reviews run r0's work: in review (review run r9). This manual check goes ahead; if it only repeats that review, you need not pay for it twice.";

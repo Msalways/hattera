@@ -649,7 +649,8 @@ import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./
 import type { RouterWorld } from "./routing/router.ts";
 import type { LeadSelection, Level, ModelMention, MoneyQuestion, RolePolicy } from "../shared/routing.ts";
 import { NEEDS_YES } from "./routing/usable.ts";
-import { levelsToEnv, offeredLevels } from "./routing/levels.ts";
+import { createLearnedStore, learnedFromRuns, learnedNow } from "./routing/learned-levels.ts";
+import { levelsToEnv, offeredLevels, raisedText } from "./routing/levels.ts";
 import { heldBack } from "./routing/hold.ts";
 import { setOwnerLevel } from "./routing/work-so-far.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
@@ -6614,15 +6615,20 @@ function jobPlace(capability: InternalCapability, sender: BotRecord, target: Bot
   const move = !task ? null : spineOwnsThread(task.threadId) ? "again" as const
     : jobMove({ archived: task.archivedAt !== undefined, level: jobLevelOf(task.threadId, target.id),
       wider: limit !== undefined && isLowerLevel(ownThreadLevel(target, task.threadId), limit) }, ask.level);
-  const chooseModel = (threadId: string) => sayPicked(target.id, threadId, chooseJobModel(threadId, target.id, {
-    ...(ask.level ? { level: ask.level } : {}), ...(ask.levelReason ? { levelReason: ask.levelReason } : {}),
-    // The bot that asks reads the result and can send it back harder.
-    ...(target.id !== sender.id ? { judged: true } : {}),
-  }, routeFor(threadId)));
+  let raised = "";
+  const chooseModel = (threadId: string) => {
+    const chosen = chooseJobModel(threadId, target.id, {
+      ...(ask.level ? { level: ask.level } : {}), ...(ask.levelReason ? { levelReason: ask.levelReason } : {}),
+      // The bot that asks reads the result and can send it back harder.
+      ...(target.id !== sender.id ? { judged: true } : {}),
+    }, routeFor(threadId));
+    raised = chosen?.raised ? `. ${chosen.raised}` : "";
+    return sayPicked(target.id, threadId, chosen);
+  };
   if (task && !move) {
     chooseModel(task.threadId);
     if (roomMode === undefined && target.id !== sender.id) applyDelegatedLevel(sender, conversation, target, task.threadId);
-    return { threadId: task.threadId, title: task.title, opened: false, where: `"${task.title}", where it goes on after anything still running there` };
+    return { threadId: task.threadId, title: task.title, opened: false, where: `"${task.title}", where it goes on after anything still running there${raised}` };
   }
   const opened = store.createTask(target.id, task?.title ?? delegatedThreadTitle(sender.name, ask.text), false, undefined,
     { botId: sender.id, name: sender.name, kind: "work", threadId: conversation, at: Date.now() }, undefined, move === "again" ? undefined : task?.modelSelection);
@@ -6651,7 +6657,7 @@ function jobPlace(capability: InternalCapability, sender: BotRecord, target: Bot
   }
   return { threadId: opened.threadId, title: opened.title, opened: true,
     ...(task && move ? { handover: handoverText(jobRecordOf(target.id, task), move) } : {}),
-    where: task && move ? `a new thread "${opened.title}" with a handover, because ${movedBecause(move)}` : `a new thread "${opened.title}"` };
+    where: `${task && move ? `a new thread "${opened.title}" with a handover, because ${movedBecause(move)}` : `a new thread "${opened.title}"`}${raised}` };
 }
 
 /** How a thread stands, read the way the sidebar reads it, so a bot told of
@@ -21662,6 +21668,14 @@ ROUTES.push(createRoutingPoolRoutes({ pool: () => currentRoutingSpine()?.pool ??
     if (!spine || !authChecks) return pool;
     return { ...withObservedAuth(pool, observedSpineAuth(spine), authChecks.state), authAutoCheck: authChecks.automatic() };
   },
+  learned: {
+    now: (pool) => {
+      const spine = currentRoutingSpine();
+      if (!spine) return [];
+      return learnedNow(pool, spineRoles(spine).map((role) => role.roleId), learnedFromRuns(spine.hdb.db, spine.runs.list({ kind: "delegation" }), readMatchFacts(spine.hdb.db)));
+    },
+    undo: (what) => { const spine = currentRoutingSpine(); if (spine) createLearnedStore(spine.hdb.db).undo(what); },
+  },
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   // The permission checks that waited for the yes can run now.
   yesChanged: () => void enforcementChecks?.sweep().catch((error: unknown) => {
@@ -21722,7 +21736,7 @@ ROUTES.push(createRoutingPriceListRoutes({ refresher: modelCatalogRefresher }));
 async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   const engines = selectableInstances(await registry.describe());
   return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: capabilityContext,
-    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), matchFacts: () => readMatchFacts(spine.hdb.db), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
+    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), matchFacts: () => readMatchFacts(spine.hdb.db), undone: () => createLearnedStore(spine.hdb.db).undone(), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
 /** The spine's roles with their bound bots. A function declaration, so a
  * source read while this module is still loading (Needs you reads its
@@ -21760,7 +21774,7 @@ const sessionRoute: SessionRoute = {
   world: (spine) => {
     const engines = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []));
     return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: capabilityContext,
-      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), matchFacts: () => readMatchFacts(spine.hdb.db), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
+      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), matchFacts: () => readMatchFacts(spine.hdb.db), undone: () => createLearnedStore(spine.hdb.db).undone(), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
   },
   roles: (spine) => spineRoles(spine),
   waitsForYes: (spine, selection) => {
@@ -25083,7 +25097,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             const requested = handed.body.requested as ModelSelection | undefined;
             handoffReceipts.push(peerDeliveryReceipt({ botId: target.botId, botName: recipient.name, outcome: "queued", taskId: String(handed.body.runId),
               ...(typeof handed.body.threadId === "string" ? { threadId: handed.body.threadId } : {}),
-              detail: `routed as ${handed.roleId} run ${String(handed.body.runId)}${requested ? ` on ${modelName(requested)}` : ""}${namedJob ? " (going on with that job)" : parsed.data.rework ? " (a redo of its last run)" : ""}; its result wakes you when it ends` }));
+              detail: `routed as ${handed.roleId} run ${String(handed.body.runId)}${requested ? ` on ${modelName(requested)}` : ""}${namedJob ? " (going on with that job)" : parsed.data.rework ? " (a redo of its last run)" : ""}; its result wakes you when it ends${typeof handed.body.levelNote === "string" ? `. ${handed.body.levelNote}` : ""}` }));
           }
           // Routing fields reach only the routed hand-offs: say which
           // teammates took the plain path without them.
@@ -25168,7 +25182,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                   ? `already sent: it is ${node.status === "queued" ? "queued" : "under way"} and its result will resume you`
                   : job
                     ? `sent to ${job.where}`
-                    : "handed to the coordinator; the teammate's turn has not started yet"),
+                    : `handed to the coordinator; the teammate's turn has not started yet${route?.decision?.raised ? `.${raisedText(route.decision.raised)}` : ""}`),
                 requestId: node.id,
                 ...(destination ? {} : { threadId: node.threadId }),
               }));

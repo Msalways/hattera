@@ -24,6 +24,7 @@ import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { DEFAULT_LEVEL, isLevel, LEVELS, type Level, type ModelIdentity, type ModelMention, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
 import { candidates, checkOf, catalogModelFacts, headroomClass, readyByLevel, type CatalogLookup, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { learnedFrom, type Undone } from "./learned-levels.ts";
 import { countsByEntry, countsByLevel, matchRecord, type EntryCounts, type MatchFacts } from "./match-record.ts";
 import { offeredLevels, placeName } from "./levels.ts";
 import { poolNames, reportedAs, type StandsFor } from "./model-identity.ts";
@@ -137,8 +138,10 @@ export function routerWorld(input: {
   pool: PoolResponse;
   runs: readonly Run[];
   /** Reads what the match record needs beyond `runs` (readMatchFacts). Read
-   * only when a text shows past work: most routes never ask. */
+   * only when a text shows past work, or results may move the work. */
   matchFacts(): MatchFacts;
+  /** What the owner took back of what was learned (learned-levels.ts). */
+  undone?(): readonly Undone[];
   quota: QuotaHeadroom;
   now: number;
   /** The shared model catalog, for per-model facts. */
@@ -150,12 +153,12 @@ export function routerWorld(input: {
 }): RouterWorld {
   const standsFor = poolNames(input.pool);
   const seen = observedAuth(input.authRuns ?? input.runs, input.authChecks, standsFor);
-  let past: { byEntry: ReturnType<typeof countsByEntry>; byLevel: ReturnType<typeof countsByLevel> } | undefined;
+  let past: { byEntry: ReturnType<typeof countsByEntry>; byLevel: ReturnType<typeof countsByLevel>; learned: ReturnType<typeof learnedFrom> } | undefined;
   const pastWork = () => {
     if (!past) {
       const facts = input.matchFacts();
       const record = matchRecord(input.runs, facts);
-      past = { byEntry: countsByEntry(input.runs, record, facts), byLevel: countsByLevel(record, facts) };
+      past = { byEntry: countsByEntry(input.runs, record, facts), byLevel: countsByLevel(record, facts), learned: learnedFrom(input.runs, record, facts, input.undone?.()) };
     }
     return past;
   };
@@ -167,6 +170,10 @@ export function routerWorld(input: {
     models: catalogModelFacts(input.engines, verifiedKeys(input.runs, standsFor), input.catalog, seen),
     outcomes: (key, roleId) => pastWork().byEntry(key, roleId),
     levelRecord: (roleId, level) => pastWork().byLevel(roleId, level),
+    learned: (roleId, level, key) => {
+      const found = pastWork().learned(roleId, level, key);
+      return found && { misses: found.misses, of: found.of };
+    },
     quota: input.quota,
     now: input.now,
   };

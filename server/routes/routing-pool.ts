@@ -18,7 +18,7 @@ import type { IncomingMessage } from "node:http";
 import type { SelectableInstance } from "../default-model-selection.ts";
 import { AuthCheckRefused, type AuthChecks } from "../routing/auth-check.ts";
 import { PoolEditError, type PoolContext, type PoolStore } from "../routing/pool.ts";
-import type { AuthCheckRequest, PoolPatch, PoolResponse } from "../../shared/routing.ts";
+import { isLevel, type AuthCheckRequest, type LearnedLevel, type PoolPatch, type PoolResponse } from "../../shared/routing.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface RoutingPoolDeps extends PoolContext {
@@ -32,6 +32,8 @@ export interface RoutingPoolDeps extends PoolContext {
   /** The listed pool as the page shows it: each model's sign-in fact as
    * runs and checks observed it, and the evidence behind it. */
   present?(pool: PoolResponse): PoolResponse;
+  /** What is learned from results now, and how the owner takes one back. */
+  learned?: { now(pool: PoolResponse): LearnedLevel[]; undo(what: NonNullable<PoolPatch["undoLearned"]>): void };
   /** The owner said yes to spending money on an account, or took it back. */
   yesChanged?(): void;
   /** The sign-in checks, or null while the spine is off. */
@@ -52,7 +54,8 @@ export async function syncedPool(deps: Pick<RoutingPoolDeps, "describe" | "refus
 
 const shown = async (deps: RoutingPoolDeps, pool: PoolStore) => {
   const listed = await syncedPool(deps, pool);
-  return deps.present ? deps.present(listed) : listed;
+  const presented = deps.present ? deps.present(listed) : listed;
+  return deps.learned ? { ...presented, learnedLevels: deps.learned.now(listed) } : presented;
 };
 
 function isAuthCheck(value: unknown): value is AuthCheckRequest {
@@ -63,6 +66,15 @@ function isAuthCheck(value: unknown): value is AuthCheckRequest {
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
+/** An undo of something learned, which comes alone. */
+function undoOf(value: unknown): NonNullable<PoolPatch["undoLearned"]> | null {
+  if (!isRecord(value) || Object.keys(value).length !== 1 || !isRecord(value.undoLearned)) return null;
+  const { roleId, level, key } = value.undoLearned;
+  if (typeof roleId !== "string" || !roleId || !isLevel(level) || !isRecord(key)) return null;
+  const { instanceId, model, variant } = key;
+  return typeof instanceId === "string" && typeof model === "string" && typeof variant === "string" ? { roleId, level, key: { instanceId, model, variant } } : null;
+}
 
 function isPatch(value: unknown): value is PoolPatch {
   if (!isRecord(value)) return false;
@@ -116,6 +128,11 @@ export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
     }
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can edit the model pool." });
     const body: unknown = await readBody(req, 256 * 1024).catch(() => undefined);
+    const taken = undoOf(body);
+    if (taken && deps.learned) {
+      deps.learned.undo(taken);
+      return json(res, 200, await shown(deps, pool));
+    }
     if (!isPatch(body)) return json(res, 400, { error: "Send { groups?: { <level>: [{ instanceId, model, variant }] }, version?: number, startFromDraft?: true, keepUpToDate?: boolean, undoChange?: id, confirmChanges?: [id], levelText?: { <level>: string }, accountYes?: { instanceId, yes }, entries?: [{ instanceId, model, variant?, level?, status?, vendor? }], leadListCap?: number }." });
     // Sync first, so an edit can name a model that only just appeared.
     const engines = await deps.describe();

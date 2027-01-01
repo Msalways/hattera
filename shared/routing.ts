@@ -365,6 +365,24 @@ export interface PoolLevelChange {
   undone: boolean;
 }
 
+/** Work of a role that Hattera starts at a harder level than it was given at,
+ * because its last checked results at that level were too often wrong
+ * (server/routing/learned-levels.ts). It ends by itself when results are good
+ * again, or when the owner takes it back. */
+export interface LearnedLevel {
+  roleId: string;
+  /** The level the work is given at. */
+  level: Level;
+  /** Where it starts now. */
+  to: Level;
+  /** The model whose results they are. */
+  key: PoolKey;
+  /** Of its last `of` checked results, this many were wrong. */
+  misses: number;
+  of: number;
+  at: number;
+}
+
 export type PoolNotUsable = "removed" | "needs-yes" | "unavailable";
 
 /** What every refusal answers with when only the owner's yes to spending money
@@ -476,6 +494,9 @@ export interface PoolResponse {
   /** The last places Hattera gave by itself, newest first, at most
    * LEVEL_CHANGES_SHOWN. */
   levelChanges: PoolLevelChange[];
+  /** What Hattera learned from results and acts on now, newest first. Absent
+   * where nothing reads it. */
+  learnedLevels?: LearnedLevel[];
   /** How many candidates the lead reads in route_preview (top N by rank).
    * Absent only in records built without the store (12 then). */
   leadListCap?: number;
@@ -508,6 +529,9 @@ export interface PoolPatch {
   keepUpToDate?: boolean;
   /** Takes back one of `levelChanges`; the place it had is then the owner's. */
   undoChange?: string;
+  /** Takes back one of `learnedLevels`: results until now no longer count for
+   * it. Sent alone. */
+  undoLearned?: Pick<LearnedLevel, "roleId" | "level" | "key">;
   /** The places of these `levelChanges` are the owner's from now on. */
   confirmChanges?: string[];
   /** The owner's own words for a level, at most LEVEL_TEXT_MAX characters;

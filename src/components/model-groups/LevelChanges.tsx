@@ -1,11 +1,12 @@
-// What Hattera changed in the levels by itself, for the owner to confirm or
+// What Hattera changed in the levels by itself, and what it learned from how
+// work turned out (always in sight while it holds, with Undo), for the owner to confirm or
 // change: one quiet line about what is new since they last looked here, and a
 // short history behind it. Not answering changes nothing. When it was last
 // looked at is remembered on this device only; the history is the server's.
 import { useEffect, useState } from "react";
 import { t } from "@/lib/i18n";
 import { selectionKey } from "@/lib/model-groups";
-import { LEVELS, type Level, type PoolKey, type PoolLevelChange, type PoolResponse } from "../../../shared/routing";
+import { LEVELS, type LearnedLevel, type Level, type PoolKey, type PoolLevelChange, type PoolResponse } from "../../../shared/routing";
 import { SidebarPopoverMenu } from "../SidebarPopoverMenu";
 import { LEVEL_NAMES } from "./level-names";
 
@@ -17,13 +18,14 @@ const writeLooked = (at: number) => {
   try { localStorage.setItem(LOOKED_KEY, String(at)); } catch { /* Private browsing: the line shows again next time. */ }
 };
 
-export function LevelChanges({ pool, busy, nameOf, accountOf, onConfirm, onUndo, onMove }: {
+export function LevelChanges({ pool, busy, nameOf, accountOf, onConfirm, onUndo, onUndoLearned, onMove }: {
   pool: PoolResponse;
   busy: boolean;
   nameOf: (entry: PoolKey) => string;
   accountOf: (instanceId: string) => string;
   onConfirm: (changes: readonly PoolLevelChange[]) => void;
   onUndo: (change: PoolLevelChange) => void;
+  onUndoLearned: (learned: LearnedLevel) => void;
   onMove: (change: PoolLevelChange, to: Level) => void;
 }) {
   // What was seen before this visit: the line stays while they read it.
@@ -34,7 +36,8 @@ export function LevelChanges({ pool, busy, nameOf, accountOf, onConfirm, onUndo,
   useEffect(() => {
     if (newest > readLooked()) writeLooked(newest);
   }, [newest]);
-  if (!changes.length) return null;
+  const learned = pool.learnedLevels ?? [];
+  if (!changes.length && !learned.length) return null;
 
   const byKey = new Map(pool.entries.map((entry) => [selectionKey(entry), entry]));
   // The owner answers for a place only while it is still Hattera's.
@@ -53,13 +56,26 @@ export function LevelChanges({ pool, busy, nameOf, accountOf, onConfirm, onUndo,
   const unanswered = changes.filter(asks);
   return (
     <div data-level-changes className="text-[12px] text-ink-secondary">
-      <p className="flex flex-wrap items-baseline gap-x-2">
+      {learned.length > 0 && (
+        <ul data-learned-levels className="space-y-1">
+          {learned.map((one) => {
+            const words = { role: one.roleId, level: t(LEVEL_NAMES[one.level]), to: t(LEVEL_NAMES[one.to]), misses: one.misses, of: one.of, model: nameOf(one.key), account: accountOf(one.key.instanceId) };
+            return (
+              <li key={`${one.roleId} ${one.level} ${selectionKey(one.key)}`} data-learned-level={one.level} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="min-w-0 flex-1 basis-56 [overflow-wrap:anywhere]">{t("settings.routing.models.learned", words)}</span>
+                <button type="button" disabled={busy} onClick={() => onUndoLearned(one)} aria-label={t("settings.routing.models.learned.undoAria", words)} className="ui-button ui-button-sm shrink-0">{t("common.undo")}</button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {changes.length > 0 && <p className="flex flex-wrap items-baseline gap-x-2">
         {news.length > 0 && <span data-level-news className="text-ink">{news.length === 1 ? words(news[0]!) : t("settings.routing.models.changes.many", { count: news.length })}</span>}
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="rounded-sm underline decoration-dotted underline-offset-2 hover:text-ink">
           {t(open ? "settings.routing.models.changes.hide" : "settings.routing.models.changes.show")}
         </button>
-      </p>
-      {open && (
+      </p>}
+      {open && changes.length > 0 && (
         <div className="mt-1 rounded-lg bg-inset px-3 py-1.5">
           <ul className="divide-y divide-hairline/30">
             {changes.map((change) => {

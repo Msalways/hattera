@@ -66,7 +66,7 @@ describe("the instruction for the lead", () => {
 
   it("offers the levels that hold something, and normal always, each with its text", () => {
     expect(levelInstruction(offeredLevels(pool({ hard: [key("one", "big")], very_easy: [key("two", "small")] })))).toBe([
-      "Say how hard the work is, not which model you want. Not sure: normal.",
+      "Judge by what can go wrong: small is not easy. Name no model. Not sure: normal.",
       `- very_easy: ${LEVEL_TEXT.very_easy}`, `- normal: ${LEVEL_TEXT.normal}`, `- hard: ${LEVEL_TEXT.hard}`,
     ].join("\n"));
     expect(Object.keys(offeredLevels(pool({})))).toEqual(["normal"]);

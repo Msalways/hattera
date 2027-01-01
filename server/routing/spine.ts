@@ -37,7 +37,7 @@ import { createPoolStore, type PoolStore, type PoolStoreOptions } from "./pool.t
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
 import { createInUse, type InUse } from "./in-use.ts";
 import { NEEDS_YES_CLASS, OWNER_LEVEL_CLASS } from "./failures.ts";
-import { levelName } from "./levels.ts";
+import { levelName, raisedText } from "./levels.ts";
 import { chosenForAnotherLevel, ownerLevelOf } from "./work-so-far.ts";
 import { createRoleStore, LEAD_ROLE, type RoleStore } from "./roles.ts";
 import { createRoomThreadRuns, type RoomThreadRuns } from "./room-thread-runs.ts";
@@ -1334,12 +1334,13 @@ export function chooseSessionModel(threadId: string, botId: string, route: Sessi
  * to be, frozen like any thread's. A thread that has its model keeps it.
  * Null while the spine is off and for the lead, as chooseSessionModel. Must:
  * when nothing can be picked, the job is not sent. */
-export function chooseJobModel(threadId: string, botId: string, job: JobProfile, route: SessionRoute): { selection: LeadSelection; picked: boolean } | null {
+export function chooseJobModel(threadId: string, botId: string, job: JobProfile, route: SessionRoute): { selection: LeadSelection; picked: boolean; raised?: string } | null {
   if (!routesBot(botId)) return null;
   return guarded("must", "job-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
     if (servesLead(spine, botId, route.chiefBotIds)) return null;
     const { thread, picked } = freezeSession(spine, threadId, botId, route, job);
-    return { selection: thread.selection, picked };
+    const raised = picked && thread.routeDecisionId ? raisedText(spine.routeDecisions.get(thread.routeDecisionId)?.raised) : "";
+    return { selection: thread.selection, picked, ...(raised ? { raised: raised.trim() } : {}) };
   });
 }
 

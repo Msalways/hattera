@@ -67,6 +67,7 @@ function answer(path: string, method: string, body: PoolPatch): unknown {
   const change = meanwhile;
   meanwhile = null;
   change?.();
+  if (body.undoLearned) return pool = { ...pool, learnedLevels: [] };
   if (body.startFromDraft) {
     if (body.version !== pool.version) throw refusal(409, "The models changed since the draft was made.");
     pool = { ...pool, groups: draftNow, groupsBy: "owner" };
@@ -495,6 +496,16 @@ describe("what Hattera placed by itself", () => {
     await show();
     expect(q("[data-level-news]")).toBeNull();
     expect(button("What Hattera changed")).toBeDefined();
+  });
+
+  it("says what it learned from results with the reason, and one click takes it back", async () => {
+    pool = { ...pool, learnedLevels: [{ roleId: "builder", level: "normal", to: "hard", key: key("a:mid"), misses: 3, of: 4, at: 5 }] };
+    await show();
+    expect(q('[data-learned-level="normal"] span')!.textContent).toBe("Normal work for the role builder that would go to mid in Alpha starts at Hard: 3 of its last 4 checked results were wrong. It comes back when results are good again.");
+    await click(button("Undo: let mid take Normal work for the role builder again"));
+    expect(patches()).toEqual([{ undoLearned: { roleId: "builder", level: "normal", key: key("a:mid") } }]);
+    expect(said()).toBe("mid takes Normal work for the role builder again. Its earlier results no longer count.");
+    expect(q("[data-level-changes]")).toBeNull();
   });
 
   it("lets each change be confirmed, changed or undone, and all be confirmed at once", async () => {
