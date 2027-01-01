@@ -334,9 +334,9 @@ posixOnly("delegate (P1-08)", () => {
     const modelArg = (argv: string[] | undefined) => argv?.[argv.indexOf("--model") + 1];
     await expect.poll(() => [modelArg(dumpOf(a.threadId)?.argv), modelArg(dumpOf(b.threadId)?.argv)], { timeout: 15_000 }).toEqual([modelA, modelB]);
 
-    // A worker sees only its own tools (submit_result, propose_checks and
+    // A worker sees only its own tools (run_helpers, submit_result, propose_checks and
     // run_checks, P2-22): it cannot delegate further.
-    expect(await toolNames(a.threadId)).toEqual(["submit_result", "propose_checks", "run_checks"]);
+    expect(await toolNames(a.threadId)).toEqual(["run_helpers", "submit_result", "propose_checks", "run_checks"]);
     await expect(proxyCall(a.threadId, "delegate", { bot_id: lead.id, title: "Deeper", brief: brief("x"), selection: { instance_id: "gated", model: modelA } })).rejects.toThrow("Unknown tool: delegate");
     const deeper = await api("POST", "/api/internal/delegate", { toBotId: lead.id, title: "Deeper", brief: { goal: "x", doneCheck: "y" }, selection: { instanceId: "gated", model: modelA } }, await liveToken(a.threadId));
     expect(deeper.status).toBe(403);
@@ -434,7 +434,7 @@ posixOnly("route_preview and routing by role or level (P1-14)", () => {
       "Where is the price set": '{"look":[{"search":"price"}]}',
       "Never to be answered": "__HANG__",
     }));
-    const lead = await createBot("Helped lead", "gated", "claude-opus-4-8");
+    const lead = await createBot("Helped lead", "gated", gatedDefault);
     expect((await api("PATCH", `/api/bots/${lead.id}`, { cwd: shop })).status).toBe(200);
     await holdLead(lead, "look around");
     expect(await toolNames(lead.threadId)).toContain("run_helpers");
