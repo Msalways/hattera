@@ -329,12 +329,36 @@ describe("A registration that went wrong", () => {
     expect(requests("PUT")).toMatchObject([["/api/mcp/servers/googledrive", { oauth: { clientId: "right", clientSecret: true } }]]);
   });
 
-  it("saves again for the same client ID, so that a secret that works can take its place", async () => {
-    list = [saved(gmail, { oauth: registered("mine"), auth: "signed-in", enabled: true }), saved(drive, { oauth: registered("mine"), auth: "needs-sign-in" })];
+  it("shows the steps by itself when the app refuses what was entered before", async () => {
+    list = [saved(drive, { oauth: registered("mine"), auth: "needs-sign-in" })];
+    fixture.runMcpSignIn.mockResolvedValueOnce({ phase: "failed", flowId: null, authorizationUrl: null, message: "Not accepted." });
     await open(drive);
+    expect(field(drive)).toBeNull();
+    await press(drive, "Connect");
+    expect(alerts(drive)).toEqual(["Not accepted."]);
+    expect(field(drive)!.value).toBe("mine");
     await showSteps(drive);
-    await press(drive, "Save and connect");
-    expect(requests("PUT")).toMatchObject([["/api/mcp/servers/googledrive", { oauth: { clientId: "mine", clientSecret: true } }]]);
+    await act(async () => cards(drive)[0]!.querySelector<HTMLButtonElement>('button[aria-label^="How to connect"]')!.click());
+    expect(field(drive)).toBeNull();
+  });
+
+  it("keeps what is being typed when another app of the group is registered meanwhile", async () => {
+    await open(drive, gmail);
+    await press(drive, "Connect");
+    await type(field(drive)!, "typing");
+    await type(secretField(drive)!, "typing too");
+    await press(gmail, "Connect");
+    await enter(gmail, CLIENT_ID, CLIENT_SECRET);
+    await answer({ ok: true });
+    expect([field(drive)!.value, secretField(drive)!.value]).toEqual(["typing", "typing too"]);
+  });
+
+  it("does not ask for other permissions while a sign-in from before stands", async () => {
+    list = [saved(slack, { oauth: registered(CLIENT_ID, []), auth: "signed-in" })];
+    await open(slack);
+    await showSteps(slack);
+    await press(slack, "Save and connect");
+    expect(requests("PUT").map(([, body]) => body.oauth.scopes)).toEqual([[]]);
   });
 
   it("keeps permissions that were narrowed, for the same registration only", async () => {

@@ -21,7 +21,8 @@ export function AppSetupSteps({ id, label, setup, savedClientId = "", clientIds,
   onConnect: (client: { clientId: string; clientSecret?: string | true }) => void;
 }) {
   const inputId = useId();
-  const [clientId, setClientId] = useState(savedClientId);
+  const [typed, setTyped] = useState<string | null>(null);
+  const clientId = typed ?? savedClientId;
   const [openFailed, setOpenFailed] = useState(false);
   const [secret, setSecret] = useState("");
   const secretId = useId();
@@ -61,7 +62,7 @@ export function AppSetupSteps({ id, label, setup, savedClientId = "", clientIds,
       </ol>
       <label htmlFor={inputId} className="mt-3 block text-ink">{t("mcp.oauth.clientId")}</label>
       <input
-        id={inputId} type="text" value={clientId} disabled={disabled} onChange={(event) => setClientId(event.target.value)}
+        id={inputId} type="text" value={clientId} disabled={disabled} onChange={(event) => setTyped(event.target.value)}
         autoComplete="off" spellCheck={false}
         className="mt-1 w-full rounded-lg border border-hairline bg-inset px-3 py-2 text-ink outline-none focus:border-accent"
       />

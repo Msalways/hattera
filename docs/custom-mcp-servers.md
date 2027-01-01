@@ -157,7 +157,8 @@ provider, then edit the server and fill in **Sign-in app**:
   the server lists only `client_secret_post`). It is never copied into
   `mcp-oauth.json`. Leave it blank to keep the saved one; **Remove saved
   secret** drops it. It stays with the server's address: after a move to another
-  host you enter it again.
+  host, port or protocol you enter it again (for [Google's apps](#google), after
+  a move to any address but their five).
 - **Scopes**, separated by spaces. They replace the scopes the server
   advertises; add `offline_access` when your provider needs it to issue a
   refresh token.

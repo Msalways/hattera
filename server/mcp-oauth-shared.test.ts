@@ -124,6 +124,19 @@ it("lets a new sign-in take the port from one that only waits", async () => {
   expect(manager.status("mail", waiting.flowId)).toMatchObject({ phase: "cancelled", message: "Another sign-in was started in its place. Start again." });
 });
 
+it("leaves another person's sign-in and one that is being completed alone", async () => {
+  await setup({ tokenDelayMs: 200 });
+  const waiting = await manager.start("mail", mail, null, "alice");
+  await expect(manager.start("drive", drive, null, "bob")).rejects.toMatchObject({ status: 409 });
+  expect(manager.status("mail", waiting.flowId, "alice")?.phase).toBe("waiting");
+  const browser = fetch(waiting.authorizationUrl!);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await expect(manager.start("drive", drive, null, "alice")).rejects.toMatchObject({ status: 409 });
+  await browser;
+  expect(manager.authState("mail", mail)).toBe("signed-in");
+  await signIn("drive", drive);
+});
+
 it("still says so when another program holds the port", async () => {
   await setup();
   const program = createServer();

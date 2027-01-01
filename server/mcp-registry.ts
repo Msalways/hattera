@@ -163,13 +163,13 @@ const remoteMutationSchema = remoteEntrySchema.extend({
 /** What a mutation may take a saved client secret from. */
 export interface SavedMcpServers {
   servers: Record<string, unknown>;
-  /** whether somebody is signed in to a server now, which proves its secret */
+  /** whether somebody is signed in to a server now */
   signedIn: (name: string, url: string) => boolean;
 }
 
 /** The saved app with this client ID whose secret is good for this address: the
- * server's own while it stays at its origin, or that of a server that takes the
- * same registration. One that works goes before one that may not. */
+ * server's own while it stays at its origin, else that of a server that takes
+ * the same registration, and there first of one somebody is signed in to. */
 function savedOAuthClient(name: string, url: string, clientId: string, existing: StoredMcpServer | undefined, saved: SavedMcpServers | undefined): McpOAuthClientConfig | undefined {
   const others = Object.entries(saved?.servers ?? {}).flatMap(([other, raw]) => {
     const parsed = other === name ? null : parseStoredMcpServer(other, raw);
@@ -179,7 +179,26 @@ function savedOAuthClient(name: string, url: string, clientId: string, existing:
     isRemoteMcpServer(server) && server.oauth?.clientId === clientId && server.oauth.clientSecret
       && (shareRegistration(server.url, url) || (of === name && !shareRegistration(server.url, server.url) && new URL(server.url).origin === new URL(url).origin))
       ? [{ of, url: server.url, oauth: server.oauth }] : []);
-  return (fitting.find((one) => saved?.signedIn(one.of, one.url)) ?? fitting[0])?.oauth;
+  return (fitting.find((one) => one.of === name) ?? fitting.find((one) => saved?.signedIn(one.of, one.url)) ?? fitting[0])?.oauth;
+}
+
+/** The servers after a sign-in to `name` succeeded, which proves its client
+ * secret: the others that use the same registration get it in place of an old
+ * or mistyped one. Null when there is nothing to change. */
+export function withProvenSecret(name: string, servers: Record<string, unknown>): Record<string, StoredMcpServer> | null {
+  const read = (of: string) => {
+    const parsed = parseStoredMcpServer(of, servers[of]);
+    return parsed.ok && isRemoteMcpServer(parsed.server) ? parsed.server : undefined;
+  };
+  const proven = Object.hasOwn(servers, name) ? read(name) : undefined;
+  const secret = proven?.oauth?.clientSecret;
+  if (!proven || !secret) return null;
+  const changed = Object.keys(servers).flatMap((of) => {
+    const server = read(of);
+    return server?.oauth?.clientSecret && server.oauth.clientSecret !== secret && server.oauth.clientId === proven.oauth!.clientId && shareRegistration(server.url, proven.url)
+      ? [[of, { ...server, oauth: { ...server.oauth, clientSecret: secret } }] as const] : [];
+  });
+  return changed.length ? { ...servers as Record<string, StoredMcpServer>, ...Object.fromEntries(changed) } : null;
 }
 
 /** The sign-in app for a mutation: a `true` secret keeps the saved one, but

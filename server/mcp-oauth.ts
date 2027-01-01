@@ -578,10 +578,15 @@ export class McpOAuthManager {
       if (clientId) return { ...this.open(name, url, starting, meta, redirectUri, { id: clientId, method: "none" }, null, meta.scopes).status };
     }
 
-    // Apps that share a registration return to one port, so a sign-in that only
-    // waits for one of them gives way, as an older one for this server does.
+    // Apps that share a registration return to one port. A sign-in that only
+    // waits for one of them gives way, but not somebody else's, and not one
+    // that is just being completed.
     for (const other of this.flows.values()) {
-      if (other.server && !other.consumed && shareRegistration(other.url, url)) this.finish(other, "cancelled", "Another sign-in was started in its place. Start again.");
+      if (!other.server || other.status.phase !== "waiting" || !shareRegistration(other.url, url)) continue;
+      if ((other.owner !== starting.owner && this.isOwnerLive(other.owner)) || other.consumed) {
+        throw new McpSignInError("A sign-in to another app with the same registration is under way. Finish or cancel it, then try again.", 409);
+      }
+      this.finish(other, "cancelled", "Another sign-in was started in its place. Start again.");
     }
     const server = createServer();
     try {

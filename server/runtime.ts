@@ -306,6 +306,7 @@ import {
   parseMcpServersImport,
   parseStoredMcpServer,
   type StoredRemoteMcpServer,
+  withProvenSecret,
 } from "./mcp-registry.ts";
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
 import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
@@ -2468,8 +2469,21 @@ const mcpOAuth = new McpOAuthManager({
   // Read the registered app when needed; never copy its secret into the token
   // store.
   clients: (name, url) => mcpSignInClient(name, cfg.mcpServers?.[name], url),
-  onChange: (name) => connections.signInChanged(name),
+  onChange: (name) => {
+    shareProvenSecret(name);
+    connections.signInChanged(name);
+  },
 });
+/** The sign-in stands whether or not the others could be changed. */
+function shareProvenSecret(name: string): void {
+  try {
+    const servers = withProvenSecret(name, cfg.mcpServers ?? {});
+    const proven = servers?.[name];
+    if (servers && proven && isRemoteMcpServer(proven) && mcpOAuth.authState(name, proven.url) === "signed-in") persistMcpServers(servers);
+  } catch (error) {
+    console.error(`a client secret could not be saved for the other apps of its registration: ${describeFailure(error)}`);
+  }
+}
 const savedMcpServers = (servers: Record<string, unknown>) => ({ servers, signedIn: (name: string, url: string) => mcpOAuth.authState(name, url) === "signed-in" });
 /** The apps bots are connected to, all through this server
  * (server/connections/gateway.ts). */
