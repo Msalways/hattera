@@ -206,6 +206,18 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
     }
   };
 
+  /** Whether the bots that are made later get a server. */
+  const giveToNewBots = async (server: string, newBots: boolean, report: (text: string) => void = setError) => {
+    outdateReads();
+    setError(null);
+    try {
+      const result = await api(`/api/mcp/servers/${server}`, { method: "PATCH", body: JSON.stringify({ newBots }) });
+      if (mounted.current) accept(result);
+    } catch (cause) {
+      if (mounted.current) report(causeText(cause));
+    }
+  };
+
   /** An app's Connect button: use the server that is there, or add it. */
   const connectApp = async (app: DirectApp) => {
     if (!servers || busy !== null || signingIn !== null) return;
@@ -245,8 +257,8 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
 
   return {
     servers, busy, error, notice, probe, signingIn, signInFlow, callbackUrl, callbackError, completingSignIn, appError,
-    setBusy, setError, setNotice, setProbe, setCallbackUrl, setCallbackError,
-    accept, clearProbe, outdateReads, loadGeneration, load, signIn, signOut, completeSignIn, connectApp, disconnectApp,
+    setBusy, setError, setNotice, setProbe, setCallbackUrl, setCallbackError, setAppError,
+    accept, clearProbe, outdateReads, loadGeneration, load, signIn, signOut, completeSignIn, connectApp, disconnectApp, giveToNewBots,
     cancelSignIn: () => signInAbort.current?.abort(),
   };
 }

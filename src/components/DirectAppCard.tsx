@@ -73,7 +73,13 @@ export function DirectAppCard({ app, icon, connections, checking = false, otherW
         {blocked && <p className="mt-1 text-[12px] text-ink-secondary">{blocked}</p>}
         {failed && <p role="alert" className="mt-1.5 text-[12px] text-danger">{failed}</p>}
         {server && <McpSignInPrompt connections={connections} server={server.name} label={app.label} />}
-        {server?.enabled && !server.managedBy && <McpServerBots bots={store.bots ?? []} server={server.name} label={app.label} onPatch={(botId, patch) => dispatch({ type: "updateBot", botId, patch })} />}
+        {server?.enabled && !server.managedBy && (
+          <McpServerBots
+            bots={store.bots ?? []} server={server.name} label={app.label} newBots={server.newBots ?? false}
+            onPatch={(botId, patch) => dispatch({ type: "updateBot", botId, patch })}
+            onNewBots={(on) => void connections.giveToNewBots(server.name, on, (text) => connections.setAppError({ slug: app.slug, text }))}
+          />
+        )}
         {app.noticeKey && (
           <details className="mt-1 text-[12px] text-ink-secondary">
             <summary className="cursor-pointer">{t("directApp.access")}</summary>

@@ -172,6 +172,22 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
     expect([await listed(idle.id), await listed(bot.id), await listed(made.body.bot.id)]).toEqual([[], ["notes"], []]);
     const after = await api("POST", "/api/bots", { name: "Made last" });
     expect(await listed(after.body.bot.id)).toEqual([]);
+    // Given to some: a bot made later gets it only when that was chosen as well.
+    const proof = { authorization: `Bearer ${person.token}` };
+    const extra = async () => (await api("GET", "/api/mcp/servers")).body.servers.find((row: { name: string }) => row.name === "extra");
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: [idle.id], newBots: "yes" }, proof)).status).toBe(400);
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: [], newBots: true })).status).toBe(409);
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: [idle.id] }, proof)).status).toBe(201);
+    expect((await extra()).newBots).toBe(false);
+    expect(await listed((await api("POST", "/api/bots", { name: "Not chosen" })).body.bot.id)).toEqual([]);
+    expect((await api("PATCH", "/api/mcp/servers/extra", { newBots: true })).status).toBe(409);
+    expect((await api("PATCH", "/api/mcp/servers/extra", { newBots: true }, proof)).status).toBe(200);
+    expect((await extra()).newBots).toBe(true);
+    expect(await listed((await api("POST", "/api/bots", { name: "Chosen" })).body.bot.id)).toEqual(["extra"]);
+    // Taking it away needs no proof, and leaves the bots that have it alone.
+    expect((await api("PATCH", "/api/mcp/servers/extra", { newBots: false })).status).toBe(200);
+    expect([(await extra()).newBots, await listed(idle.id)]).toEqual([false, ["extra"]]);
+    expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
     // An Origin header proves nothing either: a bot's shell can send one.
     expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: ["notes"] }, { origin: url })).status).toBe(409);
     // A signed-in session proves the person, so it may grant an idle bot

@@ -24,7 +24,7 @@ import { causeText, isRemoteMcpListing, useMcpConnections, type McpConnections, 
 import type { BotUpdatePatch } from "@/state/bot-patch-queue";
 import { api, useStore, type ConfigStatus } from "@/state/store";
 
-import { McpBotPicker, McpServerBots, offeredBots, type ChosenBots } from "./McpServerBots";
+import { botChoiceBody, EVERY_BOT, McpBotPicker, McpServerBots } from "./McpServerBots";
 import { Switch } from "./SettingsPrimitives";
 import { McpSignInPrompt } from "./McpSignInPrompt";
 import { WhopIcon } from "./WhopIcon";
@@ -180,8 +180,8 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
   /** the bots ticked in the add form, and in the paste box */
-  const [chosenBots, setChosenBots] = useState<ChosenBots>("all");
-  const [importBots, setImportBots] = useState<ChosenBots>("all");
+  const [chosenBots, setChosenBots] = useState(EVERY_BOT);
+  const [importBots, setImportBots] = useState(EVERY_BOT);
   const bots = store.bots ?? [];
   const patchBot = (botId: string, patch: BotUpdatePatch) => dispatch({ type: "updateBot", botId, patch });
 
@@ -197,7 +197,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
     try {
       const result = await api("/api/mcp/servers/import", {
         method: "POST",
-        body: JSON.stringify({ json: importText, bots: offeredBots(bots, importBots) }),
+        body: JSON.stringify({ json: importText, ...botChoiceBody(bots, importBots) }),
       });
       updateMcpServers(result.servers ?? []);
       if (generation !== loadGeneration.current) return;
@@ -205,7 +205,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
       setNotice({ key: "mcp.imported", params: { names: (result.added ?? []).join(", ") } });
       setImportText("");
       setImportOpen(false);
-      setImportBots("all");
+      setImportBots(EVERY_BOT);
     } catch (cause) {
       if (generation === loadGeneration.current) setError(errorText(cause));
     } finally {
@@ -216,7 +216,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
   const closeEditor = () => {
     setEditing(null);
     setDraft(EMPTY_DRAFT);
-    setChosenBots("all");
+    setChosenBots(EVERY_BOT);
   };
 
   /** The request body for the draft, or the message that stops it. */
@@ -260,7 +260,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
         {
           method: editing === "new" ? "POST" : "PUT",
           body: JSON.stringify({
-            ...(editing === "new" ? { name, bots: offeredBots(bots, chosenBots) } : {}),
+            ...(editing === "new" ? { name, ...botChoiceBody(bots, chosenBots) } : {}),
             ...prepared.body,
             ...(existing ? { enabled: existing.enabled } : {}),
           }),
@@ -385,7 +385,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
               onClick={() => {
                 setEditing("new");
                 setDraft(EMPTY_DRAFT);
-                setChosenBots("all");
+                setChosenBots(EVERY_BOT);
                 setError(null);
                 setNotice(null);
               }}
@@ -413,7 +413,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
               placeholder={'{\n  "mcpServers": {\n    "notes": { "command": "npx", "args": ["-y", "@example/notes-mcp"], "env": { "NOTES_TOKEN": "…" } },\n    "docs": { "type": "http", "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer …" } }\n  }\n}'}
               className="mt-3 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] leading-relaxed text-ink outline-none focus:border-accent"
             />
-            <McpBotPicker bots={bots} chosen={importBots} disabled={busy !== null} onChange={setImportBots} />
+            <McpBotPicker bots={bots} choice={importBots} disabled={busy !== null} onChange={setImportBots} />
             <div className="mt-3 flex items-center justify-end gap-2">
               <button
                 type="button"
@@ -421,7 +421,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
                 onClick={() => {
                   setImportOpen(false);
                   setImportText("");
-                  setImportBots("all");
+                  setImportBots(EVERY_BOT);
                 }}
                 className="rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:text-ink"
               >
@@ -601,7 +601,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
                 </>
               )}
             </div>
-            {editing === "new" && <McpBotPicker bots={bots} chosen={chosenBots} disabled={busy !== null} onChange={setChosenBots} />}
+            {editing === "new" && <McpBotPicker bots={bots} choice={chosenBots} disabled={busy !== null} onChange={setChosenBots} />}
             <div className="mt-4 flex justify-end gap-2">
               <button type="button" onClick={closeEditor} className="rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:bg-raised">{t("mcp.cancel")}</button>
               <button
@@ -696,7 +696,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
                       <p className="mt-2">{t("directApp.accessHint")}</p>
                     </details>
                   </div>}
-                  <McpServerBots bots={bots} server={server.name} label={label} onPatch={patchBot} />
+                  <McpServerBots bots={bots} server={server.name} label={label} newBots={server.newBots ?? false} onPatch={patchBot} onNewBots={(on) => void connections.giveToNewBots(server.name, on)} />
                   <McpSignInPrompt connections={connections} server={server.name} label={app?.label ?? server.name} />
                   {result && signingIn !== server.name && (
                     <div role="status" className={cn("mt-3 rounded-lg px-3 py-2 text-[12px]", result.ok ? "bg-success/10 text-success" : result.auth === "required" ? "bg-warning/10 text-warning" : "bg-danger/10 text-danger")}>
