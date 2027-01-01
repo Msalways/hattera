@@ -123,6 +123,9 @@ export interface LaunchPrompt {
   /** the sections of `volatile`, and of `told`, when the turn named them */
   parts?: ToldParts;
   toldParts?: ToldParts;
+  /** The conversation has yet to hear that these instructions are newer than
+   * the notes told in it before (FRESH_INSTRUCTIONS_NOTE). */
+  renewed?: boolean;
   usedAt: number;
 }
 
@@ -156,7 +159,7 @@ export class LaunchPrompts {
     const before = this.kept.get(key);
     if (before && stable !== null && session.resumed && before.sessionId === session.id && before.sameFor === sameFor) return { launch: before, again: true };
     const parts = turn.systemVolatileParts ? toldParts(turn.systemVolatileParts) : undefined;
-    return { launch: { sessionId: session.id, sameFor, system: turn.system ?? "", volatile, told: volatile, ...(parts ? { parts, toldParts: parts } : {}), usedAt: now }, again: false };
+    return { launch: { sessionId: session.id, sameFor, system: turn.system ?? "", volatile, told: volatile, ...(parts ? { parts, toldParts: parts } : {}), ...(session.resumed && stable !== null ? { renewed: true } : {}), usedAt: now }, again: false };
   }
 
   /** The engine took a turn on these instructions. */

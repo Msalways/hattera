@@ -1521,6 +1521,14 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       expect((await send("three", "Busy: Ben")).sent).toContain("Busy: Ben");
     });
 
+    it("still says that its instructions are newer after a command that came first", async () => {
+      const send = await conversation();
+      await send("one", "Busy: Ana");
+      expect(await send("/cost", "Busy: Ben", { stable: "You are Grumpy." })).toMatchObject({ sent: "/cost" });
+      expect((await send("two", "Busy: Ben", { stable: "You are Grumpy." })).sent).toContain(FRESH_INSTRUCTIONS_NOTE);
+      expect((await send("three", "Busy: Ben", { stable: "You are Grumpy." })).sent).toBe("three");
+    });
+
     it("repeats a tag's context, which is about that message", async () => {
       const send = await conversation();
       await send("one", "Tagged: @Ana");
