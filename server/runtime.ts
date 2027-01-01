@@ -58,6 +58,7 @@ import {
 import { createApprovalModeSupport } from "./harness-capabilities.ts";
 import { escapeAttribute } from "../src/lib/composer-attachments.ts";
 import { threadRefUrl } from "../src/lib/thread-refs.ts";
+import { appSignInClient } from "../shared/app-sign-in.ts";
 import {
   CREDENTIAL_TARGETS,
   credentialResumeOutcome,
@@ -2462,11 +2463,12 @@ const providerAuthSessions = new ProviderAuthSessions();
 const mcpOAuth = new McpOAuthManager({
   file: join(DATA_DIR, "mcp-oauth.json"),
   isOwnerLive: (owner) => owner === "loopback" || sessions.isLive(owner),
-  // Read the registered app when needed; never copy its secret into the token store.
+  // Read the registered app when needed; never copy its secret into the token
+  // store. An app of the person's own goes before the one Hattera comes with.
   clients: (name, url) => {
     const raw = cfg.mcpServers?.[name];
     const parsed = raw === undefined ? null : parseStoredMcpServer(name, raw);
-    return parsed?.ok && isRemoteMcpServer(parsed.server) && parsed.server.url === url ? parsed.server.oauth : undefined;
+    return parsed?.ok && isRemoteMcpServer(parsed.server) && parsed.server.url === url ? parsed.server.oauth ?? appSignInClient(url) : undefined;
   },
   onChange: (name) => connections.signInChanged(name),
 });

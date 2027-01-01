@@ -1,4 +1,5 @@
 {
+  "github.notice": "Entre com um código na página do GitHub. O Hattera pede para ler e alterar seus repositórios, inclusive os privados, e seus projetos, e para ver suas organizações e notificações. Desconectar encerra a sessão aqui. Para encerrar o acesso também no GitHub, remova o Hattera lá em Settings → Applications.",
   "pro.fromPrice": "Planos do Hattera Cloud a partir de {price}/mês + impostos.",
   "pro.seePlans": "Comparar planos",
   "pro.reauthShort": "Entre novamente para usar o My Cloud neste computador. Seu plano não é afetado.",
@@ -1695,6 +1696,7 @@
   "mcp.probe.toolsMany": "· {count} ferramentas: {names}",
   "mcp.probe.noTools": "· nenhuma ferramenta anunciada",
   "mcp.probe.limits": "Os bots usam este app pelas ferramentas dele. O app em si não pode fazer uma pergunta a você, perguntar em quais pastas um bot trabalha nem pedir que o modelo de um bot escreva algo para ele.",
+  "mcp.oauth.device": "Entrar com um código digitado na página do app, sem redirecionamento",
   "engineSetup.chatgpt.description": "Use seu plano do ChatGPT para solicitações de IA elegíveis no Hattera. Ele é separado do Hattera Cloud e da cobrança da API.",
   "engineSetup.chatgpt.welcomeBody": "As solicitações de IA elegíveis no Hattera usam seu plano do ChatGPT. Gerencie o uso e o acesso nas configurações do ChatGPT. Seu plano do ChatGPT é separado do Hattera Cloud.",
   "remote.serverPairing.title": "Parear um celular ou outro computador",
@@ -1839,5 +1841,8 @@
   "directApp.testFailed": "Login feito, mas não foi possível carregar as ferramentas de {app}: {reason} Conecte de novo para tentar outra vez.",
   "directApp.loadingTools": "Login feito. Carregando as ferramentas de {app}…",
   "mcp.auth.needsSignIn": "É preciso entrar",
+  "mcp.auth.codeHint": "Digite este código na página do {app}:",
+  "mcp.auth.codeOpen": "Copiar o código e abrir o {app}",
+  "mcp.auth.codeCopyFailed": "Não foi possível copiar o código. Selecione e copie você mesmo.",
   "apps.filter.mcp": "Servidores MCP"
 }

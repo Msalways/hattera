@@ -1,4 +1,5 @@
 {
+  "github.notice": "Melde dich mit einem Code auf der Seite von GitHub an. Hattera möchte deine Repositorys, auch private, und deine Projekte lesen und ändern sowie deine Organisationen und Benachrichtigungen sehen. Trennen meldet dich hier ab. Um den Zugriff auch bei GitHub zu beenden, entferne Hattera dort unter Settings → Applications.",
   "pro.fromPrice": "Hattera Cloud-Tarife ab {price}/Monat zzgl. Steuern.",
   "pro.seePlans": "Tarife vergleichen",
   "pro.reauthShort": "Melde dich erneut an, um My Cloud auf diesem Computer zu nutzen. Dein Tarif ist davon nicht betroffen.",
@@ -1686,6 +1687,7 @@
   "mcp.probe.toolsMany": "· {count} Tools: {names}",
   "mcp.probe.noTools": "· keine Tools angekündigt",
   "mcp.probe.limits": "Bots nutzen diese App über ihre Tools. Die App selbst kann dir keine Frage stellen, nicht fragen, in welchen Ordnern ein Bot arbeitet, und das Modell eines Bots nichts für sich schreiben lassen.",
+  "mcp.oauth.device": "Mit einem Code anmelden, der auf der Seite der App eingegeben wird, ohne Weiterleitung",
   "engineSetup.chatgpt.description": "Nutze deinen ChatGPT-Tarif für geeignete KI-Anfragen in Hattera. Das ist getrennt von Hattera Cloud und der API-Abrechnung.",
   "engineSetup.chatgpt.welcomeBody": "Geeignete KI-Anfragen in Hattera nutzen deinen ChatGPT-Tarif. Nutzung und Zugriff verwaltest du in den ChatGPT-Einstellungen. Dein ChatGPT-Tarif ist getrennt von Hattera Cloud.",
   "remote.serverPairing.title": "Ein Telefon oder einen weiteren Computer koppeln",
@@ -1841,5 +1843,8 @@
   "directApp.testFailed": "Angemeldet, aber die Tools von {app} konnten nicht geladen werden: {reason} Verbinde dich nochmal, um es erneut zu versuchen.",
   "directApp.loadingTools": "Angemeldet. Tools von {app} werden geladen…",
   "mcp.auth.needsSignIn": "Anmeldung nötig",
+  "mcp.auth.codeHint": "Gib diesen Code auf der Seite von {app} ein:",
+  "mcp.auth.codeOpen": "Code kopieren und {app} öffnen",
+  "mcp.auth.codeCopyFailed": "Der Code konnte nicht kopiert werden. Markiere ihn und kopiere ihn selbst.",
   "apps.filter.mcp": "MCP-Server"
 }

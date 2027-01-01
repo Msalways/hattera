@@ -1,13 +1,32 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DIRECT_APPS, directAppOf, directServerOf, freeServerName, isDirectConnected } from "./direct-apps";
+
+describe("An app that needs Hattera's own registration", () => {
+  afterEach(() => { vi.doUnmock("../../shared/app-sign-in"); vi.resetModules(); });
+  const withRegistration = async (clientId: string) => {
+    vi.resetModules();
+    vi.doMock("../../shared/app-sign-in", async (original) => {
+      const real = await original<typeof import("../../shared/app-sign-in")>();
+      return { ...real, appSignInClient: (url: string) => real.appSignInClient(url, [{ url: real.GITHUB_MCP_URL, clientId, scopes: [], device: true }]) };
+    });
+    return import("./direct-apps");
+  };
+  it("is offered once Hattera has its client ID there, and not as a button that cannot work", async () => {
+    expect((await withRegistration("")).directAppBySlug("github")).toBeUndefined();
+    const { directAppBySlug, directAppOf: appOf } = await withRegistration("hattera");
+    expect(directAppBySlug("github")).toBeDefined();
+    expect(appOf({ type: "http", url: "https://api.githubcopilot.com/mcp" })).toBe(directAppBySlug("github"));
+  });
+});
 
 describe("Apps that connect directly", () => {
   it.each(DIRECT_APPS.map((app) => [app.label, app] as const))("recognizes %s by its official address, whatever its local name", (_label, app) => {
     expect(new URL(app.url).protocol).toBe("https:");
     expect(directAppOf({ type: "http", url: app.url })).toBe(app);
-    expect(directAppOf({ type: "http", url: `${app.url}/` })).toBe(app);
-    const { host, pathname } = new URL(app.url);
-    for (const url of [`http://${host}${pathname}`, `https://${host}.evil.test${pathname}`, `${app.url}?key=secret`, `${app.url}#hash`, `https://key@${host}${pathname}`, `https://${host}/docs`, `${app.url}//`, "invalid"]) {
+    const bare = app.url.replace(/\/$/, "");
+    for (const url of [bare, `${bare}/`]) expect(directAppOf({ type: "http", url })).toBe(app);
+    const { host, pathname } = new URL(bare);
+    for (const url of [`http://${host}${pathname}`, `https://${host}.evil.test${pathname}`, `${bare}?key=secret`, `${bare}#hash`, `https://key@${host}${pathname}`, `https://${host}/docs`, `${bare}//`, "invalid"]) {
       expect(directAppOf({ type: "http", url }), url).toBeUndefined();
     }
     expect(directAppOf({ type: "sse", url: app.url })).toBeUndefined();

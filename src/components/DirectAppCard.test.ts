@@ -22,9 +22,12 @@ vi.mock("@/lib/mcp-sign-in", async (original) => ({
   ...(await original<typeof import("@/lib/mcp-sign-in")>()),
   runMcpSignIn: fixture.runMcpSignIn,
 }));
+vi.mock("@/lib/copy-text", async (original) => ({ ...(await original<typeof import("@/lib/copy-text")>()), copyText: vi.fn(async () => "copied") }));
 vi.mock("@/lib/app-links", () => ({ openExternalLink: vi.fn(async () => {}) }));
 vi.mock("@/lib/mcp-servers", async (original) => ({ ...(await original<typeof import("@/lib/mcp-servers")>()), updateMcpServers: vi.fn() }));
 
+import { openExternalLink } from "@/lib/app-links";
+import { copyText } from "@/lib/copy-text";
 import { useMcpConnections } from "@/lib/use-mcp-connections";
 import { DirectAppCard } from "./DirectAppCard";
 import { McpServersPanel } from "./McpServersPanel";
@@ -145,6 +148,37 @@ describe.each(DIRECT_APPS.map((app) => [app.label, app] as const))("Connecting %
     expect(testRequest?.signal?.aborted).toBe(true);
     expect(alerts(app)).toEqual([]);
     expect(list[0]!.enabled).toBe(false);
+  });
+});
+
+describe("An app that signs in by code", () => {
+  const PAGE = "https://app.example/device";
+  beforeEach(() => {
+    fixture.runMcpSignIn.mockImplementation((_name, deps) => {
+      deps.onStarted({ phase: "waiting", flowId: SIGNED_IN.flowId, authorizationUrl: PAGE, userCode: "WDJB-MJHT" }, () => {});
+      return new Promise(() => {});
+    });
+  });
+  it("shows the code, and one button copies it and opens the page; there is no address to paste", async () => {
+    await open(first);
+    await press(first, "Connect");
+    const [card] = cards(first);
+    expect(card!.querySelector("[data-mcp-code]")!.textContent).toBe("WDJB-MJHT");
+    expect(card!.querySelector("input")).toBeNull();
+    expect(openExternalLink).not.toHaveBeenCalled();
+    await press(first, `Copy the code and open ${first.label}`);
+    expect(copyText).toHaveBeenCalledWith("WDJB-MJHT");
+    expect(openExternalLink).toHaveBeenCalledWith(PAGE);
+    expect(vi.mocked(copyText).mock.invocationCallOrder[0]!).toBeLessThan(vi.mocked(openExternalLink).mock.invocationCallOrder[0]!);
+    expect(alerts(first)).toEqual([]);
+  });
+  it("still opens the page when the code cannot be copied, and says so", async () => {
+    vi.mocked(copyText).mockResolvedValueOnce("failed");
+    await open(first);
+    await press(first, "Connect");
+    await press(first, `Copy the code and open ${first.label}`);
+    expect(openExternalLink).toHaveBeenCalledWith(PAGE);
+    expect(alerts(first)).toEqual(["The code could not be copied. Select it and copy it yourself."]);
   });
 });
 

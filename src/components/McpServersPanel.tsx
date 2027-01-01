@@ -49,11 +49,12 @@ interface McpDraft {
   oauthScopes: string;
   /** drop the saved client secret on save */
   oauthForgetSecret: boolean;
+  oauthDevice: boolean;
 }
 
 const EMPTY_DRAFT: McpDraft = {
   name: "", transport: "stdio", command: "", args: "", env: "", type: "http", url: "", headers: "",
-  oauthClientId: "", oauthClientSecret: "", oauthScopes: "", oauthForgetSecret: false,
+  oauthClientId: "", oauthClientSecret: "", oauthScopes: "", oauthForgetSecret: false, oauthDevice: false,
 };
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
@@ -108,9 +109,9 @@ export function parseMcpHeaders(
  * client ID. A blank secret beside a saved one keeps it (write-only),
  * unless the person chose to remove it. */
 export function parseMcpOAuthClient(
-  input: { clientId: string; clientSecret: string; scopes: string; forgetSecret: boolean },
+  input: { clientId: string; clientSecret: string; scopes: string; forgetSecret: boolean; device?: boolean },
   saved?: { clientSecretConfigured: boolean },
-): { clientId: string; clientSecret?: string | true; scopes?: string[] } | undefined {
+): { clientId: string; clientSecret?: string | true; scopes?: string[]; device?: true } | undefined {
   const clientId = input.clientId.trim();
   if (!clientId) return undefined;
   const secret = input.clientSecret.trim();
@@ -119,6 +120,7 @@ export function parseMcpOAuthClient(
     clientId,
     ...(secret ? { clientSecret: secret } : saved?.clientSecretConfigured && !input.forgetSecret ? { clientSecret: true as const } : {}),
     ...(scopes.length ? { scopes } : {}),
+    ...(input.device ? { device: true as const } : {}),
   };
 }
 
@@ -145,6 +147,7 @@ function draftFor(server: McpServerListing): McpDraft {
       headers: server.headerKeys.map((key) => `${key}: `).join("\n"),
       oauthClientId: server.oauth?.clientId ?? "",
       oauthScopes: server.oauth?.scopes.join(" ") ?? "",
+      oauthDevice: server.oauth?.device ?? false,
     };
   }
   return {
@@ -230,7 +233,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
       const parsed = parseMcpHeaders(draft.headers, existing && isRemoteMcpListing(existing) ? existing.headerKeys : []);
       if (!parsed.ok) return parsed;
       const oauth = parseMcpOAuthClient(
-        { clientId: draft.oauthClientId, clientSecret: draft.oauthClientSecret, scopes: draft.oauthScopes, forgetSecret: draft.oauthForgetSecret },
+        { clientId: draft.oauthClientId, clientSecret: draft.oauthClientSecret, scopes: draft.oauthScopes, forgetSecret: draft.oauthForgetSecret, device: draft.oauthDevice },
         existing && isRemoteMcpListing(existing) ? existing.oauth : undefined,
       );
       return { ok: true, body: { type: draft.type, url, headers: parsed.headers, ...(oauth ? { oauth } : {}) } };
@@ -521,7 +524,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
                   <div className="sm:col-span-2">
                     <div className="text-[12px] font-medium text-ink">{t("mcp.oauth.title")}</div>
                     <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
-                      {savedOAuth ? t("mcp.oauth.hintRedirect", { uri: savedOAuth.redirectUri }) : t("mcp.oauth.hint")}
+                      {savedOAuth && !draft.oauthDevice ? t("mcp.oauth.hintRedirect", { uri: savedOAuth.redirectUri }) : t("mcp.oauth.hint")}
                     </p>
                     <div className="mt-2 grid gap-4 sm:grid-cols-2">
                       <label className="block">
@@ -561,6 +564,10 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
                           spellCheck={false}
                           className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
                         />
+                      </label>
+                      <label className="flex items-start gap-2 text-[12px] text-ink-secondary sm:col-span-2">
+                        <input type="checkbox" checked={draft.oauthDevice} onChange={(event) => setDraft((current) => ({ ...current, oauthDevice: event.target.checked }))} className="mt-0.5" />
+                        <span>{t("mcp.oauth.device")}</span>
                       </label>
                     </div>
                   </div>

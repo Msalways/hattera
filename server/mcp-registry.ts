@@ -17,6 +17,8 @@ export interface McpOAuthClientConfig {
   clientId: string;
   clientSecret?: string;
   scopes?: string[];
+  /** Sign in with a code the person enters on the app's page (RFC 8628). */
+  device?: true;
 }
 export interface StoredRemoteMcpServer extends RemoteMcpSpec {
   enabled: boolean;
@@ -39,7 +41,7 @@ export interface RemoteMcpServerListing {
   headerKeys: string[];
   enabled: boolean;
   /** present when a pre-registered sign-in app is set */
-  oauth?: { clientId: string; scopes: string[]; clientSecretConfigured: boolean };
+  oauth?: { clientId: string; scopes: string[]; clientSecretConfigured: boolean; device?: true };
 }
 export type McpServerListing = StdioMcpServerListing | RemoteMcpServerListing;
 
@@ -138,6 +140,7 @@ const oauthClientSchema = z.object({
     .regex(CLIENT_ID, "A client ID is printable text on one line."),
   clientSecret: z.string().min(1).max(CLIENT_SECRET_MAX).regex(CLIENT_ID, "A client secret is printable text on one line.").optional(),
   scopes: z.array(z.string().max(256).regex(SCOPE, "Scopes are single words, like offline_access or api://my-app/mcp.read.")).max(32).optional(),
+  device: z.literal(true).optional(),
 }).strict();
 
 const remoteEntrySchema = z.object({
@@ -175,7 +178,7 @@ function resolveOAuthClient(
   const scopes = [...new Set(incoming.scopes ?? [])];
   return {
     ok: true,
-    value: { clientId: incoming.clientId, ...(clientSecret ? { clientSecret } : {}), ...(scopes.length ? { scopes } : {}) },
+    value: { clientId: incoming.clientId, ...(clientSecret ? { clientSecret } : {}), ...(scopes.length ? { scopes } : {}), ...(incoming.device ? { device: true } : {}) },
   };
 }
 
@@ -348,7 +351,7 @@ export function listMcpServers(raw: Record<string, unknown> | undefined): McpSer
         headerKeys: Object.keys(server.headers).sort(),
         enabled: server.enabled,
         ...(server.oauth ? {
-          oauth: { clientId: server.oauth.clientId, scopes: server.oauth.scopes ?? [], clientSecretConfigured: Boolean(server.oauth.clientSecret) },
+          oauth: { clientId: server.oauth.clientId, scopes: server.oauth.scopes ?? [], clientSecretConfigured: Boolean(server.oauth.clientSecret), ...(server.oauth.device ? { device: true } : {}) },
         } : {}),
       }];
     }
