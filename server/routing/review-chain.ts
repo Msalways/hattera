@@ -1230,8 +1230,11 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     };
     const roomThreadId = roomThreadRuns.threadOf(work);
     const payload: QueuedRunPayload = { title: request.title, request, depth: 0, origin: null, ...(roomThreadId ? { roomThreadId } : {}) };
+    // The bot that did the work goes on in its own chat when it can; else any
+    // bot of the role takes the rework.
+    const ownChat = next?.ownFix === true && rework.workspaceId === work.workspaceId;
     const target: QueueTarget = work.roleId ? { kind: "role", id: work.roleId } : { kind: "bot", id: work.botId ?? "" };
-    deps.queue.enqueue({ kind: "run", ref: rework.id, target, payload });
+    deps.queue.enqueue({ kind: "run", ref: rework.id, target, payload: { ...payload, ...(ownChat ? { ownChat: true as const } : {}) } });
     afterCommit(db, () => queued?.());
   }
 

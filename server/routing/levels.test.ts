@@ -258,6 +258,28 @@ describe("a role's level", () => {
   });
 });
 
+describe("the model that did the work fixes the first finding", () => {
+  const fix = (instanceId: string, name: string, level: Level = "normal"): RouteConstraints => ({ fix: { runId: "run-1", failed: key(instanceId, name), level } });
+  const without = (...levels: Level[]) => world(SIDE_BY_SIDE.filter((found) => !levels.includes(found.tier as Level)));
+
+  it("at the level of the work, whichever level that model stands in", () => {
+    // Named from an easier level, or taken from a harder one while its own could not run.
+    for (const [account, name] of [["two", "small"], ["two", "large"]] as const) {
+      const made = choose(world(SIDE_BY_SIDE), { judged: true }, fix(account, name));
+      expect(chosen(made)).toBe(`${account}/${name}`);
+      expect(made).toMatchObject({ level: "normal", concerns: [], why: expect.stringContaining("the model that did it fixes it, once, before the work moves up") });
+    }
+  });
+
+  it("but never where the work may not run, nor when it is now said to be harder", () => {
+    // Nothing judges it any more: not below normal. High-risk work: not below hard while hard can run.
+    expect(choose(world(SIDE_BY_SIDE), {}, fix("two", "small"))).toMatchObject({ level: "normal", chosen: { level: "normal" }, why: expect.stringContaining("cannot run now, so another fixes it") });
+    expect(choose(world(SIDE_BY_SIDE), { highRisk: true, judged: true }, fix("one", "mid", "hard"))).toMatchObject({ level: "hard", chosen: { level: "hard" } });
+    expect(chosen(choose(without("hard", "extra_hard"), { highRisk: true, judged: true }, fix("one", "mid", "hard")))).toBe("one/mid");
+    expect(choose(world(SIDE_BY_SIDE), { level: "hard" }, fix("one", "mid"))).toMatchObject({ level: "hard", chosen: { level: "hard" } });
+  });
+});
+
 describe("a failed check moves the work up", () => {
   const failed = (instanceId: string, name: string, level: Level = "normal"): RouteConstraints["evidence"] => ({ runId: "run-1", failed: key(instanceId, name), level });
 

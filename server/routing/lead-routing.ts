@@ -297,7 +297,7 @@ export function previewText(world: RouterWorld, role: RolePolicy, profile: Route
   }
   if (list.candidates.length > cap) lines.push(`${list.candidates.length - cap} more candidates follow these; the list shows the first ${cap}.`);
   if (excluded) lines.push(excluded);
-  return [...withLegend(lines), "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. Work goes above its level only when a run of it failed a check (previous_run), not for a reason, and below normal only when a check or a review will judge it."].join("\n");
+  return [...withLegend(lines), "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. Work goes above its level only when it failed a check twice (previous_run), not for a reason, and below normal only when a check or a review will judge it."].join("\n");
 }
 
 /** A refused route: the router's words, then up to five candidates in the

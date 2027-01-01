@@ -5,7 +5,7 @@
 import { DEFAULT_LEVEL, isLevel, LEVELS, type Level, type PoolResponse } from "../../shared/routing.ts";
 
 export const LEVEL_TEXT: Record<Level, string> = {
-  extra_hard: "a design others build on, a mistake that is costly or hard to undo, or hard work that already failed a check",
+  extra_hard: "a design others build on, a mistake that is costly or hard to undo, or hard work that already failed a check twice",
   hard: "several parts depend on each other, or the cause is not known",
   normal: "ordinary work with some decisions; when unsure",
   easy: "a known pattern in one place, with a clear end",

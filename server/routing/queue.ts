@@ -49,6 +49,8 @@ export interface Candidates {
   /** Bots the entry may start on, whether or not they have a free slot. An
    * empty list means nothing can ever serve it (`unservable`). */
   bots: readonly string[];
+  /** The one of them that takes it while it has a free slot; else any does. */
+  first?: string;
   /** Why nothing can serve it, when `bots` is empty. */
   why?: string;
   /** The kind of that why, when `bots` is empty. */
@@ -162,7 +164,7 @@ export function createRunQueue(hdb: { db: DatabaseSync }, now: () => number = Da
         if (candidates.held) continue;
         const open = [...new Set(candidates.bots)].filter((botId) => freeOf(botId) > 0)
           .sort((a, b) => freeOf(b) - freeOf(a) || input.runsToday(a) - input.runsToday(b) || (a < b ? -1 : a > b ? 1 : 0));
-        const chosen = open[0];
+        const chosen = open.find((botId) => botId === candidates.first) ?? open[0];
         if (chosen === undefined) {
           blocked.add(key);
           continue;

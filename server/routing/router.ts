@@ -10,10 +10,11 @@
 // Where work starts (saidStart): the level it was said to be, else its
 // role's, else normal. High-risk work starts at hard at least. A level below
 // normal is used only when something independent will judge the result
-// (RouteProfile.judged), whoever names the entry. A failed check
-// (afterFailures) moves the work once, to the nearest level above that holds
-// an entry which can run it now; with none, to another model beside it, else
-// it stays. The level it reached stays with the work, and a model whose
+// (RouteProfile.judged), whoever names the entry. What a
+// first failed check found, the model that did the work fixes (makerFixes). A
+// second one (afterFailures) moves the work once, to the nearest level above
+// that holds an entry which can run it now; with none, to another model beside
+// it, else it stays. The level it reached stays with the work, and a model whose
 // result failed does not get that work again while another can run. While
 // the levels are Hattera's own, a failed check moves nothing.
 //
@@ -222,8 +223,13 @@ export interface RouteConstraints {
    * record (match-record.ts), never by the worker's word. `level`: the level
    * its work was at, for an entry that stands in none now. */
   evidence?: { runId: string; failed: PoolKey; identity?: ModelIdentity; level: Level };
-  /** Every model whose result for this same work failed a check. None of them
-   * takes it again while another can. */
+  /** The newest result that failed a check, while the model that made it has
+   * not had its one try at fixing it (work-so-far.ts): that model takes the
+   * fix, at the level it stands in, and the work does not move. Never given
+   * together with `evidence` for the same run. */
+  fix?: { runId: string; failed: PoolKey; identity?: ModelIdentity; level: Level };
+  /** Every other model whose result for this same work failed a check. None of
+   * them takes it again while another can. */
   failed?: readonly { key: PoolKey; identity?: ModelIdentity }[];
   /** The level earlier failed checks took this work to: it stays there until
    * another one. */
@@ -505,6 +511,9 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   afterFailures(pool, start, levels, constraints);
   // High-risk work goes to hard or above, else to normal, and never lower.
   const may = highRiskMay(pool, levels);
+  // Below its floor work goes only when nothing from there up can run it.
+  const floorHolds = LEVELS.slice(0, at(start.floor) + 1).some((level) => levels[level].ready.length > 0);
+  makerFixes(start, levels, constraints.fix, (level) => at(level) <= at(start.floor) || (!floorHolds && (!profile.highRisk || may(level))));
   const order = (profile.only ? [start.level] : levelsFrom(start.level)).filter((level) => !profile.highRisk || may(level));
   const used = order.find((level) => levels[level].ready.length > 0) ?? null;
   // Open to a pick: the work's level and those below it, never below what the
@@ -621,7 +630,8 @@ export const checkOf = (related: RelatedRun | undefined, said: Level | undefined
 
 /** What failed checks of this same work change: the level it is at, and that
  * a model whose result failed does not get the work again while another can
- * run. One new failure moves the work to the nearest level above where that
+ * run. A first failure is fixed by the model that did it (makerFixes); a second
+ * one (`evidence`) moves the work to the nearest level above where that
  * model stands that holds an entry which can run it now. With none, the next
  * entry beside it that is known to be another model takes it, else it stays
  * on the model it has. Nothing moves while the levels are Hattera's own. */
@@ -682,6 +692,27 @@ function afterFailures(pool: PoolResponse, start: Start, levels: Record<Level, F
       start.notes.push(others.length ? "another model there takes it" : `none there is known to be another model, so it stays at ${levelName(level)}`);
     }
   }
+}
+
+/** The model that did the work fixes what the check found, once, before a
+ * stronger one is asked: it knows the work, and one finding does not say that
+ * the work is too hard for it. The work keeps its level, whichever level that
+ * model stands in. While it cannot run, or may not (`may`), the next at the
+ * work's level takes the fix. Work now said to be harder goes there. */
+function makerFixes(start: Start, levels: Record<Level, Found>, fix: RouteConstraints["fix"], may: (level: Level) => boolean): void {
+  if (!fix) return;
+  start.level = harder(fix.level, start.level);
+  if (start.level !== fix.level) return;
+  const stands = LEVELS.find((level) => levels[level].ready.some((item) => sameKey(item.entry, fix.failed)));
+  if (!stands || !may(stands)) {
+    start.notes.push(`run ${fix.runId} failed a check, and the model that did it cannot run now, so another fixes it`);
+    return;
+  }
+  const maker = levels[stands].ready.find((item) => sameKey(item.entry, fix.failed))!;
+  for (const level of [stands, fix.level]) levels[level].ready = levels[level].ready.filter((item) => item !== maker);
+  levels[fix.level].ready.unshift(maker);
+  start.reordered = true;
+  start.notes.push(`run ${fix.runId} failed a check, so the model that did it fixes it, once, before the work moves up`);
 }
 
 /** Which entries of each level can do the role's work now, for telling what a
@@ -845,7 +876,7 @@ export function decide(world: RouterWorld, request: DecideRequest): Decided {
     if (level !== null && at(level) > at(start.floor)) {
       return refuse("not-a-candidate", `${name(pick)} is in ${levelName(level)}, below ${levelName(start.floor)}: ${profile.highRisk ? "high-risk work never runs there" : "work runs there only when a check of the project's or a review by another bot will judge the result, and nothing will judge this"}. Pick one of the candidates.`);
     }
-    if (level !== null) return refuse("evidence-required", `${name(pick)} is in ${levelName(level)}, above this work's level (${levelName(start.level)}). Work goes above its level only after a run of it failed a check (delegate again with previous_run), or when the owner changes its level. A reason alone is not enough.`);
+    if (level !== null) return refuse("evidence-required", `${name(pick)} is in ${levelName(level)}, above this work's level (${levelName(start.level)}). Work goes above its level only after it failed a check twice (delegate again with previous_run), or when the owner changes its level. A reason alone is not enough.`);
     return refuse("not-a-candidate", world.pool.entries.some((entry) => sameKey(entry, pick)) ? `${name(pick)} stands in no level, so no work is handed to it; the owner can place it. Pick one of the candidates.` : `${name(pick)} is not in the model pool. Pick one of the candidates.`);
   }
   const chosen = ready[pickIndex]!;

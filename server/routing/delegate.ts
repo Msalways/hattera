@@ -527,7 +527,7 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection), role!.roleId);
     const later = decided.code === "no-candidates" ? decideOnceReset(world, asked) : null;
     const held = later ? selected(later.decision) : null;
-    return { ok: false, ...(held?.ok ? { held: { ...held.value, until: later!.until } } : {}), error: redo && !redo.soFar.evidence && decided.code === "evidence-required" ? `Run ${redo.run.id} did not fail a check that has not moved its work yet, so the work stays at its level. Re-split the task or sharpen the brief first.\n${text}` : text };
+    return { ok: false, ...(held?.ok ? { held: { ...held.value, until: later!.until } } : {}), error: redo?.soFar.fix && decided.code === "evidence-required" ? `The model that did run ${redo.run.id} fixes it first; the work moves up when that fix fails a check too. Leave the selection out, or say it is harder.\n${text}` : redo && !redo.soFar.evidence && decided.code === "evidence-required" ? `Run ${redo.run.id} did not fail a check that has not moved its work yet, so the work stays at its level. Re-split the task or sharpen the brief first.\n${text}` : text };
   }
   return selected(decided.decision);
 }
@@ -588,6 +588,9 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
       : `End with a short summary of what you did, at most ${RESULT_SUMMARY_LIMIT} characters: only your last message goes back.`,
   ].join("\n");
 }
+
+/** What a worker is told when it fixes its own work in the chat it did it in. */
+export const OWN_CHAT = "This is a fix of the work you did above, in this same chat. Go on from what you know of it: open again only what you have to check or what may have changed since, and give a new result for this run.";
 
 /** What the worker of a run sent again is told of the run before it, whose
  * chat its new thread does not have; "" for a first run. A review chain's own
@@ -1250,6 +1253,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(constraints.approvalMode ? { approvalMode: constraints.approvalMode } : {}),
         // So does what the checks of the work said, and the level that led to.
         ...(constraints.evidence?.failed && failed.failureClass !== OWNER_LEVEL_CLASS ? { evidence: constraints.evidence } : {}),
+        ...(constraints.fix && failed.failureClass !== OWNER_LEVEL_CLASS ? { fix: constraints.fix } : {}),
         ...(constraints.failed ? { failed: constraints.failed } : {}),
         ...(decision?.level && ownerLevel === null && (constraints.evidence?.failed || constraints.reached) ? { reached: decision.level } : {}),
       }, avoid });

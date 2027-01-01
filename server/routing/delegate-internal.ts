@@ -24,7 +24,7 @@ import type { RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
-import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateRequest, parseSubmittedResult, redoHandover, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
+import { briefText, checkRedo, checkTarget, fixTargetRefusal, OWN_CHAT, parseDelegateRequest, parseSubmittedResult, redoHandover, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { candidateId, parsePreviewAsk, policyFor, previewRoute, relatedRunOf } from "./lead-routing.ts";
 import { botsOf, factsOf, madeBy, makerNamesOf, NOT_KNOWN_ANOTHER, standingOf } from "./independence.ts";
 import { MADE_THE_WORK, pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
@@ -121,6 +121,8 @@ export interface DelegateHandoffOptions {
   onThreadCreated: (task: TaskRecord) => void;
   onQueueRefused: (task: TaskRecord, error: string) => void;
   roomThreadStart?: (task: TaskRecord) => string;
+  /** The target's own thread it goes on in, in place of a new one. */
+  continueIn?: string;
 }
 
 /** What openQueuedHandoff takes besides the lead, its thread and the target. */
@@ -139,6 +141,10 @@ export interface QueuedRunPayload {
   roomThreadId?: string;
   /** It waits for a usage limit to end before it waits for a slot (hold.ts). */
   held?: true;
+  /** It fixes the run before it for the first time, on the same model: the
+   * bot that did the work takes it first, in the chat it did it in
+   * (ownChatOf). While that bot has no room, another of the role does. */
+  ownChat?: true;
 }
 
 /** A `wake_requester` row for a run that ended before it ever started: it
@@ -203,7 +209,8 @@ function usableFor(spine: Pick<RoutingSpine, "runs" | "routeDecisions">, entry: 
   const decision = run.routeDecisionId ? spine.routeDecisions.get(run.routeDecisionId) : null;
   const makers = decision?.constraints.related?.flatMap((related) => related.made?.bots ?? []) ?? [];
   const bots = usableRoleBots(role, lead.id, refusal, makers).usable;
-  return bots.length ? { bots } : { bots: [], why: `no bot that serves the role ${roleId} can take it any more`, cause: "no_usable_bot" };
+  const first = queuedPayloadOf(entry.payload)?.ownChat && run.previousRunId ? spine.runs.get(run.previousRunId)?.botId : null;
+  return bots.length ? { bots, ...(first ? { first } : {}) } : { bots: [], why: `no bot that serves the role ${roleId} can take it any more`, cause: "no_usable_bot" };
 }
 
 /** What the capacity queue's drain does with entries nothing can serve any
@@ -223,6 +230,10 @@ export function settleUnservable(spine: RoutingSpine, unservable: QueuePlan["uns
     failQueuedRun(spine, run, why);
   }
 }
+
+/** One model on one account, with the variant; the effort may differ. */
+const sameSelection = (a: { instanceId: string; model: string; variant?: string }, b: { instanceId: string; model: string; variant?: string }): boolean =>
+  a.instanceId === b.instanceId && a.model === b.model && (a.variant ?? "") === (b.variant ?? "");
 
 function queuedPayloadOf(payload: unknown): QueuedRunPayload | null {
   if (!payload || typeof payload !== "object") return null;
@@ -296,6 +307,10 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   /** A run waiting in the capacity queue starts (P2-12): the lead's turn is
    * over, so the thread and handoff are opened from what the run kept. */
   openQueuedHandoff(from: BotRecord, fromThreadId: string, owner: O, target: BotRecord, opts: QueuedHandoffOptions): { ok: true; handoffId: string } | { ok: false; error: string };
+  /** Whether a teammate's thread can take more work from this conversation as
+   * it is: still there, not archived, on that model, and with no more access
+   * than a new one would get. Left out: never. */
+  canGoOnIn?(from: BotRecord, fromThreadId: string, target: BotRecord, threadId: string, selection: ModelSelection): boolean;
   /** Something was queued: drain the capacity queue soon. */
   queueChanged(): void;
   /** The run's knowledge section (knowledge K-12), built once for its first
@@ -524,6 +539,15 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       if (waitOn.kind === "role") target = null;
     }
     const selection = routed.value.selection;
+    // The first fix of work a check found wrong, on the model that did it: the
+    // bot that did it goes on in its own chat when it has room, unless the lead
+    // named another.
+    const fixed = redo && routed.value.decision?.constraints.fix?.runId === redo.value.run.id && sameSelection(redo.value.run.requested, selection) ? redo.value.run : null;
+    const maker = fixed?.botId && fixed.threadId && !makerBots.includes(fixed.botId) && fixed.botId !== from.id ? deps.bot(fixed.botId) : null;
+    const serves = maker !== null && ("botId" in targetCheck.value ? targetCheck.value.botId === maker.id
+      : deps.roles(spine).find((role) => role.roleId === request.role)?.bots.includes(maker.id) === true);
+    const ownChat = maker !== null && serves && deps.handoffRefusal(from, maker) === null;
+    if (ownChat && !waitOn && deps.freeSlots(maker.id) > 0 && !waitingAhead(spine, { kind: "bot", id: maker.id })) target = maker;
     const modelKey = { instanceId: selection.instanceId, model: selection.model, variant: selection.variant ?? "" };
     holds(spine.inUse.take(requesting, [selection.instanceId]));
     // P2-20: the workspace the run works in, found or made before anything
@@ -590,7 +614,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() });
           spine.chains.giveNotes(waiting.id, notes);
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, waiting.id);
-          const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}), ...(held ? { held: true as const } : {}) };
+          const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}), ...(held ? { held: true as const } : {}), ...(ownChat ? { ownChat: true as const } : {}) };
           spine.queue.enqueue({ kind: "run", ref: waiting.id, target: queueTarget, payload });
           return waiting;
         });
@@ -608,12 +632,14 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         });
       }
       const worker = target!;
+      const goesOnIn = ownChat ? ownChatOf(spine, { previousRunId: redo!.value.run.id, requested: selection, workspaceId: workspace?.id ?? null, audience }, from, fromThreadId, worker) : undefined;
       let runId = "";
       let runRole: string | undefined;
       const opened = deps.openHandoff(caller, from, fromThreadId, owner, worker, {
         title: request.title,
         oneWay: false,
         modelSelection: selection,
+        ...(goesOnIn ? { continueIn: goesOnIn } : {}),
         onThreadCreated: (task) => {
           const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
           runRole = roleId;
@@ -624,7 +650,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
         },
         message: () => briefText(request, runId, canSubmit,
-          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksTestCommand(spine, workspace?.id), notesText(spine.chains.notesGiven([runId])), redoHandover(request, spine.runs)),
+          deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId, agentsTools: canSubmit }) ?? "", lacksTestCommand(spine, workspace?.id), notesText(spine.chains.notesGiven([runId])), goesOnIn ? OWN_CHAT : redoHandover(request, spine.runs)),
         ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
         onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
       });
@@ -651,8 +677,23 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       || (target.kind === "bot" && entry.target.kind === "role" && entry.kind === "run" && queuedRunCandidates(spine, entry, roles, queueAccess).bots.includes(target.id)));
   }
 
+  /** The thread the run before did its work in, when a fix of that work can go
+   * on there: the same bot, model, work copy and people (whoever wrote in it
+   * too), no other run has gone on in it since, and the thread itself can take
+   * it (canGoOnIn). */
+  function ownChatOf(spine: RoutingSpine, fix: { previousRunId: string | null; requested: ModelSelection; workspaceId: string | null; audience: readonly string[] | null }, from: BotRecord, fromThreadId: string, target: BotRecord): string | undefined {
+    const before = fix.previousRunId ? spine.runs.get(fix.previousRunId) : null;
+    if (!before?.threadId || before.botId !== target.id || before.workspaceId !== fix.workspaceId || !sameSelection(before.requested, fix.requested)) return undefined;
+    const people = (audience: readonly string[] | null) => JSON.stringify([...(audience ?? [])].sort());
+    const wrote = deps.threadSenders(before.threadId);
+    if (people(spine.runs.audience(before.id)) !== people(fix.audience) || (wrote.length > 0 && people(turnAudience(wrote)) !== people(fix.audience))) return undefined;
+    if (spine.runs.list({ threadId: before.threadId, kind: "delegation" }).at(-1)?.id !== before.id) return undefined;
+    return deps.canGoOnIn?.(from, fromThreadId, target, before.threadId, fix.requested) ? before.threadId : undefined;
+  }
+
   /** A run waiting in the capacity queue starts on `botId`, which has a
-   * free slot (P2-12): its thread is created on that bot, the run gets the
+   * free slot (P2-12): its thread is created on that bot (a first fix goes on
+   * in the thread of the work it fixes), the run gets the
    * bot and thread and leaves the line in one transaction, and its handoff
    * is queued from the lead's conversation as at delegate time. A run that
    * can no longer start fails, and its lead hears why. */
@@ -683,8 +724,11 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const { frozen: _frozen, ...requested } = run.requested;
     const canSubmit = deps.canSubmit(requested.instanceId);
     const request = payload.request;
+    const goesOnIn = payload.ownChat
+      ? ownChatOf(spine, { previousRunId: run.previousRunId, requested: requested as ModelSelection, workspaceId: run.workspaceId, audience: spine.runs.audience(run.id) }, lead, leadThreadId, target) : undefined;
     const opened = deps.openQueuedHandoff(lead, leadThreadId, owner, target, {
       title: payload.title,
+      ...(goesOnIn ? { continueIn: goesOnIn } : {}),
       modelSelection: requested as ModelSelection,
       depth: payload.depth,
       origin: payload.origin,
@@ -698,7 +742,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       },
       message: () => briefText(request, run.id, canSubmit,
         deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId, agentsTools: canSubmit }) ?? "",
-        lacksTestCommand(spine, run.workspaceId), notesText(spine.chains.notesGiven([run.id])), redoHandover(request, spine.runs)),
+        lacksTestCommand(spine, run.workspaceId), notesText(spine.chains.notesGiven([run.id])), goesOnIn ? OWN_CHAT : redoHandover(request, spine.runs)),
       ...(payload.roomThreadId ? { roomThreadStart: () => startLine(target.name, run.id) } : {}),
     });
     if (!opened.ok) {

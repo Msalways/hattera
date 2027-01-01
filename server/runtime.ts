@@ -12104,6 +12104,15 @@ function dispatchRoomLeadWake(room: GroupRecord, roomThreadId: string, wake: Roo
   }).catch((error) => console.error(`room lead wake in thread ${roomThreadId} did not settle: ${error instanceof Error ? error.message : String(error)}`)));
 }
 
+/** The last thing a bot said in a delegated turn's thread. A run that went on
+ * in the thread of the run it fixes has only what was said since it started. */
+function lastWordsOf(threadId: string, runId?: string): string | undefined {
+  const spine = currentRoutingSpine();
+  const run = runId ? spine?.runs.get(runId) : spine?.delegations.owning(threadId);
+  const since = run ? spine!.runs.transitions(run.id).find((transition) => transition.toStatus === "running")?.at ?? run.createdAt : 0;
+  return store.activePath(threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from && m.at >= since)?.text;
+}
+
 /** Consume one delegated-turn watch and mirror exactly one terminal state.
  * Some harness paths settle a busy bot without a provider turn.completed
  * event, so they call this same finalizer explicitly. */
@@ -12118,7 +12127,7 @@ function finalizeDelegationWatch(
   delegationWatch.delete(threadId);
   // A delegated run (P1-08) reports its short structured result instead,
   // or the failure table keeps it going (P1-16) and the lead hears later.
-  const lastText = ok ? undefined : store.activePath(threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text;
+  const lastText = ok ? undefined : lastWordsOf(threadId);
   const outcome = { ok, reply, failure: failureName, ...(lastText ? { lastText } : {}) };
   // C12: a worker that ended well without submit_result, in a writing
   // workspace: Hattera runs the project's tests on what it committed first
@@ -12427,7 +12436,7 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   }
   const run = spine.runs.get(wake.runId);
   if (!run?.threadId) return;
-  const last = store.activePath(run.threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text ?? null;
+  const last = lastWordsOf(run.threadId, run.id) ?? null;
   const report = interruptedReport(run, wake.reason, last, requesterProjectLine(spine.runs, spine.projects)(run), spine.checkStates.shown(run));
   // A result the worker submitted before the cut is its result.
   announceDelegatedTurn(run.threadId, watchOfRun(run), run.result !== null, run.result !== null ? report : "", run.result !== null ? "" : report);
@@ -12791,6 +12800,24 @@ interface PeerHandoffOptions {
   /** A delegated run from a room task thread (1b-07): the thread's start
    * line, written once the thread exists. The exchange is not mirrored. */
   roomThreadStart?: (task: TaskRecord) => string;
+  /** The target's own thread the work goes on in, in place of a new one
+   * (canGoOnIn). It is never taken back: it holds the work done before. */
+  continueIn?: string;
+}
+
+/** Whether a teammate's thread takes more work from this conversation as it
+ * is: there, at rest, on that model, and at no higher an approval level than a
+ * new thread of this hand-off would get. What the person allowed "in this
+ * conversation" holds there, as they said. */
+function canGoOnIn(from: BotRecord, fromThreadId: string, target: BotRecord, threadId: string, selection: ModelSelection): boolean {
+  const task = store.taskByThread(target.id, threadId);
+  if (!task || task.archivedAt !== undefined || threadBusy(target.id, threadId) || delegationWatch.has(threadId)) return false;
+  if (pendingDelegationSnapshot().some((pending) => pending.targetThreadId === threadId)) return false;
+  // A thread with no model of its own runs on its bot's (store.createTask).
+  const on = task.modelSelection ?? target.modelSelection;
+  if (on.instanceId !== selection.instanceId || on.model !== selection.model || (on.variant ?? "") !== (selection.variant ?? "")) return false;
+  const own = approvalModeFor(target);
+  return !isLowerLevel(ownThreadLevel(target, threadId), delegatedLevel(from, fromThreadId, target, own, selection) ?? own);
 }
 
 /** openPeerHandoffThread's work without a live turn: the depth and origin
@@ -12809,9 +12836,10 @@ function openHandoffThread(
   }
   const refused = peerHandoffRefusal(from, target);
   if (refused) return { status: 403, body: { error: `${refused}. ${PEER_ACCESS_HELP}` } };
-  const task = store.createTask(target.id, title, false, projectId, { botId: from.id, name: from.name, at: Date.now() },
-    undefined, opts.modelSelection);
-  if (!task) return { status: 500, body: { error: "couldn't create that thread" } };
+  const task = opts.continueIn ? store.taskByThread(target.id, opts.continueIn)
+    : store.createTask(target.id, title, false, projectId, { botId: from.id, name: from.name, at: Date.now() }, undefined, opts.modelSelection);
+  if (!task) return { status: 500, body: { error: opts.continueIn ? "that thread is gone" : "couldn't create that thread" } };
+  const takeBack = () => { if (!opts.continueIn) store.deleteTask(target.id, task.threadId); };
   // The work is still for the person whose request the opener is on.
   threadStarters.set(task.threadId, openerFrom(fromThreadId));
   applyDelegatedLevel(from, fromThreadId, target, task.threadId);
@@ -12819,7 +12847,7 @@ function openHandoffThread(
     opts.onThreadCreated?.(task);
   } catch (error) {
     // Nothing will run there: no thread is left that goes nowhere.
-    store.deleteTask(target.id, task.threadId);
+    takeBack();
     throw error;
   }
   const message = typeof opts.message === "function" ? opts.message(task) : opts.message;
@@ -12837,7 +12865,7 @@ function openHandoffThread(
   if (queued.result !== "ok" || !queued.id) {
     // nothing will ever run there: take the row back before the person
     // sees a thread that goes nowhere
-    store.deleteTask(target.id, task.threadId);
+    takeBack();
     const said: Record<Exclude<QueueResult, "ok">, string> = {
       self: "a bot cannot hand a thread to itself this way — leave bot_id out",
       too_deep: "thread chains are limited to one hop — open the thread on yourself, or do this one here",
@@ -22064,6 +22092,7 @@ const delegateInternal = createDelegateInternal({
     if (!leadBusy) drainThreadDelegations(fromThreadId);
     return { ok: true, handoffId: opened.body.delegationId };
   },
+  canGoOnIn: (from, fromThreadId, target, threadId, selection) => canGoOnIn(from, fromThreadId, target, threadId, selection),
   queueChanged: () => scheduleRunQueueDrain(),
 });
 /** A room thread's discussion budget as an ask sees it (1b-05): an ask past

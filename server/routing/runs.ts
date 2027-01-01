@@ -847,7 +847,8 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
           requested: next.requested,
           selectionSource: next.selectionSource,
           ...(previous.parentRunId ? { parentRunId: previous.parentRunId } : {}),
-          ...(previous.botId ? { botId: previous.botId } : {}),
+          // One that waits for a role's bot has none until it starts.
+          ...(previous.botId && !(next.unassigned && previous.roleId) ? { botId: previous.botId } : {}),
           ...(previous.roleId ? { roleId: previous.roleId } : {}),
           ...(threadId ? { threadId } : {}),
           ...(sessionKey ? { sessionKey } : {}),
