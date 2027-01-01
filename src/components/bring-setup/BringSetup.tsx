@@ -97,7 +97,7 @@ export function BringSetup() {
   return (
     <div className="flex flex-col gap-4">
       <Card title={t("bringSetup.title")} subtitle={t("bringSetup.body")}>
-        {found ? <FoundSetup key={found.projects.filter((project) => project.included).map((project) => project.path).join("\n")} found={found} busy={busy} onLook={look} onKeep={keep} />
+        {found ? <FoundSetup found={found} busy={busy} onLook={look} onKeep={keep} />
           : <button type="button" className="ui-button ui-button-primary" disabled={busy || !state} onClick={() => look([])}>{busy ? t("bringSetup.looking") : t("bringSetup.look")}</button>}
         {error && <p role="alert" className="mt-2 text-[13px] text-danger">{error}</p>}
         {report && <div className="mt-3"><Kept report={report} /></div>}
@@ -148,7 +148,7 @@ export function BringSetupFirst({ found: first, onDone }: { found: SetupFoundVie
         <Kept report={kept.report} />
         {clearer ? <Rewording importId={kept.report.importId} state={kept.state} onState={(state) => setKept({ ...kept, state })} />
           : <p className="text-[13px] leading-relaxed text-ink-secondary">{t("bringSetup.firstClearer")} <button type="button" className="font-medium text-accent hover:underline" onClick={() => setClearer(true)}>{t("bringSetup.clearer")}</button></p>}
-      </>) : <FoundSetup key={found.projects.filter((project) => project.included).map((project) => project.path).join("\n")} found={found} busy={busy}
+      </>) : <FoundSetup found={found} busy={busy}
         onLook={(projects) => void act(async () => setFound(await request(bringSetupRoutes.look, { body: { projects } })))}
         onKeep={(body) => void act(async () => {
           const report = await request(bringSetupRoutes.keep, { body });

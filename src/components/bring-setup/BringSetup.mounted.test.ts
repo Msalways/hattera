@@ -77,6 +77,8 @@ describe("bring your setup, in Settings", () => {
 
     // A folder is read only once it is ticked.
     expect(host.textContent).not.toContain("only in shop");
+    // What was unticked before that stays so.
+    await tick("Be kind.");
     await tick("Shop");
     await press("Look in these folders");
     await shows("only in shop");
@@ -84,9 +86,8 @@ describe("bring your setup, in Settings", () => {
 
     // Two rules that do not go together are decided first.
     expect(host.textContent).toContain("Answer the open questions first.");
-    expect(buttons("Bring in 10")[0]!.disabled).toBe(true);
+    expect(buttons("Bring in 9")[0]!.disabled).toBe(true);
     await press("Keep the first");
-    await tick("Be kind.");
     await press("Bring in 8");
     await shows("Kept. Rules: 5, skills: 2, notes: 1.");
     expect(person.about()).toContain("- Write dates as 3 May 2027.");

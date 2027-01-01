@@ -90,17 +90,17 @@ const ANSWERS = [["first", "bringSetup.keepFirst"], ["second", "bringSetup.keepS
 
 export function FoundSetup({ found, busy, onLook, onKeep }: { found: SetupFoundView; busy: boolean; onLook: (projects: string[]) => void; onKeep: (body: KeepBody) => void }) {
   const { plan } = found;
-  // What was offered before and left out is shown, and not ticked.
-  const [off, setOff] = useState<ReadonlySet<string>>(() => new Set(found.offeredBefore));
+  // What the person ticked or unticked holds over a second look, with more
+  // folders in it: an entry keeps its id while its words stay the same.
+  const [chosen, setChosen] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [answers, setAnswers] = useState<Record<string, SetupAnswer>>({});
   const included = found.projects.filter((project) => project.included).map((project) => project.path);
   const [projects, setProjects] = useState<ReadonlySet<string>>(() => new Set(included));
   const entries = [...plan.rules, ...plan.skills, ...plan.notes];
-  const change = (ids: string[], on: boolean) => setOff((held) => {
-    const next = new Set(held);
-    for (const id of ids) if (on) next.delete(id); else next.add(id);
-    return next;
-  });
+  // What was offered before and left out is shown, and not ticked.
+  const before = new Set(found.offeredBefore);
+  const off = new Set(entries.flatMap(({ id }) => chosen.get(id) ?? !before.has(id) ? [] : [id]));
+  const change = (ids: string[], on: boolean) => setChosen((held) => new Map([...held, ...ids.map((id) => [id, on] as const)]));
   const accepted = entries.filter((entry) => !off.has(entry.id)).map((entry) => entry.id);
   const questions = plan.questions.filter((question) => question.between.every((id) => !off.has(id)));
   const open = questions.filter((question) => !answers[question.id]).length;
