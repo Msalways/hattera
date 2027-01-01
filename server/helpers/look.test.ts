@@ -54,6 +54,13 @@ describe("lookAt", () => {
     expect(await lookAt(folder, { list: "." })).not.toContain(".env");
   });
 
+  it("knows such a place by any way it is written", async () => {
+    symlinkSync(join(root, "private"), join(outside, "keys"), process.platform === "win32" ? "junction" : "dir");
+    const linked = { ...folder, secret: [join(outside, "keys"), join(outside, "never-made")] };
+    expect(await lookAt(linked, { read: "private/notes.txt" })).toContain("it is not read");
+    expect(await lookAt(linked, { search: "price" })).not.toContain("price of secrets");
+  });
+
   it("names a key by its file, and leaves an example alone", () => {
     for (const path of [".env", "app/.env.local", "certs/server.pem", ".git/config", "home/.ssh/known_hosts", "id_ed25519"]) expect(secretPath(path), path).toBe(true);
     for (const path of [".env.example", "src/environment.ts", "docs/keys.md"]) expect(secretPath(path), path).toBe(false);
