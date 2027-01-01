@@ -23,6 +23,7 @@ import { BUDGET_HEADER, EDITION_HEADER } from "../connections/types.ts";
 import { outsideToolScope } from "../outside-text.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import {
+  REPLACED_CLAUDE_TOOLS,
   autoCompactWindow,
   brokerSocketCandidates,
   claudeCliSupports,
@@ -2187,6 +2188,23 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     expect(seen.argv[seen.argv.indexOf("--tools") + 1]).toBe("Read,WebFetch");
     expect(seen.argv[seen.argv.indexOf("--disallowedTools") + 1]).toBe("Bash(git *),Edit");
+  });
+
+  it("turns off the built-ins Hattera has its own for, unless the instance names its tools", async () => {
+    const denied = async (config: Record<string, unknown>, agents = true) => {
+      await create(undefined, {}, config);
+      const dump = join(scratch, `replaced-${Math.random()}.json`);
+      process.env.FAKE_CLAUDE_DUMP = dump;
+      await instance.adapter.sendTurn({ threadId: `t-replaced-${Math.random()}`, text: "go", ...(agents ? { integrations: { agents: { command: process.execPath, args: ["-e", ""], env: {} } } } : {}) });
+      await recorder.until((event) => event.type === "turn.completed");
+      const { argv } = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[] };
+      return argv.includes("--disallowedTools") ? argv[argv.indexOf("--disallowedTools") + 1]!.split(",") : [];
+    };
+    expect(await denied({})).toEqual([...REPLACED_CLAUDE_TOOLS]);
+    expect(await denied({ disallowedTools: ["Edit", "Workflow"] })).toEqual(["Edit", "Workflow", ...REPLACED_CLAUDE_TOOLS.filter((name) => name !== "Workflow")]);
+    // What the owner named stays, and without Hattera's tools nothing stands in.
+    expect(await denied({ tools: ["Read", "CronCreate"] })).toEqual([]);
+    expect(await denied({}, false)).toEqual([]);
   });
 
   it("passes an explicit empty available set to disable every Claude built-in", async () => {
