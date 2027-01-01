@@ -1,7 +1,6 @@
 // Apps whose MCP servers take one and the same registration: a person registers
-// once, and signs in to each. Only these exact addresses count, because a saved
-// client secret is used for another server of its group without being asked for
-// again, and so may reach no address that is not on a list here.
+// once, and signs in to each. Only these addresses count, because a saved client
+// secret is used for another server of its group without being asked for again.
 const google = (product: string) => `https://${product}mcp.googleapis.com/mcp/v1self`;
 
 /** "self": Google's servers for a client that cannot put a question of the
@@ -12,9 +11,14 @@ export const GOOGLE_MCP = {
 
 const GROUPS: ReadonlyArray<readonly string[]> = [Object.values(GOOGLE_MCP)];
 
-/** The addresses that share a registration with this one, itself included;
- * none when it has its own. */
-export const sharedRegistration = (url: string): readonly string[] => GROUPS.find((group) => group.includes(url)) ?? [];
+const groupOf = (url: string) => GROUPS.find((group) => group.includes(url.replace(/\/$/, "")));
+
+/** Whether one registration is good for both of these servers. Never true for a
+ * server that has one of its own, not even with itself. */
+export const shareRegistration = (one: string, other: string): boolean => {
+  const group = groupOf(one);
+  return group !== undefined && group === groupOf(other);
+};
 
 /** The callback path, on a loopback listener and on this server's own https
  * address alike. */
@@ -24,7 +28,7 @@ export const MCP_CALLBACK_PATH = "/mcp-oauth/callback";
  * an app registered in advance can name it. One for a whole group. */
 export function mcpCallbackPort(url: string): number {
   let hash = 0x811c9dc5;
-  for (const char of sharedRegistration(url)[0] ?? url) {
+  for (const char of groupOf(url)?.[0] ?? url) {
     hash ^= char.charCodeAt(0);
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }

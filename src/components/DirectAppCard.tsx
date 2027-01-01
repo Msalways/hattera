@@ -3,7 +3,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { Check, Info, Loader2 } from "lucide-react";
 
-import { directServerOf, isDirectConnected, needsSetup, sharedClientId, type DirectApp } from "@/lib/direct-apps";
+import { directServerOf, isDirectConnected, needsSetup, savedClientIds, type DirectApp } from "@/lib/direct-apps";
 import { t } from "@/lib/i18n";
 import { isRemoteMcpListing, type McpConnections } from "@/lib/use-mcp-connections";
 import { useStore } from "@/state/store";
@@ -27,8 +27,9 @@ export function DirectAppCard({ app, icon, connections, checking = false, otherW
   const policy = store.config?.managedPolicy;
   const restricted = Boolean(policy && !policy.mcp.allowCustom);
   const server = directServerOf(servers?.filter(isRemoteMcpListing) ?? null, app);
+  const clientIds = savedClientIds(servers?.filter(isRemoteMcpListing) ?? null, app);
   // Registered for another app that takes the same one: nothing left to do here.
-  const shared = server?.oauth ? undefined : sharedClientId(servers?.filter(isRemoteMcpListing) ?? null, app);
+  const shared = needsSetup(app, server) ? clientIds[0] : undefined;
   const connected = Boolean(server && isDirectConnected(server));
   const signingInHere = Boolean(server && signingIn === server.name);
   const loading = servers === null && busy === "load";
@@ -97,8 +98,8 @@ export function DirectAppCard({ app, icon, connections, checking = false, otherW
         {failed && <p role="alert" className="mt-1.5 text-[12px] text-danger">{failed}</p>}
         {hasSteps && stepsOpen && app.setup && (
           <AppSetupSteps
-            key={server?.oauth?.clientId ?? shared} id={stepsId} label={app.setup.provider ?? app.label} setup={app.setup} savedClientId={server?.oauth?.clientId ?? shared}
-            secretSaved={Boolean(shared || server?.oauth?.clientSecretConfigured)}
+            key={shared ?? server?.oauth?.clientId} id={stepsId} label={app.setup.provider ?? app.label} setup={app.setup} savedClientId={shared ?? server?.oauth?.clientId}
+            clientIds={clientIds}
             disabled={cannotConnect} onConnect={(client) => void connections.connectApp(app, client)}
           />
         )}

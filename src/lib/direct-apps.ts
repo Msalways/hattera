@@ -10,7 +10,7 @@
 // once, shown on its card. Hattera ships no registration of its own.
 import type { LocaleKey } from "@/locales";
 
-import { GOOGLE_MCP, mcpOAuthRedirectUri, sharedRegistration } from "../../shared/app-registrations";
+import { GOOGLE_MCP, mcpOAuthRedirectUri, shareRegistration } from "../../shared/app-registrations";
 
 /** How a person registers their own app where Hattera cannot do it itself. */
 export interface AppSetup {
@@ -103,7 +103,7 @@ export const DIRECT_APPS: readonly DirectApp[] = [
   { slug: "stripe", label: "Stripe", url: "https://mcp.stripe.com/", blurb: "Payments and customers", domain: "stripe.com", categories: ["Finance"], noticeKey: "stripe.notice" },
   { slug: "airtable", label: "Airtable", url: "https://mcp.airtable.com/mcp", blurb: "Bases and records", domain: "airtable.com", categories: ["Productivity"], noticeKey: "airtable.notice" },
   { slug: "slack", label: "Slack", url: "https://mcp.slack.com/mcp", blurb: "Post updates and read channels", domain: "slack.com", categories: ["Communication"], noticeKey: "slack.notice", setup: SLACK_SETUP },
-  { slug: "gmail", label: "Gmail", url: GOOGLE_MCP.gmail, blurb: "Read and send email", domain: "gmail.com", categories: ["Communication"], noticeKey: "google.notice", setup: googleSetup("gmail.readonly", "gmail.compose", "gmail.modify") },
+  { slug: "gmail", label: "Gmail", url: GOOGLE_MCP.gmail, blurb: "Read email and write drafts", domain: "gmail.com", categories: ["Communication"], noticeKey: "google.notice", setup: googleSetup("gmail.readonly", "gmail.compose", "gmail.modify") },
   { slug: "googlecalendar", label: "Google Calendar", url: GOOGLE_MCP.calendar, blurb: "Read and create events", domain: "calendar.google.com", categories: ["Productivity"], noticeKey: "google.notice", setup: googleSetup("calendar.calendarlist.readonly", "calendar.events.freebusy", "calendar.events.readonly", "calendar.events") },
   { slug: "googledrive", label: "Google Drive", url: GOOGLE_MCP.drive, blurb: "Browse and manage files", domain: "drive.google.com", categories: ["Files"], noticeKey: "google.notice", setup: googleSetup("drive.readonly", "drive.file") },
   { slug: "googledocs", label: "Google Docs", url: GOOGLE_MCP.docs, blurb: "Read and write documents", domain: "docs.google.com", categories: ["Productivity"], noticeKey: "google.notice", setup: googleSetup("drive.readonly", "drive.file", "documents.readonly", "documents") },
@@ -121,7 +121,7 @@ interface SavedServer {
   auth?: "signed-in" | "needs-sign-in";
   headerKeys?: string[];
   /** the app the person registered for it */
-  oauth?: { clientId: string; clientSecretConfigured?: boolean };
+  oauth?: { clientId: string; clientSecretConfigured?: boolean; scopes?: string[] };
   /** the organization has not approved it, so no bot gets it */
   managedBy?: string;
 }
@@ -146,16 +146,23 @@ export function directAppOf(server: { url?: string; type?: string }): DirectApp 
 export const hasOwnKey = (server: SavedServer): boolean =>
   server.headerKeys?.some((key) => key.toLowerCase() === "authorization") ?? false;
 
-/** The person still has to register an app before this one can be signed in to. */
-export const needsSetup = (app: DirectApp, server: SavedServer | undefined): boolean =>
-  app.setup !== undefined && !server?.oauth && !(server?.auth === undefined && server !== undefined && hasOwnKey(server));
-
-/** The client ID of an app saved for another server that takes the same
- * registration, as Google's do. The server finds its secret itself. */
-export const sharedClientId = (servers: readonly SavedServer[] | null, app: DirectApp): string | undefined => {
-  const group = sharedRegistration(app.url);
-  return servers?.find((server) => server.url !== undefined && group.includes(server.url) && server.oauth?.clientSecretConfigured)?.oauth?.clientId;
+/** The person still has to register an app, or to enter what it was given,
+ * before this one can be signed in to. */
+export const needsSetup = (app: DirectApp, server: SavedServer | undefined): boolean => {
+  if (!app.setup || (server && server.auth === undefined && hasOwnKey(server))) return false;
+  return app.setup.secret ? !server?.oauth?.clientSecretConfigured : !server?.oauth;
 };
+
+/** The client IDs whose secret is saved and good for this app: its own server's,
+ * and those of servers that take the same registration, as Google's do. One that
+ * somebody is signed in with comes first, because it works. */
+export function savedClientIds(servers: readonly SavedServer[] | null, app: DirectApp): string[] {
+  const own = servers ? directServerOf(servers, app) : undefined;
+  const fitting = (servers ?? []).filter((server) => server.oauth?.clientSecretConfigured && server.url !== undefined
+    && (server === own || shareRegistration(server.url, app.url)));
+  const working = (server: SavedServer) => Number(server.auth === "signed-in");
+  return [...new Set(fitting.sort((a, b) => working(b) - working(a)).map((server) => server.oauth!.clientId))];
+}
 
 /** On, allowed, and there is something to get in with. */
 export const isDirectConnected = (server: SavedServer): boolean =>

@@ -76,11 +76,11 @@ export class McpOAuthStore {
     return recordFrom(this.readable()?.servers[name])?.tokens !== undefined;
   }
 
-  /** Whether somebody is signed in at one of these addresses under another name. */
-  holdsTokensFor(urls: readonly string[], except: string): boolean {
-    return urls.length > 0 && Object.entries(this.readable()?.servers ?? {}).some(([name, raw]) => {
-      const record = name === except ? undefined : recordFrom(raw);
-      return record?.tokens !== undefined && urls.includes(record.url);
+  /** Everybody who is signed in, by name. */
+  signedIn(): Array<[name: string, record: McpOAuthRecord]> {
+    return Object.entries(this.readable()?.servers ?? {}).flatMap(([name, raw]) => {
+      const record = recordFrom(raw);
+      return record?.tokens ? [[name, record]] : [];
     });
   }
 

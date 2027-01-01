@@ -224,8 +224,10 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
   const connectApp = async (app: DirectApp, client?: { clientId: string; clientSecret?: string | true }) => {
     if (!servers || busy !== null || signingIn !== null) return;
     const existing = directServerOf(servers.filter(isRemoteMcpListing), app);
-    const oauth = app.setup && client ? { ...client, scopes: [...app.setup.scopes], ...(app.setup.device ? { device: true } : {}) } : undefined;
-    const newClient = Boolean(oauth && (existing?.oauth?.clientId !== oauth.clientId || typeof oauth.clientSecret === "string"));
+    // Scopes that the person narrowed for this registration stay as they are.
+    const kept = existing?.oauth && existing.oauth.clientId === client?.clientId ? existing.oauth.scopes : undefined;
+    const oauth = app.setup && client ? { ...client, scopes: [...(kept?.length ? kept : app.setup.scopes)], ...(app.setup.device ? { device: true } : {}) } : undefined;
+    const newClient = Boolean(oauth && (existing?.oauth?.clientId !== oauth.clientId || oauth.clientSecret !== undefined));
     if (existing && !newClient && (oauth || !(existing.auth === undefined && hasOwnKey(existing)))) { await signIn(existing); return; }
     setBusy(`connect:${app.slug}`);
     outdateReads();

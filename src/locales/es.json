@@ -12,7 +12,7 @@
   "slack.setup.enable": "En la nueva app, abre «Agents» y comprueba que «Slack Model Context Protocol (MCP) Server» esté activado. En algunos espacios de trabajo un administrador tiene que aprobar la app.",
   "slack.setup.paste": "Abre «Basic Information». Copia el Client ID y el Client Secret en «App Credentials» e introduce ambos abajo.",
   "google.notice": "Google muestra lo que pide Hattera antes de que aceptes. Un solo registro basta para Gmail, Google Calendar, Drive, Docs y Sheets. Solo funciona con la cuenta de Google que lo creó. Desconectar cierra la sesión aquí. Para terminar el acceso también en Google, quita Hattera en myaccount.google.com/connections.",
-  "google.setup.create": "Abre la configuración rápida de Google y elige «Create a new project». Luego elige «Add URI» e introduce esta dirección.",
+  "google.setup.create": "Abre la configuración rápida de Google y elige «Create a new project» y llámalo «Hattera». Luego elige «Add URI» e introduce esta dirección.",
   "google.setup.agent": "Deja marcada la casilla «Use this client for an AI-powered agent», lee y acepta la política de Google y elige «Continue».",
   "google.setup.paste": "Copia el Client ID y el Client Secret e introduce ambos abajo. Google muestra el secreto una sola vez. Los mismos dos sirven aquí para las demás apps de Google, con la cuenta de Google que usaste para esto.",
   "pro.fromPrice": "Planes de Hattera Cloud desde {price}/mes + impuestos.",

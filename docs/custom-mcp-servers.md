@@ -92,7 +92,8 @@ lists its tools.
   (owner-only), never in `config.json` or an API response, and are left out of
   workspace backups. They belong to the server's address: changing the
   address or removing the server drops them. **Sign out** revokes them when
-  the server offers that, then forgets them.
+  the server offers that, then forgets them. For Google's apps, which share
+  one registration, see [Google](#google).
 - **Refresh.** A token is refreshed shortly before it expires. If the server
   refuses the refresh, the server goes back to **Needs sign-in**.
 
@@ -155,7 +156,8 @@ provider, then edit the server and fill in **Sign-in app**:
   the authorization server's token endpoint (HTTP Basic, or in the form when
   the server lists only `client_secret_post`). It is never copied into
   `mcp-oauth.json`. Leave it blank to keep the saved one; **Remove saved
-  secret** drops it.
+  secret** drops it. It stays with the server's address: after a move to another
+  host you enter it again.
 - **Scopes**, separated by spaces. They replace the scopes the server
   advertises; add `offline_access` when your provider needs it to issue a
   refresh token.
@@ -219,7 +221,7 @@ share one registration.
 
 1. Press **Connect** on one of them. **Open the registration page at Google** leads
    to Google's quick setup for personal use, which makes a project and switches the
-   services on. Create a project, choose **Add URI** under **Authorized redirect
+   services on. Create a project, name it Hattera, choose **Add URI** under **Authorized redirect
    URIs** and enter the address from the card.
 2. Leave **Use this client for an AI-powered agent** ticked: without it Google
    refuses every request. Read and accept Google's policy and choose **Continue**.
@@ -228,8 +230,9 @@ share one registration.
 
 The other four then need only **Connect** and a sign-in each, because Hattera uses
 the saved registration again. It does so only for these five addresses of Google's.
-**Disconnect** keeps the access at Google while another of the five is signed in,
-since ending it there could end it for all. End it at
+**Disconnect**, and a sign-in that you cancel, keep the access at Google while
+another of the five is signed in with the same registration, since ending it there
+could end it for all. End it at
 [myaccount.google.com/connections](https://myaccount.google.com/connections).
 
 The quick setup works only for the Google account that made it. For several people,
@@ -240,7 +243,9 @@ with a **Web application** client and the same address. A project that is
 
 Hattera uses the addresses that end in `/mcp/v1self`, for programs that do not pass
 on a server's questions to you. Google leaves out there what it would ask you about
-first.
+first: in Gmail the bots can read, label and draft, but not send; they cannot delete
+a calendar event or share a file in Drive. Google may also refuse moving something to
+the trash, or a change that other people would see.
 
 ### Example: give your bots web search
 

@@ -2470,6 +2470,7 @@ const mcpOAuth = new McpOAuthManager({
   clients: (name, url) => mcpSignInClient(name, cfg.mcpServers?.[name], url),
   onChange: (name) => connections.signInChanged(name),
 });
+const savedMcpServers = (servers: Record<string, unknown>) => ({ servers, signedIn: (name: string, url: string) => mcpOAuth.authState(name, url) === "signed-in" });
 /** The apps bots are connected to, all through this server
  * (server/connections/gateway.ts). */
 const connections = createConnectionGateway({
@@ -31648,7 +31649,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (Object.keys(current).length >= MAX_MCP_SERVERS) {
           return json(res, 400, { error: `You can add at most ${MAX_MCP_SERVERS} MCP servers.` });
         }
-        const parsed = parseMcpServerMutation(name, mcpServerBody(body), undefined, current);
+        const parsed = parseMcpServerMutation(name, mcpServerBody(body), undefined, savedMcpServers(current));
         if (!parsed.ok) return json(res, 400, { error: parsed.error });
         const refusal = mcpPolicyRefusal(name, parsed.server);
         if (refusal) return json(res, 403, { error: refusal, code: "managed_policy" });
@@ -31738,7 +31739,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, mcpServerResponse());
         }
 
-        const parsed = parseMcpServerMutation(name, body, existing.server, current);
+        const parsed = parseMcpServerMutation(name, body, existing.server, savedMcpServers(current));
         if (!parsed.ok) return json(res, 400, { error: parsed.error });
         const refusal = mcpPolicyRefusal(name, parsed.server);
         if (refusal) return json(res, 403, { error: refusal, code: "managed_policy" });

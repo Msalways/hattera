@@ -9,14 +9,14 @@ import { t } from "@/lib/i18n";
 
 import { CopyableValue } from "./CopyableValue";
 
-export function AppSetupSteps({ id, label, setup, savedClientId = "", secretSaved = false, disabled, onConnect }: {
+export function AppSetupSteps({ id, label, setup, savedClientId = "", clientIds, disabled, onConnect }: {
   id: string;
   /** whose page it is */
   label: string;
   setup: AppSetup;
   savedClientId?: string;
-  /** there is a client secret for that client ID */
-  secretSaved?: boolean;
+  /** the client IDs whose secret is saved already */
+  clientIds: readonly string[];
   disabled: boolean;
   onConnect: (client: { clientId: string; clientSecret?: string | true }) => void;
 }) {
@@ -27,7 +27,7 @@ export function AppSetupSteps({ id, label, setup, savedClientId = "", secretSave
   const secretId = useId();
   const entered = clientId.trim();
   // A secret belongs to one client ID: another ID needs its own.
-  const keepsSecret = secretSaved && entered === savedClientId;
+  const keepsSecret = clientIds.includes(entered);
   const ready = entered !== "" && !disabled && (!setup.secret || secret.trim() !== "" || keepsSecret);
   const client = { clientId: entered, ...(setup.secret ? { clientSecret: secret.trim() || (true as const) } : {}) };
   const [first, ...others] = setup.steps;

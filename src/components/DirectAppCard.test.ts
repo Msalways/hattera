@@ -32,7 +32,7 @@ import { useMcpConnections } from "@/lib/use-mcp-connections";
 import { DirectAppCard } from "./DirectAppCard";
 import { McpServersPanel } from "./McpServersPanel";
 
-type Saved = { name: string; type: string; url: string; headerKeys: string[]; enabled: boolean; auth?: string; oauth?: { clientId: string; clientSecretConfigured?: boolean } };
+type Saved = { name: string; type: string; url: string; headerKeys: string[]; enabled: boolean; auth?: string; oauth?: { clientId: string; clientSecretConfigured?: boolean; scopes?: string[] } };
 const saved = (app: DirectApp, extra: Partial<Saved> = {}): Saved => ({ name: app.slug, type: "http", url: app.url, headerKeys: [], enabled: false, ...extra });
 const SIGNED_IN = { phase: "succeeded", flowId: "00000000-0000-4000-8000-000000000000", authorizationUrl: null };
 const CLIENT_ID = "registered-by-me";
@@ -80,8 +80,8 @@ const connect = async (app: DirectApp) => {
   if (field(app)) await enter(app, CLIENT_ID, app.setup!.secret ? CLIENT_SECRET : undefined);
 };
 /** A saved secret is never listed, only that there is one. */
-const listed = ({ oauth, ...rest }: { oauth?: { clientId: string; clientSecret?: string | true } }) => ({
-  ...rest, ...(oauth ? { oauth: { clientId: oauth.clientId, clientSecretConfigured: oauth.clientSecret !== undefined } } : {}),
+const listed = ({ oauth, ...rest }: { oauth?: { clientId: string; clientSecret?: string | true; scopes?: string[] } }) => ({
+  ...rest, ...(oauth ? { oauth: { clientId: oauth.clientId, clientSecretConfigured: oauth.clientSecret !== undefined, scopes: oauth.scopes } } : {}),
 });
 const answer = async (value: unknown) => { await act(async () => testRequest!.resolve(value)); await settle(); };
 
@@ -308,6 +308,53 @@ describe("An app that gives a client secret", () => {
     expect(button(drive, "Disconnect")).toBeTruthy();
     await press(slack, "Connect");
     expect(field(slack)!.value).toBe("");
+  });
+});
+
+describe("A registration that went wrong", () => {
+  const bySlug = (slug: string) => DIRECT_APPS.find((app) => app.slug === slug)!;
+  const [slack, gmail, drive] = [bySlug("slack"), bySlug("gmail"), bySlug("googledrive")];
+  const registered = (clientId: string, scopes?: string[]) => ({ clientId, clientSecretConfigured: true, ...(scopes ? { scopes } : {}) });
+  const showSteps = async (app: DirectApp) => {
+    const info = cards(app)[0]!.querySelector<HTMLButtonElement>('button[aria-label^="How to connect"]')!;
+    if (!field(app)) { await act(async () => info.click()); await settle(); }
+  };
+
+  it("needs no secret for a client ID that works at another app of the group", async () => {
+    list = [saved(gmail, { oauth: registered("right"), auth: "signed-in", enabled: true }), saved(drive, { oauth: registered("wrong"), auth: "needs-sign-in" })];
+    await open(drive);
+    await showSteps(drive);
+    expect(field(drive)!.value).toBe("wrong");
+    await enter(drive, "right");
+    expect(requests("PUT")).toMatchObject([["/api/mcp/servers/googledrive", { oauth: { clientId: "right", clientSecret: true } }]]);
+  });
+
+  it("saves again for the same client ID, so that a secret that works can take its place", async () => {
+    list = [saved(gmail, { oauth: registered("mine"), auth: "signed-in", enabled: true }), saved(drive, { oauth: registered("mine"), auth: "needs-sign-in" })];
+    await open(drive);
+    await showSteps(drive);
+    await press(drive, "Save and connect");
+    expect(requests("PUT")).toMatchObject([["/api/mcp/servers/googledrive", { oauth: { clientId: "mine", clientSecret: true } }]]);
+  });
+
+  it("keeps permissions that were narrowed, for the same registration only", async () => {
+    list = [saved(slack, { oauth: registered(CLIENT_ID, ["chat:write"]), auth: "needs-sign-in" })];
+    fixture.runMcpSignIn.mockResolvedValue({ phase: "failed", flowId: null, authorizationUrl: null, message: "Not accepted." });
+    await open(slack);
+    await showSteps(slack);
+    await enter(slack, CLIENT_ID, "corrected");
+    await showSteps(slack);
+    await enter(slack, "another-app", CLIENT_SECRET);
+    expect(requests("PUT").map(([, body]) => body.oauth.scopes)).toEqual([["chat:write"], slack.setup!.scopes]);
+  });
+
+  it("asks for a secret that is missing", async () => {
+    list = [saved(slack, { oauth: { clientId: CLIENT_ID }, auth: "needs-sign-in" })];
+    await open(slack);
+    await press(slack, "Connect");
+    expect(field(slack)!.value).toBe(CLIENT_ID);
+    expect(button(slack, "Save and connect").disabled).toBe(true);
+    expect(fixture.runMcpSignIn).not.toHaveBeenCalled();
   });
 });
 

@@ -13,7 +13,7 @@
   "slack.setup.enable": "在新應用程式中開啟「Agents」，確認「Slack Model Context Protocol (MCP) Server」已開啟。有些工作區需要管理員核准該應用程式。",
   "slack.setup.paste": "開啟「Basic Information」。複製「App Credentials」下的 Client ID 和 Client Secret，並填入下方。",
   "google.notice": "在你同意之前，Google 會顯示 Hattera 要求的內容。Gmail、Google 日曆、雲端硬碟、文件和試算表只需註冊一次。它只適用於建立它的 Google 帳戶。中斷連線會在此處登出。若也要終止 Google 那邊的存取，請在 myaccount.google.com/connections 移除 Hattera。",
-  "google.setup.create": "開啟 Google 的快速設定，選擇「Create a new project」。然後選擇「Add URI」並填入此網址。",
+  "google.setup.create": "開啟 Google 的快速設定，選擇「Create a new project」，並命名為「Hattera」。然後選擇「Add URI」並填入此網址。",
   "google.setup.agent": "保持勾選「Use this client for an AI-powered agent」，閱讀並接受 Google 的政策，然後選擇「Continue」。",
   "google.setup.paste": "複製 Client ID 和 Client Secret，並填入下方。Google 只會顯示一次密鑰。這兩項在這裡也適用於其他 Google 應用程式，前提是使用你註冊時的 Google 帳戶。",
   "directApp.connect": "連線 {app}",

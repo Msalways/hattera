@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DIRECT_APPS, directAppOf, directServerOf, freeServerName, isDirectConnected, needsSetup, sharedClientId } from "./direct-apps";
+import { DIRECT_APPS, directAppOf, directServerOf, freeServerName, isDirectConnected, needsSetup, savedClientIds } from "./direct-apps";
 import { mcpOAuthRedirectUri } from "../../shared/app-registrations";
 
 describe("An app the person registers first", () => {
@@ -38,16 +38,26 @@ describe("An app the person registers first", () => {
       expect(mcpOAuthRedirectUri(app.url)).toBe(address);
     }
   });
+  it("needs it also when a client ID is there without the secret that the app asks for", () => {
+    const slack = DIRECT_APPS.find((app) => app.slug === "slack")!;
+    const server = { name: "slack", url: slack.url, type: "http" };
+    expect(needsSetup(slack, { ...server, oauth: { clientId: "mine" } })).toBe(true);
+    expect(needsSetup(slack, { ...server, oauth: { clientId: "mine", clientSecretConfigured: true } })).toBe(false);
+  });
   it("finds a registration with a secret at another app that takes the same one, and nowhere else", () => {
     const by = (slug: string) => DIRECT_APPS.find((app) => app.slug === slug)!;
-    const entry = (slug: string, oauth: { clientId: string; clientSecretConfigured?: boolean }) => ({ name: slug, type: "http", url: by(slug).url, oauth });
-    const gmail = entry("gmail", { clientId: "mine", clientSecretConfigured: true });
-    expect(sharedClientId([gmail], by("googledrive"))).toBe("mine");
-    expect(sharedClientId([gmail], by("slack"))).toBeUndefined();
-    expect(sharedClientId([{ ...gmail, url: "https://gmail.example/mcp/v1self" }], by("googledrive"))).toBeUndefined();
-    expect(sharedClientId([entry("gmail", { clientId: "mine" })], by("googledrive"))).toBeUndefined();
-    expect(sharedClientId([entry("slack", { clientId: "mine", clientSecretConfigured: true })], by("slack"))).toBeUndefined();
-    expect(sharedClientId(null, by("googledrive"))).toBeUndefined();
+    const entry = (slug: string, clientId = "mine", more: { auth?: "signed-in"; url?: string } = {}) =>
+      ({ name: slug, type: "http", url: by(slug).url, oauth: { clientId, clientSecretConfigured: true }, ...more });
+    const drive = by("googledrive");
+    expect(savedClientIds([entry("gmail")], drive)).toEqual(["mine"]);
+    expect(savedClientIds([entry("gmail", "mine", { url: `${by("gmail").url}/` })], drive)).toEqual(["mine"]);
+    expect(savedClientIds([entry("gmail")], by("slack"))).toEqual([]);
+    expect(savedClientIds([entry("gmail", "mine", { url: "https://gmail.example/mcp/v1self" })], drive)).toEqual([]);
+    expect(savedClientIds([{ ...entry("gmail"), oauth: { clientId: "mine" } }], drive)).toEqual([]);
+    expect(savedClientIds([entry("slack")], by("slack"))).toEqual(["mine"]);
+    expect(savedClientIds(null, drive)).toEqual([]);
+    // the one that works first, and each once
+    expect(savedClientIds([entry("gmail", "wrong"), entry("googledocs", "right", { auth: "signed-in" }), entry("googlesheets", "right")], drive)).toEqual(["right", "wrong"]);
   });
 });
 

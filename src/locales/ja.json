@@ -13,7 +13,7 @@
   "slack.setup.enable": "新しいアプリで「Agents」を開き、「Slack Model Context Protocol (MCP) Server」がオンになっていることを確認します。ワークスペースによっては、管理者によるアプリの承認が必要です。",
   "slack.setup.paste": "「Basic Information」を開きます。「App Credentials」にある Client ID と Client Secret をコピーし、両方を下に入力します。",
   "google.notice": "同意する前に、Hattera が求める内容を Google が表示します。Gmail、Google カレンダー、ドライブ、ドキュメント、スプレッドシートは 1 回の登録で使えます。使えるのは、登録を作成した Google アカウントだけです。接続を解除するとここでサインアウトします。Google 側のアクセスも終了するには、myaccount.google.com/connections で Hattera を削除してください。",
-  "google.setup.create": "Google のクイック設定を開き、「Create a new project」を選びます。次に「Add URI」を選び、このアドレスを入力します。",
+  "google.setup.create": "Google のクイック設定を開き、「Create a new project」を選び、名前を「Hattera」にします。次に「Add URI」を選び、このアドレスを入力します。",
   "google.setup.agent": "「Use this client for an AI-powered agent」のチェックはそのままにし、Google のポリシーを読んで同意し、「Continue」を選びます。",
   "google.setup.paste": "Client ID と Client Secret をコピーし、両方を下に入力します。Google がシークレットを表示するのは 1 回だけです。同じ 2 つは、この登録に使った Google アカウントで、ここにあるほかの Google アプリにも使えます。",
   "directApp.connect": "{app} に接続",

@@ -17,7 +17,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
-import { MCP_CALLBACK_PATH, mcpCallbackPort, sharedRegistration } from "../shared/app-registrations.ts";
+import { MCP_CALLBACK_PATH, mcpCallbackPort, shareRegistration } from "../shared/app-registrations.ts";
 import { describeFailure, holdRequests } from "../shared/request-listener.mjs";
 import { readRequestTarget } from "../shared/request-target.mjs";
 import type { McpServerSpec } from "./contracts.ts";
@@ -124,7 +124,7 @@ export class McpSignInError extends Error {
 const AUTHORIZE_EXTRAS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "https://accounts.google.com": { access_type: "offline", prompt: "consent" },
 };
-export const authorizeExtras = (endpoint: string): Readonly<Record<string, string>> => AUTHORIZE_EXTRAS[new URL(endpoint).origin] ?? {};
+const authorizeExtras = (endpoint: string): Readonly<Record<string, string>> => AUTHORIZE_EXTRAS[new URL(endpoint).origin] ?? {};
 
 /** An exact https origin (no path, no credentials), or null. */
 function httpsOrigin(value: string | null | undefined): string | null {
@@ -420,14 +420,16 @@ export class McpOAuthManager {
     this.store.delete(name);
     this.unsaved.delete(name);
     this.onChange(name);
-    if (record?.tokens) await this.revoke(name, record, record.tokens, this.recordClient(name, record) ?? undefined);
+    if (record?.tokens) await this.revoke(record, record.tokens, this.recordClient(name, record) ?? undefined);
   }
 
   /** Tells the server that these tokens are not used any more (best effort).
-   * Not while another app is signed in with the same registration: the server
-   * may end the whole access of that registration, and so the other app's. */
-  private async revoke(name: string, record: Pick<McpOAuthRecord, "url" | "revocationEndpoint">, tokens: McpOAuthTokens, client: Parameters<typeof postForm>[2]): Promise<void> {
-    if (this.store.holdsTokensFor(sharedRegistration(record.url), name)) return;
+   * Not while a saved sign-in uses the same registration for a group of apps:
+   * the server may end all of that registration's access, and so that one's.
+   * Nor while nobody can tell, because the file cannot be read. */
+  private async revoke(record: Pick<McpOAuthRecord, "url" | "clientId" | "revocationEndpoint">, tokens: McpOAuthTokens, client: Parameters<typeof postForm>[2]): Promise<void> {
+    if (shareRegistration(record.url, record.url) && (!this.store.isReadable() || this.store.signedIn().some(([name, other]) =>
+      other.clientId === record.clientId && shareRegistration(other.url, record.url) && this.clients(name, other.url)?.clientId === record.clientId))) return;
     if (record.revocationEndpoint) await postForm(record.revocationEndpoint, { token: tokens.refresh ?? tokens.access }, client).catch(() => undefined);
   }
 
@@ -489,7 +491,7 @@ export class McpOAuthManager {
       // new sign-in, at this address or another, which some servers would end
       // along with the old one.
       const late = !this.store.holdsTokens(name) && answer && answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body, tokens) : null;
-      if (late) void this.revoke(name, record, late, client);
+      if (late) void this.revoke(record, late, client);
       return now?.state === "signed-in" ? now.tokens?.access ?? null : null;
     }
     // offline or the server is down: keep what still works, retry next turn
@@ -576,6 +578,11 @@ export class McpOAuthManager {
       if (clientId) return { ...this.open(name, url, starting, meta, redirectUri, { id: clientId, method: "none" }, null, meta.scopes).status };
     }
 
+    // Apps that share a registration return to one port, so a sign-in that only
+    // waits for one of them gives way, as an older one for this server does.
+    for (const other of this.flows.values()) {
+      if (other.server && !other.consumed && shareRegistration(other.url, url)) this.finish(other, "cancelled", "Another sign-in was started in its place. Start again.");
+    }
     const server = createServer();
     try {
       await listen(server, mcpCallbackPort(url));
@@ -803,7 +810,7 @@ export class McpOAuthManager {
 
   /** Save what a sign-in brought; the error message on failure, null on success. */
   private keep(flow: Flow, tokens: McpOAuthTokens): string | null {
-    const giveBack = () => void this.revoke(flow.name, { url: flow.url, revocationEndpoint: flow.meta.revocationEndpoint }, tokens, flow.client);
+    const giveBack = () => void this.revoke({ url: flow.url, clientId: flow.client.id, revocationEndpoint: flow.meta.revocationEndpoint }, tokens, flow.client);
     // Cancelled, signed out or removed while the tokens were on their way:
     // hand the tokens back rather than resurrect a sign-in.
     if (!this.isOwnerLive(flow.owner)) this.finish(flow, "cancelled", "Your session ended. Start again.");
