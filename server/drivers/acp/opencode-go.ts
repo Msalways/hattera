@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 
+import { openCodeHasOwnHelpers } from "../own-helpers.ts";
 import { childEnv, DIRECT } from "../../child-env.ts";
 import { ATTACHMENTS_DIR } from "../../attachments.ts";
 import { cloudHomeConfigured } from "../../cloud-home.ts";
@@ -812,6 +813,15 @@ function allowOwnedDirectories(env: Record<string, string | undefined>, botId: s
   env.OPENCODE_PERMISSION = JSON.stringify(permission);
 }
 
+/** OpenCode does not list a tool that is denied outright. A policy the person
+ * set that is not an object is theirs to keep, as above. */
+function denyOpenCodeHelpers(env: Record<string, string | undefined>): void {
+  let permission: unknown = {};
+  try { permission = JSON.parse(env.OPENCODE_PERMISSION || "{}"); } catch { return; }
+  if (!permission || typeof permission !== "object" || Array.isArray(permission)) return;
+  env.OPENCODE_PERMISSION = JSON.stringify({ ...permission, task: "deny" });
+}
+
 /** Account failures in plain words, with the fix, naming the provider that
  * refused: with provider keys and `opencode auth login` a model may be
  * OpenRouter's or Anthropic's, not Zen's. Each stays under the 160
@@ -908,12 +918,15 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   resolveTurnModel: (model, env) => model ? ensureOpenCodeInjectModel(model, env) : model,
   transformEnv: withholdProviderKeysWhenManaged,
   spawnFingerprint: openCodeLoginsFingerprint,
-  applyTurnEnv: (env, { fullAuto, botId, cwd }) => {
+  applyTurnEnv: (env, { fullAuto, botId, cwd, hatteraHelpers }) => {
     // In OpenMaus's own folders nothing is the person's project: a bot wrote
     // it, and OpenCode would otherwise take it as configuration.
     if (openMausOwnsWorkingFolder(cwd)) env.OPENCODE_DISABLE_PROJECT_CONFIG = "1";
+    // Hattera's own helpers instead of OpenCode's (own-helpers.ts).
+    const helpersOff = hatteraHelpers === true && !openCodeHasOwnHelpers(env, cwd, env.OPENCODE_DISABLE_PROJECT_CONFIG !== "1");
     if (!fullAuto) {
       allowOwnedDirectories(env, botId, cwd);
+      if (helpersOff) denyOpenCodeHelpers(env);
       return;
     }
     // Scope native permissions to this child, not the user's OpenCode config.
@@ -925,6 +938,7 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
       "list", "task", "lsp", "skill", "webfetch", "websearch", "codesearch",
       "todoread", "todowrite", "doom_loop",
     ].map((permission) => [permission, "allow"])));
+    if (helpersOff) denyOpenCodeHelpers(env);
   },
   pickAuthMethod: () => null,
   authFailure: "continue",

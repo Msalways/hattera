@@ -23,7 +23,7 @@ import { BUDGET_HEADER, EDITION_HEADER } from "../connections/types.ts";
 import { outsideToolScope } from "../outside-text.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import {
-  REPLACED_CLAUDE_TOOLS,
+  CLAUDE_HELPER_TOOLS, REPLACED_CLAUDE_TOOLS,
   autoCompactWindow,
   brokerSocketCandidates,
   claudeCliSupports,
@@ -2224,6 +2224,29 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     // Claude Code (and claude.ai connectors) are still read.
     expect(Object.keys(seen.mcpConfig.mcpServers)).toEqual(expect.arrayContaining(["agents", "docs"]));
     expect(seen.argv).not.toContain("--strict-mcp-config");
+  });
+
+  it("turns off Claude's helpers where Hattera's are there, and leaves skills, connections and the person's own agents", async () => {
+    const launched = async (env: Record<string, string>) => {
+      await create();
+      const dump = join(scratch, `helpers-${Math.random()}.json`);
+      process.env.FAKE_CLAUDE_DUMP = dump;
+      const agents = { command: process.execPath, args: ["-e", ""], env };
+      const docs = { type: "http" as const, url: "https://docs.example/mcp", headers: {} };
+      await instance.adapter.sendTurn({ threadId: `t-helpers-${Math.random()}`, text: "go", cwd: join(scratch, "app"), mcpFromUserConfig: true, integrations: { agents, custom: { docs } } });
+      await recorder.until((event) => event.type === "turn.completed");
+      const { argv, mcpConfig } = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; mcpConfig: { mcpServers: object } };
+      expect(Object.keys(mcpConfig.mcpServers)).toEqual(expect.arrayContaining(["agents", "docs"]));
+      return argv[argv.indexOf("--disallowedTools") + 1]!.split(",");
+    };
+    mkdirSync(join(scratch, "app"), { recursive: true });
+    const off = await launched({ OMB_ROUTING_SPINE: "1" });
+    expect(off).toEqual([...REPLACED_CLAUDE_TOOLS, ...CLAUDE_HELPER_TOOLS]);
+    for (const kept of ["Skill", "AskUserQuestion", "ToolSearch"]) expect(off).not.toContain(kept);
+    expect(await launched({})).toEqual([...REPLACED_CLAUDE_TOOLS]);
+    mkdirSync(join(scratch, "app", ".claude", "agents"), { recursive: true });
+    writeFileSync(join(scratch, "app", ".claude", "agents", "tester.md"), "x");
+    expect(await launched({ OMB_ROUTING_SPINE: "1" })).toEqual([...REPLACED_CLAUDE_TOOLS]);
   });
 
   it("passes an explicit empty available set to disable every Claude built-in", async () => {

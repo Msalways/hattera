@@ -10,6 +10,7 @@
 //     computer through server/harness-mcp-proxy.ts computer) as the one
 //     stdio `computer` server in turn.integrations.localComputer
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { claudeHasOwnHelpers, claudeSkillOverrides, hasHatteraHelpers } from "./own-helpers.ts";
 import { claudeAllowance } from "./claude-allowance.ts";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
@@ -476,6 +477,8 @@ export const GUEST_CLAUDE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Web
  * Off when Hattera's tools are mounted and the instance does not name its
  * tools itself (ClaudeConfig.tools). */
 export const REPLACED_CLAUDE_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "ListAgents", "ReportFindings", "Workflow"] as const;
+/** Its helpers, by both names it has had for them (own-helpers.ts). */
+export const CLAUDE_HELPER_TOOLS = ["Agent", "Task"] as const;
 /** In a conversation that holds text from outside (SendTurnInput.outsideText)
  * no web search either: a search phrase goes to an outside service. And no
  * file is written: each write is asked for, and a request ends the run. */
@@ -1983,10 +1986,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }
       if (turn.guestConfined) args.push("--restricted", "--tools", (turn.outsideText ? OUTSIDE_CLAUDE_TOOLS : GUEST_CLAUDE_TOOLS).join(","));
       else if (config.tools !== undefined) args.push("--tools", config.tools.join(","));
-      const replaced = !turn.guestConfined && config.tools === undefined && turn.integrations?.agents ? REPLACED_CLAUDE_TOOLS : [];
-      const disallowed = [...new Set([...(config.disallowedTools ?? []), ...replaced])];
-      if (disallowed.length) args.push("--disallowedTools", disallowed.join(","));
       const turnEnvironment = environment();
+      const replaces = !turn.guestConfined && config.tools === undefined && turn.integrations?.agents !== undefined;
+      const ownConfigDir = resolveClaudeConfigDir(config.configDir, turnEnvironment);
+      const worksIn = turn.cwd ?? homedir();
+      const helpersOff = replaces && hasHatteraHelpers(turn.integrations?.agents)
+        && !claudeHasOwnHelpers(inheritsUserConfig(turnEnvironment) ? ownConfigDir : null, worksIn);
+      const skillOverrides = replaces ? claudeSkillOverrides(ownConfigDir, worksIn, helpersOff) : {};
+      const disallowed = [...new Set([...(config.disallowedTools ?? []), ...(replaces ? REPLACED_CLAUDE_TOOLS : []), ...(helpersOff ? CLAUDE_HELPER_TOOLS : [])])];
+      if (disallowed.length) args.push("--disallowedTools", disallowed.join(","));
       // The flags below follow the binary this turn starts, not the one a
       // snapshot last read (an update or downgrade since).
       await cliFactsFor(turnEnvironment);
@@ -2214,6 +2222,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // schema: "When false, Claude will not read from or write to the
       // auto-memory directory"), not the undocumented environment switch.
       if (turn.engineMemoryOff) settings.autoMemoryEnabled = false;
+      if (Object.keys(skillOverrides).length) settings.skillOverrides = skillOverrides;
       const authSettingsPath = mcpConfigPath && Object.keys(settings).length
         ? join(dirname(mcpConfigPath), "auth-settings.json") : null;
       if (authSettingsPath) args.push("--settings", authSettingsPath);
@@ -2245,6 +2254,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         hooks: Boolean(hooks),
         // so does the engine's own memory switch
         engineMemoryOff: Boolean(turn.engineMemoryOff),
+        skillOverrides,
         // An update that replaces the CLI at the same path leaves a warm
         // process running the old binary: its identity is part of the key.
         binary: binaryIdentity(config.cli),

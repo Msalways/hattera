@@ -1106,6 +1106,37 @@ describe("OpenCode access to folders OpenMaus owns", () => {
     }
   });
 
+  it.each(["ask", "full"] as const)("turns off OpenCode's helpers where Hattera's are there, in %s turns, and nothing else", async (approvalMode) => {
+    const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-helpers-"));
+    const dump = join(scratch, "env.json");
+    const driver = createOpenCodeDriver(async () => catalog("opencode/big-pickle"));
+    const instance = await driver.create({
+      instanceId: `opencode-helpers-${approvalMode}`, displayName: "OpenCode", enabled: true,
+      config: { cli: FAKE_CLI, fullAuto: false, workspace: scratch },
+      environment: { HOME: scratch, XDG_CONFIG_HOME: scratch, XDG_DATA_HOME: scratch, FAKE_ACP_MODELS: "opencode/big-pickle", FAKE_ACP_DUMP: dump },
+    });
+    const recorder = recordEvents(instance.adapter);
+    const permission = async (env: Record<string, string>) => {
+      const threadId = `t-helpers-${Math.random()}`;
+      await instance.adapter.sendTurn({ threadId, botId: "bot-7", text: "go", model: "opencode/big-pickle", approvalMode, cwd: scratch,
+        integrations: { agents: { command: process.execPath, args: ["-e", ""], env } } });
+      await recorder.until((event) => event.type === "turn.completed" && event.threadId === threadId);
+      return JSON.parse((JSON.parse(readFileSync(dump, "utf8")) as { env: Record<string, string> }).env.OPENCODE_PERMISSION ?? "{}");
+    };
+    try {
+      const before = await permission({});
+      expect(before.task).toBe(approvalMode === "full" ? "allow" : undefined);
+      expect(await permission({ OMB_ROUTING_SPINE: "1" })).toEqual({ ...before, task: "deny" });
+      mkdirSync(join(scratch, "opencode", "agents"), { recursive: true });
+      writeFileSync(join(scratch, "opencode", "agents", "tester.md"), "x");
+      expect(await permission({ OMB_ROUTING_SPINE: "1" })).toEqual(before);
+    } finally {
+      recorder.stop();
+      await instance.dispose();
+      await removeTempDir(scratch);
+    }
+  });
+
   it.each([["ask", false], ["full", true]] as const)("sets OpenCode's folder policy for %s turns", async (approvalMode, full) => {
     const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-permission-"));
     const dump = join(scratch, "env.json");

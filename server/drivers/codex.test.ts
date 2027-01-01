@@ -565,6 +565,27 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(owner.calls.find((call) => call.method === "turn/start")?.params).not.toHaveProperty("environments");
   });
 
+  it("turns off Codex's helpers where Hattera's are there, and leaves servers, skills and the person's own roles", async () => {
+    mkdirSync(join(scratch, ".codex")); writeFileSync(join(scratch, ".codex/config.toml"), '[mcp_servers.own]\ncommand="x"\n');
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex") } });
+    const dump = join(scratch, "dump.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    const off = ["features.multi_agent=false", "features.multi_agent_v2=false", "agents.enabled=false"];
+    const launched = async (env: Record<string, string>) => {
+      const threadId = `t-helpers-${Math.random()}`;
+      await instance.adapter.sendTurn({ threadId, text: "go", system: "You are Testy.", model: "gpt-5.6-sol", approvalMode: "ask", cwd: scratch,
+        integrations: { agents: { command: process.execPath, args: ["fixture-agents"], env } } });
+      await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId);
+      return (JSON.parse(readFileSync(dump, "utf8")) as { argv: string[] }).argv;
+    };
+    const argv = await launched({ OMB_ROUTING_SPINE: "1" });
+    expect(argv).toEqual(expect.arrayContaining(off));
+    expect(argv.filter((arg) => /skills|features\.(plugins|apps)=|mcp_servers\.own/.test(arg))).toEqual([]);
+    for (const one of off) expect(await launched({})).not.toContain(one);
+    writeFileSync(join(scratch, ".codex/config.toml"), '[agents.reviewer]\ndescription="x"\n');
+    for (const one of off) expect(await launched({ OMB_ROUTING_SPINE: "1" })).not.toContain(one);
+  });
+
   it("gives a turn on text from outside none of the person's own apps or servers", async () => {
     mkdirSync(join(scratch, ".codex")); writeFileSync(join(scratch, ".codex/config.toml"), '[mcp_servers.own]\ncommand="x"\n');
     await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_MCP_CONFIG: JSON.stringify({ own: { command: "x" } }) } });
