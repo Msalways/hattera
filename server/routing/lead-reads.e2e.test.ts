@@ -90,7 +90,7 @@ describe.skipIf(process.platform === "win32")("easy work that the lead reads its
     // Its report reaches the lead in the turn that it wakes, and what the lead
     // sends back is kept as found wrong.
     const again = await h.proxyCall(lead.threadId, "delegate", { bot_id: builder.id, role: "builder", title: "easy-words again", previous_run: easy.runId,
-      brief: { goal: "Write other words.", done_check: "the tests pass" }, workspace: { project: "fixture", purpose: "slice", slice_key: "easy-words" } });
+      brief: { goal: "Write easy-words.", done_check: "the tests pass" }, workspace: { project: "fixture", purpose: "slice", slice_key: "easy-words" } });
     expect(again.isError, again.text).toBe(false);
     expect(readFileSync(join(h.gates, `${lead.threadId}.prompts.jsonl`), "utf8").trim().split("\n").at(-1)).toContain("+the words of easy-words");
     expect(h.query("SELECT lead_read FROM runs WHERE id = ?", easy.runId)).toEqual([{ lead_read: "sent_back" }]);

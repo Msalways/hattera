@@ -515,10 +515,12 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     }
     if (target && target.id === from.id) return reply(409, { error: "delegate hands work to a teammate; open a job on yourself with start_thread" });
     if (target && (deps.freeSlots(target.id) <= 0 || waitingAhead(spine, { kind: "bot", id: target.id }))) waitOn = { kind: "bot", id: target.id };
-    // A redo by the lead of work it was to read itself is its verdict on it,
-    // unless it took the work already, or a person has asked for more since.
-    const leadSendsBack = (run: Run) => run.leadRead === "due" && run.leadReadAt !== null && spine.runs.mergeOf(run.id) === null
-      && !deps.personSpokeSince(run.requester?.threadId ?? fromThreadId, run.leadReadAt);
+    // A redo of work that the lead was to read itself is its verdict on it,
+    // when the same lead asks in the same conversation, has not taken the work,
+    // and nobody has written there since it was handed out: their words may
+    // have changed what is wanted.
+    const leadSendsBack = (run: Run) => run.leadRead === "due" && run.requester?.botId === from.id && run.requester.threadId === fromThreadId
+      && spine.runs.mergeOf(run.id) === null && !deps.personSpokeSince(fromThreadId, run.createdAt);
     // A run that starts now meets this check when its thread is opened.
     const refused = waitOn && target ? deps.handoffRefusal(from, target) : null;
     if (refused) return reply(403, { error: refused });
@@ -691,7 +693,6 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
           runRole = roleId;
           runId = spine.delegations.open({ ...runFields, botId: worker.id, threadId: task.threadId, ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() }).id;
-          noteSentBack();
           spine.chains.giveNotes(runId, notes);
           // The worker's engine starts in the workspace, never its bot's folder.
           if (workspace) deps.pinWorkingFolder?.(worker.id, task.threadId, spine.gitKind.pathOf(workspace.id));
@@ -702,6 +703,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
         onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
       });
+      // A handoff refused on a full queue leaves no redo, and no verdict.
+      if (opened.status === 201) noteSentBack();
       if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
       const reviewerNote = opened.status === 201 ? noReviewerNote(spine.runs.get(runId), deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId))) : null;
       return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, modelId: candidateId(modelKey), risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [runId]).get(runId)!, ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),

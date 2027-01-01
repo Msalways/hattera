@@ -30,6 +30,7 @@
 // serializeRoomContext uses, so escaping, post provenance, teammate results,
 // run cards and digests read the same in both. This module stays pure; step
 // 10's context assembler can replace the body of `taskThreadContext`.
+import { sinceTurnBefore } from "../context-rebuild.ts";
 import type { RoomThreadKind, TaskCard } from "../../shared/routing.ts";
 import type { WireMessage as Message } from "../../shared/wire.ts";
 import { escapeNotes } from "../peer-provenance.ts";
@@ -97,6 +98,14 @@ export function isRoomContextLine(message: Message): boolean {
     || Boolean(message.runCard);
 }
 
+/** The reports on work that `readerBotId` asked for which its turn is the first
+ * to work with (context-rebuild.ts sinceTurnBefore): no window leaves these out. */
+export function freshRoomReports(messages: readonly Message[], readerBotId: string, askedBy: (message: Message) => string | undefined): ReadonlySet<string> {
+  const reports = (message: Message) => Boolean(message.runCard) || bringsTeammateReport(message);
+  const own = (message: Message) => message.role === "bot" && message.from?.botId === readerBotId && !message.roomRequest && !message.runCard;
+  return new Set(sinceTurnBefore(messages, own).filter((message) => reports(message) && askedBy(message) === readerBotId).map((message) => message.id));
+}
+
 const isText = (message: Message) => message.kind === "text" && Boolean(message.text);
 
 /** Where the window starts in `lines` (already filtered by
@@ -161,6 +170,8 @@ export interface TaskThreadContextInput {
   render(message: Message): string;
   /** Whether session_search and session_read are mounted for the speaker. */
   recallMounted: boolean;
+  /** Reports shown wherever they stand (freshRoomReports). */
+  fresh?: ReadonlySet<string>;
 }
 
 /** The context text of a turn in a focused thread, and its skill input. */
@@ -168,7 +179,7 @@ export function taskThreadContext(input: TaskThreadContextInput): { text: string
   const lines = input.messages.filter(isRoomContextLine);
   const start = windowStart(lines, input.burstQueueIds);
   const hidden = lines.slice(0, start).filter(isText).length;
-  const shown = lines.slice(start);
+  const shown = lines.filter((line, index) => index >= start || input.fresh?.has(line.id));
   const { record, decisions } = input.plan;
   const text = [
     cardBlock(record.kind, record.card, record.cardVersion),

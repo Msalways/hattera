@@ -210,7 +210,6 @@ export interface Run {
   fixesRunId: string | null;
   /** The lead reads this work itself (0115): due, or sent back by it. */
   leadRead: LeadRead | null;
-  leadReadAt: number | null;
   /** The low-risk sampling decision (D6, 0084), taken once when the run
    * settled at low risk with a lasting result: the rate then in force and
    * whether it was drawn. Null when none was taken. */
@@ -497,7 +496,6 @@ export interface RunRow {
   sample_rate?: number | null;
   sampled?: number | null;
   lead_read?: LeadRead | null;
-  lead_read_at?: number | null;
   wrong_reason?: string | null;
   wrong_at?: number | null;
 }
@@ -556,7 +554,6 @@ export function toRun(row: RunRow): Run {
     // Absent before 0084: no fix, no sampling decision, not marked wrong.
     fixesRunId: row.fixes_run_id ?? null,
     leadRead: row.lead_read ?? null,
-    leadReadAt: row.lead_read_at ?? null,
     sample: row.sample_rate == null || row.sampled == null ? null : { rate: Number(row.sample_rate), sampled: Number(row.sampled) === 1 },
     markedWrong: row.wrong_reason == null || row.wrong_at == null ? null : { reason: row.wrong_reason, at: Number(row.wrong_at) },
   };
@@ -916,7 +913,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     atomic: (work) => inTransaction(db, work),
     setLeadRead(id, state) {
       inTransaction(db, () => {
-        db.prepare("UPDATE runs SET lead_read = ?, lead_read_at = ?, updated_at = ? WHERE id = ?").run(state, now(), now(), id);
+        db.prepare("UPDATE runs SET lead_read = ?, updated_at = ? WHERE id = ?").run(state, now(), id);
         announce(id);
       });
     },

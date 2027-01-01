@@ -149,6 +149,7 @@ const RECEIPT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 /** Room for a whole report with the change it shows (workspaces/work-shown.ts):
  * a cut inside a change would read as all of it. */
 const RESULT_MAX_CHARS = 8_000;
+const RESULT_CUT = "\n[Cut here: the rest is in the conversation where the work was done.]";
 
 /** A busy handoff's delivery window. An available target may still pick up
  * an overdue item. At restart, elapsed windows are renewed before any boot
@@ -192,7 +193,8 @@ export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finish
     status: receipt.status,
     finishedAt: receipt.finishedAt ?? now,
   };
-  if (receipt.result !== undefined) bounded.result = receipt.result.slice(0, RESULT_MAX_CHARS);
+  if (receipt.result !== undefined) bounded.result = receipt.result.length <= RESULT_MAX_CHARS ? receipt.result
+    : `${receipt.result.slice(0, RESULT_MAX_CHARS - RESULT_CUT.length)}${RESULT_CUT}`;
   if (receipt.approvalOutcome !== undefined) {
     bounded.approvalOutcome = receipt.approvalOutcome;
     bounded.approvalSource = peerApprovalFailure(receipt.approvalOutcome).approvalSource;

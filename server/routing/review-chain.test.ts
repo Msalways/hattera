@@ -1950,7 +1950,7 @@ describe("easy work that the lead reads itself", () => {
     expect(settled?.reply).toContain("-a\n+b");
     expect(settled?.reply).toContain(`You are its reader. Compare the change with what you asked`);
     expect(settled!.reply.indexOf("You are its reader")).toBeLessThan(settled!.reply.indexOf("-a\n+b"));
-    expect(run).toMatchObject({ leadRead: "due", leadReadAt: expect.any(Number) });
+    expect(run).toMatchObject({ leadRead: "due" });
     expect(spine.chains.integrateRefusal(run)).toBeNull();
   });
 
@@ -2000,6 +2000,21 @@ describe("easy work that the lead reads itself", () => {
     expect(spine.runs.get(run.id)).toMatchObject({ leadRead: "due" });
     expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
     expect((payloadOf(spine, `chain_end:${run.id}`) as unknown as ChainEndWake).report).toContain(`You are its reader.`);
+  });
+
+  it("never calls drawn work unread once a review found it wrong and nobody can read the rework", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    // Reviewed work with no work copy, made the drawn chain that easy work has.
+    const { run } = executor(spine, result(), { risk: highRisk });
+    spine.hdb.db.prepare("UPDATE review_chains SET sampled = 1, risk = 'normal' WHERE id = ?").run(run.id);
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", changes([BLOCKING]));
+    const rework = spine.chains.steps(run.id).find((step) => step.step === "rework")!.runId;
+    runQueued(spine, rework, "builder-bot", result());
+    spine.chains.nobodyToReview(run.id, "no_reviewer", "no other bot is bound", false);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", workRunId: rework });
+    for (const id of [run.id, rework]) expect(spine.runs.get(id)!.leadRead).toBeNull();
+    expect((payloadOf(spine, `chain_end:${run.id}`) as unknown as ChainEndWake).report).not.toContain("You are its reader.");
   });
 
   it("sends a second bot when only the worker says that the tests passed", () => {
