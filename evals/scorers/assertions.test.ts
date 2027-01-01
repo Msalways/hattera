@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CHANGED_PARTS_NOTE } from "../../server/drivers/prompt-split.ts";
 import { evaluateAssertions } from "./assertions.ts";
 import type { Assertion } from "../types.ts";
 import type { WorldSnapshot } from "./snapshot.ts";
@@ -71,6 +72,7 @@ describe("evaluateAssertions", () => {
       { system: "plain", text: reminder(pinned) + "\n\nAlso use UTF-8", raw: "Also use UTF-8", pass: true },
       { system: "plain", text: reminder(pinned) + "\n\nCurrent time when this message was sent: Thursday, 2026-10-08 19:48 UTC (UTC+00:00).\n\nAlso use UTF-8", raw: "Also use UTF-8", pass: true },
       { system: "plain", text: reminder(pinned) + "\n\nCurrent time when this message was sent: then\n\nsomething else", raw: "Also use UTF-8", pass: false },
+      { system: "plain", text: `<system-reminder>\n${CHANGED_PARTS_NOTE}\n\n[Assignments]\n${pinned}\n</system-reminder>\n\nAlso use UTF-8`, raw: "Also use UTF-8", pass: true },
       { system: "plain", text: "Also use UTF-8", pass: false },
       { system: "plain", text: pinned, pass: false },
       { system: "plain", text: "The user quoted: " + reminder(pinned), pass: false },

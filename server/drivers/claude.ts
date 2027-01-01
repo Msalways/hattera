@@ -1792,7 +1792,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         awaitingInit?: boolean;
         /** the volatile half this turn's message carries as a note; the
          * conversation was told once the CLI takes the turn */
-        tells?: Pick<LaunchPrompt, "told" | "toldParts" | "renewed">;
+        tells?: Pick<LaunchPrompt, "told" | "toldParts" | "renewed" | "noted">;
         authFailed?: boolean;
         updateRequired?: boolean;
         /** the window the latest `rate_limit_event` says refuses this
@@ -2271,7 +2271,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       });
 
       const volatile = turn.systemVolatile ?? "";
-      const tells = { renewed: false, told: volatile, toldParts: turn.systemVolatileParts ? toldParts(turn.systemVolatileParts) : undefined };
+      const tells = { renewed: false, noted: false, told: volatile, toldParts: turn.systemVolatileParts ? toldParts(turn.systemVolatileParts) : undefined };
       /** The turn's message to a conversation launched with `launch`: with a
        * note when that conversation was last told something else. An engine's
        * own command must stay the first thing in its message, so it goes as it
@@ -2280,6 +2280,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (turn.text.trimStart().startsWith("/")) return promptMsg;
         // Instructions made for this turn already hold its notes.
         const changed = volatile !== told || (turn.mentionTurn === true && !fresh);
+        tells.noted = changed;
         const text = changed ? withVolatileNote(turn.text, volatile, changedPartsText(turn.systemVolatileParts, known, Boolean(turn.mentionTurn))) : turn.text;
         return changed || renewed ? claudeUserMessage(renewed ? reminded(FRESH_INSTRUCTIONS_NOTE, text) : text, turn.images) : promptMsg;
       };
@@ -2666,6 +2667,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               session.launch.told = session.launch.volatile;
               session.launch.toldParts = session.launch.parts;
               session.launch.renewed = false;
+              session.launch.noted = false;
             } else if (o.subtype === "thinking_tokens") {
               emit({ ...base(threadId, currentTurnId()), type: "item.updated", itemType: "reasoning", tokens: o.estimated_tokens });
             }
