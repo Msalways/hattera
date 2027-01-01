@@ -154,6 +154,28 @@ describe("delegate", () => {
     expect(calls.map((call) => [call.path, call.body.wake])).toEqual([["/api/internal/delegate", "each"], ["/api/internal/delegate", undefined]]);
   });
 
+  it("ends the turn with the line for the person when the engine agreed, and otherwise has the lead tell them", async () => {
+    let told: boolean | undefined;
+    const sent: Record<string, unknown>[] = [];
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async (_path, init) => {
+        sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return { ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" }, ...(told === undefined ? {} : { told }) } };
+      },
+    };
+    const args = { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d", decisions: [] } };
+    const plain = await callTool("delegate", args, context({ client }));
+    expect([plain.endsTurn, plain.text]).toEqual([undefined, expect.stringContaining("Acknowledge it and finish your turn")]);
+    told = true;
+    const ended = await callTool("delegate", { ...args, tell: "The worker has it." }, context({ client }));
+    expect([ended.endsTurn, ended.text]).toEqual([true, expect.stringContaining("The person is told")]);
+    told = false;
+    const goesOn = await callTool("delegate", { ...args, tell: "The worker has it." }, context({ client }));
+    expect([goesOn.endsTurn, goesOn.text]).toEqual([undefined, expect.stringContaining("tell the person yourself")]);
+    expect(sent.map((body) => body.tell)).toEqual([undefined, "The worker has it.", "The worker has it."]);
+  });
+
   it("passes risk, risk_reason and the old high_risk through for the server to check, and says when an area raised the risk (slice 2)", async () => {
     const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
     let risk: Record<string, unknown> = { level: "low", source: "lead", reason: "a typo" };

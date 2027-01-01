@@ -35,6 +35,7 @@ import { CHECKS_TEXT_LIMIT, checksText, doneRefusal, parseRunChecks } from "../w
 import { changedMeanwhile, closeRound, errorText, ownChecksAt, ranChecks, readWorkCopy, runCommands, runGate } from "../workspaces/check-gate.ts";
 import { namedFiles, noGate, noVerdictText, ownChecksText, roundState } from "../workspaces/check-state.ts";
 import { workBase } from "../workspaces/work-base.ts";
+import { workShown } from "../workspaces/work-shown.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import type { ReviewCheck } from "../workspaces/git-kind.ts";
 import { askedComponent, askedProject, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
@@ -50,6 +51,7 @@ import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts"
 import { reviewPossible } from "./assurance.ts";
 import { willBeJudged } from "./judged.ts";
 import { heldBack } from "./hold.ts";
+import { MAX_TELL } from "./hand-in.ts";
 import { notesFor, notesText } from "./notes.ts";
 import { raisedText } from "./levels.ts";
 import { levelOfRuns, workSoFar } from "./work-so-far.ts";
@@ -294,6 +296,11 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   /** The caller's result was taken: its engine is asked to end the turn
    * there (hand-in.ts). Whether it will. */
   handedIn?(caller: C, result: DelegatedResult): Promise<boolean>;
+  /** The caller's last hand-off was taken with what the person is told: its
+   * engine is asked to end the turn there. Whether it will. */
+  told?(caller: C, words: string): Promise<boolean>;
+  /** A hand-off of the caller's turn was refused, in words for the person. */
+  handOffRefused?(caller: C, what: string): void;
   openHandoff(caller: C, from: BotRecord, fromThreadId: string, owner: O, target: BotRecord, opts: DelegateHandoffOptions): DelegateInternalReply;
   /** The worker's thread works in this folder (P2-20: its workspace). */
   pinWorkingFolder?(botId: string, threadId: string, folder: string): void;
@@ -413,8 +420,25 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
 
   async function delegate(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
     if (!deps.spine()) return reply(409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
-    const parsed = parseDelegateRequest(await readBody());
+    const body = await readBody();
+    const answer = await delegated(body, caller, from);
+    if (answer.status !== 201) {
+      const title = (body as { title?: unknown } | null)?.title;
+      deps.handOffRefused?.(caller, `Not handed over${typeof title === "string" && title.trim() ? `, "${title.trim().slice(0, 80)}"` : ""}: ${String(answer.body.error ?? "it was refused")}`);
+      return answer;
+    }
+    const tell = (body as { tell?: string }).tell?.trim();
+    if (!tell) return answer;
+    // What the lead has to read, or to add to its words, keeps the turn going.
+    const more = ["heldUntil", "reviewNote", "reviewerNote"].some((key) => answer.body[key] !== undefined);
+    return reply(answer.status, { ...answer.body, told: !more && await deps.told?.(caller, tell) === true });
+  }
+
+  async function delegated(body: unknown, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
+    const parsed = parseDelegateRequest(body);
     if (!parsed.ok) return reply(400, { error: parsed.error });
+    const { tell } = body as { tell?: unknown };
+    if (tell !== undefined && (typeof tell !== "string" || tell.trim().length > MAX_TELL)) return reply(400, { error: `tell is a text of at most ${MAX_TELL} characters` });
     return delegateRequest(parsed.value, caller, from);
   }
 
@@ -1129,7 +1153,8 @@ export async function workspaceStamp(spine: RoutingSpine, workspaceId: string, r
   const diff = await spine.gitKind.diff(workspaceId, from ? { base: from.base } : {});
   if (from) await spine.gitKind.noteWork(workspaceId, { id: runId, head: headSha, base: from.base, merged: from.merged, copies: [workspaceId] });
   spine.workspaces.setHead(workspaceId, headSha);
-  return { stamp: { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, ...(from ? { baseSha: from.base } : {}), diff: diff.totals }, paths: diff.files.map((file) => file.path) };
+  const shown = from ? await workShown(spine, workspace, { base: from.base, head: headSha, totals: diff.totals }) : {};
+  return { stamp: { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, ...(from ? { baseSha: from.base } : {}), diff: diff.totals, ...shown }, paths: diff.files.map((file) => file.path) };
 }
 
 /** The declared risk areas of the component a workspace belongs to. */

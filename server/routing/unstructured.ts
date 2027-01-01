@@ -30,6 +30,7 @@ import { errorText, ownChecksAt, ranChecks, runGate, type GateDeps } from "../wo
 import type { GitKind } from "../workspaces/git-kind.ts";
 import type { ProjectStore } from "../workspaces/projects.ts";
 import { workBase } from "../workspaces/work-base.ts";
+import { workShown } from "../workspaces/work-shown.ts";
 import type { WorkspaceStore } from "../workspaces/workspaces.ts";
 import type { UnstructuredCheck } from "./delegate.ts";
 import { doneRaise, ownChecksRaise } from "./risk.ts";
@@ -78,7 +79,8 @@ async function check(deps: UnstructuredDeps, run: Run): Promise<UnstructuredChec
   const diff = await deps.gitKind.diff(workspace.id, from ? { base: from.base } : {});
   if (from) await deps.gitKind.noteWork(workspace.id, { id: run.id, head, base: from.base, merged: from.merged, copies: [workspace.id] });
   deps.workspaces.setHead(workspace.id, head);
-  const stamp = { workspaceId: workspace.id, purpose: workspace.purpose, branch: workspace.branch, headSha: head, ...(from ? { baseSha: from.base } : {}), diff: diff.totals };
+  const shown = from ? await workShown(deps, workspace, { base: from.base, head, totals: diff.totals }) : {};
+  const stamp = { workspaceId: workspace.id, purpose: workspace.purpose, branch: workspace.branch, headSha: head, ...(from ? { baseSha: from.base } : {}), diff: diff.totals, ...shown };
   const areas = deps.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId)?.riskAreas ?? [];
   const why = `the worker ended without submit_result and left commits in workspace ${workspace.id} at ${short(head)}`;
   const refused = (failure: string, notRun: string): UnstructuredCheck => ({ runId: run.id, kind: "refused", workspace: stamp, checks: [], failure, notRun });

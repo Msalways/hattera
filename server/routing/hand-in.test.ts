@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DelegatedResult } from "./delegate.ts";
 import { createDelegateInternal } from "./delegate-internal.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
-import { createHandIns, ENDED_AT_HAND_IN, handedInWords, type HandInDeps } from "./hand-in.ts";
+import { createHandIns, ENDED_AT_HAND_IN, ENDED_AT_HAND_OFF, handedInWords, MAX_TELL, type HandInDeps } from "./hand-in.ts";
+
+const RESULT_TOOL = "mcp__agents__submit_result";
+const HAND_OFF_TOOL = "mcp__agents__delegate";
 
 const result = (more: Partial<DelegatedResult> = {}): DelegatedResult =>
   ({ status: "done", summary: "The date helper is built and tested.", artifacts: [], openQuestions: [], proposedSplit: [], ...more }) as DelegatedResult;
@@ -14,9 +17,9 @@ const result = (more: Partial<DelegatedResult> = {}): DelegatedResult =>
 describe("why a turn ended at its result", () => {
   // Claude Code gives this to the model after the next request in the same
   // chat. Read there, "this turn is over" stopped the fix it was asked for.
-  it("never says the turn it is read in is over, and sends the worker to the newer request", () => {
-    expect(ENDED_AT_HAND_IN).not.toMatch(/this turn|now over|is over|stop/i);
-    expect(ENDED_AT_HAND_IN).toMatch(/any request after that call is new work: do it now/i);
+  it.each([ENDED_AT_HAND_IN, ENDED_AT_HAND_OFF])("never says the turn it is read in is over, and sends the bot to the newer request", (reason) => {
+    expect(reason).not.toMatch(/this turn|now over|is over|stop/i);
+    expect(reason).toMatch(/any request after that call is new work: do it now/i);
   });
 });
 
@@ -74,7 +77,8 @@ describe("a turn that ends with its result", () => {
     const { asked, hands } = worker();
     expect(await hands.taken("t", result())).toBe(true);
     expect(asked).toHaveBeenCalledExactlyOnceWith("t");
-    expect([hands.endsNow("t"), hands.endsNow("t")]).toEqual([true, false]);
+    expect(hands.endsNow("t", "Bash")).toBeNull();
+    expect([hands.endsNow("t", RESULT_TOOL), hands.endsNow("t", RESULT_TOOL)]).toEqual([ENDED_AT_HAND_IN, null]);
     expect(hands.closing("t", "turn-1", true)).toBe("The date helper is built and tested.");
     expect(hands.closing("t", "turn-1", true)).toBeNull();
   });
@@ -84,7 +88,7 @@ describe("a turn that ends with its result", () => {
     for (const finish of [async () => false, async () => { throw new Error("the engine is gone"); }]) {
       const { hands } = worker(finish);
       expect(await hands.taken("t", result())).toBe(false);
-      expect(hands.endsNow("t")).toBe(false);
+      expect(hands.endsNow("t", RESULT_TOOL)).toBeNull();
       expect(hands.closing("t", "turn-1", true)).toBeNull();
     }
     expect(said).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("the engine is gone"));
@@ -120,10 +124,56 @@ describe("a turn that ends with its result", () => {
   it("never reaches a later turn or another thread", async () => {
     const { now, hands } = worker();
     await hands.taken("t", result());
-    expect(hands.endsNow("other")).toBe(false);
+    expect(hands.endsNow("other", RESULT_TOOL)).toBeNull();
     expect(hands.closing("other", "turn-1", true)).toBeNull();
     now.turn = "turn-2";
-    expect(hands.endsNow("t")).toBe(false);
+    expect(hands.endsNow("t", RESULT_TOOL)).toBeNull();
     expect(hands.closing("t", "turn-2", true)).toBeNull();
+  });
+});
+
+describe("a lead's turn that ends with its last hand-off", () => {
+  function lead() {
+    const now: { turn: string; words: string | undefined } = { turn: "turn-1", words: undefined };
+    const asked = vi.fn(async () => true);
+    return { now, asked, hands: createHandIns({ turnOf: () => now.turn, lastWords: () => now.words, finish: asked }) };
+  }
+
+  it("leaves what the person is told as its last words", async () => {
+    const { hands } = lead();
+    expect(await hands.told("t", "The builder has it.")).toBe(true);
+    expect(hands.endsNow("t", HAND_OFF_TOOL)).toBe(ENDED_AT_HAND_OFF);
+    expect(hands.closing("t", "turn-1", true)).toBe("The builder has it.");
+  });
+
+  it("goes on when a hand-off of the same turn was refused, and only in that turn", async () => {
+    const { now, asked, hands } = lead();
+    hands.refused("t", "Not handed over: no such bot");
+    expect(await hands.told("t", "Both are handed over.")).toBe(false);
+    expect(asked).not.toHaveBeenCalled();
+    expect(hands.closing("t", "turn-1", true)).toBeNull();
+    now.turn = "turn-2";
+    expect(await hands.told("t", "The builder has it.")).toBe(true);
+  });
+
+  it("tells the person of one refused after the words were taken, so it is not lost", async () => {
+    const { hands } = lead();
+    await hands.told("t", "Both are handed over.");
+    hands.refused("t", 'Not handed over, "Docs": no such bot');
+    expect(hands.closing("t", "turn-1", true)).toBe('Both are handed over.\n\nNot handed over, "Docs": no such bot');
+  });
+
+  it("refuses words that are too long, before anything is handed over, and notes each refusal", async () => {
+    const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-hand-off-")), appVersion: "9.9.9" });
+    const [told, handOffRefused] = [vi.fn(async () => true), vi.fn()];
+    const internal = createDelegateInternal({ spine: () => spine, told, handOffRefused } as never);
+    const send = (body: Record<string, unknown>) => internal("POST", "/api/internal/delegate", async () => body, { threadId: "t" } as never, { id: "lead", name: "Lead" } as never);
+    const job = { title: "Docs", toBotId: "w", brief: { goal: "g", doneCheck: "d", decisions: [] } };
+    expect(await send({ ...job, tell: "x".repeat(MAX_TELL + 1) })).toMatchObject({ status: 400, body: { error: expect.stringContaining("tell is a text") } });
+    expect(handOffRefused).toHaveBeenLastCalledWith(expect.objectContaining({ threadId: "t" }), expect.stringMatching(/^Not handed over, "Docs": tell is a text/));
+    expect(await send({ tell: "Done." })).toMatchObject({ status: 400 });
+    expect(handOffRefused).toHaveBeenCalledTimes(2);
+    expect(told).not.toHaveBeenCalled();
+    stopRoutingSpine();
   });
 });

@@ -162,7 +162,7 @@ import { afterCommit, inTransaction } from "./transaction.ts";
 import { withReview } from "../workspaces/check-gate.ts";
 import { checkStateLine } from "../workspaces/check-state.ts";
 import { outboxNotices } from "../workspaces/notices.ts";
-import { stampLine, type WorkspaceStamp } from "../workspaces/delegated.ts";
+import { patchLines, stampLine, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The role a review goes to; no other role reviews (roles.ts). */
 export { REVIEW_ROLE };
@@ -2182,6 +2182,8 @@ const verdictText = (step: Pick<ChainStepRow, "verdict" | "outcome">) =>
 /** The most of a finding its readers are shown. The lead decides on these words
  * and has no others: half of one reads as an open question. */
 const FINDING_SHOWN_CHARS = 1_000;
+/** The most of a reviewer's summary in the chain's report. */
+const REVIEWER_WORDS_CHARS = 700;
 export const findingText = (finding: Pick<Finding, "text">): string =>
   finding.text.length > FINDING_SHOWN_CHARS ? `${finding.text.slice(0, FINDING_SHOWN_CHARS - 1)}…` : finding.text;
 const forLeadText = (finding: Pick<Finding, "forLead">) => (finding.forLead ? ` [for the lead: ${finding.forLead}]` : "");
@@ -2337,7 +2339,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
   const read = mustReadOf(chain, runs, found);
   const ownerOnly = ownerOnlyWhy(read, breaking);
   const lead = group ? groupLead(chain, group, blockingOpen.length, ownerOnly, read !== null, briefBreaking(found).length > 0) : chain.state === "passed"
-    ? `Review passed: run ${chain.workRunId}'s work may be integrated${chain.workRunId !== chain.id ? ` (it reworks run ${chain.id}; integrate run ${chain.workRunId})` : ""}.`
+    ? `Review passed: run ${chain.workRunId}'s work ${work && stampOfWork(work)?.holdsNewest ? "is good as it stands" : "may be integrated"}${chain.workRunId !== chain.id ? ` (it reworks run ${chain.id}; use run ${chain.workRunId})` : ""}.`
     : chain.state === "unreviewed" && chain.accepted && acceptanceCovers(chain, steps, chain.workRunId)
       ? `Not reviewed, and accepted without a review by ${chain.accepted.by === OWNER_ACCEPTS ? "the owner" : chain.accepted.by}: run ${chain.workRunId}'s work may be integrated.`
     : chain.unreviewedFor && !ownerOnly && !blockingOpen.length
@@ -2351,6 +2353,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
     ...(work && projectLine ? [projectLine(work)] : []),
     `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${chain.sampled ? " (a sampled review of low-risk work)" : ""} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),
     `review runs: ${reviews.map((step) => `${step.runId} (round ${step.round}${verdictText(step)}${reviewerText(step)})`).join(", ") || "none ran"}`,
+    ...reviewerWords(reviews.at(-1), runs),
     ...reviews.flatMap((step) => checkoutChangedLine(step.runId, runs.get(step.runId))),
     ...(reworks.length ? [`rework runs: ${reworks.map((step) => `${step.runId} (round ${step.round})`).join(", ")}`] : []),
     ...(work ? [...resultLines(work, runs.reviewedByAnother(work)), ...onlyForLead(work)] : []),
@@ -2371,7 +2374,17 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
       ...notes.map((note) => `- [${note.id}] round ${note.round}: ${findingText(note)}`));
   }
   const text = lines.join("\n");
-  return text.length > RESULT_SUMMARY_LIMIT * 4 ? `${text.slice(0, RESULT_SUMMARY_LIMIT * 4 - 1)}…` : text;
+  const said = text.length > RESULT_SUMMARY_LIMIT * 4 ? `${text.slice(0, RESULT_SUMMARY_LIMIT * 4 - 1)}…` : text;
+  // Last, and beyond the limit above: a change never pushes out a finding.
+  return [said, ...patchLines(work ? resultOf(work)?.workspace : undefined)].join("\n");
+}
+
+/** The last reviewer's own short account: what it looked at and ran. Without
+ * it the lead opens the review to learn what the verdict rests on. */
+function reviewerWords(step: Pick<ChainStepRow, "runId" | "verdict"> | undefined, runs: Pick<RunStore, "get">): string[] {
+  const review = step?.verdict ? runs.get(step.runId) : null;
+  const summary = review ? resultOf(review)?.summary.trim() : "";
+  return summary ? [`the reviewer's summary: ${summary.length > REVIEWER_WORDS_CHARS ? `${summary.slice(0, REVIEWER_WORDS_CHARS - 1)}…` : summary}`] : [];
 }
 
 /** What the lead has to decide before the work goes on, when a check left it
