@@ -14,8 +14,10 @@
 import type { DelegatedResult } from "./delegate.ts";
 
 /** Why the engine's turn ended, for an engine that keeps the reason in its
- * conversation: a later turn there reads that nothing went wrong. */
-export const ENDED_AT_HAND_IN = "Hattera has your result, so this turn is over.";
+ * conversation. Claude Code hands it to the model on the next turn, after
+ * that turn's request (the fix of this same work, say), so it must be true
+ * there too: it may not say that the turn it is read in is over. */
+export const ENDED_AT_HAND_IN = "That result was for the earlier request, and only the earlier turn ended with it. Any request after that call is new work: do it now, and hand in a result of its own.";
 
 /** submit_result as an engine names it to its hooks. */
 export const HAND_IN_TOOL = "mcp__agents__submit_result";
