@@ -90,3 +90,60 @@ export interface SetupPlan {
    * Hattera will: the rest is read when needed. Nothing is cut for it. */
   always: { before: number; after: number };
 }
+
+// ── saying it clearer ──
+
+/** One rule, one part of a skill made from instructions, or the line that
+ * says when a skill is used: what a rewrite looks at, one at a time. */
+export interface SetupPiece {
+  id: string;
+  kind: "rule" | "part" | "description";
+  scope: SetupScope;
+  /** The headings it stood under, or the name of its skill. */
+  topic: string;
+  /** The person's own words, never an earlier rewrite. */
+  text: string;
+  /** For a description: the skill it describes, which its words may use. */
+  about?: string;
+  /** The most characters it may have where it is kept. */
+  max: number;
+}
+
+/** What is wrong with a piece. Without one of these it is left alone. */
+export const REWRITE_DEFECTS = ["vague", "no-trigger", "several-in-one", "one-tool", "shouting", "hard-to-read"] as const;
+export type RewriteDefect = (typeof REWRITE_DEFECTS)[number];
+
+export interface SetupRewording {
+  id: string;
+  before: string;
+  after: string;
+  defects: RewriteDefect[];
+}
+
+/** Two pieces the model found to clash, or to say the same. The person
+ * decides; neither is rewritten until they have. */
+export interface SetupPair {
+  id: string;
+  kind: "clash" | "same";
+  between: [string, string];
+  texts: [string, string];
+  /** A clash: when they cannot both be followed. */
+  when: string;
+}
+
+export type KeptAsWritten =
+  /** Nothing was wrong with it. */
+  | "fine"
+  /** A new wording lost or changed something, twice. */
+  | "not-proven"
+  /** The person has to decide about it first. */
+  | "asked"
+  /** The model gave no usable answer, or the run reached its limit. */
+  | "no-answer";
+
+export interface SetupRewrite {
+  rewordings: SetupRewording[];
+  pairs: SetupPair[];
+  kept: { id: string; why: KeptAsWritten }[];
+  calls: number;
+}
