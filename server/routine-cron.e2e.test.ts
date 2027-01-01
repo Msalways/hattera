@@ -29,11 +29,13 @@ it("takes cron through the real routine tools, applying the bot's own routine at
     const { bot } = await cli("new-bot", "--name", "Cron fixture");
     const threadId = bot.activeTaskId;
     const messages = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).messages as any[];
+    /** What the menu answered when it ran the tool. */
+    const ran = (turn: any, tool: string) => turn.evidence.find((entry: any) => entry.step?.tool === "more_tools" && entry.step.arguments.name === tool && entry.step.arguments.arguments).response;
     const proposal = async (tool: string, args: unknown, text: string, expectError = false) => {
       const previousTurns = providerEvidence().length;
       writeFileSync(planPath, JSON.stringify({ [bot.id]: {
-        expectSystemIncludes: ["five-field cron expression", "Never replace a calendar rule with daily AI date checking", "including its VPS"],
-        steps: [{ tool: "list_routines", arguments: {} }, { tool, arguments: args, expectError }],
+        // As a bot does it: the menu says what the tool takes and its rules, then runs it.
+        steps: [{ tool: "list_routines", arguments: {} }, { tool: "more_tools", arguments: { name: tool } }, { tool: "more_tools", arguments: { name: tool, arguments: args }, expectError }],
         reply: expectError ? "That invalid schedule was refused." : "The routine change is applied.",
       } }));
       // Typed in the app: only the person's own line may change a routine.
@@ -41,7 +43,9 @@ it("takes cron through the real routine tools, applying the bot's own routine at
       await expect.poll(() => providerEvidence().length, { timeout: 20_000 }).toBe(previousTurns + 1);
       await cli("wait", "--bot", bot.id, "--task", threadId, "--timeout", "20");
       const turn = providerEvidence().at(-1);
-      const toolResponse = turn.evidence.find((entry: any) => entry.step?.tool === tool).response;
+      const read = turn.evidence.find((entry: any) => entry.step?.tool === "more_tools" && !entry.step.arguments.arguments).response.result.content[0].text;
+      for (const rule of ["five-field cron expression", "Never replace a calendar rule with daily AI date checking", "including its VPS"]) expect(read).toContain(rule);
+      const toolResponse = ran(turn, tool);
       expect(toolResponse.error).toBeUndefined();
       expect(Boolean(toolResponse.result.isError)).toBe(expectError);
       evidence.push({ turn });
@@ -69,7 +73,7 @@ it("takes cron through the real routine tools, applying the bot's own routine at
     await proposal("propose_routine", {
       name: "Renamed monthly report", instructions: "Summarize last month's fixture activity; no external services.", schedule, overlap: "queue",
     }, "Try scheduling the same work again under a different name.", true);
-    const duplicateResponse = providerEvidence().at(-1).evidence.find((entry: any) => entry.step?.tool === "propose_routine").response;
+    const duplicateResponse = ran(providerEvidence().at(-1), "propose_routine");
     expect(duplicateResponse.result.content[0].text).toContain(routineId);
     expect(duplicateResponse.result.content[0].text).toContain("already exists");
     expect((await messages()).filter(message => message.card?.routineRequest)).toHaveLength(cardCount);
@@ -100,7 +104,7 @@ it("takes cron through the real routine tools, applying the bot's own routine at
     await proposal("propose_routine", {
       name: "Explicit Boat", instructions: "Run on the Boat-hosted agent.", schedule, run_on: "box",
     }, "Try the separate Boat runner without a Boat account.", true);
-    const boatResponse = providerEvidence().at(-1).evidence.find((entry: any) => entry.step?.tool === "propose_routine").response;
+    const boatResponse = ran(providerEvidence().at(-1), "propose_routine");
     expect(boatResponse.result.content[0].text).toContain('run_on="maus"');
     expect(boatResponse.result.content[0].text).toContain("self-hosted VPS");
     const before = await current();
