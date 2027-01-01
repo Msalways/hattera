@@ -6,7 +6,7 @@ import { DOING_ASSURANCE, leadReads } from "./assurance.ts";
 import type { DelegatedResult } from "./delegate.ts";
 
 const SHA = "a".repeat(40);
-const run = { botId: "builder", requester: { botId: "lead", threadId: "t" }, previousRunId: null, reviewGroupId: null,
+const run = { botId: "builder", requester: { botId: "lead", threadId: "t" }, previousRunId: null, fixesRunId: null, reviewGroupId: null,
   risk: { level: "normal" as const, source: "default" as const, reason: null, raisedAt: null, area: null } };
 const stamp = { workspaceId: "w", purpose: "slice" as const, branch: "b", headSha: SHA, diff: { files: 1, added: 1, removed: 1 }, patch: "-a\n+b" };
 const test = { kind: "test" as const, command: "pnpm test", outcome: "passed" as const };
@@ -28,6 +28,7 @@ describe("who reads easy work", () => {
     ["high risk", { ...run, risk: { ...run.risk, level: "high" as const } }, result(), DOING_ASSURANCE.high, "easy"],
     ["a policy that always asks", run, result(), { ...normal, review: "always" as const }, "easy"],
     ["a redo", { ...run, previousRunId: "before" }, result(), normal, "easy"],
+    ["the fix of work that was delivered", { ...run, fixesRunId: "delivered" }, result(), normal, "easy"],
     ["a slice of a review group", { ...run, reviewGroupId: "g" }, result(), normal, "easy"],
     ["a lead that did it itself", { ...run, botId: "lead" }, result(), normal, "easy"],
     ["work nobody asked for", { ...run, requester: null }, result(), normal, "easy"],

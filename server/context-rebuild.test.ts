@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boundedContextText, selectReplay, type ReplayEntry } from "./context-rebuild.ts";
+import { boundedContextText, freshReports, selectReplay, type ReplayEntry } from "./context-rebuild.ts";
 
 const entries = (texts: string[]): ReplayEntry[] => texts.map((text, i) => ({ id: String(i), role: i % 2 ? "assistant" : "user", text }));
 const size = (result: ReturnType<typeof selectReplay>) => result.transcript.reduce((n, entry) => n + Buffer.byteLength(entry.text) + 16, 0);
@@ -21,6 +21,27 @@ describe("context replay", () => {
     expect(new Set(result.representedIds)).toEqual(new Set(result.transcript.filter(entry => entry.id).map(entry => entry.id)));
     expect(result.representedIds).not.toContain("0");
     expect(result.representedIds).toContain("79");
+  });
+
+  it("never leaves out a teammate report that the turn is the first to carry, however many came back at once", () => {
+    const report = (id: string) => ({ id, role: "assistant" as const, text: `${id} ${"x".repeat(6_000)}`, keep: true });
+    const history = [
+      report("seen"),
+      { id: "first", role: "assistant" as const, text: "An earlier turn.", turnId: "t1" },
+      { id: "ask", role: "user" as const, text: "Rename six things." },
+      report("during"),
+      { id: "handed", role: "assistant" as const, text: "Handed out.", turnId: "t2" },
+      ...["a", "b", "c", "d", "e", "f"].map(report),
+    ];
+    const fresh = freshReports(history);
+    expect([...fresh]).toEqual(["during", "a", "b", "c", "d", "e", "f"]);
+    const result = selectReplay(history, { fresh, budgetBytes: 1_024 });
+    for (const id of fresh) expect(result.transcript).toContainEqual(expect.objectContaining({ id, text: history.find((entry) => entry.id === id)!.text }));
+    expect(result.representedIds).toContain("ask");
+    expect(result.representedIds).not.toContain("seen");
+    expect(result.transcript.filter((entry) => entry.id).map((entry) => entry.id)).toEqual(history.map((entry) => entry.id).filter((id) => result.representedIds.includes(id)));
+    // Without the rule, the older ones of them were left out.
+    expect(selectReplay(history).representedIds).not.toContain("a");
   });
 
   it("counts the summary and omission notice against the budget", () => {

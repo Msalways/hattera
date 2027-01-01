@@ -3,7 +3,7 @@
 // Hattera tried, a real work copy and commit, and Hattera's own run of that
 // test on it. The lead wakes once, with the whole change and what it said
 // matters, and no review starts. The same work at a normal level is reviewed.
-import { writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -74,6 +74,9 @@ describe.skipIf(process.platform === "win32")("easy work that the lead reads its
     const given = [await handOut("easy-words", "easy"), await handOut("normal-words", "normal")];
     // Runs start when the turn that handed them out is over.
     h.release(lead.threadId);
+    await expect.poll(async () => Boolean((await h.botState(lead.id))?.busy), { timeout: 30_000 }).toBe(false);
+    // Its next turn is held until the test is done with it.
+    for (const end of ["gate", "json"]) rmSync(join(h.gates, `${lead.threadId}.${end}`), { force: true });
 
     const easy = await finish(given[0]!);
     expect(h.query("SELECT work_level FROM route_decisions d JOIN runs r ON r.route_decision_id = d.id WHERE r.id = ?", easy.runId)).toEqual([{ work_level: "easy" }]);
@@ -85,5 +88,16 @@ describe.skipIf(process.platform === "win32")("easy work that the lead reads its
     const normal = await finish(given[1]!);
     expect(normal.wake).not.toContain("You are its reader.");
     expect(h.query("SELECT sampled FROM review_chains WHERE id = ?", normal.runId)).toEqual([{ sampled: 0 }]);
+
+    // The easy work's report reaches the lead in the turn that it wakes, and
+    // what it sends back is kept as found wrong.
+    const again = await h.proxyCall(lead.threadId, "delegate", { bot_id: builder.id, role: "builder", title: "easy-words again", previous_run: easy.runId,
+      brief: { goal: "Write other words.", done_check: "the tests pass" }, workspace: { project: "fixture", purpose: "slice", slice_key: "easy-words" } });
+    expect(again.isError, again.text).toBe(false);
+    expect(readFileSync(join(h.gates, `${lead.threadId}.prompts.jsonl`), "utf8").trim().split("\n").at(-1)).toContain("+the words of easy-words");
+    expect(h.query("SELECT lead_read FROM runs WHERE id = ?", easy.runId)).toEqual([{ lead_read: "sent_back" }]);
+    const redo = /\[run id: ([\w-]+)\]/.exec(again.text)?.[1] ?? "";
+    expect(String(h.query("SELECT brief_json FROM runs WHERE id = ?", redo)[0]?.brief_json)).toContain(MATTERS);
+    h.release(lead.threadId);
   }, 180_000);
 });

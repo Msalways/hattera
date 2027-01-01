@@ -653,6 +653,16 @@ export interface ReviewChainDeps {
   rulesShown?: (runId: string) => readonly string[];
 }
 
+/** A sample of low-risk work is a control, not a check the work needs: it
+ * waits longest and holds nothing up for good. A sample of easy work at
+ * normal risk takes the place of a review the policy asks for, so it waits and
+ * ends as that review would. */
+export const isControl = (chain: Pick<ReviewChain, "sampled" | "risk">): boolean => chain.sampled && chain.risk === "low";
+
+/** Easy work drawn for a second bot that could not be had: the lead is its
+ * reader after all, as it would have been undrawn. */
+const leadReadsInstead = (chain: Pick<ReviewChain, "sampled" | "risk">, state: ChainState): boolean => state === "unreviewed" && chain.sampled && !isControl(chain);
+
 /** What a run's end did about its review: its chain started, or it was
  * deferred to its review group (0083). `line`: what its card carries. */
 export type ChainStart =
@@ -978,7 +988,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     // from when it first began waiting for the owner (R5).
     db.prepare("UPDATE review_chains SET owner_wait_since = COALESCE(owner_wait_since, ?) WHERE id = ?").run(now(), chain.id);
     const since = get(chain.id)!.ownerWaitSince!;
-    if (chain.sampled) deps.timers.schedule("review_wait_deadline", chain.id, since + SAMPLE_OWNER_WAIT_MS);
+    if (isControl(chain)) deps.timers.schedule("review_wait_deadline", chain.id, since + SAMPLE_OWNER_WAIT_MS);
     const executor = runs.get(anchorOf(chain));
     if (!executor?.requester) return;
     const notice: ReviewWaitingNotice = {
@@ -995,6 +1005,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     touch(chain.id, { state, end_reason: reason.slice(0, 500), waiting: null, ended_at: at, ...(options.skippedFor ? { skipped_for: options.skippedFor } : {}),
       ...(options.unreviewedFor ? { unreviewed_for: options.unreviewedFor } : {}) });
     runs.setReviewState(workRuns(chain), state);
+    if (leadReadsInstead(chain, state)) runs.setLeadRead(chain.workRunId, "due");
     deps.timers.cancel("review_recheck", chain.id);
     deps.timers.cancel("review_wait_deadline", chain.id);
     const ended = get(chain.id)!;
@@ -1019,7 +1030,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     // So does high-risk work: its review starts once there is a reviewer.
     if (wait || chain.risk === "high" || workChecks(chain, runs) !== null) return waitFor(chain, why, true, reason);
     // A sample that waited its day for a model that was there: skipped (R5).
-    end(chain, "unreviewed", why, { unreviewedFor: reason, ...(chain.sampled && chain.unavailableSince !== null ? { skippedFor: reason } : {}) });
+    end(chain, "unreviewed", why, { unreviewedFor: reason, ...(isControl(chain) && chain.unavailableSince !== null ? { skippedFor: reason } : {}) });
     // Once per install and cause, whatever the number of runs: the row's key
     // is unique.
     deliverAfterCommit(outboxNotices(outbox)(`reviews_missing:${reason}`, { topic: "reviews_missing", workspaceId: null, message: REVIEWS_MISSING[reason] }));
@@ -1531,7 +1542,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     // A queued review no bot could take any more never ran: no attempt, and
     // the chain waits for a reviewer again (reviewLeavesLine).
     if (review.status === "cancelled" && reason === REVIEWER_UNUSABLE) {
-      return nobodyToReview(chain, "no_reviewer", noReviewerWhy(), chain.diversity === "required" || chain.sampled);
+      return nobodyToReview(chain, "no_reviewer", noReviewerWhy(), chain.diversity === "required" || isControl(chain));
     }
     if (review.status === "cancelled" || review.status === "interrupted") {
       const why = review.status === "interrupted" ? `review run ${review.id} was interrupted (${review.interruptReason ?? "restart"})` : `review run ${review.id} was cancelled`;
@@ -1616,7 +1627,10 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const breaks = breaksOfRun(run.id).length;
         const asked = reviewDue({ policy: root?.assurance ?? null, risk: run.risk.level, result: resultOf(run) });
         const easy = asked !== null && !breaks && leadReads(run, resultOf(run), asked.step, levelOf(run)) ? sampleOf(run) : null;
-        if (easy && !easy.sampled) return { kind: "lead_reads" as const, line: leadReadsLine(run.id, run.brief?.brief.matters) };
+        if (easy && !easy.sampled) {
+          runs.setLeadRead(run.id, "due");
+          return { kind: "lead_reads" as const, line: leadReadsLine(run.id, run.brief?.brief.matters) };
+        }
         const due = (asked && easy ? { ...asked, sampled: true as const, why: `easy work that the lead could read itself: sampled for review, as ${rateText(easy.rate)} such results are` } : asked) ?? breaksDue(run, root?.assurance ?? null, breaks) ?? sampleDue(run, root?.assurance ?? null);
         if (!due) return null;
         const sampled = "sampled" in due;
@@ -1764,7 +1778,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     ownerWaitExpired(chainId) {
       return inTransaction(db, () => {
         const chain = get(chainId);
-        if (!chain || chain.state !== "pending" || !chain.sampled || !chain.waitingReason || !OWNER_WAITS.has(chain.waitingReason) || chain.ownerWaitSince === null) return false;
+        if (!chain || chain.state !== "pending" || !isControl(chain) || !chain.waitingReason || !OWNER_WAITS.has(chain.waitingReason) || chain.ownerWaitSince === null) return false;
         const due = chain.ownerWaitSince + SAMPLE_OWNER_WAIT_MS;
         if (now() < due) {
           deps.timers.schedule("review_wait_deadline", chainId, due);
@@ -2375,9 +2389,10 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
       : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${ownerOnly ? ` unless the owner accepts it in Needs you${read === "high" ? "" : ` (${ownerOnly.replace(/,$/, "")})`}` : " unless you accept it with accept_review and a reason"}; you may delegate the work again with previous_run ${chain.workRunId}.`;
   const lines = [
     lead,
+    ...(leadReadsInstead(chain, chain.state) ? [leadReadsLine(chain.workRunId, work?.brief?.brief.matters)] : []),
     ...forLeadLines(chain, blockingOpen, spent),
     ...(work && projectLine ? [projectLine(work)] : []),
-    `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${chain.sampled ? " (a sampled review: this work needed none)" : ""} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),
+    `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${!chain.sampled ? "" : isControl(chain) ? " (a sampled review of low-risk work)" : " (a sampled review: the lead could have read this work itself)"} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),
     `review runs: ${reviews.map((step) => `${step.runId} (round ${step.round}${verdictText(step)}${reviewerText(step)})`).join(", ") || "none ran"}`,
     ...reviewerWords(reviews.at(-1), runs),
     ...reviews.flatMap((step) => checkoutChangedLine(step.runId, runs.get(step.runId))),

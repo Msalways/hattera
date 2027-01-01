@@ -9,7 +9,8 @@
 // things that matter, and optional: where the done check says it all, nothing
 // is made up to fill them.
 //
-// They belong to the job: a redo keeps them unless it is given others.
+// They belong to the job: a redo, and the fix of delivered work, keep them
+// unless given others.
 //
 // Pure, and read by the tool process too (server/drivers/agents-catalog.ts).
 

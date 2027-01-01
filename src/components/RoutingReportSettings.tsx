@@ -223,7 +223,7 @@ export function SamplingRate({ rate, onSaved }: { rate: number; onSaved: () => v
 }
 
 function Assurance({ figures, onRateSaved }: { figures: ReportAssurance; onRateSaved: () => void }) {
-  const { sampling } = figures;
+  const { sampling, leadRead } = figures;
   const spendHead = [t("settings.routing.report.step"), t("settings.routing.report.risk"), t("settings.routing.report.turns"), t("settings.routing.report.input"),
     t("settings.routing.report.output"), t("settings.routing.report.cachedInput"), t("settings.routing.report.dollars"), t("settings.routing.report.unpriced")];
   return (
@@ -271,6 +271,8 @@ function Assurance({ figures, onRateSaved }: { figures: ReportAssurance; onRateS
           <p>{t("settings.routing.report.samplingFound", { chains: sampling.ends.chains, findings: sampling.findings.findings, blocking: sampling.findings.blocking,
             fixed: sampling.findings.fates.fixed, disputed: sampling.findings.fates.disputed, accepted: sampling.findings.fates.acceptedOpen, open: sampling.findings.fates.open })}</p>
           <p data-report-sampling-skipped="">{t("settings.routing.report.samplingSkipped", { skipped: sampling.skipped })}</p>
+          <p data-report-lead-read="">{t("settings.routing.report.leadRead", { decided: leadRead.decided, sentBack: leadRead.sentBack, sampled: leadRead.sampled,
+            findings: leadRead.findings.findings, blocking: leadRead.findings.blocking })}</p>
         </div>
       </div>
     </Section>
