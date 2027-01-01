@@ -10265,11 +10265,17 @@ const helpers = createHelpers({
     }, level);
   },
   // To the conversation that asked, so its price holds what its helpers cost.
-  book: ({ botId, threadId, runId }, model, usage) => bookTurnUsage({
-    ...(runId ? { runId } : {}), botId, botName: store.bot(botId)?.name ?? botId, threadId, instanceId: model.instanceId, driverKind: model.driverKind, model: usage.model,
-    input: usage.input ?? 0, output: usage.output ?? 0, ...(usage.cachedInput !== undefined ? { cachedInput: usage.cachedInput } : {}),
-    costUsd: usage.costUsd ?? null, trigger: { kind: "bot", botId },
-  }, !usage.estimated && reportedTokens(usage)),
+  book: ({ botId, threadId, runId }, model, usage) => {
+    const tokensReported = !usage.estimated && reportedTokens(usage);
+    const costUsd = bookTurnUsage({
+      ...(runId ? { runId } : {}), botId, botName: store.bot(botId)?.name ?? botId, threadId, instanceId: model.instanceId, driverKind: model.driverKind, model: usage.model,
+      input: usage.input ?? 0, output: usage.output ?? 0, ...(usage.cachedInput !== undefined ? { cachedInput: usage.cachedInput } : {}),
+      costUsd: usage.costUsd ?? null, trigger: { kind: "bot", botId },
+    }, tokensReported);
+    // A room adds up its own from the ledger.
+    store.addTaskUsage(botId, threadId, { input: usage.input, output: usage.output, cachedInput: usage.cachedInput, tokensReported, costUsd, helper: true });
+    return costUsd;
+  },
   changed: (threadId) => broadcast({ kind: "helpers.changed", threadId }),
 });
 store.onChange((change) => {
