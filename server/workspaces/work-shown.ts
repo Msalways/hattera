@@ -12,8 +12,8 @@ import { redactSecretsInText } from "../redact.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { Workspace } from "./workspaces.ts";
 
-/** The longest change a report carries whole. A longer one is never shown in
- * part: half a change reads as all of it. */
+/** The longest change a report carries. It is the whole change or nothing:
+ * half a change reads as all of it. */
 export const SHOWN_PATCH_BYTES = 3_000;
 /** More lines than fit in SHOWN_PATCH_BYTES: git is not asked for them. */
 const SHOWN_PATCH_LINES = 150;
@@ -33,8 +33,11 @@ export async function workShown(deps: WorkShownDeps, workspace: Workspace, work:
   const { base, head, totals } = work;
   const shown: WorkShown = {};
   if (totals.files > 0 && totals.added + totals.removed <= SHOWN_PATCH_LINES) {
-    const { hunks } = await deps.gitKind.diff(workspace.id, { base, hunks: true, maxHunkBytes: SHOWN_PATCH_BYTES });
-    if (hunks?.text.trim() && !hunks.truncated) shown.patch = redactSecretsInText(hunks.text.trimEnd());
+    const { files, hunks } = await deps.gitKind.diff(workspace.id, { base, hunks: true, maxHunkBytes: SHOWN_PATCH_BYTES });
+    const text = hunks?.text.trimEnd() ?? "";
+    // A file git shows no lines of, or a line that looks like a key: what
+    // could be shown is not the whole change, so it is not shown.
+    if (text && !hunks!.truncated && !files.some((file) => file.binary) && redactSecretsInText(text) === text) shown.patch = text;
   }
   const component = deps.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId);
   // Work for a project with an integration branch of its own still goes there.

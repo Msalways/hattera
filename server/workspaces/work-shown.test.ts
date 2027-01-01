@@ -29,15 +29,15 @@ async function work(files: Record<string, string>) {
 }
 
 describe("the change a report shows", () => {
-  it("is the whole change when it is small, without what looks like a key", async () => {
-    const { shown } = await work({ "a.txt": "first\nsecond\n", "b.txt": `key ghp_${"a1B2".repeat(9)}\n` });
-    const { patch } = await shown();
+  it("is the whole change when it is small", async () => {
+    const { patch } = await (await work({ "a.txt": "first\nsecond\n", "b.txt": "third\n" })).shown();
     expect(patch).toContain("+first\n+second");
     expect(patch).toContain("b.txt");
-    expect(patch).not.toContain("a1B2a1B2a1B2");
   });
 
-  it("is never a part of one: too many lines, or too many bytes in a few", async () => {
+  it("is never a part of one: too many lines, too many bytes in a few, a file without lines, or a key", async () => {
+    expect((await (await work({ "a.txt": "a\n", "b.bin": "\0\1\0" })).shown()).patch).toBeUndefined();
+    expect((await (await work({ "a.txt": `key ghp_${"a1B2".repeat(9)}\n` })).shown()).patch).toBeUndefined();
     expect((await (await work({ "many.txt": "x\n".repeat(400) })).shown()).patch).toBeUndefined();
     expect((await (await work({ "wide.txt": `${"x".repeat(5_000)}\n` })).shown()).patch).toBeUndefined();
   });
