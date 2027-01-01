@@ -35,8 +35,8 @@ describe.skipIf(process.platform === "win32")("easy work that the lead reads its
   afterAll(async () => { await h?.stop(); });
 
   const threadOf = (runId: string): string => String(h.query("SELECT thread_id FROM runs WHERE id = ?", runId)[0]?.thread_id ?? "");
-  const worktreeOf = (branch: string): string => {
-    const block = mainGit(repo, "worktree", "list", "--porcelain").split("\n\n").find((found) => found.includes(`branch refs/heads/${branch}`)) ?? "";
+  const worktreeOf = (branch: string, from: string): string => {
+    const block = mainGit(from, "worktree", "list", "--porcelain").split("\n\n").find((found) => found.includes(`branch refs/heads/${branch}`)) ?? "";
     return /^worktree (.+)$/m.exec(block)?.[1] ?? "";
   };
 
@@ -46,10 +46,10 @@ describe.skipIf(process.platform === "win32")("easy work that the lead reads its
     expect(delegated.isError, delegated.text).toBe(false);
     return { key, runId: /\[run id: ([\w-]+)\]/.exec(delegated.text)?.[1] ?? "" };
   };
-  const finish = async ({ key, runId }: { key: string; runId: string }, work = (path: string) => writeFileSync(join(path, `${key}.txt`), `the words of ${key}\n`)) => {
+  const finish = async ({ key, runId }: { key: string; runId: string }, work = (path: string) => writeFileSync(join(path, `${key}.txt`), `the words of ${key}\n`), from = repo) => {
     await expect.poll(() => threadOf(runId), { timeout: 30_000 }).not.toBe("");
     await expect.poll(() => h.dumpOf(threadOf(runId))?.mcpConfig?.mcpServers?.agents?.env?.OMB_COMMS_TOKEN, { timeout: 30_000 }).toBeTruthy();
-    const path = worktreeOf(`hattera/${key}`);
+    const path = worktreeOf(`hattera/${key}`, from);
     work(path);
     worktreeGit(path, "add", "-A");
     worktreeGit(path, "commit", "-q", "-m", key);
@@ -130,7 +130,7 @@ describe.skipIf(process.platform === "win32")("easy work that the lead reads its
     await h.holdLead(lead, "Rename total.");
     const given = await handOut(lead, builder, "rename-total", "easy", "shop");
     await wakeHeld(lead);
-    const done = await finish(given, files("orderTotal"));
+    const done = await finish(given, files("orderTotal"), shop);
     expect(done.wake).toContain("You are its reader.");
     expect(done.wake).toContain("With those tests as they were, it does not pass");
     expect(h.query("SELECT id FROM review_chains WHERE id = ?", done.runId)).toEqual([]);
