@@ -11,7 +11,9 @@ import type { LocaleKey } from "@/locales";
 import { checkStateDetails, checkStateLabel } from "@/lib/check-state";
 import { cn } from "@/lib/cn";
 import type { RoomRunCard as RoomRunCardData } from "../../shared/routing";
+import { checkReportLine } from "@/lib/internal-message";
 import { BotAvatar } from "./Avatar";
+import { InternalMessage, InternalText } from "./InternalMessage";
 import { routingSpineRunning } from "@/lib/feature-flags";
 import { useRoutingRuns } from "@/state/routing-reads";
 import { WorkLevel } from "./WorkLevel";
@@ -61,12 +63,14 @@ export function RoomRunCard({ message }: { message: Message }) {
   const worker = state.bots.find((bot) => bot.id === (ref?.botId ?? message.from?.botId));
   const name = worker?.name ?? message.from?.name ?? "";
   const good = card.runStatus === "succeeded" && (card.outcome === "done" || card.outcome === "partial" || card.outcome === "unstructured" || card.outcome === "done_unverified");
+  // A card posted at the end of a check says how the check went (1b-07, 0082).
+  const check = checkReportLine(card.report, name);
   return (
     <section data-run-card={card.runId} aria-label={t("room.runCard.aria", { name })}
       className="max-w-[640px] overflow-hidden rounded-xl border border-hairline/40 bg-panel text-sm">
       <header className="flex items-center gap-2 px-3 py-2">
         {worker && <BotAvatar bot={worker} state="happy" size={16} animated={false} />}
-        <span className="min-w-0 truncate text-ink">{t("room.runCard.title", { name, runId: card.runId })}</span>
+        <span className="min-w-0 truncate text-ink">{ref ? t("room.runCard.title", { name, title: ref.title }) : name}</span>
         <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium", good ? "bg-inset text-ink-secondary" : "bg-inset text-danger")}>
           {runCardStatus(card)}
         </span>
@@ -77,6 +81,7 @@ export function RoomRunCard({ message }: { message: Message }) {
           </button>
         )}
       </header>
+      {check && <div className="border-t border-hairline/40 px-1 py-1"><InternalMessage line={check}><InternalText>{card.report}</InternalText></InternalMessage></div>}
       <dl className="space-y-1.5 border-t border-hairline/40 px-3 py-2">
         {card.summary && (
           <div>

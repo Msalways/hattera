@@ -5,6 +5,7 @@
 // the sidebar preview both ask signedOutEngine, so they never disagree.
 import { offersSignIn } from "@/components/EngineSetup";
 import { t } from "@/lib/i18n";
+import { internalMessageLine } from "@/lib/internal-message";
 import { plainErrorLine } from "@/lib/plain-error";
 import type { Bot, InstanceInfo, Message } from "@/state/store";
 import { failedTurnCause } from "../../shared/failed-turn";
@@ -44,6 +45,8 @@ export function activityPreview(tool: ActivityTool, engine: InstanceInfo | undef
   if (isStoppedTurnName(tool.name)) return t("chat.turnStopped");
   const cause = failedTurnCause(tool.name);
   if (cause !== null && isClientCancellation(cause)) return t("chat.turnStopped");
+  const internal = internalMessageLine({ role: "bot", kind: "activity", tool });
+  if (internal) return internal;
   if (cause === null) return tool.name;
   const signedOut = signedOutEngine(tool, engine);
   return signedOut ? t("sidebar.preview.signedOut", { name: signedOut.displayName }) : plainErrorLine(cause, engine?.displayName) ?? cause;

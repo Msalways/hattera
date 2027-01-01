@@ -6,7 +6,9 @@ import { useSpeech } from "@/lib/tts/useSpeech";
 import { formatTime, type Message } from "@/state/store";
 import { stripLeakedSystemHarnessMessages } from "../../../shared/system-message-guard.ts";
 import { peerLine, peerRequest } from "@/lib/peer-message";
+import { internalMessageLine } from "@/lib/internal-message";
 import { ChatMarkdown } from "../ChatMarkdown";
+import { InternalMessage } from "../InternalMessage";
 import { VoiceNoteBubble, type VoiceNoteAttachment } from "../VoiceNoteBubble";
 import { RawMarkdownView, RawToggleAction } from "../RawMarkdownToggle";
 import { sendsMessage, useSendKey } from "@/lib/send-key";
@@ -156,6 +158,8 @@ export const Bubble = memo(function Bubble({
   // A question answered after its run ended reaches the bot as a message
   // with a lead-in for the model; the person sees what they answered (M13).
   const text = user ? answerWithoutPreamble(rawText) : stripLeakedSystemHarnessMessages(rawText);
+  // Hattera's own words to a bot read as one plain line; the text stays whole under it.
+  const internalLine = user ? null : internalMessageLine(message);
   // built before any early return so the hook order never changes
   const botMenu = useBotMessageMenu({
     text,
@@ -343,7 +347,11 @@ export const Bubble = memo(function Bubble({
               {viewRaw && text ? (
                 <div data-citation-source={message.id} data-citation-owner-type="bot" data-citation-owner={botId} data-citation-thread={threadId}><RawMarkdownView text={text} /></div>
               ) : text ? (
-                <div data-citation-source={message.id} data-citation-owner-type="bot" data-citation-owner={botId} data-citation-thread={threadId}><ChatMarkdown text={text} mentionPeers={mentionPeers} message={{ threadId, messageId: message.id }} delivered={group?.delivered} /></div>
+                <div data-citation-source={message.id} data-citation-owner-type="bot" data-citation-owner={botId} data-citation-thread={threadId}>
+                  {internalLine ? (
+                    <InternalMessage line={internalLine} reveal={focusedSearch}><ChatMarkdown text={text} mentionPeers={mentionPeers} message={{ threadId, messageId: message.id }} delivered={group?.delivered} /></InternalMessage>
+                  ) : <ChatMarkdown text={text} mentionPeers={mentionPeers} message={{ threadId, messageId: message.id }} delivered={group?.delivered} />}
+                </div>
               ) : null}
               {group && <AttachmentGallery images={group.images} files={group.files} message={{ threadId, messageId: message.id }} eager={eagerAttachments} beneath />}
             </MessageBoundary>

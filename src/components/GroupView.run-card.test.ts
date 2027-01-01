@@ -56,7 +56,7 @@ describe("a delegated run's result card in a room thread (1b-07)", () => {
   it("shows the status, the summary and the requested and actual model, and links the run's thread; never the lead's report", () => {
     const markup = room(card());
     expect(markup).toContain('data-run-card="R1"');
-    expect(markup).toContain("Builder · run R1");
+    expect(markup).toContain("Builder · Export button");
     expect(markup).toContain("Done");
     expect(markup).toContain("Built the export button.");
     expect(markup).toContain("model-y, in instance-a · high");
@@ -74,6 +74,14 @@ describe("a delegated run's result card in a room thread (1b-07)", () => {
     expect(markup).toContain("Not reported");
     expect(markup).toContain("Blockers");
     expect(markup).toContain("CSV only?");
+  });
+
+  it("says how the check of the work went in one line, the full report closed under it", () => {
+    const report = "Review blocked: 1 blocking finding(s) open on run R1. You decide: redo.\nfindings:\n- [f1] round 1 blocking, open: The button does nothing.";
+    const markup = room(card({ report }));
+    expect(markup).toContain("Builder&#x27;s work did not pass the check: The button does nothing.");
+    expect(markup).toMatch(/<details (?![^>]*\bopen\b)[^>]*data-internal-message/);
+    expect(markup).toContain("[f1] round 1 blocking");
   });
 
   it("says in words how the work was checked, and nothing on a card without a state", () => {
