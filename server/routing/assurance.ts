@@ -17,15 +17,21 @@
 //   workspace) is not known to be lasting: v1 has no record of what such a
 //   run wrote (the write log is not built). So it is reviewed only where
 //   review is `always`, which the seeds set at high risk.
+// - Easy work is read by the lead (leadReads): at normal risk, where the seeds
+//   ask for a review of a lasting change, a second bot is not sent for when
+//   the lead's own report already holds the whole change and the project's
+//   tests passed on it. Somebody else than its maker still reads it, and the
+//   lead is told that it is the one.
 // - A chain starts on a `done` result, a `done_unverified` one (a worker
 //   with no submit_result whose commits passed Hattera's checks, C12), or a
 //   `partial` one that left a change in its workspace (C10). Nothing is
 //   reviewed that delivered nothing (blocked, too_big, failed) or whose
 //   text alone came back (unstructured: no workspace, or no commits; the
 //   lead reads it).
-import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, type AssurancePolicy, type AssuranceStep, type WriterClass } from "../../shared/routing.ts";
+import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, type AssurancePolicy, type AssuranceStep, type Level, type WriterClass } from "../../shared/routing.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import type { Risk } from "./risk.ts";
+import type { Run } from "./runs.ts";
 
 export { DOING_ASSURANCE, UNCHECKED_ASSURANCE };
 
@@ -98,3 +104,32 @@ export function reviewDue(input: ChainStartInput): { step: AssuranceStep; lastin
 export function reviewPossible(run: { parentRunId: string | null; assurance: AssurancePolicy | null; risk: { level: Risk } }): boolean {
   return run.parentRunId === null && run.assurance !== null && run.assurance[run.risk.level].review !== "off";
 }
+
+/** Whether the lead is the one who reads this work, in place of a second bot.
+ * Every one of these must be known to hold; what is not known sends for the
+ * second bot, as before.
+ * - It was easy, by the level it was handed out at. What learning from
+ *   results or the risk raised is above that.
+ * - Normal risk, where the policy asks for a review of a lasting change. High
+ *   risk, and a policy that always asks, stay as they are.
+ * - A first try that says it is done: what was sent back once is read again.
+ * - Another bot than its maker asked for it, and its report holds the whole
+ *   change. A change too long for that, or one Hattera cannot show all of,
+ *   would have to be opened first.
+ * - The project's tests ran on this very commit and passed, they cover it, and
+ *   the work changed nothing of what judges it. */
+export function leadReads(run: Pick<Run, "botId" | "requester" | "previousRunId" | "reviewGroupId" | "risk">, result: DelegatedResult | null, step: AssuranceStep, level: Level | null): boolean {
+  if (level !== "easy" && level !== "very_easy") return false;
+  if (run.risk.level !== "normal" || step.review !== "lasting") return false;
+  if (run.previousRunId !== null || run.reviewGroupId || result?.status !== "done") return false;
+  if (!run.requester || !run.botId || run.requester.botId === run.botId) return false;
+  const stamp = result.workspace;
+  if (!stamp?.patch || stamp.purpose !== "slice") return false;
+  const state = result.checkState;
+  return state?.kind === "passed" && state.sha === stamp.headSha && state.commands.some((command) => command.kind === "test" && command.outcome === "passed")
+    && state.onlyChecks === false && !state.ownChecks && !state.notCovered && !state.coverageUnknown;
+}
+
+/** What the lead is told of work it is the reader of. */
+export const leadReadsLine = (runId: string): string =>
+  `No second bot reads this work: it was easy, the project's tests passed on its commit, and the whole change is in this report. You are its reader. Compare the change with what you asked before you pass it on. If it is not that, redo it with previous_run ${runId}; if you cannot tell, have a reviewer look at it with related_run ${runId}.`;

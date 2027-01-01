@@ -72,6 +72,10 @@
 // the lead's wake says so (groupAwaits), and Needs you shows that work
 // unreviewed until a review covers it.
 //
+// Easy work is read by the lead (assurance.ts leadReads): no chain starts,
+// and its report says so. It is sampled like low-risk work, so that whether
+// that is enough is found out and not believed.
+//
 // Sampling (0084, D6; sampling.ts). A low-risk run whose policy reviews
 // nothing at low risk is sampled when its result left a lasting change: the
 // decision is taken once in startFor (settle's transaction), kept on the run
@@ -139,7 +143,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { ulid } from "../hdb/ulid.ts";
 import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
 import type { AssuranceDiversity, AssuranceStep, Level, PoolKey, RolePolicy } from "../../shared/routing.ts";
-import { deliveredWork, isLasting, reviewDue } from "./assurance.ts";
+import { isLevel } from "../../shared/routing.ts";
+import { deliveredWork, isLasting, leadReads, leadReadsLine, reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
 import { carriedOver, decisionLines, type Decision, type ForLead } from "./decisions.ts";
@@ -651,7 +656,9 @@ export interface ReviewChainDeps {
  * deferred to its review group (0083). `line`: what its card carries. */
 export type ChainStart =
   | { kind: "started"; chain: ReviewChain; line: string }
-  | { kind: "deferred"; group: ReviewGroup; line: string };
+  | { kind: "deferred"; group: ReviewGroup; line: string }
+  /** No second bot: the lead reads it (assurance.ts leadReads). */
+  | { kind: "lead_reads"; line: string };
 
 /** What request_review asks a group chain to cover (review-groups.ts). */
 export interface GroupChainInput {
@@ -932,10 +939,21 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     if (!policy || run.risk.level !== "low" || policy.low.review !== "off" || policy.normal.review === "off") return null;
     const result = resultOf(run);
     if (!deliveredWork(result) || !isLasting(result)) return null;
-    const rate = run.sample?.rate ?? readSampleRate(db);
-    const decision = runs.recordSample(run.id, { rate, sampled: sampledAt(run.id, rate) });
+    const decision = sampleOf(run);
     if (!decision.sampled) return null;
     return { step: policy.normal, lasting: true, sampled: true, why: `risk low: sampled for review, as ${rateText(decision.rate)} low-risk results that left a change are` };
+  }
+
+  /** The draw for one result: taken once, and read back after that. */
+  function sampleOf(run: Run) {
+    const rate = run.sample?.rate ?? readSampleRate(db);
+    return runs.recordSample(run.id, { rate, sampled: sampledAt(run.id, rate) });
+  }
+
+  /** The level the run was handed out at, after any raise. */
+  function levelOf(run: Run): Level | null {
+    const row = run.routeDecisionId ? db.prepare("SELECT work_level FROM route_decisions WHERE id = ?").get(run.routeDecisionId) as { work_level: string | null } | undefined : undefined;
+    return isLevel(row?.work_level) ? row.work_level : null;
   }
 
   function enqueueStart(chain: Pick<ReviewChain, "id" | "groupId">, reviewedRunId: string, round: number): void {
@@ -1595,7 +1613,10 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         // policy says (A1): a review must answer it, and integrate holds the
         // run until one does or the owner accepts it.
         const breaks = breaksOfRun(run.id).length;
-        const due = reviewDue({ policy: root?.assurance ?? null, risk: run.risk.level, result: resultOf(run) }) ?? breaksDue(run, root?.assurance ?? null, breaks) ?? sampleDue(run, root?.assurance ?? null);
+        const asked = reviewDue({ policy: root?.assurance ?? null, risk: run.risk.level, result: resultOf(run) });
+        const easy = asked !== null && !breaks && leadReads(run, resultOf(run), asked.step, levelOf(run)) ? sampleOf(run) : null;
+        if (easy && !easy.sampled) return { kind: "lead_reads" as const, line: leadReadsLine(run.id) };
+        const due = (asked && easy ? { ...asked, sampled: true as const, why: `easy work that the lead could read itself: sampled for review, as ${rateText(easy.rate)} such results are` } : asked) ?? breaksDue(run, root?.assurance ?? null, breaks) ?? sampleDue(run, root?.assurance ?? null);
         if (!due) return null;
         const sampled = "sampled" in due;
         // A grouped slice's review waits for its group's request_review;
@@ -2351,7 +2372,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
     lead,
     ...forLeadLines(chain, blockingOpen, spent),
     ...(work && projectLine ? [projectLine(work)] : []),
-    `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${chain.sampled ? " (a sampled review of low-risk work)" : ""} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),
+    `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${chain.sampled ? " (a sampled review: this work needed none)" : ""} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),
     `review runs: ${reviews.map((step) => `${step.runId} (round ${step.round}${verdictText(step)}${reviewerText(step)})`).join(", ") || "none ran"}`,
     ...reviewerWords(reviews.at(-1), runs),
     ...reviews.flatMap((step) => checkoutChangedLine(step.runId, runs.get(step.runId))),
