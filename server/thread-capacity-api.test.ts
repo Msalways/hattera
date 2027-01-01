@@ -406,7 +406,7 @@ describe("per-bot thread capacity through an isolated HTTP fixture", () => {
       const notice = reply.lastIndexOf("[A delegated task just completed]");
       expect(peerReply).toBeGreaterThan(-1);
       expect(notice).toBeGreaterThan(peerReply);
-      expect(reply.slice(notice)).toMatch(/^\[A delegated task just completed\]\n\nThe task you delegated to @Capacity fixture has finished, and their reply is now in this conversation\.\n\n[^]*Do not re-delegate the same task\.$/);
+      expect(reply.slice(notice)).toMatch(/^\[A delegated task just completed\]\n\nThe task you delegated to @Capacity fixture has finished, and their reply is now in this conversation\.\n\n[^]*Do not hand out the same task again, unless what came back is not what was asked\.$/);
     };
     try {
       // One busy thread, one free slot: when the delegator's turn settles
