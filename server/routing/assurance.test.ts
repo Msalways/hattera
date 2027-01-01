@@ -28,7 +28,7 @@ describe("who reads easy work", () => {
     const added = { ...passed, ownChecks: { count: 1, files: [{ path: "a.test.ts", why: "extended" as const }] }, startChecks: { ...unsettled.startChecks, outcome: "passed" as const, commands: [test] } };
     expect(leadReads(run, result({ checkState: added }), normal, "easy")).toBe(true);
     expect(leadReads(run, result({ checkState: unsettled }), normal, "easy")).toBe(true);
-    expect(leadReadsLine("r", undefined, unsettled)).toMatch(/total\.test\.ts.*does not pass.*run_id r before/);
+    expect(leadReadsLine("r", undefined, { failed: true, ownChecks: edited })).toMatch(/total\.test\.ts.*does not pass.*run_id r before/);
     expect(leadReadsLine("r")).not.toContain("request_review");
   });
 

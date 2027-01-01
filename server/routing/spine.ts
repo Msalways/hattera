@@ -323,7 +323,7 @@ export function startRoutingSpine(options: {
     // R5: a sampled chain's wait for the owner reached its deadline; the
     // chain store decides, so it needs nothing the runtime holds.
     const chainStore = chains;
-    timers.handle("review_wait_deadline", (timer) => void (chainStore.leadTimeOver(timer.ref) || chainStore.ownerWaitExpired(timer.ref)));
+    timers.handle("review_wait_deadline", (timer) => void (chainStore.leadTimeOver(timer) || chainStore.ownerWaitExpired(timer.ref)));
     options.store.hourlyCopiesWhile(() => Number((hdb.db.prepare("SELECT count(*) AS n FROM runs WHERE status IN ('queued', 'running', 'waiting')").get() as { n: number }).n) > 0);
     // Work in a folder an orphan may still write in waits until the orphan
     // was told to stop.

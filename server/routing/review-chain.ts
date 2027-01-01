@@ -144,7 +144,7 @@ import { ulid } from "../hdb/ulid.ts";
 import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
 import type { AssuranceDiversity, AssuranceStep, Level, PoolKey, RolePolicy } from "../../shared/routing.ts";
 import { isLevel } from "../../shared/routing.ts";
-import { changedTestsLine, deliveredWork, isLasting, leadReads, leadReadsLine, reviewDue } from "./assurance.ts";
+import { changedTestsLine, deliveredWork, isLasting, judgedTests, leadReads, leadReadsLine, reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
 import { matterLines } from "./matters.ts";
@@ -163,7 +163,7 @@ import { createRoomThreadRuns } from "./room-thread-runs.ts";
 import { REVIEW_ROLE } from "./roles.ts";
 import { rateText, readSampleRate, sampledAt } from "./sampling.ts";
 import { NOT_DONE, type Run, type RunBrief, type RunStore, type StoredReviewState } from "./runs.ts";
-import type { TimerService } from "./timers.ts";
+import type { Timer, TimerService } from "./timers.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 import { withReview } from "../workspaces/check-gate.ts";
 import { checkStateLine } from "../workspaces/check-state.ts";
@@ -222,6 +222,8 @@ export const MODEL_WAIT_MS = 30 * 60_000;
 export const SAMPLE_OWNER_WAIT_MS = 24 * 60 * 60_000;
 /** How long a lead has to say that work it was given to read is right. */
 export const LEAD_READS_MS = 15 * 60_000;
+/** How the ref of that timer starts; the run follows. */
+const LEAD_TIMER = "lead_read:";
 /** The diff in a review bundle is cut at this many bytes. */
 export const BUNDLE_DIFF_BYTES = 40_000;
 /** The outbox target of a `start_review` row: Hattera itself. */
@@ -798,7 +800,7 @@ export interface ReviewChains {
   leadTold(lead: { botId: string; threadId: string }): void;
   /** That time is over: the owner's list is read again. False when the timer
    * was for something else. */
-  leadTimeOver(ref: string): boolean;
+  leadTimeOver(timer: Timer): boolean;
   /** The lead says the run's changed tests are right. False when its word is
    * not what the run waits for. */
   leadApproves(run: Run): boolean;
@@ -1020,7 +1022,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     touch(chain.id, { state, end_reason: reason.slice(0, 500), waiting: null, ended_at: at, ...(options.skippedFor ? { skipped_for: options.skippedFor } : {}),
       ...(options.unreviewedFor ? { unreviewed_for: options.unreviewedFor } : {}) });
     runs.setReviewState(workRuns(chain), state);
-    if (leadReadsInstead(chain, state, steps(chain.id))) runs.setLeadRead(chain.workRunId, "due");
+    if (leadReadsInstead(chain, state, steps(chain.id))) giveToLead(chain.workRunId);
     deps.timers.cancel("review_recheck", chain.id);
     deps.timers.cancel("review_wait_deadline", chain.id);
     const ended = get(chain.id)!;
@@ -1174,7 +1176,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
 
   /** The owner accepted the whole run, its lineage too long to check. */
   const runAccepted = (runId: string): boolean =>
-    db.prepare("SELECT 1 FROM review_answers WHERE finding_id IS NULL AND kind = 'accepted' AND run_id = ? LIMIT 1").get(runId) !== undefined;
+    db.prepare("SELECT 1 FROM review_answers WHERE finding_id IS NULL AND kind = 'accepted' AND by = ? AND run_id = ? LIMIT 1").get(OWNER_ACCEPTS, runId) !== undefined;
 
   /** The open breaks of the brief in a lineage (A1, L6). Each verified
    * finding on a run of the lineage starts a line. The line moves forward
@@ -1526,13 +1528,27 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
   /** The lead is the reader of this work, and made none of it. */
   const leadIsReader = (run: Run, asked: AssuranceStep): boolean =>
     leadReads(run, resultOf(run), asked, levelOf(run)) && madeByOthers(db, runs, run.id, run.requester!.botId);
-  /** The lead's time to say whether work it has to judge is right: a timer from
-   * the moment it is told (leadTold), kept over a restart. Until it is told, and
-   * while that runs, the owner is not asked. */
-  const leadTimer = (run: Pick<Run, "id">) => `lead_read:${run.id}`;
-  const leadStillReads = (run: Run) => run.leadRead === "due" && runs.leadJudges(run) !== null && !deps.timers.history("review_wait_deadline", leadTimer(run)).some((timer) => timer.state === "fired");
-  const startLeadTimer = (run: Run) => {
-    if (run.leadRead === "due" && runs.leadJudges(run) !== null && !deps.timers.history("review_wait_deadline", leadTimer(run)).length) deps.timers.schedule("review_wait_deadline", leadTimer(run), now() + LEAD_READS_MS);
+  /** The lead's time to say whether work it has to judge is right, as a timer,
+   * so a restart keeps it. It runs from when the lead is told (leadTold). Before
+   * that it is looked at again every time it is over, and holds while another
+   * run goes on whose end wakes the lead; with none, nobody may ever tell it,
+   * and the owner is asked. */
+  const leadTimer = (run: Pick<Run, "id">) => `${LEAD_TIMER}${run.id}`;
+  const lastLeadTimer = (run: Run) => deps.timers.history("review_wait_deadline", leadTimer(run)).at(-1);
+  const isTold = (timer: Timer | undefined) => (timer?.payload as { told?: boolean } | null | undefined)?.told === true;
+  const waitsForLead = (run: Run) => runs.leadJudges(run) !== null && !runs.reviewedByAnother(run);
+  const leadStillReads = (run: Run) => waitsForLead(run) && lastLeadTimer(run)?.state === "pending";
+  const startLeadTimer = (run: Run, told: boolean) => {
+    const last = lastLeadTimer(run);
+    if (!waitsForLead(run) || last?.state === "fired" || (last?.state === "pending" && (isTold(last) || !told))) return;
+    deps.timers.schedule("review_wait_deadline", leadTimer(run), now() + LEAD_READS_MS, { told });
+  };
+  /** The lead becomes the reader of this work. */
+  const giveToLead = (runId: string): Run => {
+    runs.setLeadRead(runId, "due");
+    const run = runs.get(runId)!;
+    startLeadTimer(run, false);
+    return run;
   };
   const heldText = (run: Run, changed: ChangedChecks) => runs.leadJudges(run) !== null
     ? `run ${run.id} waits for your word, as its reader. ${changedTestsLine(run.id, runs.leadJudges(run)!)} If it is not right, redo it with previous_run`
@@ -1645,6 +1661,19 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     return { due: highOver || heldNow, breaks: [], awaits: null, tooLong: false, unreviewedFor, changedChecks: changed, ...unknown };
   }
 
+  function goingStatus(run: Run): Run["status"] {
+    if (live(run)) return run.status;
+    const others = runs.list({ rootRunId: run.rootRunId }).filter((other) => other.id !== run.id && live(other));
+    if (others.some((other) => other.status === "running")) return "running";
+    if (others.some((other) => other.status === "queued")) return "queued";
+    if (others.length) return others[0]!.status;
+    if (run.reviewState !== "pending") return run.status;
+    // Pending with no run yet: about to be queued, unless it waits on
+    // something that may take hours (no reviewer, no model).
+    const chain = chainOfWork(run.id);
+    return chain && chain.state === "pending" && chain.waiting === null ? "queued" : "waiting";
+  }
+
   return {
     startFor(run, options = {}) {
       return inTransaction(db, () => {
@@ -1659,8 +1688,8 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const asked = reviewDue({ policy: root?.assurance ?? null, risk: run.risk.level, result: resultOf(run) });
         const easy = asked !== null && !breaks && leadIsReader(run, asked.step) ? sampleOf(run) : null;
         if (easy && !easy.sampled) {
-          runs.setLeadRead(run.id, "due");
-          return { kind: "lead_reads" as const, line: leadReadsLine(run.id, run.brief?.brief.matters, runs.leadJudges(runs.get(run.id)!)) };
+          const given = giveToLead(run.id);
+          return { kind: "lead_reads" as const, line: leadReadsLine(run.id, run.brief?.brief.matters, runs.leadJudges(given)) };
         }
         const due = (asked && easy ? { ...asked, sampled: true as const, why: `easy work that the lead could read itself: sampled for review, as ${rateText(easy.rate)} such results are` } : asked) ?? breaksDue(run, root?.assurance ?? null, breaks) ?? sampleDue(run, root?.assurance ?? null);
         if (!due) return null;
@@ -1860,22 +1889,31 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     leadStillReads,
     leadTold({ botId, threadId }) {
       const rows = db.prepare("SELECT id FROM runs WHERE requester_bot_id = ? AND requester_thread_id = ? AND lead_read = 'due' AND merged_at IS NULL").all(botId, threadId) as { id: string }[];
-      for (const { id } of rows) startLeadTimer(runs.get(id)!);
+      for (const { id } of rows) startLeadTimer(runs.get(id)!, true);
     },
-    leadTimeOver(ref) {
-      if (!ref.startsWith("lead_read:")) return false;
-      deps.changed?.();
+    leadTimeOver(timer) {
+      if (!timer.ref.startsWith(LEAD_TIMER)) return false;
+      const run = runs.get(timer.ref.slice(LEAD_TIMER.length));
+      const others = run?.requester?.threadId && !isTold(timer) ? runs.liveAskedFrom({ botId: run.requester.botId, threadId: run.requester.threadId }) : [];
+      const wakesLead = others.some((other) => other.rootRunId !== run!.rootRunId && ["queued", "running"].includes(goingStatus(other)));
+      if (wakesLead) deps.timers.schedule("review_wait_deadline", timer.ref, now() + LEAD_READS_MS, { told: false });
+      else deps.changed?.();
       return true;
     },
     leadApproves(run) {
-      if (runs.leadJudges(run) === null) return false;
-      if (run.leadRead === "due") runs.setLeadRead(run.id, "approved");
+      const judged = runs.leadJudges(run);
+      if (judged === null) return false;
+      inTransaction(db, () => {
+        answer({ findingId: null, kind: "accepted", runId: run.id, evidence: judgedTests(run, judged), by: `lead ${run.requester!.botId}`, headSha: stampOfWork(run)?.headSha ?? null });
+        runs.setLeadRead(run.id, "approved");
+        deps.timers.cancel("review_wait_deadline", leadTimer(run));
+      });
       return true;
     },
     integrateRefusal(run) {
       const changed = heldForChecks(run);
       // A merge may be what shows it: the lead hears it here.
-      if (changed !== null) startLeadTimer(run);
+      if (changed !== null) startLeadTimer(run, true);
       return reviewRefusal(run) ?? (changed === null ? null : heldText(run, changed));
     },
     acceptReview(runId, reason, by) {
@@ -2006,18 +2044,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     submissionTaken(reviewRunId) {
       db.prepare("UPDATE review_runs SET refused_result_json = NULL WHERE run_id = ? AND refused_result_json IS NOT NULL").run(reviewRunId);
     },
-    goingStatus(run) {
-      if (live(run)) return run.status;
-      const others = runs.list({ rootRunId: run.rootRunId }).filter((other) => other.id !== run.id && live(other));
-      if (others.some((other) => other.status === "running")) return "running";
-      if (others.some((other) => other.status === "queued")) return "queued";
-      if (others.length) return others[0]!.status;
-      if (run.reviewState !== "pending") return run.status;
-      // Pending with no run yet: about to be queued, unless it waits on
-      // something that may take hours (no reviewer, no model).
-      const chain = chainOfWork(run.id);
-      return chain && chain.state === "pending" && chain.waiting === null ? "queued" : "waiting";
-    },
+    goingStatus,
     onQueued(listener) {
       queued = listener;
     },

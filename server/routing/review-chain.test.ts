@@ -2027,6 +2027,11 @@ describe("easy work that the lead reads itself", () => {
     const again = (spine: RoutingSpine, run: Run) => spine.runs.get(run.id)!;
     const asksOwner = (spine: RoutingSpine, run: Run) => spine.chains.ownerAcceptState(again(spine, run)).due;
     const LEAD = { botId: "lead", threadId: "t-lead" };
+    /** Another run the lead asked for in that conversation, still going. */
+    const goingFor = (spine: RoutingSpine) => {
+      const { id } = spine.delegations.open({ botId: "other-bot", roleId: "builder", threadId: "t-other", requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"], requester: LEAD, request: REQUEST });
+      return spine.runs.transition(id, "running");
+    };
 
     it("holds the work for the lead's word, and that word settles it", () => {
       const spine = openUnsettled();
@@ -2056,8 +2061,12 @@ describe("easy work that the lead reads itself", () => {
       writeSampleRate(spine.hdb.db, 0);
       const { run } = executor(spine, shown, { level: "easy" });
       // Its wake is held for hours while another run goes on.
-      now += 5 * 3_600_000;
-      expect(asksOwner(spine, run)).toBe(false);
+      goingFor(spine);
+      for (let quarter = 0; quarter < 20; quarter++) {
+        now += LEAD_READS_MS;
+        await spine.timers.fireDue();
+        expect(asksOwner(spine, run)).toBe(false);
+      }
       spine.chains.leadTold(LEAD);
       now += LEAD_READS_MS - 1;
       spine.chains.leadTold(LEAD);
@@ -2070,6 +2079,40 @@ describe("easy work that the lead reads itself", () => {
       // The lead may still say it, and then nobody is asked.
       expect(spine.chains.leadApproves(again(spine, run))).toBe(true);
       expect(asksOwner(spine, run)).toBe(false);
+    });
+
+    it("asks the owner when the run that would have woken the lead now waits itself", async () => {
+      let now = NOW;
+      const spine = openUnsettled(() => now);
+      const { run } = executor(spine, shown, { level: "easy" });
+      const other = goingFor(spine);
+      now += LEAD_READS_MS;
+      await spine.timers.fireDue();
+      expect(asksOwner(spine, run)).toBe(false);
+      spine.runs.transition(other.id, "waiting", { waitKind: "quota" });
+      now += LEAD_READS_MS;
+      await spine.timers.fireDue();
+      expect(asksOwner(spine, run)).toBe(true);
+    });
+
+    it("holds the lead's word to the tests it was about", () => {
+      const spine = openUnsettled();
+      const { run } = executor(spine, shown, { level: "easy" });
+      const merged = (...files: { path: string; why: string }[]) =>
+        spine.runs.checkRounds.record(run.id, "ws-merge", { ...unsettled, sha: "e".repeat(40), ownChecks: { count: files.length, files } } as never);
+      expect(spine.chains.leadApproves(run)).toBe(true);
+      // The merge shows the same test: the word holds.
+      merged(...ownChecks.files);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+      // Another one it can read: it says so again, about both.
+      merged({ path: "tax.test.ts", why: "edited" });
+      expect(spine.chains.integrateRefusal(again(spine, run))).toMatch(/waits for your word.*tax\.test\.ts/s);
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(true);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+      // One that the change does not show is not its to judge.
+      merged({ path: "vitest.config.ts", why: "settings" });
+      expect(spine.chains.integrateRefusal(again(spine, run))).toContain("only the owner can accept it");
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(false);
     });
 
     it("takes the lead's word on what only the merge showed", () => {
@@ -2107,8 +2150,11 @@ describe("easy work that the lead reads itself", () => {
       expect(spine.chains.leadApproves(again(spine, run))).toBe(false);
       spine.runs.markWrong(run.id, null);
       expect(spine.chains.leadApproves(again(spine, run))).toBe(true);
+      expect(spine.runs.reviewedByAnother(again(spine, run))).toBe(true);
       spine.runs.markWrong(run.id, "it drops the last line");
       expect(spine.chains.integrateRefusal(again(spine, run))).toContain("only the owner can accept it");
+      // What the routing report counts by, too.
+      expect(spine.runs.reviewedByAnother(again(spine, run))).toBe(false);
     });
   });
 

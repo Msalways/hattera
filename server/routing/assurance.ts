@@ -28,12 +28,14 @@
 //   reviewed that delivered nothing (blocked, too_big, failed) or whose
 //   text alone came back (unstructured: no workspace, or no commits; the
 //   lead reads it).
+import { createHash } from "node:crypto";
+
 import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, type AssurancePolicy, type AssuranceStep, type Level, type WriterClass } from "../../shared/routing.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { matterLines } from "./matters.ts";
 import type { Risk } from "./risk.ts";
 import type { Run } from "./runs.ts";
-import { isUnsettled, type OwnCheckReason, type OwnChecks, type UnsettledState } from "../../shared/check-state.ts";
+import { isUnsettled, type OwnCheckReason, type OwnChecks } from "../../shared/check-state.ts";
 import { namedFiles, ownCheckNames } from "../workspaces/check-state.ts";
 
 export { DOING_ASSURANCE, UNCHECKED_ASSURANCE };
@@ -149,13 +151,25 @@ const READABLE: ReadonlySet<OwnCheckReason> = new Set(["edited", "extended", "ne
 export const seenInChange = (own: OwnChecks): boolean =>
   own.unread === undefined && own.count > 0 && own.count === own.files.length && own.files.every((file) => READABLE.has(file.why));
 
+/** The changed tests that the lead has to judge. `failed`: with those tests as
+ * they were, the work does not pass. */
+export interface ChangedTests {
+  failed: boolean;
+  ownChecks: OwnChecks;
+}
+
+/** What a word about them is kept under: another commit, or another test that
+ * turns up, is not what was judged. */
+export const judgedTests = (run: Pick<Run, "result">, { ownChecks }: ChangedTests): string =>
+  `changed tests ${createHash("sha256").update(JSON.stringify([(run.result as DelegatedResult | null)?.workspace?.headSha ?? null, ...ownChecks.files.map((file) => file.path).sort()])).digest("hex")}`;
+
 /** What the lead is told of tests its work changed, in the report and again
  * where the work is held for its word. */
-export const changedTestsLine = (runId: string, changed: UnsettledState): string =>
-  `It changed tests that judge it: ${namedFiles(ownCheckNames(changed.ownChecks), changed.ownChecks.count)}. ${changed.kind === "start_checks_failed" ? "With those tests as they were, it does not pass" : "Nothing shows that it passes those tests as they were"}. So read their lines first: does each still ask for what the person wants, or was it changed to let the work through? If the work and its tests are right, call request_review with only run_id ${runId} before you say it is done; until then it cannot be merged.`;
+export const changedTestsLine = (runId: string, changed: ChangedTests): string =>
+  `It changed tests that judge it: ${namedFiles(ownCheckNames(changed.ownChecks), changed.ownChecks.count)}. ${changed.failed ? "With those tests as they were, it does not pass" : "Nothing shows that it passes those tests as they were"}. So read their lines first: does each still ask for what the person wants, or was it changed to let the work through? If the work and its tests are right, call request_review with only run_id ${runId} before you say it is done; until then it cannot be merged.`;
 
 /** What the lead is told of work it is the reader of. */
-export const leadReadsLine = (runId: string, matters?: readonly string[], changed: UnsettledState | null = null): string => [
+export const leadReadsLine = (runId: string, matters?: readonly string[], changed: ChangedTests | null = null): string => [
   `No second bot reads this work: it was easy, the project's tests passed on its commit, and the whole change is in this report. You are its reader. Compare the change with what you asked before you pass it on. If it is not that, redo it with previous_run ${runId}; if you cannot tell, have a reviewer look at it with related_run ${runId}.`,
   ...(changed ? [changedTestsLine(runId, changed)] : []),
   ...matterLines(matters),

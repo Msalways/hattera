@@ -23,7 +23,6 @@ import {
   type ReportBytes, type ReportOutcome, type ReportOverride, type ReportPrefixReuse, type ReportRoleLevel, type ReportRoomTurns,
   type ReportSuccess, type ReportWindow, type RoomThreadKind, type RoutingReportResponse, type ShareFigures,
 } from "../../shared/routing.ts";
-import { reviewedByAnother } from "./makers.ts";
 import { computeAssurance, readAssuranceRecords, type AssuranceRecords } from "./assurance-report.ts";
 import { computeDurability, readDurabilityRecords, type DurabilityRecords } from "./durability-report.ts";
 import { isUnsettled } from "../../shared/check-state.ts";
@@ -176,7 +175,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     // A hattera.db from before 0031 has no target.
     pool,
     runs,
-    reviewedByAnother: new Set(runs.filter((run) => run.reviewState === "passed" && reviewedByAnother(db, store, run)).map((run) => run.id)),
+    reviewedByAnother: new Set(runs.filter((run) => (run.reviewState === "passed" || run.leadRead === "approved") && store.reviewedByAnother(run)).map((run) => run.id)),
     firstReasons,
     decisions,
     limitErrors,
@@ -287,7 +286,7 @@ function resultStatusOf(run: Run): string | null {
 const outcomeOf = (run: Run): ReportOutcome => ({ status: run.status, failureClass: run.failureClass, resultStatus: resultStatusOf(run) });
 /** Its work changed what judges it, did not pass what it started with, and no review by another bot passed since:
  * nothing says whether it is good. */
-const untoldIn = (reviewed: ReadonlySet<string>) => (run: Run) => run.status === "succeeded" && run.leadRead !== "approved" && !(run.reviewState === "passed" && reviewed.has(run.id)) && isUnsettled((run.result as DelegatedResult | null)?.checkState);
+const untoldIn = (reviewed: ReadonlySet<string>) => (run: Run) => run.status === "succeeded" && !reviewed.has(run.id) && isUnsettled((run.result as DelegatedResult | null)?.checkState);
 
 function success(firstTries: readonly Run[], noVerdict: (run: Run) => boolean): ReportSuccess {
   const firstTryDone = (run: Run) => run.status === "succeeded" && resultStatusOf(run) === "done" && !noVerdict(run);
