@@ -193,7 +193,7 @@ describe("a fix mark (0084)", () => {
 
 describe("delegate's note on a level Hattera raised", () => {
   it("is one line when it raised it, and nothing else otherwise", async () => {
-    const levelNote = "It counts as normal, not easy: its brief settles 2 open points.";
+    const levelNote = "It counts as normal, not easy: 3 of the last 4 checked results of such work were wrong.";
     const args = { title: "T", role: "builder", brief: { goal: "g", done_check: "d", decisions: [] } };
     const reply = async (more: Record<string, unknown>) => (await callTool("delegate", args, context({ client: { api: async () => ({}),
       apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" }, ...more } }) } }))).text;

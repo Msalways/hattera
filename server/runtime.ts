@@ -34,7 +34,7 @@ import { cloudHomeLendingRefusal, createCloudRoutineAuthors, ownerOnlyConversati
 import { botMemoryFiles, createLendingMemory } from "./lending-memory.ts";
 import { SharedComputerControl } from "./shared-computer-control.ts";
 import { handoffRowLine, ROOM_HANDOFF_CUT_TWICE, RoomHandoffs, type RoomHandoff } from "./room-handoffs.ts";
-import { askedLevel, handoverText, heldByOtherJob, jobMove, jobsPrompt, jobThreadOf, movedBecause, type JobRecord } from "./job-threads.ts";
+import { handoverText, heldByOtherJob, jobMove, jobsPrompt, jobThreadOf, movedBecause, type JobRecord } from "./job-threads.ts";
 import { jobRoomPrompt, notTheTaker, ROOM_JOB_RULE, roomKeeperRule, roomKeepers, workNote, workTakers } from "./room-jobs.ts";
 import { queuedBehindPersonText, settledWaitingChip, UnansweredApprovals } from "./waiting-on-person.ts";
 import { assertRequestTarget, guardedRequestPath, requestConflict, requestNeedsInput, requestSourceForCard } from "./guarded-requests.ts";
@@ -6607,7 +6607,7 @@ interface JobPlace {
  * the work was said to be. Throws when it cannot be had; then nothing is left
  * behind and nothing is sent. */
 function jobPlace(capability: InternalCapability, sender: BotRecord, target: BotRecord,
-  ask: { text: string; rework: boolean; named?: string; level?: Level; levelReason?: string; openPoints: number }): JobPlace {
+  ask: { text: string; rework: boolean; named?: string; level?: Level; levelReason?: string }): JobPlace {
   const conversation = capability.threadId;
   const room = store.groupByThread(conversation);
   const sent = roomHandoffs.children(capability.roomHandoffId ?? capability.generation).filter(node => node.botId === target.id && !node.groupId);
@@ -6622,17 +6622,15 @@ function jobPlace(capability: InternalCapability, sender: BotRecord, target: Bot
   const levelOn = (selection: ModelSelection): ApprovalMode => cloudGuestDriven(conversation) ? "ask"
     : roomMemberLevel(roomMode ?? "ask", (mode) => supportsApprovalMode(selection, mode), true).mode;
   const limit = roomMode !== undefined ? levelOn(target.modelSelection) : task?.openedBy?.threadId === conversation ? undefined : approvalModeFor(target);
-  const jobLevel = task ? jobLevelOf(task.threadId, target.id) : null;
   const move = !task ? null : spineOwnsThread(task.threadId) ? "again" as const
-    : jobMove({ archived: task.archivedAt !== undefined, level: jobLevel?.counted ?? null,
-      wider: limit !== undefined && isLowerLevel(ownThreadLevel(target, task.threadId), limit) }, askedLevel(ask, jobLevel));
+    : jobMove({ archived: task.archivedAt !== undefined, level: jobLevelOf(task.threadId, target.id),
+      wider: limit !== undefined && isLowerLevel(ownThreadLevel(target, task.threadId), limit) }, ask.level);
   let raised = "";
   const chooseModel = (threadId: string) => {
     const chosen = chooseJobModel(threadId, target.id, {
-    ...(ask.level ? { level: ask.level } : {}), ...(ask.levelReason ? { levelReason: ask.levelReason } : {}),
-    // The bot that asks reads the result and can send it back harder.
-    ...(target.id !== sender.id ? { judged: true } : {}),
-    ...(ask.openPoints && !(ask.rework && task) ? { openPoints: ask.openPoints } : {}),
+      ...(ask.level ? { level: ask.level } : {}), ...(ask.levelReason ? { levelReason: ask.levelReason } : {}),
+      // The bot that asks reads the result and can send it back harder.
+      ...(target.id !== sender.id ? { judged: true } : {}),
     }, routeFor(threadId));
     raised = chosen?.raised ? `. ${chosen.raised}` : "";
     return sayPicked(target.id, threadId, chosen);
@@ -25120,7 +25118,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
             try {
               admitted = await admitLeadAsk({ sharing, threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
-                bots: targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), routing: askRouting.value, decisions: settled.value,
+                bots: targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), routing: askRouting.value,
                 world: () => spineRouterWorld(spine), roles: handoutRoles(spine), facts: engineFactsOf,
                 discussion: roomDiscussionGate(spine, destinationThread!),
                 requester: { botId: internalSender.id, selection: roomRunSelection(address.threadId, internalSender.id) ?? leadOwnSelection(internalSender, address.threadId) } });
@@ -25226,7 +25224,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               const job = destination ? undefined : jobPlace(internalCapability, internalSender, store.bot(target.botId)!, {
                 text: parsed.data.message, rework: parsed.data.rework, ...(namedJob ? { named: namedJob.threadId } : {}),
                 ...(askRouting.value?.difficulty ? { level: askRouting.value.difficulty } : {}),
-                ...(askRouting.value?.difficultyReason ? { levelReason: askRouting.value.difficultyReason } : {}), openPoints: settled.value.length });
+                ...(askRouting.value?.difficultyReason ? { levelReason: askRouting.value.difficultyReason } : {}) });
               if (job) target.threadId = job.threadId;
               if (job?.opened) createdThread = job.threadId;
               const { node, duplicate } = roomHandoffs.enqueue(address, internalCapability.generation, internalCapability.roomHandoffId,

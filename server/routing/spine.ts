@@ -37,7 +37,7 @@ import { createPoolStore, type PoolStore, type PoolStoreOptions } from "./pool.t
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
 import { createInUse, type InUse } from "./in-use.ts";
 import { NEEDS_YES_CLASS, OWNER_LEVEL_CLASS } from "./failures.ts";
-import { levelName, raisedText, withOpenPoints } from "./levels.ts";
+import { levelName, raisedText } from "./levels.ts";
 import { chosenForAnotherLevel, ownerLevelOf } from "./work-so-far.ts";
 import { createRoleStore, LEAD_ROLE, type RoleStore } from "./roles.ts";
 import { createRoomThreadRuns, type RoomThreadRuns } from "./room-thread-runs.ts";
@@ -1356,16 +1356,14 @@ export function hasSessionModel(threadId: string, botId: string): boolean {
   return guarded("must", "job-model-read", `could not read the model of thread ${threadId}`, false, (spine) => spine.sessionModels.get(threadId, botId) !== null);
 }
 
-/** How hard the work this thread's model was chosen for was said to be, with
- * what its open points make of that (`counted`), or
+/** How hard the work this thread's model was chosen for was said to be, or
  * null when routing did not choose that model: the spine is off, the thread
  * has no pick yet, or a person chose. Must: a job is not moved on a guess. */
-export function jobLevelOf(threadId: string, botId: string): { said: Level; counted: Level } | null {
+export function jobLevelOf(threadId: string, botId: string): Level | null {
   if (!routesBot(botId)) return null;
   return guarded("must", "job-level", `could not read the model of thread ${threadId}`, null, (spine) => {
     const profile = sessionProfile(spine, threadId, botId);
-    const said = profile?.level ?? DEFAULT_LEVEL;
-    return profile ? { said, counted: withOpenPoints(said, profile.openPoints ?? 0) } : null;
+    return profile ? profile.level ?? DEFAULT_LEVEL : null;
   });
 }
 

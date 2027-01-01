@@ -92,7 +92,7 @@ export function sessionRoleFor(botId: string, roles: readonly RolePolicy[]): Par
 /** What was said of a job's work when it was handed over. `judged`: another
  * bot gets the result, reads it and can send it back harder, so easy work may
  * go to an easy model. */
-export type JobProfile = Pick<RouteProfile, "level" | "levelReason" | "judged" | "openPoints">;
+export type JobProfile = Pick<RouteProfile, "level" | "levelReason" | "judged">;
 
 /** The router's top candidate for a bot's own session; `job`, for a job's.
  * Pure. */
