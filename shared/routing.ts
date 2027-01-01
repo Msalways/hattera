@@ -1198,6 +1198,23 @@ export interface ReportEscapes {
   rate: number | null;
 }
 
+/** What came of the sample for one kind of work no second bot has to read. */
+export interface ReportSample {
+  /** Results of that kind in the window a sampling decision was taken
+   * for, and how many were drawn, per rate used. */
+  decided: number;
+  sampled: number;
+  byRate: Array<{ rate: number; decided: number; sampled: number }>;
+  ends: ReportChainEnds;
+  /** Sampled chains started in the window that ended unreviewed because
+   * they waited the bounded time for the owner (no usable reviewer, or no
+   * model in the pool): skipped samples (R5). Also in `ends.unreviewed`. */
+  skipped: number;
+  findings: ReportFindings;
+  /** The sampled chains' reviews and reworks. */
+  spend: ReportSpend;
+}
+
 export interface ReportAssurance {
   /** Usage rows of delegated runs, by the run's place in a review chain:
    * per step, and per step and risk (a chain step carries its chain's). */
@@ -1221,23 +1238,13 @@ export interface ReportAssurance {
   /** Defects found after delivery, per risk level (section 7). */
   escapes: ReportEscapes[];
   /** The sampled review of low-risk lasting results (D6): the control. */
-  sampling: {
+  sampling: ReportSample & {
     /** The rate in force now. */
     rate: number;
-    /** Low-risk lasting results in the window a sampling decision was taken
-     * for, and how many were drawn, per rate used. */
-    decided: number;
-    sampled: number;
-    byRate: Array<{ rate: number; decided: number; sampled: number }>;
-    ends: ReportChainEnds;
-    /** Sampled chains started in the window that ended unreviewed because
-     * they waited the bounded time for the owner (no usable reviewer, or no
-     * model in the pool): skipped samples (R5). Also in `ends.unreviewed`. */
-    skipped: number;
-    findings: ReportFindings;
-    /** The sampled chains' reviews and reworks. */
-    spend: ReportSpend;
   };
+  /** The same for easy work that the lead reads itself in place of a second
+   * bot, and how much of it the lead sent back. */
+  leadRead: ReportSample & { sentBack: number };
 }
 
 /** GET and PUT /api/routing/review-sampling: the share of low-risk lasting

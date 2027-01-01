@@ -24,7 +24,7 @@ import { dirname, extname, join } from "node:path";
 import { authorizeExternalRuntime, externalRuntimeIsActive, type ExternalRuntimeGrant } from "./external-runtime.ts";
 
 import { z } from "zod";
-import { selectReplay, MAX_SUMMARY_BYTES } from "./context-rebuild.ts";
+import { freshReports, selectReplay, MAX_SUMMARY_BYTES } from "./context-rebuild.ts";
 import { compactedTokens, draftSummary, foldPoint } from "./compaction-summary.ts";
 import { carriedSummaryText } from "./fresh-thread.ts";
 import { chatLimitFor, compactBudget, contextWindowFor, shouldCompact } from "./context-budget.ts";
@@ -11868,6 +11868,7 @@ function directContext(bot: BotRecord, threadId: string, messages: Message[]): C
             : m.role !== "user" && m.from ? peerReplayText(m, m.from.name, transcriptText(m, messagesById, cfg.profile?.name?.trim() || "User"))
               : transcriptText(m, messagesById, cfg.profile?.name?.trim() || "User"),
     keep: m.roomRequest?.phase === "result" || Boolean(m.peerAsk) || (m.role !== "user" && Boolean(m.from)),
+    ...(m.turnId ? { turnId: m.turnId } : {}),
     ...(m.steered ? { steered: true } : {}),
   }));
 }
@@ -14493,7 +14494,7 @@ async function startTurn(
       const contextOrder = context.map(m => m.id);
       const replayable = context.filter(m => !skipTranscript.has(m.id));
       const record = latestCompaction(activeMessages);
-      const selection = selectReplay(context, { budgetBytes: cfg.context?.rebuildBytes, excludedIds: skipTranscript, compaction: record });
+      const selection = selectReplay(context, { budgetBytes: cfg.context?.rebuildBytes, excludedIds: skipTranscript, compaction: record, fresh: freshReports(context) });
       const transcript = selection.transcript.map(({ role, text }) => ({ role, text }));
       const contextReset = selection.compacted > 0 && record?.id !== task.appliedCompactionId;
       // The record is durable even if a crash occurs before this bookkeeping.
@@ -22187,6 +22188,7 @@ const delegateInternal = createDelegateInternal({
   // People's lines only: another bot's ask is not a person who sees the run.
   threadSenders: (threadId) => store.messagesFor(threadId).filter((message) => message.role === "user" && !message.peerAsk)
     .map((message) => (message.sender ? message.sender.id ?? "" : null)),
+  personSpokeSince: (threadId, at) => store.messagesFor(threadId).some((message) => message.role === "user" && !message.peerAsk && message.at > at),
   leadSelection: (bot, threadId) => leadOwnSelection(bot, threadId),
   knowledgeEnvelope: (input) => runKnowledgeEnvelope(input),
   runApprovalMode: (from, threadId, target) => delegatedRunLevel(from, threadId, target),

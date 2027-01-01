@@ -265,6 +265,9 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   /** The senders of the people's lines in the thread (null for the owner's
    * own), for the audience a delegated run inherits (knowledge K-09). */
   threadSenders(threadId: string): readonly (string | null)[];
+  /** Whether a person wrote in the conversation since then: what the lead
+   * hands out after that may be a new wish, not its own verdict. */
+  personSpokeSince(threadId: string, at: number): boolean;
   /** The selection the lead's turn runs on in that conversation. */
   leadSelection(bot: BotRecord, threadId: string): ModelSelection | undefined;
   /** The approval level a run `from` hands out from `threadId` will ask for
@@ -511,11 +514,18 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     }
     if (target && target.id === from.id) return reply(409, { error: "delegate hands work to a teammate; open a job on yourself with start_thread" });
     if (target && (deps.freeSlots(target.id) <= 0 || waitingAhead(spine, { kind: "bot", id: target.id }))) waitOn = { kind: "bot", id: target.id };
+    // A redo by the lead of work it was to read itself is its verdict on it,
+    // unless it took the work already, or a person has asked for more since.
+    const leadSendsBack = (run: Run) => run.leadRead === "due" && run.leadReadAt !== null && spine.runs.mergeOf(run.id) === null
+      && !deps.personSpokeSince(run.requester?.threadId ?? fromThreadId, run.leadReadAt);
     // A run that starts now meets this check when its thread is opened.
     const refused = waitOn && target ? deps.handoffRefusal(from, target) : null;
     if (refused) return reply(403, { error: refused });
-    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (run) => workSoFar(spine, run)) : null;
+    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (run) => workSoFar(spine, run, leadSendsBack(run))) : null;
     if (redo && !redo.ok) return reply(409, { error: redo.error });
+    const sentBack = redo && leadSendsBack(redo.value.run) ? redo.value.run.id : null;
+    // Kept once the redo is a run, not when it was only asked for.
+    const noteSentBack = () => { if (sentBack) spine.runs.setLeadRead(sentBack, "sent_back"); };
     if (redo) {
       const settled = settledForRedo(spine, redo.value.run, request.brief.decisions);
       if (!settled.ok) return reply(409, { error: settled.error });
@@ -642,6 +652,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         const run = spine.runs.atomic(() => {
           const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
           const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() });
+          noteSentBack();
           spine.chains.giveNotes(waiting.id, notes);
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, waiting.id);
           const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}), ...(held ? { held: true as const } : {}), ...(ownChat ? { ownChat: true as const } : {}) };
@@ -674,6 +685,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
           const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
           runRole = roleId;
           runId = spine.delegations.open({ ...runFields, botId: worker.id, threadId: task.threadId, ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() }).id;
+          noteSentBack();
           spine.chains.giveNotes(runId, notes);
           // The worker's engine starts in the workspace, never its bot's folder.
           if (workspace) deps.pinWorkingFolder?.(worker.id, task.threadId, spine.gitKind.pathOf(workspace.id));

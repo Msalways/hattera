@@ -146,7 +146,9 @@ const DELEGATIONS_FILE = join(DATA_DIR, "delegations.json");
 const RECEIPTS_FILE = join(DATA_DIR, "delegation-receipts.json");
 const MAX_RECEIPTS = 100;
 const RECEIPT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
-const RESULT_MAX_CHARS = 4_000;
+/** Room for a whole report with the change it shows (workspaces/work-shown.ts):
+ * a cut inside a change would read as all of it. */
+const RESULT_MAX_CHARS = 8_000;
 
 /** A busy handoff's delivery window. An available target may still pick up
  * an overdue item. At restart, elapsed windows are renewed before any boot
@@ -1041,7 +1043,7 @@ export function buildDelegationRevivalPrompt(targetName: string): string {
   return [
     "[A delegated task just completed]",
     `The task you delegated to @${targetName} has finished, and their reply is now in this conversation.`,
-    "Pick the work back up: review the reply, then answer the user with the outcome — lead with the concrete result and say what happens next. Hand out more work only for what the user asked for and does not have yet; what goes beyond that, tell them, and they decide. Do not re-delegate the same task.",
+    "Pick the work back up: review the reply, then answer the user with the outcome — lead with the concrete result and say what happens next. Hand out more work only for what the user asked for and does not have yet; what goes beyond that, tell them, and they decide. Do not hand out the same task again, unless what came back is not what was asked.",
   ].join("\n\n");
 }
 

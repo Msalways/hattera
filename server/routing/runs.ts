@@ -208,6 +208,9 @@ export interface Run {
   brief: RunBrief | null;
   /** The delivered run this run fixes (0084), or null. */
   fixesRunId: string | null;
+  /** The lead reads this work itself (0115): due, or sent back by it. */
+  leadRead: LeadRead | null;
+  leadReadAt: number | null;
   /** The low-risk sampling decision (D6, 0084), taken once when the run
    * settled at low risk with a lasting result: the rate then in force and
    * whether it was drawn. Null when none was taken. */
@@ -215,6 +218,8 @@ export interface Run {
   /** The owner marked the delivered result wrong (0084), or null. */
   markedWrong: { reason: string; at: number } | null;
 }
+
+export type LeadRead = "due" | "sent_back";
 
 /** A low-risk sampling decision as a run keeps it. */
 export interface RunSample {
@@ -357,6 +362,8 @@ export interface RunStore {
   /** Records the run's low-risk sampling decision (D6), once: a second
    * call leaves the first decision as it is and returns it. */
   recordSample(id: string, sample: RunSample): RunSample;
+  /** The lead is to read this work, or had it done again (0115). */
+  setLeadRead(id: string, state: LeadRead): void;
   /** Whether a review of the run's work passed that another bot than its
    * makers did (0110): the one answer for work that changed its own checks. */
   reviewedByAnother(run: Pick<Run, "id" | "reviewState">): boolean;
@@ -489,6 +496,8 @@ export interface RunRow {
   fixes_run_id?: string | null;
   sample_rate?: number | null;
   sampled?: number | null;
+  lead_read?: LeadRead | null;
+  lead_read_at?: number | null;
   wrong_reason?: string | null;
   wrong_at?: number | null;
 }
@@ -546,6 +555,8 @@ export function toRun(row: RunRow): Run {
     brief: row.brief_json == null ? null : JSON.parse(row.brief_json) as RunBrief,
     // Absent before 0084: no fix, no sampling decision, not marked wrong.
     fixesRunId: row.fixes_run_id ?? null,
+    leadRead: row.lead_read ?? null,
+    leadReadAt: row.lead_read_at ?? null,
     sample: row.sample_rate == null || row.sampled == null ? null : { rate: Number(row.sample_rate), sampled: Number(row.sampled) === 1 },
     markedWrong: row.wrong_reason == null || row.wrong_at == null ? null : { reason: row.wrong_reason, at: Number(row.wrong_at) },
   };
@@ -903,6 +914,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       });
     },
     atomic: (work) => inTransaction(db, work),
+    setLeadRead(id, state) {
+      inTransaction(db, () => {
+        db.prepare("UPDATE runs SET lead_read = ?, lead_read_at = ?, updated_at = ? WHERE id = ?").run(state, now(), now(), id);
+        announce(id);
+      });
+    },
     recordSample(id, sample) {
       if (!Number.isFinite(sample.rate) || sample.rate < 0 || sample.rate > 1) throw new Error("A sampling rate is a share from 0 to 1.");
       return inTransaction(db, () => {

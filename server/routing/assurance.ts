@@ -112,16 +112,17 @@ export function reviewPossible(run: { parentRunId: string | null; assurance: Ass
  *   results or the risk raised is above that.
  * - Normal risk, where the policy asks for a review of a lasting change. High
  *   risk, and a policy that always asks, stay as they are.
- * - A first try that says it is done: what was sent back once is read again.
+ * - A first try that says it is done: what was sent back once, or fixes work
+ *   that was already delivered, is read by another bot.
  * - Another bot than its maker asked for it, and its report holds the whole
  *   change. A change too long for that, or one Hattera cannot show all of,
  *   would have to be opened first.
  * - The project's tests ran on this very commit and passed, they cover it, and
  *   the work changed nothing of what judges it. */
-export function leadReads(run: Pick<Run, "botId" | "requester" | "previousRunId" | "reviewGroupId" | "risk">, result: DelegatedResult | null, step: AssuranceStep, level: Level | null): boolean {
+export function leadReads(run: Pick<Run, "botId" | "requester" | "previousRunId" | "fixesRunId" | "reviewGroupId" | "risk">, result: DelegatedResult | null, step: AssuranceStep, level: Level | null): boolean {
   if (level !== "easy" && level !== "very_easy") return false;
   if (run.risk.level !== "normal" || step.review !== "lasting") return false;
-  if (run.previousRunId !== null || run.reviewGroupId || result?.status !== "done") return false;
+  if (run.previousRunId !== null || run.fixesRunId !== null || run.reviewGroupId || result?.status !== "done") return false;
   if (!run.requester || !run.botId || run.requester.botId === run.botId) return false;
   const stamp = result.workspace;
   if (!stamp?.patch || stamp.purpose !== "slice") return false;

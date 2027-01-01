@@ -1949,6 +1949,8 @@ describe("easy work that the lead reads itself", () => {
     expect(payloadOf(spine, `wake:${run.id}`)).not.toHaveProperty("chain");
     expect(settled?.reply).toContain("-a\n+b");
     expect(settled?.reply).toContain(`You are its reader. Compare the change with what you asked`);
+    expect(settled!.reply.indexOf("You are its reader")).toBeLessThan(settled!.reply.indexOf("-a\n+b"));
+    expect(run).toMatchObject({ leadRead: "due", leadReadAt: expect.any(Number) });
     expect(spine.chains.integrateRefusal(run)).toBeNull();
   });
 
@@ -1961,6 +1963,31 @@ describe("easy work that the lead reads itself", () => {
     const { run, settled } = executor(spine, shown, { level: "easy" });
     expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", sampled: true, risk: "normal" });
     expect(settled?.reply).toContain("easy work that the lead could read itself: sampled for review");
+  });
+
+  it("counts what the lead sends back as found wrong, for the record and for who does it next", () => {
+    const spine = openPassed();
+    writeSampleRate(spine.hdb.db, 0);
+    const { run } = executor(spine, shown, { level: "easy" });
+    const outcome = () => matchOutcome(spine.runs.get(run.id)!, readMatchFacts(spine.hdb.db))?.outcome;
+    expect(outcome()).toBe("passed");
+    expect(workSoFar(spine, spine.runs.get(run.id)!)).toHaveProperty("stands");
+    // While the redo is only being routed, and after it is a run.
+    expect(workSoFar(spine, spine.runs.get(run.id)!, true)).toMatchObject({ fix: { runId: run.id } });
+    spine.runs.setLeadRead(run.id, "sent_back");
+    expect(outcome()).toBe("reworked");
+    expect(workSoFar(spine, spine.runs.get(run.id)!)).toMatchObject({ fix: { runId: run.id } });
+  });
+
+  it("gives drawn easy work back to the lead when no second bot can be had, and never holds it longer than ordinary work", () => {
+    const spine = openPassed();
+    writeSampleRate(spine.hdb.db, 1);
+    const { run } = executor(spine, shown, { level: "easy" });
+    spine.chains.nobodyToReview(run.id, "no_reviewer", "no other bot is bound", false);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", unreviewedFor: "no_reviewer" });
+    expect(spine.runs.get(run.id)).toMatchObject({ leadRead: "due" });
+    expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
+    expect((payloadOf(spine, `chain_end:${run.id}`) as unknown as ChainEndWake).report).toContain(`You are its reader.`);
   });
 
   it("sends a second bot when only the worker says that the tests passed", () => {

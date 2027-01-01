@@ -6,6 +6,17 @@ export interface ReplayEntry {
   text: string;
 }
 
+/** The teammate reports this turn is the first to carry: those after the last
+ * turn but one of the conversation's own bot ended, so that one which arrived
+ * while the last turn ran counts too. They are what the turn is about, and
+ * nothing else brings them: a replay may shorten history, never these. */
+export function freshReports(messages: readonly (ReplayEntry & { keep?: boolean; turnId?: string })[]): ReadonlySet<string> {
+  const own = (message: (typeof messages)[number]) => message.role === "assistant" && !message.keep;
+  const last = messages.findLast(own);
+  const before = last ? messages.findLastIndex((message) => own(message) && (last.turnId === undefined ? message !== last : message.turnId !== last.turnId)) : -1;
+  return new Set(messages.slice(before + 1).filter((message) => message.keep).map((message) => message.id));
+}
+
 export interface CompactionRecord {
   /** Empty means keep everything after foldedThroughId (manual full fold). */
   firstKeptId: string;
@@ -47,10 +58,11 @@ export function boundedContextText(text: string, limit: number): string {
 }
 
 /** Without `budgetBytes` a summary comes on top of the default, less what a
- * small one takes, so a longer summary never costs a recent message. */
+ * small one takes, so a longer summary never costs a recent message. `fresh`
+ * (freshReports) goes in whole, on top of the budget. */
 export function selectReplay(
   history: readonly ReplayEntry[],
-  options: { budgetBytes?: number; maxMessages?: number; excludedIds?: ReadonlySet<string>; compaction?: CompactionRecord & { id: string } } = {},
+  options: { budgetBytes?: number; maxMessages?: number; excludedIds?: ReadonlySet<string>; compaction?: CompactionRecord & { id: string }; fresh?: ReadonlySet<string> } = {},
 ): { transcript: ReplayEntry[]; representedIds: string[]; dropped: number; compacted: number; shortened: string[] } {
   const budget = options.budgetBytes ?? DEFAULT_REBUILD_BYTES;
   const maxMessages = options.maxMessages ?? 40;
@@ -82,11 +94,20 @@ export function selectReplay(
   }
   const kept: ReplayEntry[] = [];
   const shortened: string[] = [];
-  for (let i = entries.length - 1; i >= 0 && kept.length < maxMessages; i--) {
+  let others = 0;
+  let full = false;
+  for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!;
-    if (available <= 16) break;
+    if (options.fresh?.has(entry.id)) {
+      kept.unshift(entry);
+      representedIds.push(entry.id);
+      continue;
+    }
+    if (full || others >= maxMessages) continue;
+    if (available <= 16) { full = true; continue; }
     const size = Buffer.byteLength(entry.text) + 16;
-    if (size > available && kept.length) break;
+    if (size > available && others) { full = true; continue; }
+    others += 1;
     const text = size > available ? boundedContextText(entry.text, available - 16) : entry.text;
     if (text !== entry.text) shortened.push(entry.id);
     kept.unshift({ ...entry, text });
