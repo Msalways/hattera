@@ -42,6 +42,8 @@ interface SavedServer {
   type?: string;
   auth?: "signed-in" | "needs-sign-in";
   headerKeys?: string[];
+  /** the organization has not approved it, so no bot gets it */
+  managedBy?: string;
 }
 
 /** The app a saved server belongs to, by its address and never by its name. */
@@ -61,9 +63,9 @@ export function directAppOf(server: { url?: string; type?: string }): DirectApp 
 export const hasOwnKey = (server: SavedServer): boolean =>
   server.headerKeys?.some((key) => key.toLowerCase() === "authorization") ?? false;
 
-/** On, and there is something to get in with. */
+/** On, allowed, and there is something to get in with. */
 export const isDirectConnected = (server: SavedServer): boolean =>
-  Boolean(server.enabled) && (server.auth === "signed-in" || (server.auth === undefined && hasOwnKey(server)));
+  Boolean(server.enabled) && !server.managedBy && (server.auth === "signed-in" || (server.auth === undefined && hasOwnKey(server)));
 
 /** The saved server an app's card speaks for: one that works before one that
  * does not. Any other stays in the list of MCP servers. */

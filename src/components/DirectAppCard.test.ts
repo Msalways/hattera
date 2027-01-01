@@ -123,6 +123,8 @@ describe.each(DIRECT_APPS.map((app) => [app.label, app] as const))("Connecting %
     for (const [answered, reason] of [
       [() => ({ ok: false, error: "The server did not answer in time." }), "The server did not answer in time."],
       // the test itself refused, and a proxy's reason that has no period of its own
+      // the app refuses the sign-in it just gave: no longer a wish to sign in, a failure
+      [() => ({ ok: false, auth: "required", error: "This server needs you to sign in." }), "This server needs you to sign in."],
       [() => Promise.reject(new Error("Two MCP connection tests are already running.")), "Two MCP connection tests are already running."],
       [() => Promise.reject(new Error("504 Gateway Timeout")), "504 Gateway Timeout."],
     ] as const) {
@@ -211,10 +213,20 @@ describe("App cards that share one page", () => {
   it("says that a sign-in ended, and Connect renews it", async () => {
     list = [saved(first, { enabled: true, auth: "needs-sign-in" })];
     await open(first);
-    expect(cards(first)[0]!.textContent).toContain("Authorization expired");
+    expect(cards(first)[0]!.textContent).toContain("Needs sign-in");
     await press(first, "Connect");
     expect(fixture.runMcpSignIn).toHaveBeenCalledOnce();
     expect(list).toHaveLength(1);
+  });
+
+  it("does not stay on when a renewed sign-in brings no tools", async () => {
+    list = [saved(first, { enabled: true, auth: "needs-sign-in" })];
+    await open(first);
+    await press(first, "Connect");
+    await answer({ ok: false, error: "The server did not answer in time." });
+    expect(list[0]!.enabled).toBe(false);
+    expect(alerts(first)[0]).toContain("Please connect again");
+    expect(button(first, "Connect").disabled).toBe(false);
   });
 
   it("offers a retry when the list could not be read, and no Connect", async () => {
@@ -228,6 +240,23 @@ describe("App cards that share one page", () => {
     fixture.config = { managedPolicy: { mcp: { allowCustom: false, allowlist: [] } } };
     await open(first);
     expect(button(first, "Connect").disabled).toBe(true);
+    expect(cards(first)[0]!.textContent).toContain("only MCP servers your organization has approved");
+  });
+
+  it("says that the organization blocks a server, and does not call it connected", async () => {
+    list = [{ ...saved(first, { enabled: true, auth: "signed-in" }), managedBy: "Acme" } as Saved];
+    await open(first);
+    expect(button(first, "Connect").disabled).toBe(true);
+    expect(cards(first)[0]!.textContent).toContain("Not approved by Acme");
+    expect(cards(first)[0]!.querySelector('[aria-label="Connected"]')).toBeNull();
+  });
+
+  it("says what an app asks for before the sign-in, where there is something to know", async () => {
+    const whop = DIRECT_APPS.find((app) => app.slug === "whop")!;
+    await open(whop, first);
+    expect(cards(whop)[0]!.textContent).toContain("no API key needed");
+    expect(cards(whop)[0]!.textContent).toContain("admin access across businesses");
+    expect(cards(first)[0]!.querySelector("details")).toBeNull();
   });
 });
 

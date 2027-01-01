@@ -667,8 +667,12 @@ export function PluginsPanel() {
   const isConnected = (slug: string) => hasComposioAccount(slug) || directlyConnected(slug);
   /** Which of its two cards an app has. Whoever connected it through Composio, or
    * is in the middle of that, keeps that card. */
-  const connectsDirectly = (slug: string) => directAppBySlug(slug) !== undefined
-    && !hasComposioAccount(slug) && !status[slug]?.pending && !throughComposio.includes(slug);
+  const connectsDirectly = (slug: string) => {
+    if (!directAppBySlug(slug)) return false;
+    // its sign-in is open on this card, so the card stays
+    if (connections.signingIn !== null && directServer(slug)?.name === connections.signingIn) return true;
+    return !hasComposioAccount(slug) && !status[slug]?.pending && !throughComposio.includes(slug);
+  };
   const filter: AppsFilter = surface === "mcp" ? "mcp" : tab === "connected" ? "connected" : "all";
   // Connected apps lead the grid, so the ones you use are never a scroll away.
   // After them come the apps that connect right here, with nothing to set up first.
@@ -681,8 +685,6 @@ export function PluginsPanel() {
   // Nothing is missing before both lists were read.
   const connectedPhase = connections.servers !== null ? inventoryPhase : connections.error ? "error" : "loading";
   const connectedEmptyCopy = connectedInventoryCopy(connectedPhase);
-  // A server its app's card speaks for is not listed a second time below.
-  const shownOnCards = new Set(visible.filter((card) => connectsDirectly(card.slug)).flatMap((card) => directServer(card.slug)?.name ?? []));
   const close = () => dispatch({ type: "togglePlugins", open: false });
   // Only worth saying once an app is actually connected and reachable.
   const setupNotice = connectorSetupNotice({ configured, stale, setup, remoteClient });
@@ -709,12 +711,26 @@ export function PluginsPanel() {
   const categoryCards = inCategoryView ? visible.filter((card) => inCategory(card, category)) : visible;
   // the unfiltered, unsearched view stacks sections; any narrowing shows one list
   const sectioned = filter === "all" && !search && category === null;
-  const sections = sectioned ? catalogSections(visible, isConnected, ranked.inline) : [];
+  const sections = (sectioned ? catalogSections(visible, isConnected, ranked.inline) : [])
+    .map((section) => ({ ...section, shown: section.kind === "connected" ? section.cards.slice(0, CATEGORY_SECTION_SIZE) : section.cards }));
   const allSection = sections.find((section) => section.kind === "all");
   const listCards = sectioned ? allSection?.cards ?? [] : categoryCards;
   const allCapped = sectioned && !showAllApps && listCards.length > APPS_PREVIEW_COUNT;
   const allShown = allCapped ? listCards.slice(0, APPS_PREVIEW_COUNT) : listCards;
   const connectedCards = allCards.filter((card) => isConnected(card.slug));
+  const drawnDirectly = new Set((filter === "mcp" ? [] : [...sections.filter((section) => section.kind !== "all").flatMap((section) => section.shown), ...allShown])
+    .map((card) => card.slug).filter(connectsDirectly));
+  // A server whose app's card is on screen is not listed a second time below. One
+  // that the organization blocks is: its row says so and can sign out.
+  const shownOnCards = new Set([...drawnDirectly].flatMap((slug) => {
+    const server = directServer(slug);
+    return server && !server.managedBy ? [server.name] : [];
+  }));
+  const listsServers = filter !== "connected" && category === null;
+  // What went wrong is said by the server list and by the app's card. Where
+  // neither is on screen, it is said here.
+  const listProblem = connections.servers === null && !listsServers ? connections.error : null;
+  const appProblem = connections.appError && !drawnDirectly.has(connections.appError.slug) ? connections.appError : null;
   const pickCategory = (next: string | null) => {
     setCategory(next);
     setTab("marketplace");
@@ -924,6 +940,13 @@ export function PluginsPanel() {
             />
           )}
           {error && <div role="alert" className="mb-3 rounded-xl bg-danger/10 px-3 py-2 text-[12px] text-danger">{typeof error === "string" ? error : t(error.key)}</div>}
+          {appProblem && <div role="alert" className="mb-3 rounded-xl bg-danger/10 px-3 py-2 text-[12px] text-danger">{directAppBySlug(appProblem.slug)?.label}: {appProblem.text}</div>}
+          {listProblem && (
+            <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-xl bg-danger/10 px-3 py-2 text-[12px] text-danger">
+              <span>{typeof listProblem === "string" ? listProblem : t(listProblem.key, listProblem.params)}</span>
+              <button type="button" onClick={() => void connections.load()} className="shrink-0 font-medium underline underline-offset-2">{t("connectors.action.retry")}</button>
+            </div>
+          )}
 
           {filter !== "mcp" && (
             <div data-apps-grid className="@container flex flex-col gap-7 pt-1">
@@ -935,7 +958,7 @@ export function PluginsPanel() {
                   title={t("apps.section.connected")}
                   viewAll={section.cards.length > CATEGORY_SECTION_SIZE ? { label: t("apps.viewAll"), onClick: () => chooseFilter("connected") } : undefined}
                 >
-                  {section.cards.slice(0, CATEGORY_SECTION_SIZE).map((card) => renderTile(card))}
+                  {section.shown.map((card) => renderTile(card))}
                 </AppsSection>
               ) : (
                 <AppsSection
@@ -944,7 +967,7 @@ export function PluginsPanel() {
                   title={section.category}
                   viewAll={section.more ? { label: t("apps.viewAll"), onClick: () => pickCategory(section.category) } : undefined}
                 >
-                  {section.cards.map((card) => renderTile(card))}
+                  {section.shown.map((card) => renderTile(card))}
                 </AppsSection>
               ))}
               <AppsSection
@@ -1009,7 +1032,7 @@ export function PluginsPanel() {
             </div>
           )}
 
-          {filter !== "connected" && category === null && (
+          {listsServers && (
             <div className={cn(filter === "all" && "mt-8 border-t border-hairline/30 pt-6", filter === "mcp" && "pt-1")}>
               <McpServersPanel embedded connections={connections} hidden={filter === "all" ? shownOnCards : undefined} />
             </div>
@@ -1028,6 +1051,7 @@ export function PluginsPanel() {
           app={direct}
           icon={direct.slug === "whop" ? <WhopIcon /> : <ServiceIcon card={card} className="size-10 shrink-0 rounded-[10px]" />}
           connections={connections}
+          checking={inventoryPhase === "loading" && (cards === null || (configured && offeredByComposio(card.slug)))}
           otherWay={configured && inventoryPhase === "ready" && offeredByComposio(card.slug) ? {
             label: t("directApp.useComposio"),
             onClick: () => {

@@ -11,10 +11,12 @@ import { useStore } from "@/state/store";
 import { McpServerBots } from "./McpServerBots";
 import { McpSignInPrompt } from "./McpSignInPrompt";
 
-export function DirectAppCard({ app, icon, connections, otherWay }: {
+export function DirectAppCard({ app, icon, connections, checking = false, otherWay }: {
   app: DirectApp;
   icon: ReactNode;
   connections: McpConnections;
+  /** it is not known yet whether this app is connected another way */
+  checking?: boolean;
   /** another way to connect this app, where one is set up */
   otherWay?: { label: string; onClick: () => void };
 }) {
@@ -31,8 +33,11 @@ export function DirectAppCard({ app, icon, connections, otherWay }: {
   const result = server && probe[server.name];
   const failed = appError?.slug === app.slug ? appError.text : result && !result.ok && result.auth !== "required" ? result.error : null;
   const blurb = app.blurbKey ? t(app.blurbKey) : app.blurb;
-  const expired = Boolean(server?.enabled && server.auth === "needs-sign-in" && !signingInHere);
-  const description = expired ? t("connectors.authExpired") : blurb;
+  const needsSignIn = Boolean(server?.enabled && server.auth === "needs-sign-in" && !signingInHere);
+  const description = needsSignIn ? t("mcp.auth.needsSignIn") : blurb;
+  // Why Connect cannot be pressed, where the organization decides.
+  const blocked = server?.managedBy ? t("policy.mcpBlocked", { organization: server.managedBy })
+    : !server && restricted && policy && !policy.mcp.allowlist.length ? t("policy.mcpRestricted", { organization: policy.organizationName }) : null;
   const button = "inline-flex h-7 min-w-[64px] shrink-0 items-center justify-center gap-2 rounded-full bg-control/80 px-3 text-[13px] font-medium leading-5 text-ink";
   // the same row as every other app in the Apps list (PluginsPanel)
   return (
@@ -52,12 +57,12 @@ export function DirectAppCard({ app, icon, connections, otherWay }: {
           <button
             type="button"
             aria-label={servers === null ? undefined : t(connected ? "directApp.disconnect" : "directApp.connect", { app: app.label })}
-            disabled={busy !== null || signingIn !== null || (servers !== null && !connected && (Boolean(server?.managedBy) || (restricted && !policy?.mcp.allowlist.length)))}
+            disabled={busy !== null || signingIn !== null || (servers !== null && !connected && (checking || blocked !== null))}
             onClick={() => void (servers === null ? connections.load() : connected && server ? connections.disconnectApp(app, server) : connections.connectApp(app))}
             className={`${button} hover:bg-raised-hover disabled:opacity-40`}
           >
             {working ? <Loader2 size={14} className="animate-spin" />
-              : loading ? t("connectors.action.checking")
+              : loading || (checking && servers !== null && !connected) ? t("connectors.action.checking")
                 : servers === null ? t("connectors.action.retry")
                   : t(connected ? "connectors.disconnect" : "connectors.action.connect")}
           </button>
@@ -65,9 +70,10 @@ export function DirectAppCard({ app, icon, connections, otherWay }: {
       </div>
       {/* everything below lines up with the name, past the icon */}
       <div className="ps-[52px]">
+        {blocked && <p className="mt-1 text-[12px] text-ink-secondary">{blocked}</p>}
         {failed && <p role="alert" className="mt-1.5 text-[12px] text-danger">{failed}</p>}
         {server && <McpSignInPrompt connections={connections} server={server.name} label={app.label} />}
-        {server?.enabled && <McpServerBots bots={store.bots ?? []} server={server.name} label={app.label} onPatch={(botId, patch) => dispatch({ type: "updateBot", botId, patch })} />}
+        {server?.enabled && !server.managedBy && <McpServerBots bots={store.bots ?? []} server={server.name} label={app.label} onPatch={(botId, patch) => dispatch({ type: "updateBot", botId, patch })} />}
         {app.noticeKey && (
           <details className="mt-1 text-[12px] text-ink-secondary">
             <summary className="cursor-pointer">{t("directApp.access")}</summary>

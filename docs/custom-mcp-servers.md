@@ -30,6 +30,8 @@ line tool and no Composio account. Hattera uses the app's own hosted MCP server
 and opens the app's sign-in in your browser. After you approve, it lists the
 app's tools once and then switches the connection on. A first setup that was
 cancelled or failed stays off, and **Connect** tries again with the same entry.
+Renewing a sign-in that ended works the same way: if the app then shows no
+tools, its connection is switched off until **Connect** succeeds.
 
 Once an app is connected, **Choose bots** on its card says which bots may use it.
 No bot can until you choose one, and a bot's next task uses the choice. The app

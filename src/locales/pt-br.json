@@ -1830,11 +1830,13 @@
   "error.plain.modelSilent": "{name} não enviou nada por tempo demais. Tente novamente.",
   "error.plain.stepsRan": "As etapas anteriores já foram executadas, então peça só o que falta.",
   "directApp.useComposio": "Usar o Composio para este app",
-  "connectors.setupNeeded": "Os apps com o botão Conectar ativo se conectam aqui mesmo. Os outros, como Gmail e Slack, precisam de uma chave de projeto do Composio em Configurações → Chaves de API, ou do próprio servidor MCP, adicionado abaixo.",
-  "connectors.setupNeededRemote": "Os apps com o botão Conectar ativo se conectam aqui mesmo. Os outros precisam de uma chave de projeto do Composio nas configurações do host, ou do próprio servidor MCP, adicionado abaixo.",
+  "connectors.setupNeeded": "Os apps com o botão Conectar ativo se conectam aqui mesmo. Os outros, como Gmail e Slack, precisam de uma chave de projeto do Composio em Configurações → Chaves de API, ou do próprio servidor MCP, adicionado em “Servidores MCP”.",
+  "connectors.setupNeededRemote": "Os apps com o botão Conectar ativo se conectam aqui mesmo. Os outros precisam de uma chave de projeto do Composio nas configurações do host, ou do próprio servidor MCP, adicionado em “Servidores MCP”.",
   "directApp.connect": "Conectar {app}",
   "directApp.disconnect": "Desconectar {app}",
   "directApp.setupFailed": "Não foi possível adicionar {app}. Atualize e tente de novo.",
   "directApp.testFailed": "Login feito, mas não foi possível carregar as ferramentas de {app}: {reason} Conecte de novo para tentar outra vez.",
-  "directApp.loadingTools": "Login feito. Carregando as ferramentas de {app}…"
+  "directApp.loadingTools": "Login feito. Carregando as ferramentas de {app}…",
+  "mcp.auth.needsSignIn": "É preciso entrar",
+  "apps.filter.mcp": "Servidores MCP"
 }

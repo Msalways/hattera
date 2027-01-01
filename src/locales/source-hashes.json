@@ -1835,13 +1835,15 @@
       "error.plain.modelSilent": "8c3cf314ad9dafc7078a5975ede27f32f09e49fba781721cfa408ccca98815c1",
       "error.plain.stepsRan": "d8b3d1ef3ddb4e5de08152340430c5726e5f8cc5f5eed10b1c62973f9e8c0b67",
       "directApp.useComposio": "49665521d4198ffa69a71f24600f2668029704f2f5f7f705954b094180cbfabc",
-      "connectors.setupNeeded": "c5cccbbb2c4dd9fd1c2d3023c3b09ec44664b87421d1cffe42e3221d72f61f8f",
-      "connectors.setupNeededRemote": "7767216358827576ffae61527b7084b84fa13010ab92cffabccec244ac1bfcb0",
+      "connectors.setupNeeded": "66b7ba72e0f04e2ae473f13d68f1f307ea33b893d9538619d468ecb784a3aa02",
+      "connectors.setupNeededRemote": "549b3951fc72c96799492277bcb0afb9dcbe6dafcb81ba80135f39a95e70b0e3",
       "directApp.connect": "4c012b6f97cafce4bab20a251214381e0173ba3b41e178963075b73bb61c292f",
       "directApp.disconnect": "2b2e4602dc505c9715da47b168ef10138e03de0923feb0bbd9c335c0c5cca473",
       "directApp.setupFailed": "0d73b17864f8b116daeff5638b181a7e1678982956ddf625c1fbd5b94bca46c2",
       "directApp.testFailed": "b7b9926b757d19d327658e0f8577e54fa14fc620c7d984eed59d0ba35bbcb527",
-      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1"
+      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1",
+      "mcp.auth.needsSignIn": "1077f6b6e64aad02b8aff62ff5b14d29882a9896f639eb05124087e6b0a92571",
+      "apps.filter.mcp": "22a7559f09bf8f82c510280f934bf50db4c45cc611fd4dd47d7cbf7c7d4f5b82"
     },
     "es": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -3659,13 +3661,15 @@
       "error.plain.modelSilent": "8c3cf314ad9dafc7078a5975ede27f32f09e49fba781721cfa408ccca98815c1",
       "error.plain.stepsRan": "d8b3d1ef3ddb4e5de08152340430c5726e5f8cc5f5eed10b1c62973f9e8c0b67",
       "directApp.useComposio": "49665521d4198ffa69a71f24600f2668029704f2f5f7f705954b094180cbfabc",
-      "connectors.setupNeeded": "c5cccbbb2c4dd9fd1c2d3023c3b09ec44664b87421d1cffe42e3221d72f61f8f",
-      "connectors.setupNeededRemote": "7767216358827576ffae61527b7084b84fa13010ab92cffabccec244ac1bfcb0",
+      "connectors.setupNeeded": "66b7ba72e0f04e2ae473f13d68f1f307ea33b893d9538619d468ecb784a3aa02",
+      "connectors.setupNeededRemote": "549b3951fc72c96799492277bcb0afb9dcbe6dafcb81ba80135f39a95e70b0e3",
       "directApp.connect": "4c012b6f97cafce4bab20a251214381e0173ba3b41e178963075b73bb61c292f",
       "directApp.disconnect": "2b2e4602dc505c9715da47b168ef10138e03de0923feb0bbd9c335c0c5cca473",
       "directApp.setupFailed": "0d73b17864f8b116daeff5638b181a7e1678982956ddf625c1fbd5b94bca46c2",
       "directApp.testFailed": "b7b9926b757d19d327658e0f8577e54fa14fc620c7d984eed59d0ba35bbcb527",
-      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1"
+      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1",
+      "mcp.auth.needsSignIn": "1077f6b6e64aad02b8aff62ff5b14d29882a9896f639eb05124087e6b0a92571",
+      "apps.filter.mcp": "22a7559f09bf8f82c510280f934bf50db4c45cc611fd4dd47d7cbf7c7d4f5b82"
     },
     "fr": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -5483,13 +5487,15 @@
       "error.plain.modelSilent": "8c3cf314ad9dafc7078a5975ede27f32f09e49fba781721cfa408ccca98815c1",
       "error.plain.stepsRan": "d8b3d1ef3ddb4e5de08152340430c5726e5f8cc5f5eed10b1c62973f9e8c0b67",
       "directApp.useComposio": "49665521d4198ffa69a71f24600f2668029704f2f5f7f705954b094180cbfabc",
-      "connectors.setupNeeded": "c5cccbbb2c4dd9fd1c2d3023c3b09ec44664b87421d1cffe42e3221d72f61f8f",
-      "connectors.setupNeededRemote": "7767216358827576ffae61527b7084b84fa13010ab92cffabccec244ac1bfcb0",
+      "connectors.setupNeeded": "66b7ba72e0f04e2ae473f13d68f1f307ea33b893d9538619d468ecb784a3aa02",
+      "connectors.setupNeededRemote": "549b3951fc72c96799492277bcb0afb9dcbe6dafcb81ba80135f39a95e70b0e3",
       "directApp.connect": "4c012b6f97cafce4bab20a251214381e0173ba3b41e178963075b73bb61c292f",
       "directApp.disconnect": "2b2e4602dc505c9715da47b168ef10138e03de0923feb0bbd9c335c0c5cca473",
       "directApp.setupFailed": "0d73b17864f8b116daeff5638b181a7e1678982956ddf625c1fbd5b94bca46c2",
       "directApp.testFailed": "b7b9926b757d19d327658e0f8577e54fa14fc620c7d984eed59d0ba35bbcb527",
-      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1"
+      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1",
+      "mcp.auth.needsSignIn": "1077f6b6e64aad02b8aff62ff5b14d29882a9896f639eb05124087e6b0a92571",
+      "apps.filter.mcp": "22a7559f09bf8f82c510280f934bf50db4c45cc611fd4dd47d7cbf7c7d4f5b82"
     },
     "hi": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -7307,13 +7313,15 @@
       "error.plain.modelSilent": "8c3cf314ad9dafc7078a5975ede27f32f09e49fba781721cfa408ccca98815c1",
       "error.plain.stepsRan": "d8b3d1ef3ddb4e5de08152340430c5726e5f8cc5f5eed10b1c62973f9e8c0b67",
       "directApp.useComposio": "49665521d4198ffa69a71f24600f2668029704f2f5f7f705954b094180cbfabc",
-      "connectors.setupNeeded": "c5cccbbb2c4dd9fd1c2d3023c3b09ec44664b87421d1cffe42e3221d72f61f8f",
-      "connectors.setupNeededRemote": "7767216358827576ffae61527b7084b84fa13010ab92cffabccec244ac1bfcb0",
+      "connectors.setupNeeded": "66b7ba72e0f04e2ae473f13d68f1f307ea33b893d9538619d468ecb784a3aa02",
+      "connectors.setupNeededRemote": "549b3951fc72c96799492277bcb0afb9dcbe6dafcb81ba80135f39a95e70b0e3",
       "directApp.connect": "4c012b6f97cafce4bab20a251214381e0173ba3b41e178963075b73bb61c292f",
       "directApp.disconnect": "2b2e4602dc505c9715da47b168ef10138e03de0923feb0bbd9c335c0c5cca473",
       "directApp.setupFailed": "0d73b17864f8b116daeff5638b181a7e1678982956ddf625c1fbd5b94bca46c2",
       "directApp.testFailed": "b7b9926b757d19d327658e0f8577e54fa14fc620c7d984eed59d0ba35bbcb527",
-      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1"
+      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1",
+      "mcp.auth.needsSignIn": "1077f6b6e64aad02b8aff62ff5b14d29882a9896f639eb05124087e6b0a92571",
+      "apps.filter.mcp": "22a7559f09bf8f82c510280f934bf50db4c45cc611fd4dd47d7cbf7c7d4f5b82"
     },
     "ja": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -10321,8 +10329,8 @@
       "connectors.tab.connected": "22965568d22a14ee17af055d2870b50afcfe9fd94a83eec3196e266932297bb2",
       "connectors.searchPlaceholder": "a10a36fa109818bee2cb638ae0fe9d5a39559fb6ed84053eaa999595ab9d7c75",
       "connectors.notConfigured": "5124e1a0cae6cbd2ab783e2e25132751c0777dba91042e1e4268495eb84a8249",
-      "connectors.setupNeeded": "c5cccbbb2c4dd9fd1c2d3023c3b09ec44664b87421d1cffe42e3221d72f61f8f",
-      "connectors.setupNeededRemote": "7767216358827576ffae61527b7084b84fa13010ab92cffabccec244ac1bfcb0",
+      "connectors.setupNeeded": "66b7ba72e0f04e2ae473f13d68f1f307ea33b893d9538619d468ecb784a3aa02",
+      "connectors.setupNeededRemote": "549b3951fc72c96799492277bcb0afb9dcbe6dafcb81ba80135f39a95e70b0e3",
       "connectors.openSettings": "ca381c1e76e681b6c18fa984a2e2fda6ed4a9f28e914f539db34a6dcb3737149",
       "connectors.perBot.title": "6889c132c8dc1089a3ad7bfa89d1c3ee9fdc7d0c7ec231225dd9371b6d348126",
       "connectors.perBot.body": "1e37a8a6e58075113cbf6a2b59aaa4190f36abcbd87de2d23e5e3abfacfb44ef",
@@ -13245,13 +13253,15 @@
       "error.plain.modelSilent": "8c3cf314ad9dafc7078a5975ede27f32f09e49fba781721cfa408ccca98815c1",
       "error.plain.stepsRan": "d8b3d1ef3ddb4e5de08152340430c5726e5f8cc5f5eed10b1c62973f9e8c0b67",
       "directApp.useComposio": "49665521d4198ffa69a71f24600f2668029704f2f5f7f705954b094180cbfabc",
-      "connectors.setupNeeded": "c5cccbbb2c4dd9fd1c2d3023c3b09ec44664b87421d1cffe42e3221d72f61f8f",
-      "connectors.setupNeededRemote": "7767216358827576ffae61527b7084b84fa13010ab92cffabccec244ac1bfcb0",
+      "connectors.setupNeeded": "66b7ba72e0f04e2ae473f13d68f1f307ea33b893d9538619d468ecb784a3aa02",
+      "connectors.setupNeededRemote": "549b3951fc72c96799492277bcb0afb9dcbe6dafcb81ba80135f39a95e70b0e3",
       "directApp.connect": "4c012b6f97cafce4bab20a251214381e0173ba3b41e178963075b73bb61c292f",
       "directApp.disconnect": "2b2e4602dc505c9715da47b168ef10138e03de0923feb0bbd9c335c0c5cca473",
       "directApp.setupFailed": "0d73b17864f8b116daeff5638b181a7e1678982956ddf625c1fbd5b94bca46c2",
       "directApp.testFailed": "b7b9926b757d19d327658e0f8577e54fa14fc620c7d984eed59d0ba35bbcb527",
-      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1"
+      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1",
+      "mcp.auth.needsSignIn": "1077f6b6e64aad02b8aff62ff5b14d29882a9896f639eb05124087e6b0a92571",
+      "apps.filter.mcp": "22a7559f09bf8f82c510280f934bf50db4c45cc611fd4dd47d7cbf7c7d4f5b82"
     },
     "zh": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -15930,13 +15940,15 @@
       "error.plain.modelSilent": "8c3cf314ad9dafc7078a5975ede27f32f09e49fba781721cfa408ccca98815c1",
       "error.plain.stepsRan": "d8b3d1ef3ddb4e5de08152340430c5726e5f8cc5f5eed10b1c62973f9e8c0b67",
       "directApp.useComposio": "49665521d4198ffa69a71f24600f2668029704f2f5f7f705954b094180cbfabc",
-      "connectors.setupNeeded": "c5cccbbb2c4dd9fd1c2d3023c3b09ec44664b87421d1cffe42e3221d72f61f8f",
-      "connectors.setupNeededRemote": "7767216358827576ffae61527b7084b84fa13010ab92cffabccec244ac1bfcb0",
+      "connectors.setupNeeded": "66b7ba72e0f04e2ae473f13d68f1f307ea33b893d9538619d468ecb784a3aa02",
+      "connectors.setupNeededRemote": "549b3951fc72c96799492277bcb0afb9dcbe6dafcb81ba80135f39a95e70b0e3",
       "directApp.connect": "4c012b6f97cafce4bab20a251214381e0173ba3b41e178963075b73bb61c292f",
       "directApp.disconnect": "2b2e4602dc505c9715da47b168ef10138e03de0923feb0bbd9c335c0c5cca473",
       "directApp.setupFailed": "0d73b17864f8b116daeff5638b181a7e1678982956ddf625c1fbd5b94bca46c2",
       "directApp.testFailed": "b7b9926b757d19d327658e0f8577e54fa14fc620c7d984eed59d0ba35bbcb527",
-      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1"
+      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1",
+      "mcp.auth.needsSignIn": "1077f6b6e64aad02b8aff62ff5b14d29882a9896f639eb05124087e6b0a92571",
+      "apps.filter.mcp": "22a7559f09bf8f82c510280f934bf50db4c45cc611fd4dd47d7cbf7c7d4f5b82"
     },
     "zh-tw": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -18822,8 +18834,8 @@
       "connectors.tab.connected": "22965568d22a14ee17af055d2870b50afcfe9fd94a83eec3196e266932297bb2",
       "connectors.searchPlaceholder": "a10a36fa109818bee2cb638ae0fe9d5a39559fb6ed84053eaa999595ab9d7c75",
       "connectors.notConfigured": "5124e1a0cae6cbd2ab783e2e25132751c0777dba91042e1e4268495eb84a8249",
-      "connectors.setupNeeded": "c5cccbbb2c4dd9fd1c2d3023c3b09ec44664b87421d1cffe42e3221d72f61f8f",
-      "connectors.setupNeededRemote": "7767216358827576ffae61527b7084b84fa13010ab92cffabccec244ac1bfcb0",
+      "connectors.setupNeeded": "66b7ba72e0f04e2ae473f13d68f1f307ea33b893d9538619d468ecb784a3aa02",
+      "connectors.setupNeededRemote": "549b3951fc72c96799492277bcb0afb9dcbe6dafcb81ba80135f39a95e70b0e3",
       "connectors.openSettings": "ca381c1e76e681b6c18fa984a2e2fda6ed4a9f28e914f539db34a6dcb3737149",
       "connectors.perBot.title": "6889c132c8dc1089a3ad7bfa89d1c3ee9fdc7d0c7ec231225dd9371b6d348126",
       "connectors.perBot.body": "1e37a8a6e58075113cbf6a2b59aaa4190f36abcbd87de2d23e5e3abfacfb44ef",
@@ -22110,13 +22122,15 @@
       "error.plain.modelSilent": "8c3cf314ad9dafc7078a5975ede27f32f09e49fba781721cfa408ccca98815c1",
       "error.plain.stepsRan": "d8b3d1ef3ddb4e5de08152340430c5726e5f8cc5f5eed10b1c62973f9e8c0b67",
       "directApp.useComposio": "49665521d4198ffa69a71f24600f2668029704f2f5f7f705954b094180cbfabc",
-      "connectors.setupNeeded": "c5cccbbb2c4dd9fd1c2d3023c3b09ec44664b87421d1cffe42e3221d72f61f8f",
-      "connectors.setupNeededRemote": "7767216358827576ffae61527b7084b84fa13010ab92cffabccec244ac1bfcb0",
+      "connectors.setupNeeded": "66b7ba72e0f04e2ae473f13d68f1f307ea33b893d9538619d468ecb784a3aa02",
+      "connectors.setupNeededRemote": "549b3951fc72c96799492277bcb0afb9dcbe6dafcb81ba80135f39a95e70b0e3",
       "directApp.connect": "4c012b6f97cafce4bab20a251214381e0173ba3b41e178963075b73bb61c292f",
       "directApp.disconnect": "2b2e4602dc505c9715da47b168ef10138e03de0923feb0bbd9c335c0c5cca473",
       "directApp.setupFailed": "0d73b17864f8b116daeff5638b181a7e1678982956ddf625c1fbd5b94bca46c2",
       "directApp.testFailed": "b7b9926b757d19d327658e0f8577e54fa14fc620c7d984eed59d0ba35bbcb527",
-      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1"
+      "directApp.loadingTools": "165c5efa50b0c198bb8451bdef70a499e6d3bc663fff1665c6c239cf6585ebf1",
+      "mcp.auth.needsSignIn": "1077f6b6e64aad02b8aff62ff5b14d29882a9896f639eb05124087e6b0a92571",
+      "apps.filter.mcp": "22a7559f09bf8f82c510280f934bf50db4c45cc611fd4dd47d7cbf7c7d4f5b82"
     }
   }
 }

@@ -2675,11 +2675,13 @@
   "error.plain.modelSilent": "{name} 太长时间没有发送任何内容。请重试。",
   "error.plain.stepsRan": "之前的步骤已经执行，请只要求完成剩下的部分。",
   "directApp.useComposio": "此应用改用 Composio",
-  "connectors.setupNeeded": "“连接”按钮可用的应用可以直接在这里连接。其他应用（如 Gmail 和 Slack）需要在“设置 → API 密钥”中添加 Composio 项目密钥，或在下方添加它们自己的 MCP 服务器。",
-  "connectors.setupNeededRemote": "“连接”按钮可用的应用可以直接在这里连接。其他应用需要在主机设置中添加 Composio 项目密钥，或在下方添加它们自己的 MCP 服务器。",
+  "connectors.setupNeeded": "“连接”按钮可用的应用可以直接在这里连接。其他应用（如 Gmail 和 Slack）需要在“设置 → API 密钥”中添加 Composio 项目密钥，或在“MCP 服务器”中添加它们自己的 MCP 服务器。",
+  "connectors.setupNeededRemote": "“连接”按钮可用的应用可以直接在这里连接。其他应用需要在主机设置中添加 Composio 项目密钥，或在“MCP 服务器”中添加它们自己的 MCP 服务器。",
   "directApp.connect": "连接 {app}",
   "directApp.disconnect": "断开 {app}",
   "directApp.setupFailed": "无法添加 {app}。请刷新后重试。",
   "directApp.testFailed": "已登录，但无法加载 {app} 的工具：{reason} 请重新连接以重试。",
-  "directApp.loadingTools": "已登录。正在加载 {app} 的工具…"
+  "directApp.loadingTools": "已登录。正在加载 {app} 的工具…",
+  "mcp.auth.needsSignIn": "需要登录",
+  "apps.filter.mcp": "MCP 服务器"
 }

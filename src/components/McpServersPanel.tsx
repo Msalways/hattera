@@ -189,7 +189,8 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
   // write. The server applies the form's rules and adds them switched off.
   const importServers = async () => {
     if (!importText.trim()) return;
-    const generation = ++loadGeneration.current;
+    outdateReads();
+    const generation = loadGeneration.current;
     setBusy("import");
     setError(null);
     setNotice(null);
@@ -358,7 +359,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
             <button
               type="button"
               onClick={() => void load()}
-              disabled={busy !== null}
+              disabled={busy !== null || signingIn !== null}
               className="rounded-lg p-2 text-ink-secondary transition-colors hover:bg-raised hover:text-ink disabled:opacity-40"
               aria-label={t("mcp.refreshAria")}
             >
@@ -428,7 +429,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
               </button>
               <button
                 type="button"
-                disabled={busy !== null || !importText.trim()}
+                disabled={busy !== null || signingIn !== null || !importText.trim()}
                 onClick={() => void importServers()}
                 className="rounded-lg bg-accent px-3 py-2 text-[12.5px] font-medium text-accent-ink disabled:opacity-40"
               >
@@ -605,7 +606,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
               <button type="button" onClick={closeEditor} className="rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:bg-raised">{t("mcp.cancel")}</button>
               <button
                 type="button"
-                disabled={busy !== null}
+                disabled={busy !== null || signingIn !== null}
                 onClick={() => void save()}
                 className="flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-[12.5px] font-medium text-white disabled:opacity-50"
               >

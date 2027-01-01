@@ -55,7 +55,9 @@ export async function signedInToolsCheck(
   // A proxy's "504 Gateway Timeout" or a browser's "Failed to fetch" has no
   // closing period; add one so the reason does not run into the next sentence.
   const reason = (tested.error ?? "").trim();
-  return { ...tested, error: t("directApp.testFailed", { app, reason: reason && !/[.!?]$/.test(reason) ? `${reason}.` : reason }) };
+  // The sign-in just went through, so "sign in first" is no answer any more: it
+  // is a failure like the others, and has to be seen.
+  return { ok: false, error: t("directApp.testFailed", { app, reason: reason && !/[.!?]$/.test(reason) ? `${reason}.` : reason }) };
 }
 
 /** `idle`: another one is in use, so this one asks nothing of the server. */
@@ -79,7 +81,7 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
   const mounted = useRef(true);
 
   /** A change is under way: a read that is still out would bring back the old list. */
-  const outdateReads = useCallback(() => { loadGeneration.current += 1; }, []);
+  const outdateReads = useCallback(() => { loadGeneration.current += 1; setAppError(null); }, []);
   /** Take over the list that came with an answer. */
   const accept = useCallback((result: { servers?: McpServerListing[] }) => {
     setServers(result.servers ?? []);
@@ -95,6 +97,7 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
     const generation = ++loadGeneration.current;
     setBusy("load");
     setError(null);
+    setAppError(null);
     return api("/api/mcp/servers")
       .then((result) => { if (generation === loadGeneration.current) accept(result); })
       .catch((cause) => { if (generation === loadGeneration.current) setError(causeText(cause)); })
@@ -143,7 +146,11 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
           const tested = await signedInToolsCheck(server.name, app.label, api, controller.signal);
           if (controller.signal.aborted || !mounted.current) return;
           setProbe((current) => ({ ...current, [server.name]: tested }));
-          if (!tested.ok) return;
+          if (!tested.ok) {
+            // On means its tools are there. An app whose sign-in was renewed was on before.
+            if (server.enabled) accept(await api(`/api/mcp/servers/${server.name}`, { method: "PATCH", body: JSON.stringify({ enabled: false }) }));
+            return;
+          }
           await switchOn(server, result.startedOver ? { key: "mcp.auth.startedOver", params: { name: server.name } } : { key: "directApp.connected", params: { app: app.label } });
         } else setNotice({ key: result.startedOver ? "mcp.auth.startedOver" : "mcp.auth.done", params: { name: server.name } });
       } else if (result.phase !== "cancelled") {
