@@ -746,11 +746,11 @@ const toolDefinitions = (externalRuntime: boolean) => [
       additionalProperties: false,
       properties: {
         group: { type: "string", description: "The review_group label you gave the slices." },
+        run_id: { type: "string", description: "Alone, for no group: work whose report says you are its reader and that it changed tests. You read all of it, and it is right." },
         workspace_id: { type: "string", description: "The integration workspace whose head is reviewed, from your integrate result." },
         project: { type: "string", description: "Instead of workspace_id: the project's id or name; Hattera finds your integration workspace that holds the group's slices." },
         component: { type: "string", description: "With project, when it has more than one component." },
       },
-      required: ["group"],
     },
   },
   {

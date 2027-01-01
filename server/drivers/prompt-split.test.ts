@@ -1,17 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import {
-  deletePromptSplitReceipt,
-  LAUNCH_PROMPT_REUSE_MS,
-  LaunchPrompts,
-  promptHalves,
-  promptSplitFingerprints,
-  readPromptSplitReceipt,
-  splitSessionPrompt,
-  volatileContextNote,
-  withContextNote,
-  writePromptSplitReceipt,
-} from "./prompt-split.ts";
+import { CHANGED_PARTS_NOTE, LAUNCH_PROMPT_REUSE_MS, LaunchPrompts, changedPartsText, deletePromptSplitReceipt, promptHalves, promptSplitFingerprints, readPromptSplitReceipt, splitSessionPrompt, toldParts, volatileContextNote, withContextNote, writePromptSplitReceipt } from "./prompt-split.ts";
 import type { PromptSplitReceipt } from "./prompt-split.ts";
 
 describe("promptHalves", () => {
@@ -216,5 +205,35 @@ describe("splitSessionPrompt", () => {
     expect(state.text).toBe("first");
     state = splitSessionPrompt("stable rules.", "memory", state.receipt, fullSystem, "second", false, 1);
     expect(state.text).toBe(fullSystem + "\n\nsecond");
+  });
+});
+
+describe("only what changed is told again", () => {
+  const part = (id: string, text: string) => ({ id, label: id.toUpperCase(), text });
+  const before = [part("memory", " long rules about memory"), part("jobs", " none"), part("mentions", " Bea")];
+
+  it("names the changed and the gone sections, and leaves out what stands", () => {
+    const note = changedPartsText([before[0]!, part("jobs", " one job")], toldParts(before))!;
+    expect(note).toBe(`${CHANGED_PARTS_NOTE}\n\n[JOBS]\none job\n\nNo longer there: mentions.`);
+  });
+
+  it("tells a mention on every turn that has one", () => {
+    expect(changedPartsText(before, toldParts(before))).toBeNull();
+    expect(changedPartsText(before, toldParts(before), true)).toBe(`${CHANGED_PARTS_NOTE}\n\n[MENTIONS]\nBea`);
+  });
+
+  it("goes whole when it is not known what was told, or nothing of it stands", () => {
+    expect(changedPartsText(before, undefined)).toBeNull();
+    expect(changedPartsText(undefined, toldParts(before))).toBeNull();
+    expect(changedPartsText([part("jobs", " new")], toldParts([part("jobs", " old")]))).toBeNull();
+  });
+
+  it("holds over a session that keeps its own history", () => {
+    const first = splitSessionPrompt("stable", before.map((one) => one.text).join(""), null, "all", "hi", false, 0, before);
+    const now = [before[0]!, part("jobs", " one job"), before[2]!];
+    const next = splitSessionPrompt("stable", now.map((one) => one.text).join(""), first.receipt, "all", "go on", false, 0, now);
+    expect(next.text).toContain("one job");
+    expect(next.text).not.toContain("long rules about memory");
+    expect(splitSessionPrompt("stable", now.map((one) => one.text).join(""), next.receipt, "all", "again", false, 0, now).text).toBe("again");
   });
 });

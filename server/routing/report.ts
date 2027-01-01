@@ -287,7 +287,7 @@ function resultStatusOf(run: Run): string | null {
 const outcomeOf = (run: Run): ReportOutcome => ({ status: run.status, failureClass: run.failureClass, resultStatus: resultStatusOf(run) });
 /** Its work changed what judges it, did not pass what it started with, and no review by another bot passed since:
  * nothing says whether it is good. */
-const untoldIn = (reviewed: ReadonlySet<string>) => (run: Run) => run.status === "succeeded" && !(run.reviewState === "passed" && reviewed.has(run.id)) && isUnsettled((run.result as DelegatedResult | null)?.checkState);
+const untoldIn = (reviewed: ReadonlySet<string>) => (run: Run) => run.status === "succeeded" && run.leadRead !== "approved" && !(run.reviewState === "passed" && reviewed.has(run.id)) && isUnsettled((run.result as DelegatedResult | null)?.checkState);
 
 function success(firstTries: readonly Run[], noVerdict: (run: Run) => boolean): ReportSuccess {
   const firstTryDone = (run: Run) => run.status === "succeeded" && resultStatusOf(run) === "done" && !noVerdict(run);

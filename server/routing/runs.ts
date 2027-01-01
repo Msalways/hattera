@@ -208,7 +208,8 @@ export interface Run {
   brief: RunBrief | null;
   /** The delivered run this run fixes (0084), or null. */
   fixesRunId: string | null;
-  /** The lead reads this work itself (0115): due, or sent back by it. */
+  /** The lead reads this work itself (0115): due, sent back by it, or approved
+   * where it had to say so (assurance.ts testsToRead). */
   leadRead: LeadRead | null;
   /** The low-risk sampling decision (D6, 0084), taken once when the run
    * settled at low risk with a lasting result: the rate then in force and
@@ -218,7 +219,7 @@ export interface Run {
   markedWrong: { reason: string; at: number } | null;
 }
 
-export type LeadRead = "due" | "sent_back";
+export type LeadRead = "due" | "sent_back" | "approved";
 
 /** A low-risk sampling decision as a run keeps it. */
 export interface RunSample {
@@ -365,7 +366,7 @@ export interface RunStore {
   setLeadRead(id: string, state: LeadRead): void;
   /** Whether a review of the run's work passed that another bot than its
    * makers did (0110): the one answer for work that changed its own checks. */
-  reviewedByAnother(run: Pick<Run, "id" | "reviewState">): boolean;
+  reviewedByAnother(run: Pick<Run, "id" | "reviewState"> & Partial<Pick<Run, "leadRead">>): boolean;
   /** Whether the run's work changed the checks it started with (risk.ts
    * changedChecks), as its result or a merge of it showed. */
   changedChecks(run: Pick<Run, "id" | "result" | "workspaceId">): ChangedChecks | null;

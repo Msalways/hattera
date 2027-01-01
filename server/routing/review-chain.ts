@@ -144,7 +144,7 @@ import { ulid } from "../hdb/ulid.ts";
 import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
 import type { AssuranceDiversity, AssuranceStep, Level, PoolKey, RolePolicy } from "../../shared/routing.ts";
 import { isLevel } from "../../shared/routing.ts";
-import { deliveredWork, isLasting, leadReads, leadReadsLine, reviewDue } from "./assurance.ts";
+import { deliveredWork, isLasting, leadReads, leadReadsLine, reviewDue, testsToRead } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
 import { matterLines } from "./matters.ts";
@@ -220,6 +220,8 @@ export const MODEL_WAIT_MS = 30 * 60_000;
  * before it ends unreviewed as a skipped sample (R5). A sample is a
  * control, not a checking minimum: normal and high chains keep waiting. */
 export const SAMPLE_OWNER_WAIT_MS = 24 * 60 * 60_000;
+/** How long a lead has to say that work it was given to read is right. */
+export const LEAD_READS_MS = 15 * 60_000;
 /** The diff in a review bundle is cut at this many bytes. */
 export const BUNDLE_DIFF_BYTES = 40_000;
 /** The outbox target of a `start_review` row: Hattera itself. */
@@ -789,6 +791,8 @@ export interface ReviewChains {
   checkBefore(chainId: string): { step: ChainStepRow; risk: ReviewChain["risk"] } | null;
   /** Why integrate must not merge this run now, or null (C13). */
   integrateRefusal(run: Run): string | null;
+  /** The lead was given the run to read and has not had its time yet. */
+  leadStillReads(run: Run): boolean;
   /** The lead's override at integrate (D5): below high risk only (normal,
    * and a sampled low-risk review), and never while a finding that breaks
    * the brief is open (L6): that is the owner's to accept. */
@@ -1506,8 +1510,12 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     const accepted = db.prepare("SELECT 1 FROM review_answers WHERE finding_id IS NULL AND kind = 'accepted' AND by = ? AND run_id = ? AND head_sha IS ? LIMIT 1").get(OWNER_ACCEPTS, run.id, stampOfWork(run)?.headSha ?? null);
     return accepted === undefined ? changed : null;
   }
-  const heldText = (run: Run, changed: ChangedChecks) =>
-    `run ${run.id}'s work ${changed === "failed" ? "changed the checks it started with and does not pass them" : "changed, or may have changed, the checks it started with, and nothing shows that it passes them"}, and no review of it by another bot passed: only the owner can accept it, in Needs you; or redo it with previous_run`;
+  /** The lead was given it to read and may still say whether it is right; after
+   * LEAD_READS_MS without a word, the owner is asked. */
+  const leadStillReads = (run: Run) => run.leadRead === "due" && now() - run.updatedAt < LEAD_READS_MS;
+  const heldText = (run: Run, changed: ChangedChecks) => run.leadRead === "due"
+    ? `run ${run.id} changed tests that judge it, and you, its reader, have not said that it is right. Read the change, tests first; then call request_review with only run_id ${run.id}, or redo it with previous_run`
+    : `run ${run.id}'s work ${changed === "failed" ? "changed the checks it started with and does not pass them" : "changed, or may have changed, the checks it started with, and nothing shows that it passes them"}, and no review of it by another bot passed: only the owner can accept it, in Needs you; or redo it with previous_run`;
 
   /** The review turned out to be by a bot that took part in the work, or
    * nobody knows who made some of it. Its verdict is not taken and nothing of
@@ -1611,7 +1619,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     // of it is still to come. Merged work, or work whose copy is gone, waits
     // for nobody.
     const status = resultOf(run)?.status;
-    const heldNow = changed !== null && chain?.state !== "pending" && (status === "done" || status === "done_unverified")
+    const heldNow = changed !== null && chain?.state !== "pending" && !leadStillReads(run) && (status === "done" || status === "done_unverified")
       && runs.mergeOf(run.id) === null && db.prepare("SELECT 1 FROM workspaces WHERE id = ? AND state IN ('removed', 'archived')").get(run.workspaceId) === undefined;
     return { due: highOver || heldNow, breaks: [], awaits: null, tooLong: false, unreviewedFor, changedChecks: changed, ...unknown };
   }
@@ -1631,7 +1639,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const easy = asked !== null && !breaks && leadReads(run, resultOf(run), asked.step, levelOf(run)) ? sampleOf(run) : null;
         if (easy && !easy.sampled) {
           runs.setLeadRead(run.id, "due");
-          return { kind: "lead_reads" as const, line: leadReadsLine(run.id, run.brief?.brief.matters) };
+          return { kind: "lead_reads" as const, line: leadReadsLine(run.id, run.brief?.brief.matters, testsToRead(resultOf(run))) };
         }
         const due = (asked && easy ? { ...asked, sampled: true as const, why: `easy work that the lead could read itself: sampled for review, as ${rateText(easy.rate)} such results are` } : asked) ?? breaksDue(run, root?.assurance ?? null, breaks) ?? sampleDue(run, root?.assurance ?? null);
         if (!due) return null;
@@ -1828,6 +1836,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const step = last ? steps(last.id).filter((found) => found.step === "review" && found.outcome !== null).at(-1) : undefined;
       return last && step ? { step, risk: last.risk } : null;
     },
+    leadStillReads,
     integrateRefusal(run) {
       const changed = heldForChecks(run);
       return reviewRefusal(run) ?? (changed === null ? null : heldText(run, changed));
@@ -2393,7 +2402,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
       : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${ownerOnly ? ` unless the owner accepts it in Needs you${read === "high" ? "" : ` (${ownerOnly.replace(/,$/, "")})`}` : " unless you accept it with accept_review and a reason"}; you may delegate the work again with previous_run ${chain.workRunId}.`;
   const lines = [
     lead,
-    ...(leadReadsInstead(chain, chain.state, steps) ? [leadReadsLine(chain.workRunId, work?.brief?.brief.matters)] : []),
+    ...(leadReadsInstead(chain, chain.state, steps) ? [leadReadsLine(chain.workRunId, work?.brief?.brief.matters, work ? testsToRead(resultOf(work)) : null)] : []),
     ...forLeadLines(chain, blockingOpen, spent),
     ...(work && projectLine ? [projectLine(work)] : []),
     `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${!chain.sampled ? "" : isControl(chain) ? " (a sampled review of low-risk work)" : " (a sampled review: the lead could have read this work itself)"} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),

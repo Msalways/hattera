@@ -33,6 +33,8 @@ import type { DelegatedResult } from "./delegate.ts";
 import { matterLines } from "./matters.ts";
 import type { Risk } from "./risk.ts";
 import type { Run } from "./runs.ts";
+import { isUnsettled, type OwnCheckReason, type UnsettledState } from "../../shared/check-state.ts";
+import { namedFiles, ownCheckNames } from "../workspaces/check-state.ts";
 
 export { DOING_ASSURANCE, UNCHECKED_ASSURANCE };
 
@@ -118,8 +120,11 @@ export function reviewPossible(run: { parentRunId: string | null; assurance: Ass
  * - Another bot than its maker asked for it, and its report holds the whole
  *   change. A change too long for that, or one Hattera cannot show all of,
  *   would have to be opened first.
- * - The project's tests ran on this very commit and passed, they cover it, and
- *   the work changed nothing of what judges it. */
+ * - The project's tests ran on this very commit and passed, and they cover it.
+ * - Of what judges it, the work changed at most the text of tests, which is in
+ *   the report like the rest. Ordinary work does: a rename reaches its test.
+ *   Where a test is gone or off, or the command or its settings are others, a
+ *   reader of the change does not see what no longer runs. */
 export function leadReads(run: Pick<Run, "botId" | "requester" | "previousRunId" | "fixesRunId" | "reviewGroupId" | "risk">, result: DelegatedResult | null, step: AssuranceStep, level: Level | null): boolean {
   if (level !== "easy" && level !== "very_easy") return false;
   if (run.risk.level !== "normal" || step.review !== "lasting") return false;
@@ -128,12 +133,25 @@ export function leadReads(run: Pick<Run, "botId" | "requester" | "previousRunId"
   const stamp = result.workspace;
   if (!stamp?.patch || stamp.purpose !== "slice") return false;
   const state = result.checkState;
-  return state?.kind === "passed" && state.sha === stamp.headSha && state.commands.some((command) => command.kind === "test" && command.outcome === "passed")
-    && state.onlyChecks === false && !state.ownChecks && !state.notCovered && !state.coverageUnknown;
+  if (state?.kind !== "passed" && !isUnsettled(state)) return false;
+  if (state.sha !== stamp.headSha || !state.commands.some((command) => command.kind === "test" && command.outcome === "passed")) return false;
+  if (state.notCovered || state.coverageUnknown || (state.kind === "passed" && state.onlyChecks !== false)) return false;
+  const own = state.ownChecks;
+  return !own || (own.unread === undefined && own.count > 0 && own.count === own.files.length && own.files.every((file) => READABLE.has(file.why)));
 }
 
+/** What a reader of the change sees of a changed test. */
+const READABLE: ReadonlySet<OwnCheckReason> = new Set(["edited", "moved", "extended", "new"]);
+
+/** The tests the work changed and was not shown to pass as they were. Such
+ * work is held until somebody other than its maker says it is right
+ * (review-chain.ts heldForChecks): where the lead reads it, the lead. */
+export const testsToRead = (result: DelegatedResult | null): UnsettledState | null =>
+  isUnsettled(result?.checkState) ? result.checkState : null;
+
 /** What the lead is told of work it is the reader of. */
-export const leadReadsLine = (runId: string, matters?: readonly string[]): string => [
+export const leadReadsLine = (runId: string, matters?: readonly string[], changed: UnsettledState | null = null): string => [
   `No second bot reads this work: it was easy, the project's tests passed on its commit, and the whole change is in this report. You are its reader. Compare the change with what you asked before you pass it on. If it is not that, redo it with previous_run ${runId}; if you cannot tell, have a reviewer look at it with related_run ${runId}.`,
+  ...(changed ? [`It changed tests that judge it: ${namedFiles(ownCheckNames(changed.ownChecks), changed.ownChecks.count)}. ${changed.kind === "start_checks_failed" ? "With those tests as they were, it does not pass" : "Nothing shows that it passes those tests as they were"}. So read their lines first: does each still ask for what the person wants, or was it changed to let the work through? If the work and its tests are right, call request_review with only run_id ${runId} before you say it is done; until then it cannot be merged.`] : []),
   ...matterLines(matters),
 ].join("\n");
