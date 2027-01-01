@@ -21,6 +21,7 @@ import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
 import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import { handoffArgs } from "../testing/handoff-args.ts";
+import { menuNames } from "../testing/menu-names.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
 import { candidateId, leadLabel } from "./lead-routing.ts";
 
@@ -101,6 +102,7 @@ const proxyCall = async (threadId: string, name: string, args: Record<string, un
     await waitForExit(proxy, { signal: "SIGTERM" });
   }
 };
+/** Every tool a bot can reach: listed from the start, or in the menu. */
 const toolNames = async (threadId: string): Promise<string[]> => {
   await liveToken(threadId);
   const server = dumpOf(threadId)!.mcpConfig.mcpServers.agents;
@@ -111,7 +113,7 @@ const toolNames = async (threadId: string): Promise<string[]> => {
       lines.on("line", (line) => {
         const response = JSON.parse(line);
         if (response.id === 1) proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
-        if (response.id === 2) resolve(response.result.tools.map((tool: { name: string }) => tool.name));
+        if (response.id === 2) resolve(response.result.tools.flatMap((tool: { name: string; description: string }) => (tool.name === "more_tools" ? menuNames(tool.description) : [tool.name])));
       });
       proxy.once("exit", (code) => reject(new Error(`proxy exited ${code}`)));
       proxy.stderr.resume();
