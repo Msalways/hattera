@@ -222,6 +222,7 @@ const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), entries: z
   groups: poolGroups, levelText: perLevel(z.string()), groupsBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount), draft: nullable(poolDraft), keepUpToDate: z.boolean(),
   waiting: z.array(z.object({ key: poolKey, suggestedGroup: nullable(z.enum(LEVELS)), replaces: nullable(poolKey) })),
   levelChanges: z.array(z.object({ id: z.string(), at: z.number(), key: poolKey, from: nullable(z.enum(LEVELS)), to: z.enum(LEVELS), undone: z.boolean() })),
+  learnedLevels: z.array(z.object({ roleId: z.string(), level: z.enum(LEVELS), to: z.enum(LEVELS), key: poolKey, misses: z.number(), of: z.number(), at: z.number() })).optional(),
 
   leadListCap: z.number().optional(), authAutoCheck: z.boolean().optional() });
 const authCheck: z.ZodType<AuthCheckResponse> = z.object({ check: modelAuthCheck, pool });

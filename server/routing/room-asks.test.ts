@@ -72,6 +72,11 @@ describe("routing a lead's ask (1b-04)", () => {
     expect(routeAsk([builder], { difficulty: "hard", difficultyReason: "it spans three parts" }, world, roles, lead, facts))
       .toMatchObject({ ok: true, value: [{ selection: { model: "top-a" }, decision: { level: "hard", profile: { levelReason: "it spans three parts" } } }] });
     const other = { id: candidateId({ instanceId: "engine-b", model: "mid-b", variant: "" }) };
+    // Nothing judges a room's turn, so it is normal at least anyway; the open
+    // points it settles are kept with the decision.
+    const open = [{ open: "Which one?", decided: "The first." }];
+    expect(routeAsk([builder], { difficulty: "easy", difficultyReason: "small" }, world, roles, lead, facts, open))
+      .toMatchObject({ ok: true, value: [{ decision: { level: "normal", profile: { level: "easy", openPoints: 1 } } }] });
     const refused = routeAsk([builder], { selection: other }, world, roles, lead, facts);
     expect(refused).toMatchObject({ ok: false, error: expect.stringContaining("needs a reason") });
     expect(!refused.ok && refused.error).toMatch(/^Asking Builder: /);

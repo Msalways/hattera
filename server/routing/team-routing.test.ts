@@ -79,7 +79,7 @@ describe("a bot whose team does not use routing", () => {
     const { route } = running(new Set(["own"]));
     expect(chooseSessionModel("chat-1", "routed", route)).toMatchObject({ picked: true, selection: { model: "model-a" } });
     expect(chooseJobModel("job-1", "routed", { level: "easy" }, route)).toMatchObject({ picked: true });
-    expect(jobLevelOf("job-1", "routed")).toBe("easy");
+    expect(jobLevelOf("job-1", "routed")).toEqual({ said: "easy", counted: "easy" });
     expect(planRoomTurn("room", "routed", OWN, route)).toMatchObject({ selection: { model: "model-a" } });
     expect(spineChoosesTurn("chat-1", "routed", [])).toBe(true);
 

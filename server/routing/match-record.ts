@@ -10,7 +10,8 @@
 // run from before check states were kept reads as not checked, never as a
 // guess about what a check would have said.
 //
-// Nothing here picks a model, ranks one or draws a conclusion.
+// Nothing here picks a model, ranks one or draws a conclusion; the one thing
+// that does is learned-levels.ts.
 import type { DatabaseSync } from "node:sqlite";
 
 import { isUnsettled, noTestRan, UNSETTLED_KINDS, type CheckState, type UnsettledState } from "../../shared/check-state.ts";
@@ -22,6 +23,7 @@ import type { DelegatedResult } from "./delegate.ts";
 import { CHECKS_FAILED_CLASS, WORKER_FAILURE_CLASSES } from "./failures.ts";
 import { NOTHING_KNOWN, notKnown, sameModel, type NameStandsFor } from "./model-identity.ts";
 import { readTurns, reportedHere, type Independence, type Turn } from "./independence.ts";
+import type { LevelRaise } from "./levels.ts";
 import { reviewerOf } from "./makers.ts";
 import { whoMade } from "../workspaces/commit-store.ts";
 import { createRunStore, UNFINISHED, type Run } from "./runs.ts";
@@ -132,6 +134,12 @@ export interface MatchFacts {
   places: ReadonlyMap<string, { project: string; component: string }>;
   /** The level each run's work was at, by its decision. */
   levels: ReadonlyMap<string, Level>;
+  /** Where results started a run's work at a harder level, by its decision. */
+  learnedRaises: ReadonlyMap<string, Extract<LevelRaise, { because: "results" }>>;
+  /** Runs whose own review has a blocking finding that held: not taken back
+   * after the worker disputed it, not accepted as it is, and about the work,
+   * not about its brief. */
+  faultHeld: ReadonlySet<string>;
   /** When Hattera began keeping test results with a run (migration 0094);
    * null on a database from before it. */
   testsKeptSince: number | null;
@@ -298,7 +306,7 @@ export function matchRecord(runs: readonly Run[], facts: MatchFacts): MatchEntry
 }
 
 export const noMatchFacts = (): MatchFacts => ({
-  steps: new Set(), chains: new Map(), groupSentBack: new Set(), briefUnclear: new Set(), fixedLater: new Set(), turns: new Map(), tested: new Map(), merges: new Map(), copies: new Map(), places: new Map(), levels: new Map(), testsKeptSince: null, ownChecksSeenSince: null,
+  steps: new Set(), chains: new Map(), groupSentBack: new Set(), briefUnclear: new Set(), fixedLater: new Set(), turns: new Map(), tested: new Map(), merges: new Map(), copies: new Map(), places: new Map(), levels: new Map(), learnedRaises: new Map(), faultHeld: new Set(), testsKeptSince: null, ownChecksSeenSince: null,
 });
 
 /** The migration from which on it is kept. A database without it has not
@@ -367,7 +375,7 @@ export function readMatchFacts(db: DatabaseSync): MatchFacts {
     return row ? Number(row.applied_at) : null;
   };
   const copies = present.has("workspaces") && present.has("run_segments") ? readCopies(db, turns, since("0105_commit_makers")) : new Map();
-  return { steps: new Set(steps.keys()), chains, groupSentBack, briefUnclear, fixedLater, turns, tested, merges, copies, places, levels: readLevels(db), testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
+  return { steps: new Set(steps.keys()), chains, groupSentBack, briefUnclear, fixedLater, turns, tested, merges, copies, places, levels: readLevels(db), learnedRaises: readLearnedRaises(db), faultHeld: present.has("review_chains") ? readFaultHeld(db) : new Set(), testsKeptSince: since("0094_check_rounds"), ownChecksSeenSince: since(OWN_CHECKS_MIGRATION) };
 }
 
 /** The latest merge of each run's work that found so, as Needs you reads it
@@ -447,6 +455,20 @@ function readLevels(db: DatabaseSync): Map<string, Level> {
   return new Map(rows.flatMap((row) => (isLevel(row.level) ? [[row.id, row.level]] : [])));
 }
 
+function readLearnedRaises(db: DatabaseSync): MatchFacts["learnedRaises"] {
+  if (!hasColumn(db, "route_decisions", "raised_json")) return new Map();
+  const rows = db.prepare("SELECT r.id, d.raised_json AS raised FROM runs r JOIN route_decisions d ON d.id = r.route_decision_id WHERE d.raised_json IS NOT NULL").all() as Array<{ id: string; raised: string }>;
+  return new Map(rows.flatMap((row) => (JSON.parse(row.raised) as LevelRaise[]).flatMap((raise) => (raise.because === "results" ? [[row.id, raise] as const] : []))));
+}
+
+/** A group's chain is left out: whose part was at fault is not known. */
+function readFaultHeld(db: DatabaseSync): Set<string> {
+  const rows = db.prepare(`SELECT DISTINCT c.id FROM review_chains c JOIN review_findings f ON f.chain_id = c.id
+    WHERE f.severity = 'blocking' AND f.fate IN ('open', 'fixed')${hasColumn(db, "review_findings", "for_lead") ? " AND f.for_lead IS NULL" : ""}
+      ${hasColumn(db, "review_chains", "group_id") ? "AND c.group_id IS NULL" : ""}`).all() as Array<{ id: string }>;
+  return new Set(rows.map((row) => row.id));
+}
+
 const noCounts = (): MatchCounts => ({ passed: 0, failed: 0, blocked: 0, notChecked: 0, workerFailed: 0 });
 
 /** What the lead reads of an entry's past work: the counts, how many passes
@@ -466,16 +488,9 @@ export interface EntryCounts extends MatchCounts {
  * whose engine reported no one model are counted with it, and said
  * (`modelNotReported`). Null when no work of the role counts. */
 export function countsByEntry(runs: readonly Run[], record: readonly MatchEntry[], facts: Pick<MatchFacts, "turns">): (key: PoolKey, roleId: string) => EntryCounts | null {
-  const nowRuns = new Map<string, { at: number; stands: NameStandsFor }>();
-  const id = (key: PoolKey) => JSON.stringify([key.instanceId, key.model, key.variant]);
-  for (const run of runs) {
-    const ran = ranOn(run, facts);
-    if (ran.model === null) continue;
-    const entry = id({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" });
-    if ((nowRuns.get(entry)?.at ?? -Infinity) <= run.createdAt) nowRuns.set(entry, { at: run.createdAt, stands: standsFor(ran) });
-  }
+  const standsNow = modelsNow(runs, facts);
   return (key, roleId) => {
-    const stands = nowRuns.get(id(key))?.stands ?? NOTHING_KNOWN(key);
+    const stands = standsNow(key);
     const counts: EntryCounts = { ...noCounts(), passedByReviewOnly: 0, selfReviewed: 0, modelNotReported: 0 };
     let counted = false;
     for (const entry of record) {
@@ -492,6 +507,20 @@ export function countsByEntry(runs: readonly Run[], record: readonly MatchEntry[
     }
     return counted ? counts : null;
   };
+}
+
+/** The model each pool entry stands for: the one its newest run was reported
+ * to run on. */
+export function modelsNow(runs: readonly Run[], facts: Pick<MatchFacts, "turns">): (key: PoolKey) => NameStandsFor {
+  const nowRuns = new Map<string, { at: number; stands: NameStandsFor }>();
+  const id = (key: PoolKey) => JSON.stringify([key.instanceId, key.model, key.variant]);
+  for (const run of runs) {
+    const ran = ranOn(run, facts);
+    if (ran.model === null) continue;
+    const entry = id({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" });
+    if ((nowRuns.get(entry)?.at ?? -Infinity) <= run.createdAt) nowRuns.set(entry, { at: run.createdAt, stands: standsFor(ran) });
+  }
+  return (key) => nowRuns.get(id(key))?.stands ?? NOTHING_KNOWN(key);
 }
 
 /** The counts of a role's work at a level, whatever model did it; null when

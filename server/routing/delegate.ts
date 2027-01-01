@@ -20,7 +20,7 @@
 // (role-target.ts, P1-15).
 import { classifyError } from "../drivers/retry.ts";
 import { QUOTE_RULE } from "./brief-quote.ts";
-import { decisionLines, FOR_LEAD, sentDecisions, type Decision, type ForLead } from "./decisions.ts";
+import { decisionLines, FOR_LEAD, newlySettled, sentDecisions, type Decision, type ForLead } from "./decisions.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { isLevel, type Level, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
@@ -429,7 +429,19 @@ function freeze(chosen: { instanceId: string; model: string; variant?: string },
 export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "risk" | "difficulty" | "difficultyReason" | "effort" | "reason"> & {
   /** Something other than the model will judge the result (willBeJudged). */
   judged?: boolean;
+  /** The open points its brief settles. */
+  brief?: Pick<DelegateRequest["brief"], "decisions">;
 };
+
+/** How many open points count for how hard the work is. All of them, also when
+ * the same work is sent again; of a follow-up that is a new piece of work only
+ * those that are new. None for a first fix: the model that did the work does
+ * it, and what is settled for that makes it clearer, not harder. */
+function openPointsOf(request: RouteRequest, redo: Redo | undefined, checks: Pick<RouteConstraints, "fix" | "anew">): number {
+  if (checks.fix) return 0;
+  const settled = request.brief?.decisions;
+  return (redo && (checks.anew || redo.soFar.stands) ? newlySettled(redo.run.brief?.brief.decisions, settled) : settled ?? []).length;
+}
 
 /** How a run's selection was made, with the router's decision. `roleId` is
  * null for a lead's pick outside any role, decided as the general role's. */
@@ -504,7 +516,8 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
   }
   const { alongside } = requester;
   const { ownerLevel, said, ...checks } = redo ? asRatedNow(redo.soFar, request.difficulty) : {};
-  const profile = asOwnerSaid(asSaidBefore(profileOf(request), said), ownerLevel);
+  const openPoints = openPointsOf(request, redo, checks);
+  const profile = asOwnerSaid(asSaidBefore({ ...profileOf(request), ...(openPoints ? { openPoints } : {}) }, said), ownerLevel);
   const check = checkOf(related, profile.level);
   const asked: DecideRequest = {
     role: role!,

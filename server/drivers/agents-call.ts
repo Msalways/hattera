@@ -25,7 +25,7 @@ import { callRoomThreadTool } from "./room-thread-tools.ts";
 function routedReply(r: Json): string | null {
   const routed = r.routed as Json | undefined;
   return routed
-    ? `Routed to @${String(r.botName ?? "that bot")} as ${String(routed.role)} run ${String(routed.runId)}${r.state === "waiting" ? ", waiting for a free slot" : ""}. Hattera routes hand-offs to teammates with a routing role: the result wakes you here when the run ends. Finish your turn; do not check or wait for it in this turn.`
+    ? `Routed to @${String(r.botName ?? "that bot")} as ${String(routed.role)} run ${String(routed.runId)}${r.state === "waiting" ? ", waiting for a free slot" : ""}.${typeof r.levelNote === "string" ? ` ${r.levelNote}` : ""} Hattera routes hand-offs to teammates with a routing role: the result wakes you here when the run ends. Finish your turn; do not check or wait for it in this turn.`
     : null;
 }
 
@@ -876,6 +876,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     // Hattera raised the risk you set (a declared area, or the run it redoes).
     const risk = (r.risk && typeof r.risk === "object" ? r.risk : null) as Record<string, Json> | null;
     const raised = risk && ["area", "checks"].includes(String(risk.source)) ? ` Its risk is ${String(risk.level)}: ${String(risk.reason ?? "a declared risk area")}.` : "";
+    // Hattera started it at a harder level than it was given at.
+    const counted = typeof r.levelNote === "string" ? ` ${r.levelNote}` : "";
     // D7: Hattera already reviews the work this manual check is about.
     // Reviewer lookup 4.4: no bot can review this work for the lead now.
     const reviewed = `${typeof r.reviewNote === "string" ? ` ${r.reviewNote}` : ""}${typeof r.reviewerNote === "string" ? ` ${r.reviewerNote}` : ""}`;
@@ -891,18 +893,18 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       // hold.ts: every model that may do it is at its usage limit for now.
       if (typeof r.heldUntil === "string") {
         return {
-          text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every model that may do it is at its usage limit, so Hattera holds the run and starts it by itself once the limit ends, at ${r.heldUntil}. It survives a restart.${project}${raised}${grouped}${reviewed}${approval}${result} Tell the person when it starts, and finish your turn: do not check, wait or delegate it again, and do not do it yourself in its place.`,
+          text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every model that may do it is at its usage limit, so Hattera holds the run and starts it by itself once the limit ends, at ${r.heldUntil}. It survives a restart.${project}${raised}${counted}${grouped}${reviewed}${approval}${result} Tell the person when it starts, and finish your turn: do not check, wait or delegate it again, and do not do it yourself in its place.`,
         };
       }
       return {
-        text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${project}${raised}${grouped}${reviewed}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+        text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${project}${raised}${counted}${grouped}${reviewed}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
       };
     }
     const timing = r.state === "queued"
       ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
       : " It starts when this turn ends.";
     return {
-      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on model id ${String(r.modelId)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${project}${raised}${grouped}${reviewed}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on model id ${String(r.modelId)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${project}${raised}${counted}${grouped}${reviewed}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
     };
   }
   if (name === "list_runs") {

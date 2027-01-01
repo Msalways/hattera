@@ -18,6 +18,7 @@
 // Who does the job, and on which model, is decided elsewhere: this module
 // only says which thread it runs in, whatever the engine or the kind of work.
 import { DEFAULT_LEVEL, type Level } from "../shared/routing.ts";
+import { withOpenPoints } from "./routing/levels.ts";
 import { escapeNotes } from "./peer-provenance.ts";
 import type { RoomHandoff } from "./room-handoffs.ts";
 
@@ -52,6 +53,16 @@ export function jobMove(thread: { archived: boolean; level: Level | null; wider:
   if (thread.archived) return "archived";
   if (thread.wider) return "access";
   return asked !== undefined && thread.level !== null && thread.level !== asked ? "level" : null;
+}
+
+/** How hard a request for a job that has a thread is, to compare with the work
+ * that thread's model was chosen for. Open points make it normal at least, but
+ * not when it sends the same job back: the bot that did it goes on with it, in
+ * the chat it did it in. */
+export function askedLevel(ask: { level?: Level; openPoints: number; rework: boolean }, job: { said: Level; counted: Level } | null): Level | undefined {
+  if (ask.level !== undefined && ask.level === job?.said && (ask.rework || !ask.openPoints)) return job.counted;
+  if (ask.rework || !ask.openPoints) return ask.level;
+  return withOpenPoints(ask.level ?? job?.counted ?? DEFAULT_LEVEL, ask.openPoints);
 }
 
 /** The level a routed pick was made for, when nobody said one. */
