@@ -2329,6 +2329,7 @@
   "mcp.err.nameAndUrl": "请输入服务器名称及完整的 http:// 或 https:// 网址。",
   "mcp.headersSaved": "已保存标头：{keys}",
   "mcp.oauth.device": "使用在应用页面上输入的代码登录，无需重定向",
+  "mcp.oauth.hintDevice": "仅适用于使用预先注册的应用登录的服务器。请在注册该应用的地方允许其使用代码登录（设备流程）。这样这里就不需要客户端密钥。",
   "mcp.claude.title": "同时使用我的 Claude Code MCP 服务器",
   "mcp.claude.desc": "关闭：Claude 机器人只能使用在此页面上为它选择的服务器，以及各自项目的 .mcp.json。打开：所有 Claude 机器人每次发送消息时，也会使用你 Claude Code 设置中的所有 MCP 服务器与连接器，就像 Codex 机器人会读取你的 Codex 设置一样。工具越多，每则消息使用的权杖也越多；除非有需要，否则请保持关闭。",
   "mcp.claude.aria": "使用我的 Claude Code MCP 服务器",

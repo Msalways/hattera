@@ -524,7 +524,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
                   <div className="sm:col-span-2">
                     <div className="text-[12px] font-medium text-ink">{t("mcp.oauth.title")}</div>
                     <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
-                      {savedOAuth && !draft.oauthDevice ? t("mcp.oauth.hintRedirect", { uri: savedOAuth.redirectUri }) : t("mcp.oauth.hint")}
+                      {draft.oauthDevice ? t("mcp.oauth.hintDevice") : savedOAuth ? t("mcp.oauth.hintRedirect", { uri: savedOAuth.redirectUri }) : t("mcp.oauth.hint")}
                     </p>
                     <div className="mt-2 grid gap-4 sm:grid-cols-2">
                       <label className="block">

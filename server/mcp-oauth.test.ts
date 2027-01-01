@@ -1004,11 +1004,17 @@ describe("a sign-in by code", () => {
     gaps.slice(0, 3).forEach((gap, index) => expect(gap).toBeGreaterThan(POLL_MS * (index + 2) - 3));
   });
 
-  it("goes on while the server has trouble of its own", async () => {
+  it("goes on while the server has trouble of its own, and no longer waits for it afterwards", async () => {
     await setupByCode();
     oauth.deviceAnswer = 503;
     const started = await manager.start("docs", mcp.url);
-    await asked(2);
+    await asked(4);
+    oauth.deviceAnswer = "authorization_pending";
+    await asked(7);
+    const gaps = oauth.deviceAsked.slice(1).map((at, index) => at - oauth.deviceAsked[index]!);
+    expect(gaps[2]!).toBeGreaterThan(POLL_MS * 8 - 3);
+    // The fifth question ends the trouble; from then on the first interval counts.
+    expect(gaps[5]!).toBeLessThan(POLL_MS * 6);
     expect(manager.status("docs", started.flowId)?.phase).toBe("waiting");
     oauth.deviceAnswer = "approved";
     expect((await settled("docs", started.flowId)).phase).toBe("succeeded");
@@ -1043,6 +1049,22 @@ describe("a sign-in by code", () => {
     live = false;
     expect((await settled("docs", third.flowId)).phase).toBe("cancelled");
     await quiet();
+  });
+
+  it.each([2_147_484, 1e300])("does not ask without a pause when the server wants %s seconds between questions", async (interval) => {
+    await setupByCode({ device: { interval } });
+    const started = await manager.start("docs", mcp.url);
+    await quiet();
+    expect(oauth.deviceAsked).toEqual([]);
+    expect(manager.status("docs", started.flowId)?.phase).toBe("waiting");
+  });
+
+  it("takes an approval whose tokens are on their way when the code ends", async () => {
+    await setupByCode({ device: { interval: POLL_MS / 1000, expiresIn: 0.15 }, beforeToken: () => new Promise((resolve) => setTimeout(resolve, 200)) });
+    oauth.deviceAnswer = "approved";
+    const started = await manager.start("docs", mcp.url);
+    expect((await settled("docs", started.flowId)).phase).toBe("succeeded");
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
   });
 
   it("keeps no tokens that arrive after a cancellation, and gives them back", async () => {

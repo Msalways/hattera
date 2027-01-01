@@ -3317,6 +3317,7 @@
   "mcp.oauth.removeSecret": "保存済みのシークレットを削除",
   "mcp.oauth.scopes": "スコープ · スペースで区切る",
   "mcp.oauth.device": "リダイレクトを使わず、アプリのページに入力するコードでサインインする",
+  "mcp.oauth.hintDevice": "事前に登録されたアプリでサインインするサーバー専用です。アプリを登録した場所で、コードによるサインイン（デバイスフロー）を許可してください。その場合、ここでクライアントシークレットは不要です。",
   "mcp.oauth.saved": "サインインアプリ: {clientId}",
   "mcp.oauth.savedWithSecret": "サインインアプリ: {clientId} · シークレット保存済み",
   "mcp.claude.title": "自分の Claude Code の MCP サーバーも使う",

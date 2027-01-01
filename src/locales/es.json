@@ -1685,6 +1685,7 @@
   "mcp.probe.noTools": "· no se anunció ninguna herramienta",
   "mcp.probe.limits": "Los bots usan esta aplicación mediante sus herramientas. La aplicación en sí no puede hacerte una pregunta, preguntar en qué carpetas trabaja un bot ni hacer que el modelo de un bot escriba algo para ella.",
   "mcp.oauth.device": "Iniciar sesión con un código introducido en la página de la app, sin redirección",
+  "mcp.oauth.hintDevice": "Solo para un servidor que inicia sesión con apps registradas de antemano. Permite que la app inicie sesión con un código (device flow) donde la registraste. Así no necesita aquí un secreto de cliente.",
   "engineSetup.chatgpt.description": "Usa tu plan de ChatGPT para las solicitudes de IA aptas en Hattera. Es independiente de Hattera Cloud y de la facturación de la API.",
   "engineSetup.chatgpt.welcomeBody": "Las solicitudes de IA aptas en Hattera usan tu plan de ChatGPT. Gestiona el uso y el acceso en los ajustes de ChatGPT. Tu plan de ChatGPT es independiente de Hattera Cloud.",
   "remote.serverPairing.title": "Vincular un teléfono u otro ordenador",

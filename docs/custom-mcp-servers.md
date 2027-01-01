@@ -157,7 +157,7 @@ provider, then edit the server and fill in **Sign-in app**:
 - **Sign in with a code**, when the app is allowed to do that and has no secret.
   The redirect URI below is then not used.
 
-After you save, the editor shows the redirect URI to register with the app:
+Otherwise, after you save, the editor shows the redirect URI to register with the app:
 `http://127.0.0.1:<port>/mcp-oauth/callback`, where the port is fixed for
 the server's address. Sign-in with a registered app always uses that port; if
 another program holds it, sign-in stops and says so. Changing the client ID
@@ -386,8 +386,8 @@ The same registry lives in `~/.openmausbot/config.json`:
 ```
 
 `type` is `http` (Streamable HTTP, the default) or `sse`. `oauth` is the
-optional sign-in app; `clientSecret` and `scopes` may be left out. If you edit the file
-by hand, restart Hattera, then choose the bots for a new server: one that
+optional sign-in app; `clientSecret` and `scopes` may be left out, and
+`"device": true` signs in with a code. If you edit the file by hand, restart Hattera, then choose the bots for a new server: one that
 was not added in Hattera is given to none.
 
 ## Rules that keep this safe

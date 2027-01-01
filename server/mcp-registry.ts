@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
+import { appSignInClient } from "../shared/app-sign-in.ts";
 import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "./contracts.ts";
 
 /** One server as kept in config.json `mcpServers`. The shape is the block
@@ -140,7 +141,7 @@ const oauthClientSchema = z.object({
     .regex(CLIENT_ID, "A client ID is printable text on one line."),
   clientSecret: z.string().min(1).max(CLIENT_SECRET_MAX).regex(CLIENT_ID, "A client secret is printable text on one line.").optional(),
   scopes: z.array(z.string().max(256).regex(SCOPE, "Scopes are single words, like offline_access or api://my-app/mcp.read.")).max(32).optional(),
-  device: z.literal(true).optional(),
+  device: z.boolean().optional(),
 }).strict();
 
 const remoteEntrySchema = z.object({
@@ -280,6 +281,15 @@ function parseRemote(raw: unknown, mutation: boolean, existing?: StoredMcpServer
 function enabledFor(value: boolean | undefined, mutation: boolean, existing?: StoredMcpServer): boolean {
   if (!mutation) return value !== false;
   return existing ? (value ?? existing.enabled) : false;
+}
+
+/** The app to sign in to this server as: the person's own before the one
+ * Hattera comes with (shared/app-sign-in.ts), and neither for an entry that has
+ * moved to another address. Undefined: Hattera registers itself. */
+export function mcpSignInClient(name: string, raw: unknown, url: string, builtIn = appSignInClient): McpOAuthClientConfig | undefined {
+  const parsed = raw === undefined ? null : parseStoredMcpServer(name, raw);
+  if (!parsed?.ok || !isRemoteMcpServer(parsed.server) || parsed.server.url !== url) return undefined;
+  return parsed.server.oauth ?? builtIn(url);
 }
 
 export function parseStoredMcpServer(name: string, raw: unknown): Parsed {

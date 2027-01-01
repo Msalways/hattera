@@ -74,6 +74,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const DEVICE_POLL_MS = 5_000;
 /** A server may give a code a long life; a sign-in does not stay open for more. */
 const DEVICE_LIFETIME_MAX_MS = 30 * 60_000;
+const EXPIRED = "Sign-in expired. Start again.";
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 /** The answers that end a saved sign-in: RFC 6749 §5.2, and the names GitHub
  * has for the same two. Anything else may pass. */
@@ -645,7 +646,7 @@ export class McpOAuthManager {
     const flow: Flow = {
       ...parts, owner: starting.owner, consumed: false,
       status: { phase: "waiting", flowId: randomUUID(), expiresAt: new Date(Date.now() + lifetimeMs).toISOString(), ...shown },
-      expiry: setTimeout(() => this.finish(flow, "expired", "Sign-in expired. Start again."), lifetimeMs),
+      expiry: setTimeout(() => this.finish(flow, "expired", EXPIRED), lifetimeMs),
     };
     flow.expiry.unref();
     this.flows.set(parts.name, flow);
@@ -673,20 +674,30 @@ export class McpOAuthManager {
     return { ...flow.status };
   }
 
-  private askLater(flow: Flow, deviceCode: string, intervalMs: number): void {
+  /** Ask again after `waitMs`, which is longer than `intervalMs` only while the
+   * server has trouble. A question that would come after the code has ended is
+   * not asked, so no wait is longer than the code lives. */
+  private askLater(flow: Flow, deviceCode: string, intervalMs: number, waitMs = intervalMs): void {
+    const leftMs = Date.parse(flow.status.expiresAt) - Date.now();
+    clearTimeout(flow.expiry);
+    flow.expiry = setTimeout(() => this.finish(flow, "expired", EXPIRED), Math.max(leftMs, 0));
+    flow.expiry.unref();
+    if (waitMs >= leftMs) return;
     flow.poll = setTimeout(() => {
-      this.ask(flow, deviceCode, intervalMs).catch((error) => {
+      this.ask(flow, deviceCode, intervalMs, waitMs).catch((error) => {
         console.error(`mcp sign-in by code failed: ${describeFailure(error)}`);
         this.finish(flow, "failed", "The sign-in could not be finished. Start again.");
       });
-    }, intervalMs);
+    }, waitMs);
     flow.poll.unref();
   }
 
   /** RFC 8628 §3.4 and §3.5: has the person entered the code? One question at a
    * time, and never sooner than the server wants the next one. */
-  private async ask(flow: Flow, deviceCode: string, intervalMs: number): Promise<void> {
+  private async ask(flow: Flow, deviceCode: string, intervalMs: number, waitedMs: number): Promise<void> {
     if (!this.isOwnerLive(flow.owner)) return this.finish(flow, "cancelled", "Your session ended. Start again.");
+    // An approval that is on its way when the code ends still counts.
+    clearTimeout(flow.expiry);
     const answer = await postForm(flow.meta.tokenEndpoint, { grant_type: DEVICE_GRANT, device_code: deviceCode, resource: flow.meta.resource }, flow.client).catch(() => undefined);
     const tokens = answer && answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body) : null;
     if (tokens) {
@@ -702,10 +713,12 @@ export class McpOAuthManager {
       return this.askLater(flow, deviceCode, Math.max(wanted, intervalMs + this.pollMs));
     }
     if (error === "access_denied") return this.finish(flow, "failed", "Sign-in was not approved.");
-    if (error === "expired_token") return this.finish(flow, "expired", "Sign-in expired. Start again.");
+    if (error === "expired_token") return this.finish(flow, "expired", EXPIRED);
     // No answer, or the server's own trouble: the code still counts, so ask
-    // again, each time later (RFC 8628 §3.5), until the code ends.
-    if (!answer || answer.status >= 500 || answer.status === 429) return this.askLater(flow, deviceCode, intervalMs * 2);
+    // again, each time later (RFC 8628 §3.5) but at least once a minute.
+    if (!answer || answer.status >= 500 || answer.status === 429) {
+      return this.askLater(flow, deviceCode, intervalMs, Math.max(intervalMs, Math.min(waitedMs * 2, this.pollMs * 12)));
+    }
     this.finish(flow, "failed", "The server did not accept this sign-in. Start again.");
   }
 
@@ -752,7 +765,7 @@ export class McpOAuthManager {
   private async acceptCallback(flow: Flow, callback: URL): Promise<void> {
     if (!this.isOwnerLive(flow.owner)) this.finish(flow, "cancelled", "Your session ended. Start again.");
     if (flow.status.phase === "waiting" && !flow.consumed && Date.now() >= Date.parse(flow.status.expiresAt)) {
-      this.finish(flow, "expired", "Sign-in expired. Start again.");
+      this.finish(flow, "expired", EXPIRED);
     }
     if (flow.consumed || flow.status.phase !== "waiting" || this.flows.get(flow.name) !== flow) {
       throw new McpSignInError("This sign-in has ended or is already being completed. Start again if needed.", 409);

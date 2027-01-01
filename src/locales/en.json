@@ -5133,6 +5133,7 @@
   "mcp.oauth.removeSecret": "Remove saved secret",
   "mcp.oauth.scopes": "Scopes · separated by spaces",
   "mcp.oauth.device": "Sign in with a code entered on the app’s page, without a redirect",
+  "mcp.oauth.hintDevice": "Only for a server that signs in apps registered with it in advance. Allow the app to sign in with a code (device flow) where you registered it. Then it needs no client secret here.",
   "mcp.oauth.saved": "Sign-in app: {clientId}",
   "mcp.oauth.savedWithSecret": "Sign-in app: {clientId} · secret saved",
   "mcp.claude.title": "Also use my Claude Code MCP servers",

@@ -3195,6 +3195,7 @@
   "mcp.oauth.removeSecret": "移除已儲存的密鑰",
   "mcp.oauth.scopes": "範圍・以空格分隔",
   "mcp.oauth.device": "使用在應用程式頁面上輸入的代碼登入，無需重新導向",
+  "mcp.oauth.hintDevice": "僅適用於使用預先註冊的應用程式登入的伺服器。請在註冊該應用程式的地方允許其使用代碼登入（裝置流程）。這樣這裡就不需要用戶端密鑰。",
   "mcp.oauth.saved": "登入應用程式：{clientId}",
   "mcp.oauth.savedWithSecret": "登入應用程式：{clientId}・已儲存密鑰",
   "mcp.claude.title": "同時使用我的 Claude Code MCP 伺服器",
