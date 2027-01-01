@@ -659,8 +659,10 @@ export interface ReviewChainDeps {
 export const isControl = (chain: Pick<ReviewChain, "sampled" | "risk">): boolean => chain.sampled && chain.risk === "low";
 
 /** Easy work drawn for a second bot that could not be had: the lead is its
- * reader after all, as it would have been undrawn. */
-const leadReadsInstead = (chain: Pick<ReviewChain, "sampled" | "risk">, state: ChainState): boolean => state === "unreviewed" && chain.sampled && !isControl(chain);
+ * reader after all, as it would have been undrawn. Not once a review said what
+ * is wrong with it, nor for the rework that followed. */
+const leadReadsInstead = (chain: Pick<ReviewChain, "id" | "workRunId" | "sampled" | "risk">, state: ChainState, steps: readonly Pick<ChainStepRow, "verdict">[]): boolean =>
+  state === "unreviewed" && chain.sampled && !isControl(chain) && chain.workRunId === chain.id && steps.every((step) => step.verdict === null);
 
 /** What a run's end did about its review: its chain started, or it was
  * deferred to its review group (0083). `line`: what its card carries. */
@@ -1004,7 +1006,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     touch(chain.id, { state, end_reason: reason.slice(0, 500), waiting: null, ended_at: at, ...(options.skippedFor ? { skipped_for: options.skippedFor } : {}),
       ...(options.unreviewedFor ? { unreviewed_for: options.unreviewedFor } : {}) });
     runs.setReviewState(workRuns(chain), state);
-    if (leadReadsInstead(chain, state)) runs.setLeadRead(chain.workRunId, "due");
+    if (leadReadsInstead(chain, state, steps(chain.id))) runs.setLeadRead(chain.workRunId, "due");
     deps.timers.cancel("review_recheck", chain.id);
     deps.timers.cancel("review_wait_deadline", chain.id);
     const ended = get(chain.id)!;
@@ -2384,7 +2386,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
       : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${ownerOnly ? ` unless the owner accepts it in Needs you${read === "high" ? "" : ` (${ownerOnly.replace(/,$/, "")})`}` : " unless you accept it with accept_review and a reason"}; you may delegate the work again with previous_run ${chain.workRunId}.`;
   const lines = [
     lead,
-    ...(leadReadsInstead(chain, chain.state) ? [leadReadsLine(chain.workRunId)] : []),
+    ...(leadReadsInstead(chain, chain.state, steps) ? [leadReadsLine(chain.workRunId)] : []),
     ...forLeadLines(chain, blockingOpen, spent),
     ...(work && projectLine ? [projectLine(work)] : []),
     `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${!chain.sampled ? "" : isControl(chain) ? " (a sampled review of low-risk work)" : " (a sampled review: the lead could have read this work itself)"} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),

@@ -44,6 +44,31 @@ describe("context replay", () => {
     expect(selectReplay(history).representedIds).not.toContain("a");
   });
 
+  it("carries a report that came before a summary was made, and takes the summary's record for nobody's turn", () => {
+    const history = [
+      { id: "earlier", role: "assistant" as const, text: "An earlier turn.", turnId: "t1" },
+      { id: "during", role: "assistant" as const, text: "the change of job one", keep: true },
+      { id: "handed", role: "assistant" as const, text: "Handed out.", turnId: "t2" },
+      { id: "held", role: "assistant" as const, text: "the change of job two", keep: true },
+      { id: "summary", role: "assistant" as const, text: "" },
+      { id: "last", role: "assistant" as const, text: "the change of job three", keep: true },
+    ];
+    const fresh = freshReports(history);
+    expect([...fresh]).toEqual(["during", "held", "last"]);
+    const result = selectReplay(history, { fresh, compaction: { id: "summary", firstKeptId: "", foldedThroughId: "held", summary: "Three jobs.", by: "person", tokensBefore: 100 } });
+    expect(result.transcript.map((entry) => entry.id)).toEqual(["summary", "during", "held", "last"]);
+    expect(result).toMatchObject({ dropped: 0, droppedIds: [], compacted: 4 });
+  });
+
+  it("names what it left out, also between two messages it kept", () => {
+    const history = [
+      { id: "report", role: "assistant" as const, text: "r", keep: true },
+      { id: "paste", role: "user" as const, text: "x".repeat(5_000) },
+      { id: "reply", role: "assistant" as const, text: "ok", turnId: "t1" },
+    ];
+    expect(selectReplay(history, { fresh: freshReports(history), budgetBytes: 1_024 })).toMatchObject({ representedIds: ["report", "reply"], droppedIds: ["paste"] });
+  });
+
   it("counts the summary and omission notice against the budget", () => {
     const history = entries(["old", "old reply", "retained", "reply", ""]);
     const result = selectReplay(history, { budgetBytes: 1_024, compaction: {

@@ -41,7 +41,7 @@ function setUp() {
     models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }),
   });
   const opened: Opened[] = [];
-  const state = { free: { worker: 9, other: 9 } as Record<string, number>, fits: true, away: new Set<string>(), wrote: [] as string[] };
+  const state = { free: { worker: 9, other: 9 } as Record<string, number>, fits: true, away: new Set<string>(), wrote: [] as string[], spokeAt: [] as number[], full: false };
   let threads = 0;
   const open = (target: BotRecord, options: Pick<QueuedHandoffOptions, "continueIn" | "onThreadCreated" | "message">) => {
     const task = { threadId: options.continueIn ?? `chat-${++threads}` } as never as Parameters<QueuedHandoffOptions["onThreadCreated"]>[0];
@@ -51,21 +51,26 @@ function setUp() {
   };
   const refusal = (id: string) => (state.away.has(id) ? "that bot is away" : null);
   const internal = createDelegateInternal({
-    spine: () => spine, world: async () => world(), roles, owner: () => ({}), threadSenders: (id: string) => (id === "lead-thread" ? [] : state.wrote), leadSelection: () => undefined, runApprovalMode: () => undefined,
+    spine: () => spine, world: async () => world(), roles, owner: () => ({}), threadSenders: (id: string) => (id === "lead-thread" ? [] : state.wrote), personSpokeSince: (_thread: string, at: number) => state.spokeAt.some((spoke) => spoke > at), leadSelection: () => undefined, runApprovalMode: () => undefined,
     roomThreads: { records: () => null, roomOfThread: () => null }, leadBots: () => ["lead"], maxDepth: 2, maxThreadsOpened: 50, bot: (id: string) => ({ id, name: id }),
     handoffRefusal: (_from: unknown, target: BotRecord) => refusal(target.id), freeSlots: (id: string) => state.free[id] ?? 0,
     engineFacts: () => ({ effortLevels: null, variants: [] }), live: () => true, canSubmit: () => true, origin: () => null, approvalRequired: () => false, queueChanged: () => undefined,
     canGoOnIn: () => state.fits,
-    openHandoff: (_caller: unknown, _from: unknown, _thread: string, _owner: unknown, target: BotRecord, options: QueuedHandoffOptions) =>
-      ({ status: 201, body: { threadId: open(target, options), delegationId: `d-${threads}-${opened.length}`, botName: target.name } }),
+    openHandoff: (_caller: unknown, _from: unknown, _thread: string, _owner: unknown, target: BotRecord, options: QueuedHandoffOptions & { onQueueRefused?: (task: unknown, error: string) => void }) => {
+      const threadId = open(target, options);
+      if (!state.full) return { status: 201, body: { threadId, delegationId: `d-${threads}-${opened.length}`, botName: target.name } };
+      options.onQueueRefused?.(null, "too many");
+      return { status: 429, body: { error: "too many" } };
+    },
     openQueuedHandoff: (_lead: unknown, _thread: string, _owner: unknown, target: BotRecord, options: QueuedHandoffOptions) => {
       open(target, options);
       return { ok: true, handoffId: `h-${threads}-${opened.length}` };
     },
   } as never);
+  const ask = async (body: Record<string, unknown> = {}, lead = "lead", thread = "lead-thread") => (await internal("POST", "/api/internal/delegate", async () => ({ title: "T", brief: { goal: "g", doneCheck: "d" }, role: "builder", ...body }),
+      { threadId: thread, depth: 0, openedThreads: 0 } as never, { id: lead, name: "Lead" } as BotRecord))!;
   const delegate = async (body: Record<string, unknown> = {}) => {
-    const reply = (await internal("POST", "/api/internal/delegate", async () => ({ title: "T", brief: { goal: "g", doneCheck: "d" }, role: "builder", ...body }),
-      { threadId: "lead-thread", depth: 0, openedThreads: 0 } as never, { id: "lead", name: "Lead" } as BotRecord))!;
+    const reply = await ask(body);
     expect(reply, JSON.stringify(reply.body)).toMatchObject({ status: 201 });
     return spine.runs.get(String(reply.body.runId))!;
   };
@@ -87,7 +92,7 @@ function setUp() {
     opened.length = 0;
     return run;
   };
-  return { spine, delegate, fails, drain, wrong, opened, state, serve };
+  return { spine, ask, delegate, fails, drain, wrong, opened, state, serve };
 }
 
 describe("the first fix of work a check found wrong", () => {
@@ -197,5 +202,50 @@ describe("the first fix of work a check found wrong", () => {
     const run = await at.wrong();
     at.state.wrote = ["guest-1"];
     expect((await at.delegate({ previousRun: run.id })).threadId).not.toBe(run.threadId);
+  });
+});
+
+describe("easy work that its lead reads and has done again", () => {
+  /** Delivered work that the lead is to read itself. */
+  const toRead = async (at: ReturnType<typeof setUp>) => {
+    const run = await at.delegate({ toBotId: "worker" });
+    at.spine.runs.transition(run.id, "running");
+    at.spine.runs.transition(run.id, "succeeded", { result: { status: "done", summary: "" } as never });
+    at.spine.runs.setLeadRead(run.id, "due");
+    return run;
+  };
+  const stateOf = (at: ReturnType<typeof setUp>, id: string) => at.spine.runs.get(id)!.leadRead;
+
+  it("is kept as sent back, started at once or waiting for room", async () => {
+    const at = setUp();
+    const first = await toRead(at);
+    await at.delegate({ previousRun: first.id });
+    expect(stateOf(at, first.id)).toBe("sent_back");
+    const second = await toRead(at);
+    at.state.free = { worker: 0, other: 0 };
+    await at.delegate({ previousRun: second.id });
+    expect(stateOf(at, second.id)).toBe("sent_back");
+  });
+
+  it("is no verdict when a person wrote since it was handed out, when another bot or another conversation asks, when the lead took it, or when the redo never came to be", async () => {
+    const at = setUp();
+    const wish = await toRead(at);
+    at.state.spokeAt = [wish.createdAt + 1];
+    await at.delegate({ previousRun: wish.id });
+    expect(stateOf(at, wish.id)).toBe("due");
+    at.state.spokeAt = [];
+    for (const [lead, thread] of [["second-lead", "lead-thread"], ["lead", "another-thread"]] as const) {
+      const run = await toRead(at);
+      await at.ask({ previousRun: run.id }, lead, thread);
+      expect(stateOf(at, run.id)).toBe("due");
+    }
+    const taken = await toRead(at);
+    at.spine.runs.noteMerged(taken.id, taken.id);
+    await at.delegate({ previousRun: taken.id });
+    expect(stateOf(at, taken.id)).toBe("due");
+    const refused = await toRead(at);
+    at.state.full = true;
+    expect(await at.ask({ previousRun: refused.id })).toMatchObject({ status: 429 });
+    expect(stateOf(at, refused.id)).toBe("due");
   });
 });

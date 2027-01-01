@@ -632,7 +632,7 @@ import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
 import { checkStatesLine } from "./workspaces/check-state.ts";
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
-import { bringsTeammateReport, isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
+import { bringsTeammateReport, isRoomContextLine, roomContextPlan, freshRoomReports, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { notesOfTries, notesText } from "./routing/notes.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, nameless, rerunNote, type EngineFacts, type Recovery, type RunKnowledge, type UnstructuredCheck } from "./routing/delegate.ts";
@@ -14607,8 +14607,8 @@ async function startTurn(
           handoff: strictResume ? {
             botId: bot.id, instanceId, config, resumeCursor: typeof resumeCursor === "string" ? resumeCursor : undefined,
             ...(instance.driverKind === "codex" ? { effort: effort ?? null } : {}),
-            started: sessionStart(contextOrder, contextTurnText !== userTurnText ? windowIds : [], carried),
-            recovery: sessionStart(contextOrder, recoveryText !== undefined ? windowIds : [], carried),
+            started: sessionStart(contextOrder, contextTurnText !== userTurnText ? windowIds : [], carried, selection.droppedIds),
+            recovery: sessionStart(contextOrder, recoveryText !== undefined ? windowIds : [], carried, selection.droppedIds),
             resumed: sessionStart(contextOrder, [], [...placed, ...carried]),
             placed, carried, own: [userMessage.id, ...(opts?.excludeMessageIds ?? [])],
           } : undefined,
@@ -17615,6 +17615,13 @@ function roomContextRenderer(
   return { messages, render };
 }
 
+/** The bot that asked for the work a room line reports on. */
+function roomReportAsker(line: Message): string | undefined {
+  if (line.runCard) return currentRoutingSpine()?.runs.get(line.runCard.runId)?.requester?.botId;
+  const parentId = line.roomRequest?.phase === "result" ? roomHandoffs.nodes.get(line.roomRequest.id)?.parentId : undefined;
+  return parentId ? roomHandoffs.nodes.get(parentId)?.botId : undefined;
+}
+
 function serializeRoomContext(
   threadId: string,
   userName: string,
@@ -17622,9 +17629,10 @@ function serializeRoomContext(
   readerBotId?: string,
 ): string {
   const { messages, render } = roomContextRenderer(threadId, userName, textOverrides, readerBotId);
-  return messages
-    .filter(isRoomContextLine)
-    .slice(-GROUP_CONTEXT_MESSAGES)
+  const lines = messages.filter(isRoomContextLine);
+  const fresh = readerBotId ? freshRoomReports(lines, readerBotId, roomReportAsker) : undefined;
+  return lines
+    .filter((line, index) => index >= lines.length - GROUP_CONTEXT_MESSAGES || fresh?.has(line.id))
     .map(render)
     .join("\n");
 }
@@ -17645,7 +17653,7 @@ function roomTurnContext(
   if (plan.kind === "unreadable") return { unreadable: plan.reason };
   if (plan.kind === "overview") return { text: serializeRoomContext(threadId, userName, textOverrides, readerBotId), skillInput: null };
   const { messages, render } = roomContextRenderer(threadId, userName, textOverrides, readerBotId);
-  return taskThreadContext({ plan, messages, burstQueueIds, render, recallMounted });
+  return taskThreadContext({ plan, messages, burstQueueIds, render, recallMounted, fresh: freshRoomReports(messages, readerBotId, roomReportAsker) });
 }
 
 

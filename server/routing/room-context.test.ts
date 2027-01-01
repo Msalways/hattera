@@ -6,6 +6,7 @@ import {
   NO_THREAD_DECISIONS,
   TASK_THREAD_WINDOW,
   focusedSkillInput,
+  freshRoomReports,
   isRoomContextLine,
   roomContextPlan,
   taskThreadContext,
@@ -127,6 +128,23 @@ describe("taskThreadContext", () => {
     expect(context).toContain("[digest late]");
     expect(context).toContain("[card R1]");
     expect(context).toContain("[Earlier thread messages not shown here: 1.");
+  });
+
+  it("shows a report the reader asked for and has not worked with yet, however much was written since", () => {
+    const line = (id: string, extra: Partial<Message>) => ({ ...text(""), id, role: "bot" as const, kind: "activity" as const, text: undefined, ...extra });
+    const report = (id: string) => line(id, { runCard: { runId: id } as never });
+    const lead = (id: string, turnId: string) => text(id, { role: "bot", from: { botId: "lead", name: "Lead" } as never, turnId });
+    const messages = [report("old"), lead("one", "t1"), report("during"), lead("two", "t2"), report("easy"), report("others"),
+      ...Array.from({ length: 12 }, (_, i) => text(`line ${i}`)), report("last")];
+    const askedBy = (message: Message) => (message.runCard?.runId === "others" ? "someone" : "lead");
+    const fresh = freshRoomReports(messages, "lead", askedBy);
+    expect([...fresh]).toEqual(["during", "easy", "last"]);
+    const { text: context } = taskThreadContext({ plan, messages, burstQueueIds: new Set(), render, recallMounted: true, fresh });
+    for (const id of fresh) expect(context).toContain(`[card ${id}]`);
+    for (const id of ["old", "others"]) expect(context).not.toContain(`[card ${id}]`);
+    expect(context).toContain("[Earlier thread messages not shown here: 6.");
+    // A bot that asked for none of it is shown its window alone.
+    expect(freshRoomReports(messages, "guest", askedBy).size).toBe(0);
   });
 
   it("puts decided outcomes after the card and before the messages", () => {

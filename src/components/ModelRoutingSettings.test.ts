@@ -431,7 +431,7 @@ describe("Model routing settings", () => {
     expect(cells("assurance-escapes")).toEqual([["low", "4", "1", "0", "1", "25.0%"], ["normal", "3", "0", "0", "0", "0.0%"], ["high", "2", "2", "2", "1", "100.0%"]]);
     const sampling = q("[data-report-sampling]")!;
     expect(sampling.textContent).toContain("3 low-risk results decided in this window, 1 sampled.");
-    expect(q("[data-report-lead-read]")!.textContent).toContain("7 results, 1 sent back by the lead");
+    expect(q("[data-report-lead-read]")!.textContent).toContain("5 results, 1 sent back by the lead");
     expect(sampling.textContent).toContain("Sampled reviews: 1, 1 findings (1 blocking); fixed 1, disputed 0, accepted open 0, open 0.");
     expect(q("[data-report-sampling-skipped]")!.textContent).toBe("Skipped samples (no reviewer): 1, ended unreviewed after waiting 24 hours for you.");
     expect(q<HTMLSelectElement>("[data-report-sampling-rate]")!.value).toBe("0.1");
