@@ -42,6 +42,7 @@ import { PrivateNetworkSettings } from "./PrivateNetworkSettings";
 import { LocalRuntimeSettings } from "./LocalRuntimeSettings";
 import { KeepAwakeRow } from "./KeepAwakeRow";
 import { AlwaysAllowedSettings } from "./AlwaysAllowedSettings";
+import { BringSetup } from "./bring-setup/BringSetup";
 import { SkillsSection } from "./SkillsSection";
 import { LicenseExpiryBanner } from "./LicenseExpiryBanner";
 import { WorkspacesSection, workspacesAvailable } from "./WorkspacesSection";
@@ -913,7 +914,11 @@ export function SettingsModal() {
     .filter((entry) => entry.id !== "activity" || (!window.ogb && ownerOrAdmin === true));
   // the Skills surface browses the shared library, which exists only where
   // features.skillsLibrary switched it on
-  const availableSections = baseSections.filter((entry) => entry.id !== "skills" || skillsLibraryEnabled(state.config))
+  const availableSections = baseSections
+    // it reads the other tools on the person's own computer: not on My Cloud, and not on a
+    // workspace whose people come from a portal
+    .filter((entry) => entry.id !== "bringSetup" || (state.config?.cloudHome !== true && state.config?.membership?.pairingCodes !== false && ownerOrAdmin !== false))
+    .filter((entry) => entry.id !== "skills" || skillsLibraryEnabled(state.config))
     // the switch, and while the routing spine runs the rest; a spine that
     // failed to start gets the page too, to say why
     .filter((entry) => entry.id !== "routing" || modelRoutingOffered(state.config));
@@ -1047,6 +1052,7 @@ export function SettingsModal() {
         if (routingSpineRunning(state.config)) return <ModelRoutingSettings />;
         if (routingSpineStartFailed(state.config)) return <ModelRoutingSettings startFailed />;
         return modelRoutingOffered(state.config) ? <ModelRoutingSettings running={false} /> : null;
+      case "bringSetup": return <BringSetup />;
       // the shared skills library exists only where features.skillsLibrary is on
       case "skills": return skillsLibraryEnabled(state.config) ? <SkillsSection /> : null;
       case "approveForMe": return <ApproveForMeEverywhere />;

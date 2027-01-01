@@ -11,7 +11,7 @@
 // through data: the provider key rows read their names from the credential
 // registry that draws them (ApiKeys), and the engines a server runs come from
 // its instances, which the modal passes in as SettingsSearchData.
-import { Archive, Blocks, Building2, CircleUser, Coins, FlaskConical, KeyRound, Monitor, Palette, Route, ScrollText, ShieldCheck, SlidersHorizontal, Sparkles, TabletSmartphone, Terminal, User, Users, Zap, BookOpen } from "lucide-react";
+import { Archive, ArrowDownToLine, Blocks, Building2, CircleUser, Coins, FlaskConical, KeyRound, Monitor, Palette, Route, ScrollText, ShieldCheck, SlidersHorizontal, Sparkles, TabletSmartphone, Terminal, User, Users, Zap, BookOpen } from "lucide-react";
 import type { LocaleKey } from "@/locales";
 import type { AppSettingsSection } from "@/state/store";
 import { t } from "@/lib/i18n";
@@ -52,6 +52,7 @@ export const SECTIONS: SettingsSectionEntry[] = [
   { id: "connections", group: "bots", labelKey: "settings.section.connections", icon: KeyRound, keywords: ["keys", "api", "api key", "api keys", "vps", "router", "base url", "provider"] },
   { id: "newBots", group: "bots", labelKey: "settings.section.newBots", icon: Sparkles, keywords: ["new bots", "defaults", "new bot"] },
   { id: "routing", group: "bots", labelKey: "settings.section.routing", icon: Route, keywords: ["routing", "models", "model pool", "pool", "difficulty", "hard", "normal", "easy", "spend", "roles", "lead", "backups", "runs", "delegate", "routing report"] },
+  { id: "bringSetup", group: "bots", labelKey: "settings.section.bringSetup", icon: ArrowDownToLine, keywords: ["import", "bring", "setup", "rules", "instructions", "skills", "memories", "notes", "migrate", "other tools", "rewrite", "clearer"] },
   { id: "skills", group: "bots", labelKey: "settings.section.skills", icon: BookOpen, keywords: ["skills", "library", "assign", "agent skills", "skill md"] },
   // Permissions and safety
   { id: "permissions", group: "safety", labelKey: "settings.section.permissions", icon: ShieldCheck, keywords: ["permissions", "permission", "safety", "approve", "approvals", "full access", "mode"] },
@@ -72,7 +73,7 @@ export const SECTIONS: SettingsSectionEntry[] = [
 export type SettingRowId =
   | "advancedMode" | "pro" | "profile" | "language" | "sendKey" | "updates" | "analytics"
   | "usage" | "workspaceBackup" | "companyBackup" | "cloudAccount" | "organization" | "people" | "workspaces"
-  | "engines" | "providerKeys" | "newBotDefaults" | "newBotEffort" | "backupModel" | "routing" | "skills"
+  | "engines" | "providerKeys" | "newBotDefaults" | "newBotEffort" | "backupModel" | "routing" | "bringSetup" | "skills"
   | "approveForMe" | "alwaysAllowed" | "activity"
   | "remoteClient" | "privateNetwork" | "customDomain" | "serverPairing" | "phone" | "desktopWorkspaces"
   | "builtInBrowser" | "browserProfiles" | "localComputer" | "apps"
@@ -117,6 +118,7 @@ export const SETTING_ROWS: SettingRowEntry[] = [
   { id: "newBotEffort", section: "newBots", labelKey: "settings.newBotEffort.title", keywords: ["effort", "reasoning", "new bots"] },
   { id: "backupModel", section: "newBots", labelKey: "settings.recovery.title", keywords: ["automatic recovery", "backup model", "fallback", "recovery"] },
   { id: "routing", section: "routing", labelKey: "settings.section.routing", keywords: [] },
+  { id: "bringSetup", section: "bringSetup", labelKey: "settings.section.bringSetup", keywords: [] },
   { id: "skills", section: "skills", labelKey: "settings.section.skills", keywords: [] },
 
   { id: "approveForMe", section: "permissions", labelKey: "settings.approveForMe.title", keywords: ["approve for me", "auto approve", "everywhere"] },
