@@ -9,7 +9,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, UNKNOWN_AUTH, type EngineCapability, type Level, type ModelIdentity, type RolePolicy } from "../../shared/routing.ts";
 import { poolOf, type FixtureEntry } from "../testing/pool-fixture.ts";
@@ -115,14 +115,21 @@ const lowRisk: RunRisk = { level: "low", source: "lead", reason: "a typo", raise
 const REQUEST: DelegateRequest = { title: "Fix the parser", brief: { goal: "Make the parser accept trailing commas", doneCheck: "the parser tests pass" } };
 const WATCH = { payload: { watch: { toBotId: "builder-bot" } } };
 
+/** A kept decision that hands work out at `level`. */
+function decidedAt(spine: RoutingSpine, level: Level): string {
+  return spine.routeDecisions.record({ roleId: "builder", requestedBy: { kind: "lead", botId: "lead" }, profile: {}, constraints: {}, policy: {}, poolVersion: 1, quotaSnapshotAt: null,
+    candidates: [], excluded: [], level, chosen: { instanceId: "acct-a", model: "alpha-1", variant: "", vendor: null, level }, chosenBy: "router-top", reason: null, why: null, concerns: [], decidedAt: 1 } as never).id;
+}
+
 let threads = 0;
 /** A delegated run of the lead's that runs and submits `submitted`, then
  * settles as the runtime settles it. */
-function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string; request?: DelegateRequest; previousRunId?: string } = {}) {
+function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string; request?: DelegateRequest; previousRunId?: string; level?: Level } = {}) {
   const threadId = `t-exec-${++threads}`;
   const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"],
     requester: { botId: options.lead ?? "lead", threadId: options.leadThread ?? "t-lead" }, request: { ...(options.request ?? REQUEST), ...(options.wakeEach ? { wake: "each" as const } : {}) },
-    ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}) });
+    ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}),
+    ...(options.level ? { routeDecisionId: decidedAt(spine, options.level) } : {}) });
   starting(spine, threadId);
   if (submitted.workspace) {
     // The stamp's one commit, recorded as the run's (commit-makers.ts).
@@ -1921,6 +1928,88 @@ describe("restarts", () => {
     // The reconciler's own wake for the review is the chain step's: it wakes nobody.
     expect(payloadOf(spine, `wake:${review.id}`)).toMatchObject({ kind: "chain_step" });
     expect(chainEnds(spine)).toHaveLength(1);
+  });
+});
+
+describe("easy work that the lead reads itself", () => {
+  const shown = result({ workspace: { ...STAMP, patch: "-a\n+b" } });
+  /** Hattera's own check of the commit: a worker's word for it never counts. */
+  const openPassed = () => {
+    const spine = open();
+    vi.spyOn(spine.checkStates, "stateFor").mockReturnValue({ kind: "passed", sha: STAMP.headSha, onlyChecks: false, commands: [{ kind: "test", command: "pnpm test", outcome: "passed" }] });
+    return spine;
+  };
+
+  it("starts no chain, wakes the lead at once, shows it the change and says that it is the reader", () => {
+    const spine = openPassed();
+    writeSampleRate(spine.hdb.db, 0);
+    const { run, settled } = executor(spine, shown, { level: "easy" });
+    expect(spine.chains.get(run.id)).toBeNull();
+    expect(run).toMatchObject({ reviewState: "none", sample: { rate: 0, sampled: false } });
+    expect(payloadOf(spine, `wake:${run.id}`)).not.toHaveProperty("chain");
+    expect(settled?.reply).toContain("-a\n+b");
+    expect(settled?.reply).toContain(`You are its reader. Compare the change with what you asked`);
+    expect(settled!.reply.indexOf("You are its reader")).toBeLessThan(settled!.reply.indexOf("-a\n+b"));
+    expect(run).toMatchObject({ leadRead: "due" });
+    expect(spine.chains.integrateRefusal(run)).toBeNull();
+  });
+
+  it("sends a second bot for the same work at a normal level, and for a share of the easy work", () => {
+    const spine = openPassed();
+    writeSampleRate(spine.hdb.db, 0);
+    expect(executor(spine, shown, { level: "normal" }).run).toMatchObject({ reviewState: "pending", sample: null });
+    expect(executor(spine, shown).run.reviewState).toBe("pending");
+    writeSampleRate(spine.hdb.db, 1);
+    const { run, settled } = executor(spine, shown, { level: "easy" });
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", sampled: true, risk: "normal" });
+    expect(settled?.reply).toContain("easy work that the lead could read itself: sampled for review");
+  });
+
+  it("counts what the lead sends back as found wrong, for the record and for who does it next", () => {
+    const spine = openPassed();
+    writeSampleRate(spine.hdb.db, 0);
+    const { run } = executor(spine, shown, { level: "easy" });
+    const outcome = () => matchOutcome(spine.runs.get(run.id)!, readMatchFacts(spine.hdb.db))?.outcome;
+    expect(outcome()).toBe("passed");
+    expect(workSoFar(spine, spine.runs.get(run.id)!)).toHaveProperty("stands");
+    // While the redo is only being routed, and after it is a run.
+    expect(workSoFar(spine, spine.runs.get(run.id)!, true)).toMatchObject({ fix: { runId: run.id } });
+    spine.runs.setLeadRead(run.id, "sent_back");
+    expect(outcome()).toBe("reworked");
+    expect(workSoFar(spine, spine.runs.get(run.id)!)).toMatchObject({ fix: { runId: run.id } });
+  });
+
+  it("gives drawn easy work back to the lead when no second bot can be had, and never holds it longer than ordinary work", () => {
+    const spine = openPassed();
+    writeSampleRate(spine.hdb.db, 1);
+    const { run } = executor(spine, shown, { level: "easy" });
+    spine.chains.nobodyToReview(run.id, "no_reviewer", "no other bot is bound", false);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", unreviewedFor: "no_reviewer" });
+    expect(spine.runs.get(run.id)).toMatchObject({ leadRead: "due" });
+    expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
+    expect((payloadOf(spine, `chain_end:${run.id}`) as unknown as ChainEndWake).report).toContain(`You are its reader.`);
+  });
+
+  it("never calls drawn work unread once a review found it wrong and nobody can read the rework", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    // Reviewed work with no work copy, made the drawn chain that easy work has.
+    const { run } = executor(spine, result(), { risk: highRisk });
+    spine.hdb.db.prepare("UPDATE review_chains SET sampled = 1, risk = 'normal' WHERE id = ?").run(run.id);
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", changes([BLOCKING]));
+    const rework = spine.chains.steps(run.id).find((step) => step.step === "rework")!.runId;
+    runQueued(spine, rework, "builder-bot", result());
+    spine.chains.nobodyToReview(run.id, "no_reviewer", "no other bot is bound", false);
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", workRunId: rework });
+    for (const id of [run.id, rework]) expect(spine.runs.get(id)!.leadRead).toBeNull();
+    expect((payloadOf(spine, `chain_end:${run.id}`) as unknown as ChainEndWake).report).not.toContain("You are its reader.");
+  });
+
+  it("sends a second bot when only the worker says that the tests passed", () => {
+    const spine = open();
+    writeSampleRate(spine.hdb.db, 0);
+    const claimed = { ...shown, checkState: { kind: "passed" as const, sha: STAMP.headSha, onlyChecks: false, commands: [{ kind: "test" as const, command: "pnpm test", outcome: "passed" as const }] } };
+    expect(executor(spine, claimed, { level: "easy" }).run.reviewState).toBe("pending");
   });
 });
 

@@ -6,6 +6,23 @@ export interface ReplayEntry {
   text: string;
 }
 
+/** The lines a bot's turn is the first to work with, among `lines` (oldest
+ * first): those after its last turn but one ended, so that one which arrived
+ * while the last turn ran counts too. `own`: the bot's own lines. */
+export function sinceTurnBefore<T extends { turnId?: string }>(lines: readonly T[], own: (line: T) => boolean): readonly T[] {
+  const last = lines.findLast(own);
+  if (!last) return lines;
+  return lines.slice(lines.findLastIndex((line) => own(line) && (last.turnId === undefined ? line !== last : line.turnId !== last.turnId)) + 1);
+}
+
+/** The teammate reports this turn is the first to carry. They are what the
+ * turn is about, and nothing else brings them: a replay may shorten history,
+ * never these. A summary's own record has no text and is nobody's turn. */
+export function freshReports(messages: readonly (ReplayEntry & { keep?: boolean; turnId?: string })[]): ReadonlySet<string> {
+  return new Set(sinceTurnBefore(messages, (message) => message.role === "assistant" && !message.keep && message.text !== "")
+    .filter((message) => message.keep).map((message) => message.id));
+}
+
 export interface CompactionRecord {
   /** Empty means keep everything after foldedThroughId (manual full fold). */
   firstKeptId: string;
@@ -47,11 +64,13 @@ export function boundedContextText(text: string, limit: number): string {
 }
 
 /** Without `budgetBytes` a summary comes on top of the default, less what a
- * small one takes, so a longer summary never costs a recent message. */
+ * small one takes, so a longer summary never costs a recent message. `fresh`
+ * (freshReports) goes in whole, on top of the budget, folded into the summary
+ * or not. */
 export function selectReplay(
   history: readonly ReplayEntry[],
-  options: { budgetBytes?: number; maxMessages?: number; excludedIds?: ReadonlySet<string>; compaction?: CompactionRecord & { id: string } } = {},
-): { transcript: ReplayEntry[]; representedIds: string[]; dropped: number; compacted: number; shortened: string[] } {
+  options: { budgetBytes?: number; maxMessages?: number; excludedIds?: ReadonlySet<string>; compaction?: CompactionRecord & { id: string }; fresh?: ReadonlySet<string> } = {},
+): { transcript: ReplayEntry[]; representedIds: string[]; dropped: number; droppedIds: string[]; compacted: number; shortened: string[] } {
   const budget = options.budgetBytes ?? DEFAULT_REBUILD_BYTES;
   const maxMessages = options.maxMessages ?? 40;
   if (!Number.isSafeInteger(budget) || budget < 1_024 || !Number.isSafeInteger(maxMessages) || maxMessages < 1) {
@@ -65,7 +84,7 @@ export function selectReplay(
   // A stale record must never hide a rewritten or independently selected fork.
   const applies = Boolean(record && cut > foldedThrough && foldedThrough >= 0 && recordAt >= cut);
   const representedIds = applies ? history.slice(0, cut).map((entry) => entry.id) : [];
-  const entries = history.slice(applies ? cut : 0).filter((entry) =>
+  const entries = history.filter((entry, index) => (!applies || index >= cut || options.fresh?.has(entry.id)) &&
     entry.text && entry.id !== record?.id && !options.excludedIds?.has(entry.id));
   const transcript: ReplayEntry[] = [];
   // Reserve space for the exact omission count and role framing.
@@ -82,11 +101,20 @@ export function selectReplay(
   }
   const kept: ReplayEntry[] = [];
   const shortened: string[] = [];
-  for (let i = entries.length - 1; i >= 0 && kept.length < maxMessages; i--) {
+  let others = 0;
+  let full = false;
+  for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!;
-    if (available <= 16) break;
+    if (options.fresh?.has(entry.id)) {
+      kept.unshift(entry);
+      representedIds.push(entry.id);
+      continue;
+    }
+    if (full || others >= maxMessages) continue;
+    if (available <= 16) { full = true; continue; }
     const size = Buffer.byteLength(entry.text) + 16;
-    if (size > available && kept.length) break;
+    if (size > available && others) { full = true; continue; }
+    others += 1;
     const text = size > available ? boundedContextText(entry.text, available - 16) : entry.text;
     if (text !== entry.text) shortened.push(entry.id);
     kept.unshift({ ...entry, text });
@@ -97,5 +125,6 @@ export function selectReplay(
   if (dropped) transcript.push({ id: "", role: "assistant", text: `[${dropped} earlier messages omitted from this context; full history remains in the app.]` });
   transcript.push(...kept);
   const represented = new Set(representedIds);
-  return { transcript, representedIds: history.filter(entry => represented.has(entry.id)).map(entry => entry.id), dropped, compacted: applies ? cut : 0, shortened };
+  const droppedIds = entries.filter((entry) => !represented.has(entry.id)).map((entry) => entry.id);
+  return { transcript, representedIds: history.filter(entry => represented.has(entry.id)).map(entry => entry.id), dropped, droppedIds, compacted: applies ? cut : 0, shortened };
 }

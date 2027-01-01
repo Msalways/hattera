@@ -965,7 +965,8 @@ export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome, wak
       const ended = run ? spine.runs.get(run.id) : null;
       const awaits = ended ? spine.chains.groupAwaits(ended) : null;
       const lines = [...(start ? [start.line] : []), ...(awaits ? [awaits] : [])].join("\n");
-      const reply = lines && settled.ok ? `${settled.reply}\n${lines}` : settled.reply;
+      // What the lead is asked to do with the change stands before the change.
+      const reply = !lines || !settled.ok ? settled.reply : start?.kind === "lead_reads" ? `${lines}\n${settled.reply}` : `${settled.reply}\n${lines}`;
       const failure = lines && !settled.ok ? `${settled.failure}\n${lines}` : settled.failure;
       const told = lines ? { ...settled, reply, failure } : settled;
       if (!wake) return told;

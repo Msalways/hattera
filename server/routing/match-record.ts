@@ -169,7 +169,7 @@ export interface MatchEntry {
   checkedBy: MatchCheckedBy[];
 }
 
-type RunFacts = Pick<Run, "id" | "kind" | "status" | "failureClass" | "result" | "reviewState" | "markedWrong" | "requested" | "actualModel" | "actualSource" | "modelIdentity">;
+type RunFacts = Pick<Run, "leadRead" | "id" | "kind" | "status" | "failureClass" | "result" | "reviewState" | "markedWrong" | "requested" | "actualModel" | "actualSource" | "modelIdentity">;
 
 const resultOf = (run: Pick<Run, "result">) => (run.result ?? null) as Partial<DelegatedResult> | null;
 
@@ -248,7 +248,9 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
   if (facts.fixedLater.has(run.id)) return said("found_wrong", "later_fix");
   if (run.reviewState === "pending" || chain?.state === "pending") return said("review_open");
   if (chain?.acceptedOverFinding) return said("overridden", "review");
-  if (chain?.sentBack) return said("reworked", "review");
+  // The lead is another bot than the maker: what it sent back was found wrong
+  // as much as what a checker sent back.
+  if (chain?.sentBack || run.leadRead === "sent_back") return said("reworked", "review");
   // The brief was at fault, not the work: no word on the model either way.
   if (unclear) return said("not_counted");
   // The record compares models, so only another model's word counts in it: a
@@ -285,7 +287,7 @@ function outcomeOf(run: RunFacts, facts: MatchFacts): Pick<MatchEntry, "outcome"
  * of itself is no check, and neither are tests that failed on the way of a
  * run that something stopped. */
 export function failedACheck(run: RunFacts, facts: MatchFacts, sentBack: boolean): boolean {
-  if (sentBack || run.markedWrong !== null || facts.fixedLater.has(run.id)) return true;
+  if (sentBack || run.leadRead === "sent_back" || run.markedWrong !== null || facts.fixedLater.has(run.id)) return true;
   if (failedAtEnd(run, facts)) return true;
   const ended = run.status === "succeeded" || run.status === "completed_with_held";
   return ended && ["tests_failed", "tests_disagreed"].includes(outcomeOf(run, facts)?.outcome ?? "");

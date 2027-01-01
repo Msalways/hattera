@@ -154,14 +154,16 @@ export function setOwnerLevel(spine: Stores & Pick<RoutingSpine, "chains">, runI
  * the run that failed it, and whether its model may still fix it; every model
  * that failed one and is not to try again; and the level earlier
  * failures took the work to, which a run that ended for another reason does
- * not lose. */
-export function workSoFar(spine: Stores, run: Run): WorkSoFar {
+ * not lose. `sentBackNow`: its lead, who was its reader, asks for it again
+ * because it is not what was asked; that counts like any check it failed. */
+export function workSoFar(spine: Stores, asked: Run, sentBackNow = false): WorkSoFar {
+  const run = sentBackNow ? { ...asked, leadRead: "sent_back" as const } : asked;
   const facts = readMatchFacts(spine.hdb.db);
   // A check that says only that the brief can be read two ways is no failure of
   // the work: a stronger model reads the same line.
   const sentBack = spine.hdb.db.prepare(`SELECT 1 FROM review_runs v WHERE v.reviewed_run_id = ? AND v.step = 'review' AND v.outcome IN ('rework', 'blocked')
     AND NOT ${onlyUnclear("f.review_run_id = v.run_id")} LIMIT 1`);
-  const all = sameWork(spine, run).map((one) => ({ run: one, decision: one.routeDecisionId ? spine.routeDecisions.get(one.routeDecisionId) : null }));
+  const all = sameWork(spine, run).map((one) => (one.id === run.id ? run : one)).map((one) => ({ run: one, decision: one.routeDecisionId ? spine.routeDecisions.get(one.routeDecisionId) : null }));
   // From the newest follow-up the lead rated on its own.
   const own = all.findLast(({ decision }) => decision?.constraints.anew)?.run.routeDecisionId;
   const work = own ? all.slice(all.findIndex((item) => item.run.routeDecisionId === own)) : all;

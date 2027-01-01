@@ -88,6 +88,14 @@ describe("sessionStart", () => {
     expect(unseenIds([...order, "m10"], state)).toEqual(["m10"]);
   });
 
+  it("does not offer later what a replay left out between two messages it sent", () => {
+    const order = ids(6);
+    const start = sessionStart(order, ["m1", "m4"], ["m5"], ["m0", "m2", "m3"]);
+    const state = recordHanded({ session: "new", omitted: start.omitted, ids: [] }, order, start.sent);
+    expect(unseenIds(order, state)).toEqual([]);
+    expect(sessionStart(order, [], ["m5"], ["m2"]).sent).toEqual(["m5"]);
+  });
+
   it("a session started without a replay has left out everything its turn did not carry", () => {
     const order = ids(4);
     expect(sessionStart(order, [], ["m3"])).toEqual({ omitted: "m2", sent: ["m3"] });

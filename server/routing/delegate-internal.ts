@@ -265,6 +265,9 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   /** The senders of the people's lines in the thread (null for the owner's
    * own), for the audience a delegated run inherits (knowledge K-09). */
   threadSenders(threadId: string): readonly (string | null)[];
+  /** Whether a person wrote in the conversation since then: what the lead
+   * hands out after that may be a new wish, not its own verdict. */
+  personSpokeSince(threadId: string, at: number): boolean;
   /** The selection the lead's turn runs on in that conversation. */
   leadSelection(bot: BotRecord, threadId: string): ModelSelection | undefined;
   /** The approval level a run `from` hands out from `threadId` will ask for
@@ -511,11 +514,20 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     }
     if (target && target.id === from.id) return reply(409, { error: "delegate hands work to a teammate; open a job on yourself with start_thread" });
     if (target && (deps.freeSlots(target.id) <= 0 || waitingAhead(spine, { kind: "bot", id: target.id }))) waitOn = { kind: "bot", id: target.id };
+    // A redo of work that the lead was to read itself is its verdict on it,
+    // when the same lead asks in the same conversation, has not taken the work,
+    // and nobody has written there since it was handed out: their words may
+    // have changed what is wanted.
+    const leadSendsBack = (run: Run) => run.leadRead === "due" && run.requester?.botId === from.id && run.requester.threadId === fromThreadId
+      && spine.runs.mergeOf(run.id) === null && !deps.personSpokeSince(fromThreadId, run.createdAt);
     // A run that starts now meets this check when its thread is opened.
     const refused = waitOn && target ? deps.handoffRefusal(from, target) : null;
     if (refused) return reply(403, { error: refused });
-    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (run) => workSoFar(spine, run)) : null;
+    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (run) => workSoFar(spine, run, leadSendsBack(run))) : null;
     if (redo && !redo.ok) return reply(409, { error: redo.error });
+    const sentBack = redo && leadSendsBack(redo.value.run) ? redo.value.run.id : null;
+    // Kept once the redo is a run, not when it was only asked for.
+    const noteSentBack = () => { if (sentBack) spine.runs.setLeadRead(sentBack, "sent_back"); };
     if (redo) {
       const settled = settledForRedo(spine, redo.value.run, request.brief.decisions);
       if (!settled.ok) return reply(409, { error: settled.error });
@@ -642,6 +654,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         const run = spine.runs.atomic(() => {
           const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
           const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() });
+          noteSentBack();
           spine.chains.giveNotes(waiting.id, notes);
           if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, waiting.id);
           const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}), ...(held ? { held: true as const } : {}), ...(ownChat ? { ownChat: true as const } : {}) };
@@ -684,6 +697,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
         onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
       });
+      // A handoff refused on a full queue leaves no redo, and no verdict.
+      if (opened.status === 201) noteSentBack();
       if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
       const reviewerNote = opened.status === 201 ? noReviewerNote(spine.runs.get(runId), deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId))) : null;
       return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, modelId: candidateId(modelKey), risk: riskBody(risk), project: projectLabels(spine.runs, spine.projects, fromThreadId, [runId]).get(runId)!, ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
