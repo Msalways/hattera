@@ -556,7 +556,7 @@ describe("a sampled review of low-risk work (D6, 0084) is an ordinary chain", ()
     const ends = chainEnds(spine);
     expect(ends).toHaveLength(1);
     const wake = JSON.parse(ends[0]!.payload_json) as ChainEndWake;
-    expect(wake.report).toContain("a sampled review: this work needed none");
+    expect(wake.report).toContain("a sampled review of low-risk work");
     expect(wake.report.split("\n")[0]).toContain("accept it at integrate with accept_review and a reason");
     const blocked = spine.runs.get(rework.runId)!;
     expect(spine.chains.integrateRefusal(blocked)).toMatch(/blocked with 1 blocking finding\(s\) open.*accept it with accept_review/);
