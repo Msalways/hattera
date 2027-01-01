@@ -5,6 +5,7 @@
 //
 // The fake is a shebang script — the same constraint codex.cmd itself
 // hits on Windows. resolveCliSpawn covers both, so these run everywhere.
+import { encodeCodexSelection } from "./codex-catalog.ts";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
@@ -1647,6 +1648,15 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(autoVerdict("auto", "web_search").approve).not.toBeNull();
     await instance.adapter.respondToRequest("t-lookalike", opened.requestId!, { behavior: "deny" });
     await recorder.until((event) => event.type === "turn.completed");
+  });
+
+  it("says it searches tools itself only on its own sign-in", async () => {
+    await create({});
+    const searches = (model: string) => (instance.adapter.capabilities.searchesTools as (model: string) => boolean)(model);
+    expect(searches("gpt-6.1-sol")).toBe(true);
+    expect(searches(encodeCodexSelection("ollama", "local-model"))).toBe(false);
+    await create({ managed: true });
+    expect(searches("trial-model")).toBe(false);
   });
 
   describe("on a ChatGPT plan, which has no tool_search", () => {

@@ -1291,11 +1291,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // 'schemaValidation'", Codex started the thread without its tools,
           // and every call came back "Tool not found" while Settings → Test
           // listed 100+ tools. The proxy also speaks SSE, which Codex does not.
-          // A plan turn has no tool_search (chatgptPlanCodexArgs): its URL
-          // servers are also searched through the proxy's tool directory.
-          // Own-login and Company turns keep Codex's hosted tool_search, so
-          // their catalog passes through whole.
-          const directory = plan && "url" in server;
+          // Only a turn on Codex's own sign-in, with a model of its own
+          // provider, has its hosted tool_search, so only there the catalog
+          // passes through whole. On a plan (chatgptPlanCodexArgs), another
+          // provider's model and a company's own address, where it
+          // was seen to list all of a server's tools, a URL server is
+          // searched through the proxy's tool directory.
+          const directory = !chatgptTurn && "url" in server;
           if (!gated && !("url" in server)) return server;
           // One Hattera cannot mount is left out, unless it was selected.
           if (turn.toolScope === undefined && !mcpStdioServer(server)) return null;
@@ -2786,8 +2788,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         composioMcp: true,
         agentsMcp: true,
       customMcp: true,
-        // Its hosted tool_search, which a ChatGPT plan turn has not.
-        searchesTools: !plan,
+        // Its hosted tool_search, which only its own provider's models on its
+        // own sign-in are known to have.
+        searchesTools: (model) => ownLogin && onOfficialProvider(model),
         phoneMcp: true,
         browserMcp: true,
         dataMcp: true,
