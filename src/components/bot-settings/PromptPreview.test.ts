@@ -38,6 +38,14 @@ describe("PromptPreview", () => {
     expect(markup).toContain(data.note);
   });
 
+  it("shows Hattera's tools with their size, and what waits", () => {
+    const tools = { listed: [{ name: "session_search", bytes: 2059 }], waiting: ["propose_routine"], bytes: 2059 };
+    const markup = renderToStaticMarkup(createElement(PromptPreview, { data: { ...data, tools }, open: true, onToggle: vi.fn() }));
+    expect(markup).toContain("Hattera’s tools (1)");
+    expect(markup).toContain("session_search  2,059 bytes");
+    expect(markup).toContain("Opened when needed: propose_routine");
+  });
+
   it("shows a failure message instead of Loading… forever when the fetch failed", () => {
     const markup = renderToStaticMarkup(
       createElement(PromptPreview, { data: null, error: true, open: true, onToggle: vi.fn() }),

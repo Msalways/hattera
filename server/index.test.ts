@@ -12816,7 +12816,7 @@ describe("bot memory API", () => {
       expect(before.body.sections.map((s: { id: string }) => s.id)).not.toContain("cloud-home");
       expect((await api("GET", "/api/config")).body).not.toHaveProperty("cloudHome");
       expect(before.body.totalBytes).toBe(
-        before.body.sections.reduce((n: number, s: { bytes: number }) => n + s.bytes, 0),
+        before.body.sections.reduce((n: number, s: { bytes: number }) => n + s.bytes, 0) + before.body.tools.bytes,
       );
       expect(before.body.approxTokens).toBe(Math.ceil(before.body.totalBytes / 4));
       expect(typeof before.body.note).toBe("string");

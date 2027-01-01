@@ -144,7 +144,6 @@ import { pickComputer } from "./computer-selection.ts";
 import * as boat from "./boat.ts";
 import { cloudComputerRpc } from "./cloud-computer-tools.ts";
 import { chartRenderer, compileChart, dataEngine, validateVegaLite } from "./data/deps.ts";
-import { BUILT_IN_DATA_SYSTEM_PROMPT } from "./data/instructions.ts";
 import { DATA_INTERNAL_MCP_PATH, dataRpc } from "./data/rpc.ts";
 import { createDataRoutes } from "./data/routes.ts";
 import { DataSheetRegistry } from "./data/sheet.ts";
@@ -172,7 +171,7 @@ import { hostTimeZone, takesTurnClock, turnClockLine, withTurnClock } from "./tu
 import { createMemoryUpkeep, upkeepEnabled } from "./memory-upkeep.ts";
 import type { CaptureTurn } from "./memory-capture.ts";
 import { appendAboutMe, commitLearned, listLearnedFacts, planLearned, removedLearnedIdentities } from "./profile-learned.ts";
-import { canAccessTeam, canReachPeer, coordinatorSupervises, livePeerRoster, livePeerRosterBlock, peerAllowed, peerName, peerRosterSystemPrompt, peerStatus, peerStatusWords, reachablePeers, resolveTeammate, roomPeerRosterSystemPrompt, roomRosterLine, withProjects, withRoutingRoles, PEER_ACCESS_HELP } from "./peer-roster.ts";
+import { canAccessTeam, canReachPeer, coordinatorSupervises, livePeerRoster, livePeerRosterBlock, peerAllowed, peerName, peerRosterSystemPrompt, peerStatus, peerStatusWords, reachablePeers, resolveTeammate, roomPeerRosterSystemPrompt, roomRosterLine, teammateAvailabilityPrompt, withProjects, withRoutingRoles, PEER_ACCESS_HELP } from "./peer-roster.ts";
 import {
   containerComputerAction,
   containerComputerExists,
@@ -455,7 +454,6 @@ import {
   memorySystemPrompt,
   memorySourceLabel,
   searchMemoryFiles,
-  SESSION_SEARCH_SYSTEM_PROMPT,
   TASK_WORKSPACES_DIR,
   readMemoryOnlyFromRegularFiles,
   workspaceDir,
@@ -509,12 +507,9 @@ import { expandSetupTurnText, setupModeActive, setupSystemPrompt } from "./setup
 import type { SkillRequestCardData } from "../shared/skill-request.ts";
 import { checkSoulDrift, readSoulDrift, soulFile, writeSoulMirror } from "./bot-folder.ts";
 import {
-  buildSystemPrompt,
   userProfileSystemPrompt,
   cloudHomePrompt,
-  computerPrompt,
   composioSystemPrompt,
-  customMcpPrompt,
   CREDENTIAL_PROMPT,
   mentionPrompt,
   THREADS_PROMPT,
@@ -524,9 +519,8 @@ import {
   ROUTINE_PROMPT,
   ROUTINE_EXECUTION_PROMPT,
   resolveComputerPromptKind,
-  teamAvailabilityPart,
-  stableFingerprint,
 } from "./system-prompt.ts";
+import { turnRequest } from "./turn-request.ts";
 import { readCuaConnection, readCuaUnavailableReason, gatedLocalComputer } from "./local-computer.ts";
 import {
   discoverExistingPerBotLocalVms,
@@ -543,7 +537,6 @@ import { redactSecretsInText } from "./redact.ts";
 import * as vps from "./vps-computer.ts";
 import { pickedDuringRun, changeRoutineFromScreen, routineChangeAsked, ROUTINE_RESTARTED, RoutineManager, type Routine, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
 import { CalendarCallManager, type CalendarCall } from "./calendar-calls.ts";
-import { BUILT_IN_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import { BrowserRuntime, browserRuntimeEnv } from "./browser-runtime.ts";
 import { BrowserLive } from "./browser-live.ts";
 import {
@@ -3081,6 +3074,47 @@ const phoneProxyPath = SPAWNED_PROXIES.phone;
 // in the packaged app process.execPath is Electron — run the proxy as node
 const AGENTS_NODE_FLAG = { ELECTRON_RUN_AS_NODE: "1" };
 
+/** What decides which of Hattera's tools a bot is shown: the process that lists
+ * them reads it, and so does whoever weighs or previews the list. */
+function toolListEnv(botId: string, threadId: string, turn: { outsideText: boolean; skillAuthoring: boolean; roomCoordination: boolean; ownThreads: boolean }) {
+  return {
+    OMB_BOT_ID: botId,
+    OMB_ROOM_TURN: turn.roomCoordination ? "1" : "0",
+    OMB_OWN_THREAD_CREATION: turn.ownThreads ? "1" : "0",
+    OMB_SKILL_AUTHORING_ENABLED: turn.skillAuthoring ? "1" : "0",
+    OMB_MEMORY_ENABLED: store.bot(botId)?.memoryEnabled === false ? "0" : "1",
+    // The shared-computer tools are advertised only while the workspace
+    // gate is on; the routes behind them refuse regardless.
+    OMB_SHARED_COMPUTERS_ENABLED: lendingEnabled() ? "1" : "0",
+    // A Cloud home offers no this computer and no Local VM (cloud-home.ts),
+    // so select_computer lists neither and vm_exec is not shown.
+    OMB_CLOUD_HOME: CLOUD_HOME ? "1" : "0",
+    // Same capability rule for voice: the tool is offered only when this
+    // bot can actually speak, and the route re-checks on every call.
+    OMB_VOICE_NOTES: (() => {
+      const speaking = botForThread(botId, threadId) ?? store.bot(botId);
+      return tts.voiceReady(cfg, speaking?.voice) && speaking?.voiceNotes !== false ? "1" : "0";
+    })(),
+    // And for a role: team setup, bot creation and deletion, rooms and
+    // retries are shown only to a Chief of Staff, whom their routes require.
+    OMB_CHIEF_OF_STAFF: store.bot(botId)?.chiefOfStaff === true ? "1" : "0",
+    // Any other bot that keeps this conversation's room is shown
+    // manage_room for its bulletin only.
+    OMB_ROOM_KEEPER: keepsRoomOf(botId, threadId) ? "1" : "0",
+    // The routing spine's delegate tool (P1-08), only while it is on.
+    ...(currentRoutingSpine() && teamRoutesBot(botId) ? { OMB_ROUTING_SPINE: "1", ...offeredLevelsEnv() } : {}),
+    // The lead's room thread tools (1b-02), only while task threads are on.
+    ...(roomThreadToolsMounted(botId) ? { OMB_TASK_THREADS: "1" } : {}),
+    // After the owner's switch: the knowledge tools in place of v1's memory tools (K-13).
+    ...(knowledgeToolsOn() ? { OMB_KNOWLEDGE_TOOLS: "1" } : {}),
+    ...(turn.outsideText ? { OMB_OUTSIDE_TEXT: "1" } : {}),
+    // What is hardly ever needed waits behind one short tool, the same for
+    // every bot and engine. A bot whose tools the owner chose is shown the
+    // whole list: the choice names tools, and is kept on that list.
+    ...(!turn.outsideText && !store.bot(botId)?.toolScope ? { OMB_MORE_TOOLS: "1" } : {}),
+  };
+}
+
 function agentsIntegration(
   botId: string,
   threadId: string,
@@ -3118,43 +3152,10 @@ function agentsIntegration(
     env: {
       ...AGENTS_NODE_FLAG,
       OMB_HARNESS_URL: `http://127.0.0.1:${PORT}`,
-      OMB_BOT_ID: botId,
       OMB_THREAD_ID: threadId,
       OMB_COMMS_TOKEN: token,
       OMB_TURN_DEPTH: String(depth),
-      OMB_ROOM_TURN: roomCoordination ? "1" : "0",
-      OMB_OWN_THREAD_CREATION: ownThreads === "hidden" ? "0" : "1",
-      OMB_SKILL_AUTHORING_ENABLED: skillAuthoring ? "1" : "0",
-      OMB_MEMORY_ENABLED: store.bot(botId)?.memoryEnabled === false ? "0" : "1",
-      // The shared-computer tools are advertised only while the workspace
-      // gate is on; the routes behind them refuse regardless.
-      OMB_SHARED_COMPUTERS_ENABLED: lendingEnabled() ? "1" : "0",
-      // A Cloud home offers no this computer and no Local VM (cloud-home.ts),
-      // so select_computer lists neither and vm_exec is not shown.
-      OMB_CLOUD_HOME: CLOUD_HOME ? "1" : "0",
-      // Same capability rule for voice: the tool is offered only when this
-      // bot can actually speak, and the route re-checks on every call.
-      OMB_VOICE_NOTES: (() => {
-        const speaking = botForThread(botId, threadId) ?? store.bot(botId);
-        return tts.voiceReady(cfg, speaking?.voice) && speaking?.voiceNotes !== false ? "1" : "0";
-      })(),
-      // And for a role: team setup, bot creation and deletion, rooms and
-      // retries are shown only to a Chief of Staff, whom their routes require.
-      OMB_CHIEF_OF_STAFF: store.bot(botId)?.chiefOfStaff === true ? "1" : "0",
-      // Any other bot that keeps this conversation's room is shown
-      // manage_room for its bulletin only.
-      OMB_ROOM_KEEPER: keepsRoomOf(botId, threadId) ? "1" : "0",
-      // The routing spine's delegate tool (P1-08), only while it is on.
-      ...(currentRoutingSpine() && teamRoutesBot(botId) ? { OMB_ROUTING_SPINE: "1", ...offeredLevelsEnv() } : {}),
-      // The lead's room thread tools (1b-02), only while task threads are on.
-      ...(roomThreadToolsMounted(botId) ? { OMB_TASK_THREADS: "1" } : {}),
-      // After the owner's switch: the knowledge tools in place of v1's memory tools (K-13).
-      ...(knowledgeToolsOn() ? { OMB_KNOWLEDGE_TOOLS: "1" } : {}),
-      ...(outsideText ? { OMB_OUTSIDE_TEXT: "1" } : {}),
-      // What is hardly ever needed waits behind one short tool, the same for
-      // every bot and engine. A bot whose tools the owner chose is shown the
-      // whole list: the choice names tools, and is kept on that list.
-      ...(!outsideText && !store.bot(botId)?.toolScope ? { OMB_MORE_TOOLS: "1" } : {}),
+      ...toolListEnv(botId, threadId, { outsideText: Boolean(outsideText), skillAuthoring, roomCoordination, ownThreads: ownThreads !== "hidden" }),
     },
   };
 }
@@ -5162,45 +5163,49 @@ function previewSystemPrompt(bot: BotRecord) {
   });
   const privateWorkspace = instance && supportsWorkspaceFiles(instance.driverKind);
   const pinnedCore = pinnedCoreFor(bot.id, botMainThread(bot.id), bot.modelSelection.instanceId, { fresh: false, peek: true });
-  const built = buildSystemPrompt(persona, bot.soul ?? "", withPinnedCore([
-    { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(cfg.profile) },
-    {
-      id: "setup",
-      label: "Setup",
-      text: setupSystemPrompt(agentsMounted && setupModeActive({ soul: bot.soul, description: bot.description, text: "" }), {
+  const built = turnRequest({
+    identity: persona,
+    instructions: bot.soul ?? "",
+    mounted: {
+      agents: agentsMounted,
+      computer: computerPromptKind,
+      servers: caps?.customMcp ? Object.keys(engineMcpServers(bot)) : [],
+      browser: previewPlan.browser,
+      // as an ordinary chat of its own would list them
+      tools: agentsMounted ? { env: toolListEnv(bot.id, botMainThread(bot.id) ?? "", { outsideText: false, skillAuthoring: skillAuthoringEnabled(cfg), roomCoordination: true, ownThreads: true }) } : undefined,
+    },
+    pinned: (parts) => withPinnedCore(parts, pinnedCore),
+    given: {
+      "user-profile": userProfileSystemPrompt(cfg.profile),
+      setup: setupSystemPrompt(agentsMounted && setupModeActive({ soul: bot.soul, description: bot.description, text: "" }), {
         skills: skillAuthoringEnabled(cfg),
         cwd: bot.cwd,
       }),
-    },
-    { id: "computer", label: "Computer", text: computerPrompt(computerPromptKind) },
-    { id: "team-computer", label: "Team computer", text: teamComputerPrompt(teamComputer) },
+      "team-computer": teamComputerPrompt(teamComputer),
     // Auto cannot know its place until dispatch, so the preview stays silent
     // there and only carries the note; explicit settings preview the paragraph.
-    { id: "plan", label: "Surface", text: previewPlan.computer === undefined ? "" : surfacePrompt({
+      plan: previewPlan.computer === undefined ? "" : surfacePrompt({
       computer: previewPlan.computer && previewPlan.computer !== "off" && computerPromptKind ? previewPlan.computer : null,
       browser: previewPlan.computer === undefined ? false : previewPlan.browser,
-    }, { note: previewPlan.note, cloudHome: Boolean(CLOUD_HOME) }) },
-    { id: "plan-turn", label: "Surface this turn", text: previewPlan.computer === undefined ? "" : surfaceSwitchPrompt({
+      }, { note: previewPlan.note, cloudHome: Boolean(CLOUD_HOME) }),
+      "plan-turn": previewPlan.computer === undefined ? "" : surfaceSwitchPrompt({
       computer: previewPlan.computer && previewPlan.computer !== "off" && computerPromptKind ? previewPlan.computer : null,
       browser: previewPlan.browser,
-    }, { cloudHome: Boolean(CLOUD_HOME) }) },
-    { id: "cloud-home", label: "My Cloud", text: CLOUD_HOME ? cloudHomePrompt(agentsMounted && lendingEnabled()) : "" },
-    { id: "composio", label: "Connected apps", text: caps?.composioMcp && bot.composio !== false && composio.configured(cfg) ? composioSystemPrompt(bot.connectorTools) + describeConnectorScopes(bot.connectorScopes) : "" },
-    { id: "mcp", label: "MCP servers", text: caps?.customMcp ? customMcpPrompt(Object.keys(engineMcpServers(bot))) : "" },
-    { id: "browser", label: "Browser", text: previewPlan.browser ? BUILT_IN_BROWSER_SYSTEM_PROMPT : "" },
-    { id: "coordination", label: "Team", text: agentsMounted && coordination ? ` ${coordination}` : "" },
-    { id: "credential", label: "Credentials", text: agentsMounted ? CREDENTIAL_PROMPT : "" },
-    { id: "routine", label: "Routines", text: agentsMounted ? ROUTINE_PROMPT : "" },
-    { id: "profile", label: "Profile changes", text: agentsMounted ? PROFILE_PROMPT : "" },
-    { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) },
-    { id: "team-memory", label: "Team memory", text: teamMemoryPrompt(bot.section) + (agentsMounted ? TEAM_MEMORY_PROMPT : "") },
-    teamAvailabilityPart(agentsMounted && coordination ? peers : []),
-    { id: "memory", label: "Memory", text: memorySystemPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }) },
-    { id: "skills", label: "Skills index", text: privateWorkspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? bot.assignedSkills : undefined) : "" },
-  ], pinnedCore));
-  const totalBytes = built.sections.reduce((n, s) => n + s.bytes, 0);
+      }, { cloudHome: Boolean(CLOUD_HOME) }),
+      "cloud-home": CLOUD_HOME ? cloudHomePrompt(agentsMounted && lendingEnabled()) : "",
+      composio: caps?.composioMcp && bot.composio !== false && composio.configured(cfg) ? composioSystemPrompt(bot.connectorTools) + describeConnectorScopes(bot.connectorScopes) : "",
+      coordination: agentsMounted && coordination ? ` ${coordination}` : "",
+      "section-context": sectionContextSystemPrompt(bot.section),
+      "team-memory": teamMemoryPrompt(bot.section) + (agentsMounted ? TEAM_MEMORY_PROMPT : ""),
+      availability: teammateAvailabilityPrompt(agentsMounted && coordination ? peers : []),
+      memory: memorySystemPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }),
+      skills: privateWorkspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? bot.assignedSkills : undefined) : "",
+    },
+  });
+  const totalBytes = built.sections.reduce((n, s) => n + s.bytes, 0) + built.tools.bytes;
   return {
     sections: built.sections,
+    tools: built.tools,
     totalBytes,
     approxTokens: Math.ceil(totalBytes / 4),
     note:
@@ -15136,11 +15141,6 @@ async function startTurn(
           // model mostly did not think to make.
           ? peerRosterSystemPrompt(sectionPeers, boundedCoordination)
           : "";
-      const credentialPrompt = integrations.agents ? CREDENTIAL_PROMPT + (boundedCoordination ? "" : THREADS_PROMPT) : "";
-      const routinePrompt = integrations.agents ? ROUTINE_PROMPT : "";
-      const profilePrompt = integrations.agents ? PROFILE_PROMPT : "";
-      const recallPrompt = integrations.agents && bot.memoryEnabled !== false ? SESSION_SEARCH_SYSTEM_PROMPT : "";
-      const learnPrompt = skillAuthoring ? LEARN_PROMPT : "";
       // Whether the teammate tools are mounted, before a delegated run's
       // worker gets its one tool (the prompts above and below describe the
       // full set, which that worker does not have).
@@ -15270,61 +15270,66 @@ async function startTurn(
       // outside its memory stays out of the prompt.
       const knowledgeCore = pinnedCoreFor(bot.id, threadId, instanceId, { fresh: rewound || contextReset });
       const pinnedCore = outsideText ? null : knowledgeCore;
-      const prompt = buildSystemPrompt(persona, liveBot?.soul ?? bot.soul ?? "", outsideText ? [
-        { id: "outside-text", label: "Text from outside", text: OUTSIDE_PROMPT },
-      ] : withPinnedCore([
-        { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(cfg.profile) },
-        // first after the soul: the block names agent tools, so it only goes
-        // to a turn whose engine actually mounted them (setupMode is already
-        // false when they are not — see agentsMounted above)
-        { id: "setup", label: "Setup", text: setupSystemPrompt(setupMode, { skills: skillAuthoring, cwd: liveBot?.cwd ?? bot.cwd }) },
-        { id: "files", label: "File locations", text: worksInWorkspace ? workspaceLocationsPrompt(bot.id, cwd, liveBot?.cwd ?? bot.cwd, { attachFile: agentsToolsMounted && !CLOUD_HOME && !HOSTED_WORKSPACE, threadFolder: privateWorkspace, ownWorktree: Boolean(turnWorkspace) }) : "" },
-        { id: "computer", label: "Computer", text: computerPrompt(computerPromptKind) },
-        { id: "team-computer", label: "Team computer", text: teamComputerPrompt(teamComputer) },
-        { id: "plan", label: "Surface", text: surfacePrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: plan.note, cloudHome: Boolean(CLOUD_HOME) }) },
-        // What only this turn has: whether it may switch places itself, and
-        // its own notes. Volatile, so a teammate's result or a resumed card
-        // keeps the stable half of the turn the person started.
-        { id: "plan-turn", label: "Surface this turn", text: surfaceSwitchPrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: vpsUnavailableNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : ""), canSelect: computerSelectionTurns.has(threadId), cloudHome: Boolean(CLOUD_HOME) }) },
-        { id: "cloud-home", label: "My Cloud", text: CLOUD_HOME ? cloudHomePrompt(Boolean(integrations.agents) && lendingEnabled()) : "" },
-        // gated on the integration, not the key: the hint only goes to a
-        // bot whose driver actually mounted the tools
-        { id: "composio", label: "Connected apps", text: integrations.composio ? composioSystemPrompt(liveBot?.connectorTools ?? bot.connectorTools) + describeConnectorScopes((liveBot ?? bot).connectorScopes) : "" },
-        { id: "mcp", label: "MCP servers", text: customMcpPrompt(Object.keys(integrations.custom ?? {})) },
-        { id: "missing-apps", label: "Missing apps", text: missingApps },
-        { id: "browser", label: "Browser", text: integrations.browser ? BUILT_IN_BROWSER_SYSTEM_PROMPT : "" },
-        { id: "data", label: "Data", text: integrations.data ? BUILT_IN_DATA_SYSTEM_PROMPT : "" },
-        { id: "coordination", label: "Team", text: coordinationPrompt ? ` ${coordinationPrompt}` : "" },
-        { id: "assignment", label: "Teammate task", text: coordinationNode?.parentId ? `\n${coordinationSystemInstructions()}` : "" },
-        { id: "outstanding", label: "Outstanding teammate work", text: outstandingAssignmentsPrompt(threadId) },
-        { id: "room", label: "The room this work is from", text: jobRoomSection(bot.id, threadId, Boolean(integrations.agents)) },
-        { id: "jobs", label: "Jobs of this conversation", text: coordinationPrompt ? conversationJobsPrompt(threadId, bot.id) : "" },
-        { id: "credential", label: "Credentials", text: credentialPrompt },
-        { id: "recall", label: "Recall", text: recallPrompt },
-        { id: "routine", label: "Routines", text: routinePrompt },
-        { id: "routine-execution", label: "Routine execution", text: opts?.automationSource === "schedule" || opts?.automationSource === "manual" ? ROUTINE_EXECUTION_PROMPT : "" },
-        { id: "profile", label: "Profile changes", text: profilePrompt },
-        { id: "learn", label: "Skill authoring", text: learnPrompt },
-        { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) },
-        { id: "team-memory", label: "Team memory", text: teamMemoryPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
-        // who on the team roster is busy right now; volatile, so a teammate
-        // starting or finishing work never changes the stable half
-        teamAvailabilityPart(coordinationPrompt ? sectionPeers : []),
-        // what the bot said lately in its other conversations, so a task
-        // never redoes — or forgets — what another one already did
-        { id: "recent", label: "Recent work", text: recentWorkPrompt(recentWork(recentWorkSources(bot), bot, { userName: cfg.profile?.name?.trim() || "User", currentThreadId: threadId, ...recentWorkFilter })) },
-        { id: "memory", label: "Memory", text: memorySystemPrompt(bot.id, { managedWrites: Boolean(integrations.agents), fileTools: worksInWorkspace, enabled: bot.memoryEnabled !== false }) },
-        // liveBot was captured before awaited setup work; an assignment PUT
-        // in that window must still reach this turn's prompt.
-        { id: "skills", label: "Skills index", text: privateWorkspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined) : "" },
-        { id: "skill-instructions", label: "Skill instructions", text: skillInstructions },
-        { id: "playbooks", label: "Playbooks", text: packagePlaybooks },
-        { id: "mentions", label: "Mentions", text: boundedCoordination && tagged.length ? `The user named these existing teammates: ${tagged.map(b => `${peerName(b.name)} (${b.id})`).join(", ")}. Use coordinate_bots when their contribution is needed; do not substitute native helper agents for these bots.` : mentionPrompt(tagged) },
-      ], pinnedCore));
+      const prompt = turnRequest({
+        identity: persona,
+        instructions: liveBot?.soul ?? bot.soul ?? "",
+        mounted: outsideText ? { tools: integrations.agents } : {
+          agents: agentsToolsMounted,
+          tools: integrations.agents,
+          threads: !boundedCoordination,
+          skills: skillAuthoring,
+          recall: bot.memoryEnabled !== false,
+          data: Boolean(integrations.data),
+          browser: Boolean(integrations.browser),
+          computer: computerPromptKind,
+          servers: Object.keys(integrations.custom ?? {}),
+        },
+        pinned: (parts) => withPinnedCore(parts, pinnedCore),
+        given: outsideText ? { "outside-text": OUTSIDE_PROMPT } : {
+          "user-profile": userProfileSystemPrompt(cfg.profile),
+          // first after the soul: the block names agent tools, so it only goes
+          // to a turn whose engine actually mounted them (setupMode is already
+          // false when they are not — see agentsMounted above)
+          setup: setupSystemPrompt(setupMode, { skills: skillAuthoring, cwd: liveBot?.cwd ?? bot.cwd }),
+          files: worksInWorkspace ? workspaceLocationsPrompt(bot.id, cwd, liveBot?.cwd ?? bot.cwd, { attachFile: agentsToolsMounted && !CLOUD_HOME && !HOSTED_WORKSPACE, threadFolder: privateWorkspace, ownWorktree: Boolean(turnWorkspace) }) : "",
+          "team-computer": teamComputerPrompt(teamComputer),
+          plan: surfacePrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: plan.note, cloudHome: Boolean(CLOUD_HOME) }),
+          // What only this turn has: whether it may switch places itself, and
+          // its own notes. Volatile, so a teammate's result or a resumed card
+          // keeps the stable half of the turn the person started.
+          "plan-turn": surfaceSwitchPrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: vpsUnavailableNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : ""), canSelect: computerSelectionTurns.has(threadId), cloudHome: Boolean(CLOUD_HOME) }),
+          "cloud-home": CLOUD_HOME ? cloudHomePrompt(Boolean(integrations.agents) && lendingEnabled()) : "",
+          // gated on the integration, not the key: the hint only goes to a
+          // bot whose driver actually mounted the tools
+          composio: integrations.composio ? composioSystemPrompt(liveBot?.connectorTools ?? bot.connectorTools) + describeConnectorScopes((liveBot ?? bot).connectorScopes) : "",
+          "missing-apps": missingApps,
+          coordination: coordinationPrompt ? ` ${coordinationPrompt}` : "",
+          assignment: coordinationNode?.parentId ? `\n${coordinationSystemInstructions()}` : "",
+          outstanding: outstandingAssignmentsPrompt(threadId),
+          room: jobRoomSection(bot.id, threadId, Boolean(integrations.agents)),
+          jobs: coordinationPrompt ? conversationJobsPrompt(threadId, bot.id) : "",
+          "routine-execution": opts?.automationSource === "schedule" || opts?.automationSource === "manual" ? ROUTINE_EXECUTION_PROMPT : "",
+          "section-context": sectionContextSystemPrompt(bot.section),
+          "team-memory": teamMemoryPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : ""),
+          // who on the team roster is busy right now; volatile, so a teammate
+          // starting or finishing work never changes the stable half
+          availability: teammateAvailabilityPrompt(coordinationPrompt ? sectionPeers : []),
+          // what the bot said lately in its other conversations, so a task
+          // never redoes — or forgets — what another one already did
+          recent: recentWorkPrompt(recentWork(recentWorkSources(bot), bot, { userName: cfg.profile?.name?.trim() || "User", currentThreadId: threadId, ...recentWorkFilter })),
+          memory: memorySystemPrompt(bot.id, { managedWrites: Boolean(integrations.agents), fileTools: worksInWorkspace, enabled: bot.memoryEnabled !== false }),
+          // liveBot was captured before awaited setup work; an assignment PUT
+          // in that window must still reach this turn's prompt.
+          skills: privateWorkspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined) : "",
+          "skill-instructions": skillInstructions,
+          playbooks: packagePlaybooks,
+          mentions: boundedCoordination && tagged.length ? `The user named these existing teammates: ${tagged.map(b => `${peerName(b.name)} (${b.id})`).join(", ")}. Use coordinate_bots when their contribution is needed; do not substitute native helper agents for these bots.` : mentionPrompt(tagged),
+        },
+      });
       // A pinned change mid-session rides in front of this turn's message,
       // never in the frozen prefix (K-11, KS8).
       const memoryChange = pendingPinnedChange(pinnedCore);
-      turnPromptBytes.set(threadId, { stable: Buffer.byteLength(prompt.stable), volatile: Buffer.byteLength(prompt.volatile), ...stableFingerprint(prompt) });
+      turnPromptBytes.set(threadId, prompt.weighs);
       lastPromptSections.set(threadId, prompt.sections.map(({ id, bytes }) => ({ id, bytes })));
       // Automatic recall rides in front of THIS turn's message, never in the
       // system prompt: the volatile half is re-sent whole whenever any part of
@@ -18347,35 +18352,45 @@ async function runGroupMemberTurn(
   }
   // A room's session is its own: the room thread on this member's engine.
   const roomPinnedCore = pinnedCoreFor(bot.id, threadId, instance.instanceId, { fresh: false });
-  const roomSystem = buildSystemPrompt(system, store.bot(bot.id)?.soul ?? bot.soul ?? "", withPinnedCore([
-    { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(cfg.profile) },
-    { id: "files", label: "File locations", text: workspace ? workspaceLocationsPrompt(bot.id, cwd, readyBot.cwd, { attachFile: Boolean(integrations.agents) && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "" },
-    { id: "mcp", label: "MCP servers", text: customMcpPrompt(Object.keys(integrations.custom ?? {})) },
-    { id: "missing-apps", label: "Missing apps", text: missingApps },
-    { id: "computer", label: "Computer", text: computerPrompt(roomComputerPromptKind) },
-    { id: "team-computer", label: "Team computer", text: teamComputerPrompt(roomTeamComputer) },
-    { id: "plan", label: "Surface", text: surfacePrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { note: roomPlan.note, cloudHome: Boolean(CLOUD_HOME) }) },
-    { id: "plan-turn", label: "Surface this turn", text: surfaceSwitchPrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { cloudHome: Boolean(CLOUD_HOME) }) },
-    { id: "cloud-home", label: "My Cloud", text: CLOUD_HOME ? cloudHomePrompt(Boolean(integrations.agents) && lendingEnabled()) : "" },
-    { id: "browser", label: "Browser", text: integrations.browser ? BUILT_IN_BROWSER_SYSTEM_PROMPT : "" },
-    { id: "data", label: "Data", text: integrations.data ? BUILT_IN_DATA_SYSTEM_PROMPT : "" },
-    { id: "recall", label: "Recall", text: integrations.agents && bot.memoryEnabled !== false ? SESSION_SEARCH_SYSTEM_PROMPT : "" },
-    teamAvailabilityPart(outsideRoom),
-    { id: "recent", label: "Recent work", text: recentWorkPrompt(recentLines) },
-    { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) },
-    { id: "team-memory", label: "Team memory", text: teamMemoryPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
-    // the room path has always put a newline before memory and trimmed
-    // the block's leading space; keep that so existing prompts are
-    // byte-identical. The write guidance follows the tools actually
-    // mounted, exactly as the 1:1 path decides it: memory_update is on the
-    // agents server, so a room turn with it must be told to use it too.
-    { id: "memory", label: "Memory", text: roomMemory ? `\n${roomMemory.trim()}` : "" },
-    // readyBot was captured before awaited setup work; an assignment PUT in
-    // that window must still reach this turn's prompt.
-    { id: "skills", label: "Skills index", text: workspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined) : "" },
-    { id: "skill-instructions", label: "Skill instructions", text: renderSkillInstructions(selectedSkills, { includeRoot: Boolean(workspace) }) },
-    { id: "playbooks", label: "Playbooks", text: installedPlaybookInstructions(turnContext.skillInput ?? text, bot.playbooks) },
-  ], roomPinnedCore));
+  const roomSystem = turnRequest({
+    identity: system,
+    instructions: store.bot(bot.id)?.soul ?? bot.soul ?? "",
+    mounted: {
+      agents: Boolean(integrations.agents),
+      tools: integrations.agents,
+      rulesInIdentity: true,
+      recall: bot.memoryEnabled !== false,
+      data: Boolean(integrations.data),
+      browser: Boolean(integrations.browser),
+      computer: roomComputerPromptKind,
+      servers: Object.keys(integrations.custom ?? {}),
+    },
+    pinned: (parts) => withPinnedCore(parts, roomPinnedCore),
+    given: {
+      "user-profile": userProfileSystemPrompt(cfg.profile),
+      files: workspace ? workspaceLocationsPrompt(bot.id, cwd, readyBot.cwd, { attachFile: Boolean(integrations.agents) && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "",
+      "missing-apps": missingApps,
+      "team-computer": teamComputerPrompt(roomTeamComputer),
+      plan: surfacePrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { note: roomPlan.note, cloudHome: Boolean(CLOUD_HOME) }),
+      "plan-turn": surfaceSwitchPrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { cloudHome: Boolean(CLOUD_HOME) }),
+      "cloud-home": CLOUD_HOME ? cloudHomePrompt(Boolean(integrations.agents) && lendingEnabled()) : "",
+      availability: teammateAvailabilityPrompt(outsideRoom),
+      recent: recentWorkPrompt(recentLines),
+      "section-context": sectionContextSystemPrompt(bot.section),
+      "team-memory": teamMemoryPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : ""),
+      // the room path has always put a newline before memory and trimmed
+      // the block's leading space; keep that so existing prompts are
+      // byte-identical. The write guidance follows the tools actually
+      // mounted, exactly as the 1:1 path decides it: memory_update is on the
+      // agents server, so a room turn with it must be told to use it too.
+      memory: roomMemory ? `\n${roomMemory.trim()}` : "",
+      // readyBot was captured before awaited setup work; an assignment PUT in
+      // that window must still reach this turn's prompt.
+      skills: workspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined) : "",
+      "skill-instructions": renderSkillInstructions(selectedSkills, { includeRoot: Boolean(workspace) }),
+      playbooks: installedPlaybookInstructions(turnContext.skillInput ?? text, bot.playbooks),
+    },
+  });
 
   // run the turn and wait for it to settle, folding the reply text so a
   // chained @mention can be routed afterwards
@@ -18523,10 +18538,8 @@ async function runGroupMemberTurn(
     const askRules = turnPlan.askNodeId && roomRunId ? roomAskRules(roomRunId, turnPlan.askNodeId, readyBot.id, threadId, Boolean(integrations.agents)) : "";
     const turnText = askRules ? `${askRules}\n\n${text}` : text;
     turnPromptBytes.set(threadId, {
-      stable: Buffer.byteLength(roomSystem.stable),
-      volatile: Buffer.byteLength(roomSystem.volatile),
+      ...roomSystem.weighs,
       turn: Buffer.byteLength(turnText),
-      stableHash: createHash("sha256").update(roomSystem.stable).digest("hex").slice(0, 16),
     });
     runningTurnEngines.set(threadId, instance);
     modelWatch.sent(threadId, bot.id, preparedSelection);
