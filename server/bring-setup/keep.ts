@@ -19,8 +19,15 @@ import type { RuleHome } from "./rule-homes.ts";
 
 const scopeSchema = z.union([z.object({ kind: z.literal("everywhere") }), z.object({ kind: z.literal("project"), path: z.string() })]);
 const stepSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("rule"), entry: z.string(), text: z.string(), scope: scopeSchema }),
-  z.object({ kind: z.literal("skill"), entry: z.string(), name: z.string(), sha256: z.string() }),
+  z.object({ kind: z.literal("rule"), entry: z.string(), key: z.string(), home: z.enum(["memory", "about-me"]), topic: z.string(), text: z.string(), scope: scopeSchema,
+    /** The person's words, once `text` is another wording (reword.ts). */
+    original: z.string().optional(),
+    /** The person took it out to settle a clash; it can be put back. */
+    out: z.literal(true).optional() }),
+  z.object({ kind: z.literal("skill"), entry: z.string(), name: z.string(), sha256: z.string(), scope: scopeSchema, was: z.enum(["skill", "command", "agent", "instructions", "notes"]),
+    /** Its SKILL.md in the person's words, and which pieces of it now have
+     * other words, or none, by piece id. */
+    original: z.string().optional(), words: z.record(z.string(), z.string().nullable()).optional() }),
 ]);
 const importSchema = z.object({
   id: z.string(), at: z.number(),
@@ -32,7 +39,7 @@ const importSchema = z.object({
 });
 const journalSchema = z.object({ imports: z.array(importSchema) });
 export type SetupImport = z.infer<typeof importSchema>;
-type Step = z.infer<typeof stepSchema>;
+export type SetupStep = z.infer<typeof stepSchema>;
 
 export interface KeepFailure { entry: string; title: string; why: string }
 export interface KeepReport { importId: string; rules: number; skills: number; notes: number; failed: KeepFailure[] }
@@ -41,7 +48,10 @@ export interface UndoReport { removed: number; stayed: { title: string; why: str
 export interface KeepDeps {
   dataDir: string;
   libraryRoot: string;
+  /** Where new rules go. */
   rules: RuleHome;
+  /** Every home there is, for rules of an earlier import. */
+  homes?: readonly RuleHome[];
   now?: () => number;
 }
 
@@ -59,7 +69,7 @@ export function readImports(dataDir: string): SetupImport[] {
   return journalSchema.parse(JSON.parse(raw)).imports;
 }
 
-function writeImport(dataDir: string, one: SetupImport): void {
+export function writeImport(dataDir: string, one: SetupImport): void {
   const imports = readImports(dataDir);
   const index = imports.findIndex((held) => held.id === one.id);
   if (index < 0) imports.push(one);
@@ -80,9 +90,9 @@ export const skillMd = (name: string, description: string, text: string) =>
   `---\nname: ${name}\ndescription: "${description.replace(/\s+/g, " ").trim().replace(/"/g, "'")}"\n---\n${text}\n`;
 
 const offerFor = (scope: SetupScope): LibrarySkillOffer => scope.kind === "everywhere" ? { to: "everyone" } : { to: "folder", folder: scope.path };
-const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+export const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
 
-interface Install { entry: string; title: string; name: string; md: string; scope: SetupScope; source: string; warnings: string[]; skipped: string[]; files: { path: string; content: Buffer; executable: boolean }[] }
+interface Install { entry: string; title: string; name: string; md: string; scope: SetupScope; was: SetupSkill["was"] | "notes"; source: string; warnings: string[]; skipped: string[]; files: { path: string; content: Buffer; executable: boolean }[] }
 
 /** Keeps the entries of `plan` named in `accepted`, or all of them. */
 export async function keepSetup(deps: KeepDeps, found: FoundSetup, plan: SetupPlan, accepted?: ReadonlySet<string>): Promise<KeepReport> {
@@ -90,7 +100,7 @@ export async function keepSetup(deps: KeepDeps, found: FoundSetup, plan: SetupPl
   const wanted = <T extends { id: string }>(entries: readonly T[]) => accepted ? entries.filter((entry) => accepted.has(entry.id)) : [...entries];
   const record: SetupImport = { id: randomUUID(), at: (deps.now ?? Date.now)(), state: "keeping", steps: [], seen: Object.fromEntries([...items.values()].map((item) => [item.id, item.hash])) };
   const report: KeepReport = { importId: record.id, rules: 0, skills: 0, notes: 0, failed: [] };
-  const step = (made: Step) => {
+  const step = (made: SetupStep) => {
     record.steps.push(made);
     writeImport(deps.dataDir, record);
   };
@@ -104,7 +114,7 @@ export async function keepSetup(deps: KeepDeps, found: FoundSetup, plan: SetupPl
     return free;
   };
   const install = (made: Install): boolean => {
-    step({ kind: "skill", entry: made.entry, name: made.name, sha256: sha(made.md) });
+    step({ kind: "skill", entry: made.entry, name: made.name, sha256: hashOf(made.md), scope: made.scope, was: made.was });
     const kept = installLibrarySkill({ name: made.name, instructions: made.md, source: made.source, warnings: made.warnings, skippedFiles: made.skipped, files: made.files, offer: offerFor(made.scope),
       // The person saw it in the list and took it. One with a warning still waits to be read.
       reviewState: made.warnings.length ? "disabled" : "approved", root: deps.libraryRoot });
@@ -123,8 +133,9 @@ export async function keepSetup(deps: KeepDeps, found: FoundSetup, plan: SetupPl
       homeless.set(key, [...(homeless.get(key) ?? []), rule]);
       continue;
     }
-    step({ kind: "rule", entry: rule.id, text: rule.text, scope: rule.scope });
-    const why = deps.rules.add(`${record.id}:${rule.id}`, rule);
+    const key = `${record.id}:${rule.id}`;
+    step({ kind: "rule", entry: rule.id, key, home: deps.rules.id, topic: rule.topic, text: rule.text, scope: rule.scope });
+    const why = deps.rules.add(key, rule);
     if (why === null) report.rules += 1;
     else {
       record.steps.pop();
@@ -138,7 +149,7 @@ export async function keepSetup(deps: KeepDeps, found: FoundSetup, plan: SetupPl
     const name = freeName(slug(where ? `${where} rules` : "more rules"));
     const text = rules.map((rule) => rule.text.includes("\n") ? rule.text : `- ${rule.text}`).join("\n\n");
     const description = where ? `The person's rules for all work in ${where}. Read them before any work there.` : "More of the person's rules for all work. Read them before any work.";
-    if (install({ entry: rules[0]!.id, title: name, name, md: skillMd(name, description, text), scope, source: "setup", warnings: warningsOf(rules), skipped: [], files: [] })) report.rules += rules.length;
+    if (install({ entry: rules[0]!.id, title: name, name, md: skillMd(name, description, text), scope, was: "instructions", source: "setup", warnings: warningsOf(rules), skipped: [], files: [] })) report.rules += rules.length;
   }
 
   // ── skills, with their scripts ──
@@ -146,7 +157,7 @@ export async function keepSetup(deps: KeepDeps, found: FoundSetup, plan: SetupPl
     const from = skill.was === "skill" ? items.get(skill.sources[0]!.path) : undefined;
     const { files, skipped } = await contentOf(skill, from);
     const name = freeName(skill.name);
-    if (install({ entry: skill.id, title: skill.name, name, md: skillMd(name, skill.description, skill.text), scope: skill.scope, source: `setup:${skill.sources[0]!.tool}`, warnings: warningsOf([skill]), skipped, files })) report.skills += 1;
+    if (install({ entry: skill.id, title: skill.name, name, md: skillMd(name, skill.description, skill.text), scope: skill.scope, was: skill.was, source: `setup:${skill.sources[0]!.tool}`, warnings: warningsOf([skill]), skipped, files })) report.skills += 1;
   }
 
   // ── notes: one skill per place that lists them, a file for each ──
@@ -162,7 +173,7 @@ export async function keepSetup(deps: KeepDeps, found: FoundSetup, plan: SetupPl
     const files = notes.map((note, index) => ({ path: `notes/${String(index + 1).padStart(3, "0")}-${slug(note.title, "note").slice(0, 50).replace(/-+$/, "")}.md`, content: Buffer.from(`${note.text}\n`), executable: false }));
     const text = `Notes saved in earlier work. Read the one a task needs; they may be out of date.\n\n${notes.map((note, index) => `- ${note.title}: \`${files[index]!.path}\``).join("\n")}`;
     const description = `Notes the person's tools saved${where ? ` about ${where}` : ""}. Look here when something from earlier work${where ? " there" : ""} may matter.`;
-    if (install({ entry: notes[0]!.id, title: name, name, md: skillMd(name, description, text), scope, source: "setup", warnings: warningsOf(notes), skipped: [], files })) report.notes += notes.length;
+    if (install({ entry: notes[0]!.id, title: name, name, md: skillMd(name, description, text), scope, was: "notes", source: "setup", warnings: warningsOf(notes), skipped: [], files })) report.notes += notes.length;
   }
   record.state = "kept";
   writeImport(deps.dataDir, record);
@@ -187,19 +198,33 @@ async function contentOf(skill: SetupSkill, from: FoundItem | undefined): Promis
 /** Code is full of long random-looking names, so only a real key counts. */
 const holdsKey = (text: string) => redactNeverSave(text).kinds.some((kind) => kind === "key" || kind === "card" || kind === "bank");
 
+/** The home that has the rule. One that is not there now must not be taken
+ * for a rule that is gone. */
+export function homeOf(deps: KeepDeps, step: { home: RuleHome["id"] }): RuleHome {
+  const home = [deps.rules, ...(deps.homes ?? [])].find((one) => one.id === step.home);
+  if (!home) throw new Error("Hattera's memory cannot be read now, and some of these rules are in it");
+  return home;
+}
+const hashesOf = (record: SetupImport, name: string) => record.steps.flatMap((step) => step.kind === "skill" && step.name === name ? [step.sha256] : []);
+
 /** Takes one import back, last step first. Doing it twice changes nothing. */
 export function undoSetup(deps: KeepDeps, importId: string): UndoReport | null {
   const record = readImports(deps.dataDir).find((one) => one.id === importId);
   if (!record) return null;
   const report: UndoReport = { removed: 0, stayed: [] };
   if (record.state === "undone") return report;
+  const skills = new Set<string>();
   for (const made of [...record.steps].reverse()) {
     if (made.kind === "rule") {
-      const outcome = deps.rules.remove(`${record.id}:${made.entry}`, made);
+      if (made.out) continue;
+      const outcome = homeOf(deps, made).remove(made.key, made);
       if (outcome === "removed") report.removed += 1;
       else if (outcome === "changed") report.stayed.push({ title: made.text, why: "it was changed since" });
     } else {
-      const outcome = removeLibrarySkill(made.name, made.sha256, deps.libraryRoot);
+      // Two steps for one skill: a change of its words was cut short.
+      if (skills.has(made.name)) continue;
+      skills.add(made.name);
+      const outcome = removeLibrarySkill(made.name, hashesOf(record, made.name), deps.libraryRoot);
       if ("error" in outcome) report.stayed.push({ title: made.name, why: outcome.error });
       else if (outcome.removed) report.removed += 1;
     }
