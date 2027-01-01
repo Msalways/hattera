@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { REWRITE_DEFECTS, type KeptAsWritten, type RewriteDefect, type SetupPair, type SetupPiece, type SetupRewrite } from "../../shared/bring-setup.ts";
+import { ESTIMATE_CHARS_PER_TOKEN } from "../one-text-call.ts";
 import { lookCloselyAt, sentencesOf, wrongWith, type Written } from "./rewrite-checks.ts";
 
 const DIAGNOSE_AT_ONCE = 25;
@@ -49,13 +50,23 @@ const placeOf = (piece: SetupPiece) => `${piece.kind === "description" ? 1 : 0}\
 const sorted = (pieces: readonly SetupPiece[]) => pieces.map((piece, index) => ({ piece, index, place: placeOf(piece) }))
   .sort((a, b) => a.place < b.place ? -1 : a.place > b.place ? 1 : a.index - b.index).map(({ piece }) => piece);
 
-/** How many calls a run makes: when nothing needs new words, and at most. */
-export function callsFor(pieces: readonly SetupPiece[]): { least: number; most: number; characters: number } {
+/** What a run sends and gets back: when nothing needs new words, and at
+ * most, with every piece written and checked twice. Tokens are estimates on
+ * the high side, without what a model spends on thinking. */
+export function callsFor(pieces: readonly SetupPiece[]): { least: RunSize; most: RunSize } {
+  if (!pieces.length) return { least: { calls: 0, input: 0, output: 0 }, most: { calls: 0, input: 0, output: 0 } };
   const looks = inTurns(sorted(pieces), DIAGNOSE_AT_ONCE).length;
   const pairs = inTurns(pairable(pieces), Infinity, PAIRS_CHARS).filter((turn) => turn.length > 1).length;
   const writes = inTurns(sorted(pieces), WRITE_AT_ONCE).length;
-  return { least: looks + pairs, most: looks + pairs + 4 * writes, characters: pieces.reduce((sum, piece) => sum + piece.text.length, 0) };
+  const tokens = pieces.reduce((sum, piece) => sum + Math.ceil(piece.text.length / ESTIMATE_CHARS_PER_TOKEN), 0);
+  const about = pieces.reduce((sum, piece) => sum + Math.ceil(Math.min(piece.about?.length ?? 0, ABOUT_CHARS) / ESTIMATE_CHARS_PER_TOKEN), 0);
+  const least = { calls: looks + pairs, input: (looks + pairs) * PROMPT_TOKENS + 2 * tokens + 2 * PIECE_TOKENS * pieces.length, output: PIECE_TOKENS * pieces.length };
+  // Twice: written (the old text in, the new one and its account out) and checked (both in, a verdict a part out).
+  return { least, most: { calls: least.calls + 4 * writes, input: least.input + 4 * writes * PROMPT_TOKENS + 2 * (2 * tokens + 3 * tokens + 2 * about), output: least.output + 2 * (3 * tokens + 3 * PIECE_TOKENS * pieces.length) } };
 }
+export interface RunSize { calls: number; input: number; output: number }
+const PROMPT_TOKENS = 800;
+const PIECE_TOKENS = 30;
 /** By place, so a list too long for one call still meets its own kind. */
 const pairable = (pieces: readonly SetupPiece[]) => sorted(pieces.filter((piece) => piece.kind !== "description"));
 

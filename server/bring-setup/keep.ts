@@ -4,14 +4,14 @@
 // one. Undo takes back exactly what the import put there, and leaves what
 // was changed since, naming it. The other tools' files are only read.
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { z } from "zod";
 
 import { writeFileAtomic } from "../atomic.ts";
 import { redactNeverSave } from "../knowledge/never-save.ts";
-import { installLibrarySkill, isInnerPath, readSkillLibraryIndex, removeLibrarySkill, type LibrarySkillOffer } from "../skill-library.ts";
+import { installLibrarySkill, isInnerPath, librarySkillDirectory, readSkillLibraryIndex, removeLibrarySkill, type LibrarySkillOffer } from "../skill-library.ts";
 import type { SetupNote, SetupPlan, SetupRule, SetupScope, SetupSkill } from "../../shared/bring-setup.ts";
 import type { FoundItem, FoundSetup } from "./found.ts";
 import { slug } from "./plan.ts";
@@ -78,10 +78,20 @@ export function writeImport(dataDir: string, one: SetupImport): void {
   writeFileAtomic(journalPath(dataDir), `${JSON.stringify({ imports }, null, 2)}\n`, { mode: 0o600 });
 }
 
-/** Only what no import that still stands has read in these words. */
-export function onlyNew(found: FoundSetup, imports: readonly SetupImport[]): FoundSetup {
+/** Files an import that still stands has read in these very words. What the
+ * person did not take from them then is offered again, and not ticked. */
+export function seenBefore(found: FoundSetup, imports: readonly SetupImport[]): Set<string> {
   const seen = new Map(imports.filter((one) => one.state === "kept").flatMap((one) => Object.entries(one.seen)));
-  return { ...found, tools: found.tools.map((tool) => ({ ...tool, items: tool.items.filter((item) => seen.get(item.id) !== item.hash) })) };
+  return new Set(found.tools.flatMap((tool) => tool.items).filter((item) => seen.get(item.id) === item.hash).map((item) => item.path));
+}
+
+/** The notes of an import, each in its own words. */
+export function keptNotes(deps: Pick<KeepDeps, "libraryRoot">, one: SetupImport): string[] {
+  const index = readSkillLibraryIndex(deps.libraryRoot);
+  return one.steps.flatMap((step) => step.kind !== "skill" || step.was !== "notes" ? [] : (index[step.name]?.files ?? []).flatMap((file) => {
+    const path = join(librarySkillDirectory(deps.libraryRoot, step.name), file.path);
+    return existsSync(path) ? [readFileSync(path, "utf8")] : [];
+  }));
 }
 
 /** The SKILL.md of a kept skill, its head in the plain form Hattera reads:

@@ -9,7 +9,7 @@ import { createKnowledgeStore } from "../knowledge/store.ts";
 import { librarySkillDirectory, listLibrarySkills, offeredSkillNames, readLibrarySkillFile } from "../skill-library.ts";
 import { parseSkillMd } from "../../shared/skill-md.ts";
 import { findSetup } from "./find.ts";
-import { keepSetup, onlyNew, readImports, undoSetup, type KeepDeps } from "./keep.ts";
+import { keepSetup, readImports, seenBefore, undoSetup, type KeepDeps } from "./keep.ts";
 import { planSetup } from "./plan.ts";
 import { aboutMeRuleHome, memoryRuleHome } from "./rule-homes.ts";
 
@@ -155,7 +155,11 @@ describe("keeping a setup from three tools", () => {
     const { deps } = withAboutMe();
     const found = await look(who);
     const report = await keepSetup(deps, found, planSetup(found, { home: who.home }));
-    const left = async () => onlyNew(await look(who), readImports(deps.dataDir)).tools.flatMap((tool) => tool.items.map((item) => item.name));
+    const left = async () => {
+      const again = await look(who);
+      const seen = seenBefore(again, readImports(deps.dataDir));
+      return again.tools.flatMap((tool) => tool.items.filter((item) => !seen.has(item.path)).map((item) => item.name));
+    };
     expect(await left()).toEqual([]);
     writeFileSync(join(who.home, ".gemini/GEMINI.md"), "Write dates as 2027-05-03.");
     expect(await left()).toEqual(["GEMINI.md"]);

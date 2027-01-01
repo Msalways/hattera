@@ -272,7 +272,8 @@ import { createCollaborationRoutes } from "./routes/collaboration.ts";
 import { clearObservedMetrics } from "./account-metrics.ts";
 import { GroupUsageReader } from "./group-thread-usage.ts";
 import { ledgerCost } from "./model-prices.ts";
-import type { PriceList } from "./prices.ts";
+import { priceFor, type PriceList } from "./prices.ts";
+import { namedTextCall, oneTextCall } from "./one-text-call.ts";
 import { authDenialBody, currentSignInWays, isAllowedOrigin, provesPerson, provideSignInWays, requiredCapabilityKind, widenNeedsPerson, type InternalCapabilityKind, type RequestAuth, type SignInElsewhere } from "./request-auth.ts";
 import { checkProviderKey, PROVIDER_KEY_KINDS, providerBaseUrl, type ProviderKeyKind } from "./provider-key-check.ts";
 import { forgetKey, noteKeyAccepted, noteKeyRejected, onKeyRejectionChange } from "./key-rejections.ts";
@@ -612,6 +613,7 @@ import {
   renderSkillInstructions,
   selectBundledSkills,
   setLibrarySkillReviewState,
+  skillsLibraryRoot,
 } from "./skill-library.ts";
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
@@ -839,6 +841,9 @@ import { ownChecksNotices } from "./needs-you/own-checks.ts";
 import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
 import { createRoutingQuotaRoutes } from "./routes/routing-quota.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
+import { createBringSetupRoutes } from "./routes/bring-setup.ts";
+import { createSetupService } from "./bring-setup/service.ts";
+import { aboutMeRuleHome, memoryRuleHome } from "./bring-setup/rule-homes.ts";
 import { planImportSetup, type ImportSetupDeps } from "./import-setup.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
@@ -22566,6 +22571,58 @@ setImmediate(() => {
     console.error(`[knowledge] the vector search add-on did not resume (search uses keywords): ${error instanceof Error ? error.message : String(error)}`);
   }
 });
+const setupProjects = (spine: RoutingSpine | null) => (spine?.projects.list() ?? []).map(({ id, name, components }) => ({ id, name, folders: components.flatMap(({ path }) => path ?? []) }));
+/** Bring your setup: only where the server runs on the person's own computer,
+ * whose home folder is theirs. */
+const bringSetup = PG_RUNTIME || HOSTED_WORKSPACE || CLOUD_HOME ? null : createSetupService({
+  dataDir: DATA_DIR, libraryRoot: skillsLibraryRoot(), home: homedir(), env: process.env,
+  projects: () => setupProjects(currentRoutingSpine()),
+  rules: () => {
+    const aboutMe = aboutMeRuleHome({ read: () => cfg.profile?.aboutMe ?? "", save: (aboutMe) => {
+      saveConfig({ profile: { ...cfg.profile, aboutMe } });
+      Object.assign(cfg, loadConfig());
+      broadcast({ kind: "config", ...configStatus() });
+    } });
+    const spine = currentRoutingSpine();
+    const memory = spine?.knowledge ? memoryRuleHome(spine.hdb.db, spine.knowledge, () => setupProjects(spine)) : null;
+    return { now: memory && knowledgeMemorySwitched(cfg) ? memory : aboutMe, all: memory ? [aboutMe, memory] : [aboutMe] };
+  },
+  skillsKept: () => {
+    if (skillsLibraryEnabled(cfg)) return;
+    saveConfig({ features: { ...cfg.features, skillsLibrary: true } });
+    Object.assign(cfg, loadConfig());
+    broadcast({ kind: "config", ...configStatus() });
+  },
+  models: async () => selectableInstances(await registry.describe()).flatMap((engine) => {
+    const instance = registry.get(engine.instanceId);
+    const call = instance && namedTextCall(instance);
+    if (!call || !readyToRun(engine, { refusal: selectionContext.refusal })) return [];
+    const paid = engine.access === "subscription" ? "plan" as const : engine.access === "api" ? "use" as const : "unknown" as const;
+    // An engine whose text call takes no model runs its own choice, and says so.
+    const takesModel = (engine.capabilities && "oneShot" in engine.capabilities && engine.capabilities.oneShot === "any-model") || !(instance.generateText ?? instance.generateMemoryText);
+    const options = takesModel ? engine.models.options.filter((model) => !model.ownChoice) : [];
+    return (options.length ? options : [{ id: "", label: "" }]).map((model) => {
+      const price = model.id ? priceFor({ driverKind: engine.driverKind, model: model.id }, operatorPrices() ?? {}) : null;
+      return { instanceId: engine.instanceId, engine: engine.displayName, model: model.id, label: model.label, paid, price: price && { input: price.inputPerMillion, output: price.outputPerMillion } };
+    });
+  }),
+  ask: async (choice, prompt, signal) => {
+    const instance = registry.get(choice.instanceId);
+    const call = instance && namedTextCall(instance);
+    if (!instance || !call) throw new Error("this engine is not there any more");
+    const refused = policyModelRefusal(instance);
+    if (refused !== undefined) throw new Error(refused);
+    assertWithinBudget(cfg, DATA_DIR);
+    const threadId = `setup-${randomUUID()}`;
+    return oneTextCall((text, { model, ...options } = {}) => call(text, model ? { ...options, model } : options), prompt, { model: choice.model, signal, timeoutMs: 300_000 }, (usage) => bookTurnUsage({
+      botId: "setup", botName: "Your setup", threadId, instanceId: instance.instanceId, driverKind: instance.driverKind, model: usage.model, input: usage.input ?? 0, output: usage.output ?? 0,
+      ...(usage.cachedInput !== undefined ? { cachedInput: usage.cachedInput } : {}), costUsd: usage.costUsd ?? null, trigger: { kind: "owner" },
+    }, !usage.estimated && reportedTokens(usage)));
+  },
+  log: (line) => console.error(line),
+});
+ROUTES.push(createBringSetupRoutes({ setup: () => bringSetup, widenRefused,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createKnowledgeStatusRoutes({ store: knowledgeStore, reimport: legacyImport,
   jobs: () => knowledgeJobs?.status() ?? null,
   proposeImported: () => (knowledgeJobs && knowledgeSpine ? queueImportedEpisodes(knowledgeSpine.hdb.db, knowledgeJobs) : null),
