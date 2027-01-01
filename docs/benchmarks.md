@@ -56,6 +56,24 @@ The small model's search came back for a fix in four of five runs. In the fifth,
 lead was 62% of the price, the checker 35% and the builder 3%: picking a cheaper
 builder saves little. Claude Code alone did the discount codes for $0.11.
 
+### The job in the README's picture
+
+One of those search runs, on an earlier version: lead on Opus 5.6, builder on Haiku
+5.5, checker on Sonnet 5.6. It took 195 seconds and cost $0.58. For the picture its
+words and code were played back in the current app by a scripted model. Only the
+lead's name was changed.
+
+The checker found that Greek words could be missed, because the letter sigma is
+written differently at the end of a word. Our hidden checks do not test that. We
+tried it afterwards on every search result we kept:
+
+| | Finds the Greek words |
+| --- | --- |
+| Opus 5.6 alone | 2 of 2 |
+| Teams, all versions and ways of picking a model | 12 of 15 |
+
+So the check helped in this run, and in three others the same slip got past it.
+
 ### Did the changes since then help?
 
 Five jobs, two runs each, before and after the changes to difficulty levels, job
