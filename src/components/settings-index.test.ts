@@ -1,3 +1,4 @@
+import { PHONE_READY } from "../../shared/phone-ready";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
 import type { AppSettingsSection } from "@/state/store";
@@ -48,7 +49,7 @@ const OLD_SETTINGS: Array<{ was: AppSettingsSection; name: string; row: SettingR
   { was: "companion", name: "Remote access", row: "remoteClient", home: "companion" },
   { was: "companion", name: "Private network", row: "privateNetwork", home: "companion" },
   { was: "companion", name: "Connect your domain", row: "customDomain", home: "companion" },
-  { was: "companion", name: "Pair a phone or another computer", row: "serverPairing", home: "companion" },
+  { was: "companion", name: PHONE_READY ? "Pair a phone or another computer" : "Pair another computer or browser", row: "serverPairing", home: "companion" },
   { was: "companion", name: "Phone", row: "phone", home: "companion" },
   // AI
   { was: "engines", name: "Model providers", row: "engines", home: "engines" },

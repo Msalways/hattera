@@ -6,6 +6,7 @@ import { copyText, type CopyFeedback } from "@/lib/copy-text";
 import { api } from "@/state/store";
 import { request } from "@/lib/api";
 import { configRoutes } from "../../shared/api/config";
+import { PHONE_READY } from "../../shared/phone-ready";
 import { isOwnerOrAdmin, readSessionState, signOutThisBrowser, type SessionState } from "../lib/session";
 import { widenRefusalText } from "../lib/widen-refusal";
 import { readMembership } from "../lib/membership";
@@ -130,7 +131,7 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
     if (pairingBlockedReason(session) !== "chat-only") return null;
     return (
       <div ref={root} tabIndex={-1} data-phone-pairing="server" className="scroll-mt-4 rounded-xl focus:outline-none">
-        <Card title={t("remote.serverPairing.title")} subtitle={t(pairingCodes ? "remote.serverPairing.subtitle" : "remote.serverPairing.portalSubtitle")}>
+        <Card title={t(PHONE_READY ? "remote.serverPairing.title" : "remote.serverPairing.browserTitle")} subtitle={t(pairingCodes ? PHONE_READY ? "remote.serverPairing.subtitle" : "remote.serverPairing.browserSubtitle" : "remote.serverPairing.portalSubtitle")}>
           <p data-server-pairing-chat-only className="mt-3 text-[13px] text-ink-secondary">{t(pairingCodes ? "remote.serverPairing.chatOnly" : "remote.serverPairing.portalChatOnly")}</p>
         </Card>
       </div>
@@ -180,7 +181,7 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
 
   return (
     <div ref={root} tabIndex={-1} data-phone-pairing="server" className="scroll-mt-4 rounded-xl focus:outline-none">
-    <Card title={t("remote.serverPairing.title")} subtitle={t(pairingCodes ? "remote.serverPairing.subtitle" : "remote.serverPairing.portalSubtitle")}>
+    <Card title={t(PHONE_READY ? "remote.serverPairing.title" : "remote.serverPairing.browserTitle")} subtitle={t(pairingCodes ? PHONE_READY ? "remote.serverPairing.subtitle" : "remote.serverPairing.browserSubtitle" : "remote.serverPairing.portalSubtitle")}>
       {pairingCodes && cloudHome ? <p data-server-pairing-personal className="mt-3 text-[13px] text-ink-secondary">{t("remote.serverPairing.cloudPersonal")}</p> : null}
       {pairingCodes ? <div className="mt-3 flex flex-wrap items-center gap-3">
         {cloudHome ? null : <>

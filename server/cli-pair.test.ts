@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   createTunnelAccount: vi.fn(), describeTunnelAccount: vi.fn(), tailscaleStatus: vi.fn(),
   ui: { log: vi.fn(), choose: vi.fn(), ask: vi.fn(), secret: vi.fn(), confirm: vi.fn() },
 }));
+const phone = vi.hoisted(() => ({ ready: true }));
+vi.mock("../shared/phone-ready.ts", () => ({ get PHONE_READY() { return phone.ready; } }));
 vi.mock("./cli-setup.ts", () => ({ readCliStartup: mocks.readCliStartup }));
 vi.mock("./cli-prompts.ts", async (original) => ({
   ...await original<typeof import("./cli-prompts.ts")>(), defaultSetupIo: () => mocks.ui,
@@ -142,6 +144,26 @@ describe("guided phone pairing address discovery", () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith("https://"))).toHaveLength(0);
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining("running only on this computer"));
+  });
+
+  describe("while no phone can be connected", () => {
+    beforeEach(() => { phone.ready = false; });
+    afterEach(() => { phone.ready = true; });
+
+    it("pairs another browser without asking about a phone, with chat access only", async () => {
+      expect(await runPair(options)).toBe(0);
+      expect(mocks.ui.choose).not.toHaveBeenCalled();
+      const [post] = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+      expect(JSON.parse(String(post![1]!.body))).toMatchObject({ scopes: ["client"] });
+    });
+
+    it("says how to give the server an address, and makes no code, when it has none", async () => {
+      publicUrl = null;
+      mocks.readCliStartup.mockReturnValue(null);
+      expect(await runPair(options)).toBe(1);
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+      expect(console.log).toHaveBeenCalledWith(expect.stringContaining("--tailscale"));
+    });
   });
 
   it("does not mint a code when the advertised endpoint identifies another workspace", async () => {

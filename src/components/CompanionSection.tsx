@@ -19,7 +19,9 @@ import {
   type PhoneSetupController,
   usePhoneSetupController,
 } from "./PhoneSetupFlow";
+import { PHONE_READY } from "../../shared/phone-ready";
 import { companionPairingMode } from "../lib/phone-setup";
+import { PhoneInDevelopment } from "./PhoneInDevelopment";
 import { revealPhonePairing } from "../lib/phone-pairing";
 import { ConnectionDetail } from "./ConnectionDetail";
 import { Card, Switch } from "./SettingsPrimitives";
@@ -156,6 +158,7 @@ export function CompanionSection({ profileEmail = "", focusRequest = 0 }: { prof
   const managedBy = managedPolicy?.remoteAccess === false ? t("policy.managedBy", { organization: managedPolicy.organizationName }) : null;
 
   if (!companionBridge()) {
+    if (!PHONE_READY) return <PhoneInDevelopment focusRequest={focusRequest} />;
     return (
       <Card
         title={t("remote.desktopOnly.title", { app: brand().name })}
@@ -195,7 +198,9 @@ export function CompanionSection({ profileEmail = "", focusRequest = 0 }: { prof
   return (
     <div className="flex flex-col gap-4">
       {remoteBlocked && <p role="status" className="text-[13px] leading-relaxed text-ink-secondary">{remoteBlocked}</p>}
-      <div ref={pairingFlow} tabIndex={-1} data-phone-pairing="computer" className="scroll-mt-4 rounded-xl ring-1 ring-accent/40 focus:outline-none">
+      {/* Without a phone app only the setup goes: turning remote access off and
+          removing a device that was paired before stay below. */}
+      {!PHONE_READY ? <PhoneInDevelopment focusRequest={focusRequest} /> : <div ref={pairingFlow} tabIndex={-1} data-phone-pairing="computer" className="scroll-mt-4 rounded-xl ring-1 ring-accent/40 focus:outline-none">
         <Card title={pairingCopy.title} subtitle={pairingCopy.subtitle}>
           {(panelStatus || (pairedCount > 0 && c.hostedReady)) && (
             <div className="mb-4 flex items-center justify-between gap-3">
@@ -218,7 +223,7 @@ export function CompanionSection({ profileEmail = "", focusRequest = 0 }: { prof
           )}
           <PhoneSetupFlowView controller={c} />
         </Card>
-      </div>
+      </div>}
 
       <details className="rounded-xl border border-hairline/40 bg-card">
         <summary className="cursor-pointer px-4 py-3.5 text-[13px] font-medium text-ink">

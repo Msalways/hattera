@@ -19,7 +19,9 @@ import { brand } from "../lib/brand";
 import { EnginesSettings } from "./EnginesSettings";
 import { ModelRoutingSettings } from "./ModelRoutingSettings";
 import { LocalComputerSection } from "./LocalComputerSection";
+import { PHONE_READY } from "../../shared/phone-ready";
 import { CompanionSection } from "./CompanionSection";
+import { PhoneInDevelopment } from "./PhoneInDevelopment";
 import { ServerPairingCard } from "./ServerPairingCard";
 import { PeopleSection } from "./PeopleSection";
 import { ActivitySection } from "./ActivitySection";
@@ -1013,6 +1015,9 @@ export function SettingsModal() {
   /** One setting row. A paired remote client sees only the rows that act on
    * this device (REMOTE_ROWS); the rest belong to the server it reaches. */
   const renderRow = (id: SettingRowId): ReactNode => {
+    // A remote client has no phone setup of its own, but its menu line has to
+    // end somewhere that answers it.
+    if (remoteActive && id === "phone" && !PHONE_READY) return <PhoneInDevelopment focusRequest={phoneFocus} />;
     if (remoteActive && !REMOTE_ROWS.has(id)) return null;
     switch (id) {
       case "advancedMode": return <AdvancedModeRow />;
@@ -1061,8 +1066,8 @@ export function SettingsModal() {
       // a remote client of a hosted workspace: its requests carry that server's session, and
       // Settings there is the only place that server's phones can be paired from (MOCA-84).
       // The server decides who may act, an owner or an admin session, not this gate.
-      case "serverPairing": return <ServerPairingCard cloudHome={state.config?.cloudHome === true} focusRequest={computerPairs ? 0 : phoneFocus} />;
-      case "phone": return <CompanionSection profileEmail={state.config?.profile?.email} focusRequest={computerPairs ? phoneFocus : 0} />;
+      case "serverPairing": return <ServerPairingCard cloudHome={state.config?.cloudHome === true} focusRequest={computerPairs || !PHONE_READY ? 0 : phoneFocus} />;
+      case "phone": return <CompanionSection profileEmail={state.config?.profile?.email} focusRequest={computerPairs || !PHONE_READY ? phoneFocus : 0} />;
       case "desktopWorkspaces": return <ConnectedWorkspacesSettings />;
       case "builtInBrowser": return <BuiltInBrowserRow />;
       case "browserProfiles": return <BrowserProfilesRow />;

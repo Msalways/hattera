@@ -72,7 +72,31 @@ This part is off until you want it, because it costs more.
 | `hattera stop` | Stops it. Your work is kept. |
 | `npm install -g hattera@latest` | Updates it. Then run `hattera stop` and `hattera web`. |
 | `npm uninstall -g hattera` | Removes the program. Your data stays until you delete it yourself. |
-| `hattera --help` | Lists the rest, such as a server of your own or using it from your phone. |
+| `hattera --help` | Lists the rest, such as running it as a server of your own. |
+
+### Or run it in Docker
+
+Useful when you do not want to install Node.js, or want Hattera apart from your own files. You need Git and Docker with Compose.
+
+```sh
+git clone https://github.com/Msalways/hattera.git
+cd hattera
+docker compose up -d --build
+docker compose logs omb | grep "setup code"
+```
+
+Open [localhost:8080/pair](http://localhost:8080/pair) and enter the code from the last command. It works once, for an hour. The first build takes several minutes. If the last command shows nothing yet, run it again a few seconds later.
+
+- **Sign in to your providers inside Hattera,** under **Settings, Bots and models**. The sign-ins on your own computer are not visible in the container. Claude Code, Codex, OpenCode and Cline are already in it.
+- **Bots see only the container's files.** To let them work on a project, clone it there, or mount its folder in `compose.yaml`.
+- **Your data** is in a Docker volume. `docker compose down` keeps it, `docker compose down -v` deletes it.
+- **To update:** `git pull`, then `docker compose up -d --build`.
+
+Other ports, GitHub sign-in and Tailscale: [Docker on your computer](deploy/local/README.md). A server with its own domain and HTTPS: [self-hosting](docs/self-hosting.md#docker-with-https-on-your-own-domain).
+
+### On your phone
+
+The phone app is in development. For now, use Hattera in the browser on your computer.
 
 ### Where your data is, and what leaves your computer
 

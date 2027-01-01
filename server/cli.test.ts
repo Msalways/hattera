@@ -14,6 +14,8 @@ import { freePortBlock } from "./testing/ports.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const setup = vi.hoisted(() => ({ runSetup: vi.fn(), isSetupComplete: vi.fn(), readCliStartup: vi.fn(), saveCliStartup: vi.fn() }));
+const phone = vi.hoisted(() => ({ ready: true }));
+vi.mock("../shared/phone-ready.ts", () => ({ get PHONE_READY() { return phone.ready; } }));
 vi.mock("./cli-setup.ts", () => setup);
 
 describe("Hattera command line and legacy alias", () => {
@@ -305,6 +307,27 @@ describe("terminal onboarding commands", () => {
     await runOnboardingCommand(options, io(), serve, flow);
     expect(phoneSetup).not.toHaveBeenCalled();
     expect(serve).toHaveBeenLastCalledWith(expect.objectContaining({ tunnel: true, phone: "android" }));
+  });
+
+  it("asks nothing about a phone while none can be connected, and keeps the access chosen before", async () => {
+    terminal(true);
+    preserveEnv();
+    phone.ready = false;
+    try {
+      setup.isSetupComplete.mockResolvedValue(true);
+      const serve = vi.fn().mockResolvedValue(0);
+      const output = io();
+      await runOnboardingCommand(command("start"), output, serve, flow);
+      expect(phoneSetup).not.toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(output.log).mock.calls)).not.toMatch(/phone/i);
+      expect(setup.saveCliStartup).toHaveBeenCalledWith(expect.any(String), { access: "local" });
+      expect(serve).toHaveBeenCalledOnce();
+      // `hattera setup` again must not quietly turn a chosen address off.
+      setup.runSetup.mockResolvedValue(true);
+      setup.readCliStartup.mockReturnValue({ access: "tailscale" });
+      await runOnboardingCommand(command("setup"), io(), serve, flow);
+      expect(setup.saveCliStartup).toHaveBeenLastCalledWith(expect.any(String), { access: "tailscale" });
+    } finally { phone.ready = true; }
   });
 
   it("keeps the provider setup but does not start if phone setup is cancelled", async () => {
