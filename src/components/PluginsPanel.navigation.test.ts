@@ -301,7 +301,7 @@ describe("Apps pop-up", () => {
   it("is titled Apps and shows app tiles and the MCP servers section on one view", () => {
     const { html } = render();
     expect(html).toContain(">Apps</h2>");
-    expect(html).toContain("Connect an app or your own MCP server once. Then choose which bots may use it.");
+    expect(html).toContain("Connect an app or your own MCP server once, and every bot can use it. You can limit it to some bots.");
     expect(html).toContain("glass-surface");
     expect(html).toContain("@container");
     // rows in two columns, one when the pop-up is narrow

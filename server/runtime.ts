@@ -21120,18 +21120,19 @@ function engineMcpServers(bot: BotRecord) {
   return withoutPendingSignIn(managedPolicy.filterMcp(customMcpServers(cfg, bot.mcpServers)), mcpOAuth);
 }
 
-/** Save the servers. A new one is given to `botIds` only: a bot, or the saved
- * defaults for new bots, still holding its name from an earlier server of
- * that name loses it first. */
-function persistMcpServers(next: Record<string, unknown>, botIds: readonly string[] = []): void {
+/** Save the servers. A new one is given to `botIds` only, and to bots made
+ * later with `newBots`: a bot, or the saved defaults for new bots, still
+ * holding its name from an earlier server of that name loses it first. */
+function persistMcpServers(next: Record<string, unknown>, { botIds = [], newBots = false }: { botIds?: readonly string[]; newBots?: boolean } = {}): void {
   const before = cfg.mcpServers ?? {};
   const added = Object.keys(next).filter((name) => !Object.hasOwn(before, name));
   const removed = Object.keys(before).filter((name) => !Object.hasOwn(next, name));
   if (store.bots.some((bot) => bot.mcpServers?.some((name) => added.includes(name)))) store.assignMcpServers(added, []);
   const stale = (name: string) => added.includes(name) || removed.includes(name);
-  const defaults = cfg.newBotDefaults;
-  const newBotDefaults = defaults?.profile.mcpServers?.some(stale)
-    ? { ...defaults, profile: { ...defaults.profile, mcpServers: defaults.profile.mcpServers.filter((name) => !stale(name)) } } : undefined;
+  const defaults = cfg.newBotDefaults ?? newBotDefaultsSchema.parse({});
+  const given = newBots ? added : [];
+  const newBotDefaults = given.length || defaults.profile.mcpServers?.some(stale)
+    ? { ...defaults, profile: { ...defaults.profile, mcpServers: [...(defaults.profile.mcpServers ?? []).filter((name) => !stale(name)), ...given] } } : undefined;
   saveConfig({ mcpServers: next, ...(newBotDefaults ? { newBotDefaults } : {}) });
   if (newBotDefaults) cfg.newBotDefaults = newBotDefaults;
   // Do not reload the provider fleet: integrations are assembled from cfg at
@@ -21144,18 +21145,23 @@ function persistMcpServers(next: Record<string, unknown>, botIds: readonly strin
   store.assignMcpServers(added, botIds);
 }
 
-/** The bots a person chose while adding a server (`bots`, by id). Giving a bot
+/** The bots a person gives a server while adding it (`bots`): a list of ids, or
+ * "all" for every bot they have and the ones they make later. Giving a bot
  * a server widens what it may do, so it needs the same proof as on the bot's
  * own Access settings. A new server is saved switched off, so a bot that is
  * working may be chosen: its running turn does not change. */
-function botsForNewMcpServer(body: unknown, auth: RequestAuth): { ok: true; botIds: string[] } | { ok: false; status: number; body: object } {
+function botsForNewMcpServer(body: unknown, auth: RequestAuth): { ok: true; botIds: string[]; newBots: boolean } | { ok: false; status: number; body: object } {
   const chosen = (body as { bots?: unknown } | null | undefined)?.bots;
-  if (chosen === undefined) return { ok: true, botIds: [] };
+  if (chosen === undefined) return { ok: true, botIds: [], newBots: false };
+  if (chosen === "all") {
+    if (widenRefused(auth)) return { ok: false, status: 409, body: widenNeedsPerson(workingBotNames()) };
+    return { ok: true, botIds: store.bots.filter((bot) => !bot.hidden).map((bot) => bot.id), newBots: true };
+  }
   if (!Array.isArray(chosen) || chosen.some((id) => typeof id !== "string" || !store.bot(id))) {
-    return { ok: false, status: 400, body: { error: "bots must be a list of existing bot ids." } };
+    return { ok: false, status: 400, body: { error: "bots must be \"all\" or a list of existing bot ids." } };
   }
   if (chosen.length && widenRefused(auth)) return { ok: false, status: 409, body: widenNeedsPerson(workingBotNames()) };
-  return { ok: true, botIds: [...new Set(chosen as string[])] };
+  return { ok: true, botIds: [...new Set(chosen as string[])], newBots: false };
 }
 
 async function describeInstances() {
@@ -31640,7 +31646,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (refusal) return json(res, 403, { error: refusal, code: "managed_policy" });
         const chosen = botsForNewMcpServer(body, auth);
         if (!chosen.ok) return json(res, chosen.status, chosen.body);
-        persistMcpServers({ ...current, [name]: parsed.server }, chosen.botIds);
+        persistMcpServers({ ...current, [name]: parsed.server }, chosen);
         return json(res, 201, mcpServerResponse());
       } finally {
         mcpConfigBusy = false;
@@ -31677,7 +31683,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (refused.length) return json(res, 403, { error: `${mcpPolicyRefusal(refused[0]!, parsed.servers[refused[0]!] as object)} Not approved: ${refused.join(", ")}.`, code: "managed_policy" });
         const chosen = botsForNewMcpServer(body, auth);
         if (!chosen.ok) return json(res, chosen.status, chosen.body);
-        persistMcpServers({ ...current, ...parsed.servers }, chosen.botIds);
+        persistMcpServers({ ...current, ...parsed.servers }, chosen);
         return json(res, 201, { ...mcpServerResponse(), added: names });
       } finally {
         mcpConfigBusy = false;

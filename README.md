@@ -208,7 +208,7 @@ The results in those papers are theirs. We have not repeated them, and the figur
 - **Switch models without starting over.** Move a bot from Claude Code to Codex and it keeps its notes. Open them in any editor.
 - **Work in a project folder.** A chat in a folder gets Changes and Terminal tabs, and Hattera snapshots the folder before each turn so you can undo that turn's file changes.
 - **Set how much each bot may do.** Approval levels are the provider's own permission modes, passed through. A Chief's level carries down to the work it delegates, and only ever raises it.
-- **Connect an app once, for every engine.** Add an MCP server and choose which bots may use it. It works the same for a bot on Claude Code, Codex or any other engine.
+- **Connect an app once, for every engine.** Connect it, and every bot can use it, in chats, rooms and routines. You can limit it to some bots. It works the same for a bot on Claude Code, Codex or any other engine.
 - **Schedule a Routine.** Run a bot every morning, for example to summarize overnight commits or to remind you of birthdays, while Hattera is running.
 - **Walk away.** After a dropped connection the bot tries again. After a restart, Hattera tells you what was cut off.
 - **Share one bot over Tailscale.** Let a colleague use a bot you select. The work runs on your installation, and you can approve each request.
@@ -232,7 +232,7 @@ flowchart LR
 ```
 
 1. Open **Plugins** and press **Connect** on Notion, Linear, Sentry, Jira, Todoist or Whop, then sign in to the app in your browser. For any other app, choose **MCP servers** there and add a server by its address or by a command.
-2. Choose which bots may use it. A new server starts with none.
+2. Every bot can use it, also the ones you make later. To limit it, leave bots out.
 3. Each call is checked when it arrives and again before it leaves. Take the app away from a bot, or edit or remove it, and that acts at once, also in the middle of a turn.
 
 Each app has a helper process of its own, so one that crashes does not take the others with it. When an app cannot be reached, the bot goes on without it. Connecting apps through Composio is possible and never required. More in the [MCP guide](docs/custom-mcp-servers.md).
@@ -363,7 +363,7 @@ flowchart TB
 
 **In 3.2.0:**
 
-- **One connection per app, for every engine,** and you choose which bots get it. [How it works](#connected-apps)
+- **One connection per app, for every engine,** for all your bots or only some. [How it works](#connected-apps)
 - **One form for routines,** with versions, a separate step to turn them on, and a hold when something changed. [How it works](#routines)
 - **Fewer cards.** A bot's lasting change is checked and can be undone, instead of waiting for a click. [How it works](#changes-a-bot-makes-by-itself)
 - **Interruptions do not lose your work silently.** [How it works](#when-something-is-interrupted)

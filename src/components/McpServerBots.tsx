@@ -1,5 +1,6 @@
 // Which bots may use an MCP server, on the page where servers are added: a
-// choice in the add form, and the same list on each saved server. A bot's
+// choice in the add form, where every bot is ticked to begin with, and the same
+// list on each saved server. A bot's
 // Access settings show the same thing from the bot's side; both read and
 // write the bot's own list (lib/mcp-servers.ts).
 import { useId, useState } from "react";
@@ -15,26 +16,32 @@ import { Switch } from "./SettingsPrimitives";
  * server it still has, so that it is never kept out of sight. */
 const choosable = (bots: Bot[], has: (bot: Bot) => boolean = () => false) => bots.filter((bot) => !bot.hidden || has(bot));
 
-/** The chosen bots that are still on offer: one deleted or archived since is
- * no longer on screen, so it is not sent either. */
-export const offeredBotIds = (bots: Bot[], chosen: string[]) => choosable(bots).map((bot) => bot.id).filter((id) => chosen.includes(id));
+/** Who gets a server that is being added: every bot, also those made later,
+ * until a person leaves one out (then a list of ids). */
+export type ChosenBots = "all" | string[];
 
-/** In the add form: nothing is chosen to begin with. */
+/** The choice as the server takes it. A bot deleted or archived since is no
+ * longer on screen, so it is not sent either. */
+export const offeredBots = (bots: Bot[], chosen: ChosenBots): ChosenBots =>
+  chosen === "all" ? "all" : choosable(bots).map((bot) => bot.id).filter((id) => chosen.includes(id));
+
+/** In the add form: every bot, unless the person leaves some out. */
 export function McpBotPicker({ bots, chosen, disabled, onChange }: {
   bots: Bot[];
-  chosen: string[];
+  chosen: ChosenBots;
   disabled?: boolean;
-  onChange: (botIds: string[]) => void;
+  onChange: (chosen: ChosenBots) => void;
 }) {
   const titleId = useId();
   const offered = choosable(bots);
   if (!offered.length) return null;
+  const ids = offered.map((bot) => bot.id).filter((id) => chosen === "all" || chosen.includes(id));
   return (
     <div role="group" aria-labelledby={titleId} data-mcp-bot-picker className="mt-4">
       <div className="flex items-center justify-between gap-3">
         <span id={titleId} className="text-[12px] font-medium text-ink-secondary">{t("mcp.bots.title")}</span>
-        {offered.some((bot) => !chosen.includes(bot.id)) && (
-          <button type="button" disabled={disabled} onClick={() => onChange(offered.map((bot) => bot.id))} className="text-[12px] text-accent hover:underline">
+        {ids.length < offered.length && (
+          <button type="button" disabled={disabled} onClick={() => onChange("all")} className="text-[12px] text-accent hover:underline">
             {t("mcp.bots.all")}
           </button>
         )}
@@ -47,8 +54,11 @@ export function McpBotPicker({ bots, chosen, disabled, onChange }: {
               type="checkbox"
               disabled={disabled}
               className="accent-accent"
-              checked={chosen.includes(bot.id)}
-              onChange={(event) => onChange(event.target.checked ? [...chosen, bot.id] : chosen.filter((id) => id !== bot.id))}
+              checked={ids.includes(bot.id)}
+              onChange={(event) => {
+                const next = event.target.checked ? [...ids, bot.id] : ids.filter((id) => id !== bot.id);
+                onChange(next.length === offered.length ? "all" : next);
+              }}
             />
             {bot.name}
           </label>
@@ -72,12 +82,13 @@ export function McpServerBots({ bots, server, label, onPatch }: {
   const has = (bot: Bot) => botHasMcpServer(bot, server);
   const holders = bots.filter(has);
   const offered = choosable(bots, has);
+  const missing = offered.filter((bot) => !has(bot) && !bot.busy);
   if (!offered.length) return null;
   return (
     <div data-mcp-server-bots={server} className="mt-3 text-[12px] text-ink-secondary">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="min-w-0 break-words">
-          {holders.length ? t("mcp.bots.list", { names: holders.map((bot) => bot.name).join(", ") }) : t("mcp.bots.none")}
+          {offered.every(has) ? t("mcp.bots.every") : holders.length ? t("mcp.bots.list", { names: holders.map((bot) => bot.name).join(", ") }) : t("mcp.bots.none")}
         </span>
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="shrink-0 rounded-lg px-2 py-1 text-accent hover:underline">
           {t(open ? "mcp.bots.done" : "mcp.bots.choose")}
@@ -85,6 +96,13 @@ export function McpServerBots({ bots, server, label, onPatch }: {
       </div>
       {open && (
         <div className="mt-2 max-h-60 divide-y divide-hairline/40 overflow-y-auto rounded-lg border border-hairline/40">
+          {missing.length > 1 && (
+            <div className="px-3 py-2">
+              <button type="button" onClick={() => missing.forEach((bot) => onPatch(bot.id, { mcpServers: withMcpServer(bot.mcpServers, server, true) }))} className="text-accent hover:underline">
+                {t("mcp.bots.all")}
+              </button>
+            </div>
+          )}
           {offered.map((bot) => (
             <div key={bot.id} className="flex items-center justify-between gap-3 px-3 py-2">
               <div className="min-w-0 flex-1">

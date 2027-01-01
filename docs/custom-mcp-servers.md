@@ -12,13 +12,15 @@ MCP server you trust. A server is one of two things:
 
 Hattera saves a new server switched off. Use **Test** to start the command
 (or connect to the address), complete the MCP handshake, and see the tools it
-advertises. Then turn it on. The bots you chose can use it on their next task;
+advertises. Then turn it on. Your bots can use it on their next task;
 no app restart is needed.
 
-A new server is given to no bot. **Which bots may use it?** in the add form and
-under **Paste config** lets you choose them in the same step, and **Choose
-bots** on a saved server changes them later. A bot's own **Tools → Access →
-MCP servers** shows and changes the same choice from the bot's side.
+Every bot can use a new server, also the bots you make later. **Which bots may
+use it?** in the add form and under **Paste config** lets you leave bots out,
+and **Choose bots** on a saved server changes them later. A bot's own **Tools →
+Access → MCP servers** shows and changes the same choice from the bot's side.
+Bots that the Chief of Staff makes, and imported or restored ones, start
+without servers, and a server that a bot added is given to none: choose there.
 
 Tokens for URL servers go in headers, never in the address.
 
@@ -33,9 +35,9 @@ cancelled or failed stays off, and **Connect** tries again with the same entry.
 Renewing a sign-in that ended works the same way: if the app then shows no
 tools, its connection is switched off until **Connect** succeeds.
 
-Once an app is connected, **Choose bots** on its card says which bots may use it.
-No bot can until you choose one, and a bot's next task uses the choice. The app
-also appears in the **Connected** filter. **Disconnect** switches the connection
+Once an app is connected, every bot can use it, in chats, rooms and routines.
+**Choose bots** on its card limits it, and a bot's next task uses the choice. The app also
+appears in the **Connected** filter. **Disconnect** switches the connection
 off and signs out; the entry stays, so you can connect again. A server you added
 yourself at the app's official address is recognized rather than added twice,
 whatever you named it.
@@ -345,8 +347,8 @@ The same registry lives in `~/.openmausbot/config.json`:
 
 `type` is `http` (Streamable HTTP, the default) or `sse`. `oauth` is the
 optional sign-in app; `clientSecret` and `scopes` may be left out. If you edit the file
-by hand, restart Hattera, then choose the bots for a new server: like any
-other, it is given to none.
+by hand, restart Hattera, then choose the bots for a new server: one that
+was not added in Hattera is given to none.
 
 ## Rules that keep this safe
 

@@ -228,7 +228,7 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
         else setAppError({ slug: app.slug, text: tested.error || t("mcp.auth.failed") });
       } else {
         const name = freeServerName(servers, app.slug);
-        const result = await api("/api/mcp/servers", { method: "POST", body: JSON.stringify({ name, type: "http", url: app.url, enabled: false }) });
+        const result = await api("/api/mcp/servers", { method: "POST", body: JSON.stringify({ name, type: "http", url: app.url, enabled: false, bots: "all" }) });
         if (!mounted.current) return;
         accept(result);
         next = result.servers?.find((server: McpServerListing) => server.name === name && isRemoteMcpListing(server) && directAppOf(server)?.slug === app.slug);

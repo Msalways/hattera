@@ -24,7 +24,7 @@ import { causeText, isRemoteMcpListing, useMcpConnections, type McpConnections, 
 import type { BotUpdatePatch } from "@/state/bot-patch-queue";
 import { api, useStore, type ConfigStatus } from "@/state/store";
 
-import { McpBotPicker, McpServerBots, offeredBotIds } from "./McpServerBots";
+import { McpBotPicker, McpServerBots, offeredBots, type ChosenBots } from "./McpServerBots";
 import { Switch } from "./SettingsPrimitives";
 import { McpSignInPrompt } from "./McpSignInPrompt";
 import { WhopIcon } from "./WhopIcon";
@@ -180,8 +180,8 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
   /** the bots ticked in the add form, and in the paste box */
-  const [chosenBots, setChosenBots] = useState<string[]>([]);
-  const [importBots, setImportBots] = useState<string[]>([]);
+  const [chosenBots, setChosenBots] = useState<ChosenBots>("all");
+  const [importBots, setImportBots] = useState<ChosenBots>("all");
   const bots = store.bots ?? [];
   const patchBot = (botId: string, patch: BotUpdatePatch) => dispatch({ type: "updateBot", botId, patch });
 
@@ -197,7 +197,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
     try {
       const result = await api("/api/mcp/servers/import", {
         method: "POST",
-        body: JSON.stringify({ json: importText, bots: offeredBotIds(bots, importBots) }),
+        body: JSON.stringify({ json: importText, bots: offeredBots(bots, importBots) }),
       });
       updateMcpServers(result.servers ?? []);
       if (generation !== loadGeneration.current) return;
@@ -205,7 +205,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
       setNotice({ key: "mcp.imported", params: { names: (result.added ?? []).join(", ") } });
       setImportText("");
       setImportOpen(false);
-      setImportBots([]);
+      setImportBots("all");
     } catch (cause) {
       if (generation === loadGeneration.current) setError(errorText(cause));
     } finally {
@@ -216,7 +216,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
   const closeEditor = () => {
     setEditing(null);
     setDraft(EMPTY_DRAFT);
-    setChosenBots([]);
+    setChosenBots("all");
   };
 
   /** The request body for the draft, or the message that stops it. */
@@ -260,7 +260,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
         {
           method: editing === "new" ? "POST" : "PUT",
           body: JSON.stringify({
-            ...(editing === "new" ? { name, bots: offeredBotIds(bots, chosenBots) } : {}),
+            ...(editing === "new" ? { name, bots: offeredBots(bots, chosenBots) } : {}),
             ...prepared.body,
             ...(existing ? { enabled: existing.enabled } : {}),
           }),
@@ -385,7 +385,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
               onClick={() => {
                 setEditing("new");
                 setDraft(EMPTY_DRAFT);
-                setChosenBots([]);
+                setChosenBots("all");
                 setError(null);
                 setNotice(null);
               }}
@@ -421,7 +421,7 @@ export function McpServersPanel({ embedded = false, connections: given, hidden }
                 onClick={() => {
                   setImportOpen(false);
                   setImportText("");
-                  setImportBots([]);
+                  setImportBots("all");
                 }}
                 className="rounded-lg px-3 py-2 text-[12.5px] text-ink-secondary hover:text-ink"
               >

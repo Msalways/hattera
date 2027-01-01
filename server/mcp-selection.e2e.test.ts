@@ -161,6 +161,17 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
     expect(later.status).toBe(201);
     expect(await listed(later.body.bot.id)).toEqual([]);
     expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
+    // Given to all: the bots that are there and the ones made later, with the same proof.
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: "all" })).status).toBe(409);
+    expect((await api("POST", "/api/mcp/servers/import", { json: JSON.stringify({ extra: command }), bots: "all" }, { authorization: `Bearer ${person.token}` })).status).toBe(201);
+    expect([await listed(idle.id), await listed(bot.id)]).toEqual([["extra"], ["notes", "extra"]]);
+    const made = await api("POST", "/api/bots", { name: "Made after that" });
+    expect(made.status).toBe(201);
+    expect(await listed(made.body.bot.id)).toEqual(["extra"]);
+    expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
+    expect([await listed(idle.id), await listed(bot.id), await listed(made.body.bot.id)]).toEqual([[], ["notes"], []]);
+    const after = await api("POST", "/api/bots", { name: "Made last" });
+    expect(await listed(after.body.bot.id)).toEqual([]);
     // An Origin header proves nothing either: a bot's shell can send one.
     expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: ["notes"] }, { origin: url })).status).toBe(409);
     // A signed-in session proves the person, so it may grant an idle bot

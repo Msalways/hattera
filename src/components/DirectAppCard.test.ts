@@ -101,11 +101,11 @@ afterEach(async () => {
 });
 
 describe.each(DIRECT_APPS.map((app) => [app.label, app] as const))("Connecting %s from its card", (label, app) => {
-  it("adds it switched off and for no bot, signs in, lists its tools and only then switches it on", async () => {
+  it("adds it switched off for every bot, signs in, lists its tools and only then switches it on", async () => {
     await open(app);
     expect(button(app, "Connect").getAttribute("aria-label")).toBe(`Connect ${label}`);
     await press(app, "Connect");
-    expect(requests("POST")[0]).toEqual(["/api/mcp/servers", { name: app.slug, type: "http", url: app.url, enabled: false }]);
+    expect(requests("POST")[0]).toEqual(["/api/mcp/servers", { name: app.slug, type: "http", url: app.url, enabled: false, bots: "all" }]);
     expect(fixture.runMcpSignIn.mock.calls[0]![0]).toBe(app.slug);
     expect(cards(app)[0]!.querySelector('[role="status"]')?.textContent).toContain(`Signed in. Loading ${label}’s tools…`);
     expect(cards(app)[0]!.textContent).not.toContain("Waiting");
