@@ -56,7 +56,8 @@ import { cloneShared, GitError, GitOutputError, hasBranch, headBranch, identityE
 import { filesChanged, INDEX_OUTPUT_BYTES, readIndex, stageWorkCopy, together } from "./fresh-index.ts";
 import { headData, innerGitDir, inTheWay, lstatOrNull, readPlain, SUBMODULE_MODE } from "./nested-repos.ts";
 import { createOwnGit, LFS_POINTERS, projectSettings, worktreeAdmin, type OwnSource, type WorkCopyGit } from "./own-git.ts";
-import { noteWork, readWriters, type NotedWork } from "./commit-makers.ts";
+import { noteWork, readWriters, type NotedWork, workMakers } from "./commit-makers.ts";
+import type { CommitMaker } from "./commit-store.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { LeaseObserver } from "./run-leases.ts";
 import { comparablePath, realPath } from "./real-path.ts";
@@ -230,6 +231,9 @@ export interface GitKind {
   /** Records which commits a piece of work is (commit-makers.ts), read in
    * the work copy that holds them. */
   noteWork(workspaceId: string, work: NotedWork): Promise<void>;
+  /** Who made a run's noted work, while that run still holds the work copy
+   * (commit-makers.ts). */
+  workMakers(workspaceId: string, workId: string): Promise<CommitMaker[]>;
   /** Resolves when the workspace's queued ref writes are done (the
    * dispatcher awaits this before an engine starts). */
   settled(workspaceId: string): Promise<void>;
@@ -1364,6 +1368,13 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       if (found) workspaces.commits.put(found, workspaces.writers(workspaceId), null);
     },
     noteWork: (workspaceId, work) => ofCommits(locate(workspaceId), (git) => noteWork(workspaces.commits, git, work)),
+    async workMakers(workspaceId, workId) {
+      await this.noteWriter(workspaceId);
+      return await queue(workspaceId, async () => {
+        const located = locate(workspaceId);
+        return await ofCommits(located, (git) => workMakers(workspaces.commits, git, { place: located.workspace, path: located.path, passing: TRY_BRANCH_PREFIX }, workId));
+      });
+    },
     async idle() {
       await Promise.allSettled(pending.values());
     },

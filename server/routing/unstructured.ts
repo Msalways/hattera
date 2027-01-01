@@ -38,7 +38,7 @@ import type { Run } from "./runs.ts";
 
 export interface UnstructuredDeps {
   workspaces: Pick<WorkspaceStore, "get" | "list" | "setHead" | "runStarts">;
-  gitKind: Pick<GitKind, "head" | "uncommitted" | "diff" | "settled" | "runStartHead" | "withGit" | "noteWork">;
+  gitKind: Pick<GitKind, "head" | "uncommitted" | "diff" | "settled" | "runStartHead" | "withGit" | "noteWork" | "workMakers">;
   checks: Pick<Checks, "run" | "commandsFor">;
   projects: Pick<ProjectStore, "get">;
   runs: GateDeps["runs"];
@@ -78,9 +78,10 @@ async function check(deps: UnstructuredDeps, run: Run): Promise<UnstructuredChec
   const from = await workBase(deps, workspace, run.id, head);
   const diff = await deps.gitKind.diff(workspace.id, from ? { base: from.base } : {});
   if (from) await deps.gitKind.noteWork(workspace.id, { id: run.id, head, base: from.base, merged: from.merged, copies: [workspace.id] });
+  const makers = from ? await deps.gitKind.workMakers(workspace.id, run.id) : undefined;
   deps.workspaces.setHead(workspace.id, head);
   const shown = from ? await workShown(deps, workspace, { base: from.base, head, totals: diff.totals }) : {};
-  const stamp = { workspaceId: workspace.id, purpose: workspace.purpose, branch: workspace.branch, headSha: head, ...(from ? { baseSha: from.base } : {}), diff: diff.totals, ...shown };
+  const stamp = { workspaceId: workspace.id, purpose: workspace.purpose, branch: workspace.branch, headSha: head, ...(from ? { baseSha: from.base } : {}), diff: diff.totals, ...shown, ...(makers ? { makers } : {}) };
   const areas = deps.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId)?.riskAreas ?? [];
   const why = `the worker ended without submit_result and left commits in workspace ${workspace.id} at ${short(head)}`;
   const refused = (failure: string, notRun: string): UnstructuredCheck => ({ runId: run.id, kind: "refused", workspace: stamp, checks: [], failure, notRun });

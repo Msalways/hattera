@@ -247,19 +247,15 @@ export function surfacePrompt(
  * result, a resumed card, a routine) asks the person. `note` carries this
  * turn's own notes (a VPS that cannot be reached, a computer skipped). */
 export function surfaceSwitchPrompt(
-  mounted: MountedSurfaces,
   opts: { canSelect?: boolean; pinned?: Surface | null; note?: string; cloudHome?: boolean } = {},
 ): string {
-  const screen = Boolean(mounted.computer || mounted.browser);
   let text: string;
   if (!opts.canSelect) {
     text = ` Place note for this turn: to change places, or to connect a computer for screen work, ${ASK_TO_SWITCH}${opts.pinned ? " (this conversation is pinned)" : ""}.`;
   } else {
-    text = " Place note for this turn: to change places, inspect connected choices with select_computer and select the requested available place; on a pending result end this turn so Hattera can reconnect the correct tools and continue the original request.";
+    // How a switch goes is said once, by select_computer itself.
+    text = " Place note for this turn: to change places, or to connect one for screen work, use select_computer; with no arguments it lists what is available. Choose the requested place; if the user left it open, use a suitable one or surface auto instead of asking them to operate the menu. When the Browser lacks what the task needs, select an available Local VM without asking. If the right tools are already mounted, use them directly. Only ask for input for a genuine blocker, such as missing setup, required sign-in or an approval. Never silently replace an explicitly requested VM with the host desktop.";
     if (opts.pinned) text += ` The pin to ${surfaceLabel(opts.pinned)} changes through select_computer or the user's choice in ${PLACE_CONTROL}.`;
-    text += " For a screen task, use select_computer with no arguments when you need to inspect the actual available targets. Choose the requested place from its result; if the user left the place open, use a suitable available target or surface auto instead of asking them to operate the menu. Browser-only work can stay in Browser; when it needs desktop apps or capabilities the current Browser lacks, select an available Local VM without asking the user to switch it manually. Choose before taking actions, and do not repeat actions already completed if the task must continue elsewhere. Hattera can start an existing configured computer and highlight the selected target. If the right tools are already mounted, use them directly. On a pending switch, end this turn: the original request resumes automatically with the new tools, and then you must carry out the task. Only ask for input for a genuine blocker, such as missing setup, required sign-in or an approval. Never silently replace an explicitly requested VM with the host desktop.";
-    text += " If no suitable computer is running but its provider is configured, select_computer can provision one for this computer task; reuse existing resources first. Do not provision merely for ordinary chat or inspection.";
-    if (!screen) text += " No computer or browser tools are mounted yet; select_computer is the way to connect them before screen work, not a reason to claim you already performed it.";
   }
   return cloudHomeWording(text, opts.cloudHome) + (opts.note ?? "");
 }

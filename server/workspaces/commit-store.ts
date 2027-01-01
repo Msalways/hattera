@@ -54,6 +54,18 @@ export interface WorkMakers {
 
 /** Who made the commits of a piece of work, or of every one. A work with no
  * range recorded is absent: which commits it is, is not known. */
+const addMaker = (work: WorkMakers, maker: CommitMaker | null): void => {
+  if (maker === null || maker === "unknown") work.unknown = true;
+  else if (maker === "owner") work.owner = true;
+  else if (maker !== "merge") work.runs.push(maker.slice("run:".length));
+};
+/** The same of makers already told apart; none given is not known. */
+export function workMakersOf(makers: readonly CommitMaker[] | undefined): WorkMakers {
+  const work: WorkMakers = { runs: [], owner: false, unknown: makers === undefined };
+  for (const maker of makers ?? []) addMaker(work, maker);
+  return work;
+}
+
 export function whoMade(db: DatabaseSync, workId?: string): Map<string, WorkMakers> {
   const found = new Map<string, WorkMakers>();
   if (!tablesOf(db, ["work_ranges"]).size) return found;
@@ -68,10 +80,7 @@ export function whoMade(db: DatabaseSync, workId?: string): Map<string, WorkMake
     SELECT DISTINCT w.work_id, m.maker FROM work w LEFT JOIN commit_makers m ON m.sha = w.sha
     UNION SELECT w.work_id, o.maker FROM work w JOIN commit_makers m ON m.sha = w.sha JOIN commit_makers o ON o.patch = m.patch AND o.sha <> m.sha AND o.began < m.seen`).all(...args) as { work_id: string; maker: CommitMaker | null }[];
   for (const { work_id, maker } of rows) {
-    const work = found.get(work_id)!;
-    if (maker === null || maker === "unknown") work.unknown = true;
-    else if (maker === "owner") work.owner = true;
-    else if (maker !== "merge") work.runs.push(maker.slice("run:".length));
+    addMaker(found.get(work_id)!, maker);
   }
   return found;
 }
@@ -103,6 +112,12 @@ export interface CommitStore {
    * there may have moved the default branch. Null when a work copy is still
    * being written since before. */
   defaultHeads(workspaceIds: readonly string[]): { sha: string; held: readonly string[] | null }[];
+  /** The makers recorded for a commit, and for what it may be a copy of. */
+  recordedFor(sha: string): CommitMaker[];
+  /** Those of other commits with this change. */
+  copiesOf(sha: string, patch: string | null): CommitMaker[];
+  /** The commits setWork recorded. */
+  workOf(workId: string): { head: string; commits: string[] } | null;
   setWork(workId: string, work: { base: string; head: string; commits: readonly string[] }): void;
 }
 
@@ -172,6 +187,13 @@ export function createCommitStore(db: DatabaseSync, now: () => number): CommitSt
         }
         return { sha, held };
       });
+    },
+    recordedFor: (sha) => (db.prepare(`SELECT maker FROM commit_makers WHERE sha = ?1
+      UNION SELECT o.maker FROM commit_makers m JOIN commit_makers o ON o.patch = m.patch AND o.sha <> m.sha AND o.began < m.seen WHERE m.sha = ?1`).all(sha) as { maker: CommitMaker }[]).map((row) => row.maker),
+    copiesOf: (sha, patch) => (db.prepare("SELECT DISTINCT maker FROM commit_makers WHERE patch = ? AND sha <> ?").all(patch, sha) as { maker: CommitMaker }[]).map((row) => row.maker),
+    workOf(workId) {
+      const row = db.prepare("SELECT head_sha, commits_json FROM work_ranges WHERE work_id = ?").get(workId) as { head_sha: string; commits_json: string } | undefined;
+      return row ? { head: row.head_sha, commits: JSON.parse(row.commits_json) as string[] } : null;
     },
     setWork(workId, work) {
       db.prepare(`INSERT INTO work_ranges (work_id, base_sha, head_sha, commits_json, created_at) VALUES (?, ?, ?, ?, ?)

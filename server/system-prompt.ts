@@ -1,3 +1,4 @@
+import type { VolatilePart } from "./contracts.ts";
 import { createHash } from "node:crypto";
 // One builder for the system prompt of every turn, so the prompt a bot
 // receives and the prompt the user is shown ("what the model sees") are
@@ -69,7 +70,7 @@ export function buildSystemPrompt(
   persona: string,
   soul: string,
   parts: PromptPart[],
-): { text: string; sections: PromptSection[]; stable: string; volatile: string } {
+): { text: string; sections: PromptSection[]; stable: string; volatile: string; volatileParts: VolatilePart[] } {
   const ordered: PromptPart[] = [
     { id: "persona", label: "Identity", text: persona },
     { id: "soul", label: "Instructions", text: soulSystemPrompt(soul) },
@@ -80,7 +81,8 @@ export function buildSystemPrompt(
     .map((part) => ({ ...part, bytes: Buffer.byteLength(part.text, "utf8") }));
   const halves = (volatile: boolean) =>
     sections.filter((section) => VOLATILE_SECTIONS.has(section.id) === volatile).map((section) => section.text).join("");
-  return { text: sections.map((section) => section.text).join(""), sections, stable: halves(false), volatile: halves(true) };
+  return { text: sections.map((section) => section.text).join(""), sections, stable: halves(false), volatile: halves(true),
+    volatileParts: sections.filter((section) => VOLATILE_SECTIONS.has(section.id)).map(({ id, label, text }) => ({ id, label, text })) };
 }
 
 // The "box*" prompt kinds are Boat's historical kind literals; events and

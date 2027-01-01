@@ -5223,10 +5223,7 @@ function previewSystemPrompt(bot: BotRecord) {
       computer: previewPlan.computer && previewPlan.computer !== "off" && computerPromptKind ? previewPlan.computer : null,
       browser: previewPlan.computer === undefined ? false : previewPlan.browser,
       }, { note: previewPlan.note, cloudHome: Boolean(CLOUD_HOME) }),
-      "plan-turn": previewPlan.computer === undefined ? "" : surfaceSwitchPrompt({
-      computer: previewPlan.computer && previewPlan.computer !== "off" && computerPromptKind ? previewPlan.computer : null,
-      browser: previewPlan.browser,
-      }, { cloudHome: Boolean(CLOUD_HOME) }),
+      "plan-turn": previewPlan.computer === undefined ? "" : surfaceSwitchPrompt({ cloudHome: Boolean(CLOUD_HOME) }),
       "cloud-home": CLOUD_HOME ? cloudHomePrompt(agentsMounted && lendingEnabled()) : "",
       composio: caps?.composioMcp && bot.composio !== false && composio.configured(cfg) ? composioSystemPrompt(bot.connectorTools) + describeConnectorScopes(bot.connectorScopes) : "",
       coordination: agentsMounted && coordination ? ` ${coordination}` : "",
@@ -10549,6 +10546,8 @@ onRunChanged(() => {
 });
 onCommandsTried(() => needsYou.checkSetupChanged());
 onReviewChainsChanged(() => {
+  // The lead's time to judge its work may be over (review-chain.ts).
+  needsYou.runChanged();
   needsYou.reviewsChanged();
   // A review that passed withdraws the notice of work that changed its checks.
   needsYou.workspaceNoticesChanged();
@@ -12506,6 +12505,8 @@ function leadWakeHeld(spine: RoutingSpine, runId: string, wakeEach: boolean): bo
  * end once, through the same path a live turn end takes. */
 function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const wake = requesterWakeSchema.parse(row.payload);
+  // Woken, the lead reads every result in its thread, those held until now too.
+  const leadTold = (run: Run | null) => { if (run?.requester?.threadId) spine.chains.leadTold({ botId: run.requester.botId, threadId: run.requester.threadId }); };
   if (wake.kind === "ended") {
     // A result whose review chain started is posted, awaiting review; the
     // chain's end wakes the lead (review-chain.ts).
@@ -12515,7 +12516,9 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
     }
     // A review group's last slice, with slices awaiting the group's review:
     // the lead must call request_review, so this wake is never held.
-    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, wake.groupAwaits !== true && leadWakeHeld(spine, wake.runId, wake.wakeEach === true), false, { id: wake.runId, says: "full" });
+    const held = wake.groupAwaits !== true && leadWakeHeld(spine, wake.runId, wake.wakeEach === true);
+    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, held, false, { id: wake.runId, says: "full" });
+    if (!held || !wake.ok) leadTold(spine.runs.get(wake.runId));
     return;
   }
   if (wake.kind === "chain_step") {
@@ -12533,11 +12536,14 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
       announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", true, true, { id: wake.chainId, says: "full" });
       return;
     }
-    announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", leadWakeHeld(spine, wake.runId, wake.wakeEach === true), false, { id: wake.chainId, says: "full" });
+    const held = leadWakeHeld(spine, wake.runId, wake.wakeEach === true);
+    announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", held, false, { id: wake.chainId, says: "full" });
+    if (!held) leadTold(executor);
     return;
   }
   if (wake.kind === "not_started") {
     reportUnstartedRun(spine, wake.runId, wake.why);
+    leadTold(spine.runs.get(wake.runId));
     return;
   }
   if (wake.kind === "review_waiting") {
@@ -12546,6 +12552,7 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   }
   if (wake.kind === "cancelled") {
     reportCancelledRuns(spine, row.target, wake);
+    if (wake.threadId) spine.chains.leadTold({ botId: row.target, threadId: wake.threadId });
     return;
   }
   const run = spine.runs.get(wake.runId);
@@ -12554,6 +12561,7 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const report = interruptedReport(run, wake.reason, last, requesterProjectLine(spine.runs, spine.projects)(run), spine.checkStates.shown(run));
   // A result the worker submitted before the cut is its result.
   announceDelegatedTurn(run.threadId, watchOfRun(run), run.result !== null, run.result !== null ? report : "", run.result !== null ? "" : report, false, false, { id: run.id, says: "full" });
+  leadTold(run);
 }
 
 /** P1-16: a delegated run the failure table keeps going, parked until its
@@ -15406,7 +15414,7 @@ async function startTurn(
           // What only this turn has: whether it may switch places itself, and
           // its own notes. Volatile, so a teammate's result or a resumed card
           // keeps the stable half of the turn the person started.
-          "plan-turn": surfaceSwitchPrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: vpsUnavailableNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : ""), canSelect: computerSelectionTurns.has(threadId), cloudHome: Boolean(CLOUD_HOME) }),
+          "plan-turn": surfaceSwitchPrompt({ pinned: plan.pinned, note: vpsUnavailableNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : ""), canSelect: computerSelectionTurns.has(threadId), cloudHome: Boolean(CLOUD_HOME) }),
           "cloud-home": CLOUD_HOME ? cloudHomePrompt(Boolean(integrations.agents) && lendingEnabled()) : "",
           // gated on the integration, not the key: the hint only goes to a
           // bot whose driver actually mounted the tools
@@ -15506,6 +15514,7 @@ async function startTurn(
         system: prompt.text,
         systemStable: prompt.stable,
         systemVolatile: prompt.volatile,
+        systemVolatileParts: prompt.volatileParts,
         // the mentions half describes this turn: identical consecutive tags
         // must still deliver their note (SendTurnInput.mentionTurn)
         mentionTurn: tagged.length > 0,
@@ -18490,7 +18499,7 @@ async function runGroupMemberTurn(
       "missing-apps": missingApps,
       "team-computer": teamComputerPrompt(roomTeamComputer),
       plan: surfacePrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { note: roomPlan.note, cloudHome: Boolean(CLOUD_HOME) }),
-      "plan-turn": surfaceSwitchPrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { cloudHome: Boolean(CLOUD_HOME) }),
+      "plan-turn": surfaceSwitchPrompt({ cloudHome: Boolean(CLOUD_HOME) }),
       "cloud-home": CLOUD_HOME ? cloudHomePrompt(Boolean(integrations.agents) && lendingEnabled()) : "",
       availability: teammateAvailabilityPrompt(outsideRoom),
       recent: recentWorkPrompt(recentLines),
@@ -18684,6 +18693,7 @@ async function runGroupMemberTurn(
         system: roomSystem.text,
         systemStable: roomSystem.stable,
         systemVolatile: roomSystem.volatile,
+        systemVolatileParts: roomSystem.volatileParts,
         cwd,
         integrations,
         ...(integrations.browser && browserIsThePlace(roomPlan) ? { preloadBrowserTools: true } : {}),

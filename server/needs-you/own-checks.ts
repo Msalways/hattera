@@ -22,7 +22,7 @@ import type { RoutingSpine } from "../routing/spine.ts";
 import { namedFiles, ownCheckNames } from "../workspaces/check-state.ts";
 import type { DeliveredNotice } from "../workspaces/notices.ts";
 
-type Spine = Pick<RoutingSpine, "runs" | "workspaces" | "projects"> & { hdb: Pick<RoutingSpine["hdb"], "db">; chains: Pick<RoutingSpine["chains"], "acceptedWork" | "ownerAcceptDue"> };
+type Spine = Pick<RoutingSpine, "runs" | "workspaces" | "projects"> & { hdb: Pick<RoutingSpine["hdb"], "db">; chains: Pick<RoutingSpine["chains"], "acceptedWork" | "ownerAcceptDue" | "leadStillReads"> };
 const KINDS = `(${UNSETTLED_KINDS.map((kind) => `'${kind}'`).join(", ")})`;
 
 /** Runs one piece of work is followed over: a bound, never a rule. */
@@ -65,6 +65,7 @@ function unreviewed(spine: Spine, run: Run): string | null {
   const merged = spine.runs.mergeOf(run.id) !== null;
   // Held at the merge gate, it has a blocking item of its own (runs.ts).
   if (spine.chains.ownerAcceptDue(run)) return null;
+  if (spine.chains.leadStillReads(run)) return null;
   const accepted = spine.chains.acceptedWork(run.id);
   if (accepted?.by === OWNER_ACCEPTS) return null;
   if (accepted) return "The lead accepted it without a passed review";

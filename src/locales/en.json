@@ -4228,7 +4228,7 @@
   "checkState.ownChecks.new": "new test",
   "checkState.ownChecks.added": "new, and test tools load it for every test",
   "checkState.ownChecksReviewed": "Checks changed, reviewed",
-  "checkState.ownChecksReviewPassed": "A review of this work passed",
+  "checkState.ownChecksReviewPassed": "Another bot than its maker has read it and says it is right",
   "checkState.ownChecksFiles": "Files that check this work and that it changed: {count}: {files}",
   "checkState.ownChecksMeaning": "A clean run proves nothing until someone has looked at that change",
   "checkState.ownChecksWhy": "A clean run proves nothing here. Why it is not known: {reason}",

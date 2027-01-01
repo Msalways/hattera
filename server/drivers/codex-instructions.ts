@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "../config.ts";
 import { writeFileAtomic } from "../atomic.ts";
+import { isToldParts, type ToldParts } from "./prompt-split.ts";
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -15,6 +16,8 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
 export interface CodexInstructionReceipt {
   instructions: string;
   volatile?: string;
+  /** What was told of each section of the volatile half (prompt-split.ts). */
+  parts?: ToldParts;
 }
 
 const isFingerprint = (value: string) => /^[0-9a-f]{64}$/.test(value);
@@ -26,11 +29,11 @@ function parseReceipt(raw: string | undefined): CodexInstructionReceipt | null {
   try {
     const parsed = JSON.parse(trimmed) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const record = parsed as { instructions?: unknown; volatile?: unknown };
+      const record = parsed as { instructions?: unknown; volatile?: unknown; parts?: unknown };
       if (typeof record.instructions === "string" && isFingerprint(record.instructions)) {
         return {
           instructions: record.instructions,
-          ...(typeof record.volatile === "string" && isFingerprint(record.volatile) ? { volatile: record.volatile } : {}),
+          ...(typeof record.volatile === "string" && isFingerprint(record.volatile) ? { volatile: record.volatile, ...(isToldParts(record.parts) ? { parts: record.parts } : {}) } : {}),
         };
       }
     }
@@ -81,7 +84,8 @@ export async function syncCodexInstructions(
   resumed: boolean,
   request: (method: string, params: Record<string, unknown>) => Promise<unknown>,
   mentionTurn = false,
-): Promise<{ deliverVolatile: boolean; hadVolatile: boolean; commitVolatile: (() => void) | null }> {
+  parts?: ToldParts,
+): Promise<{ deliverVolatile: boolean; hadVolatile: boolean; told: ToldParts | undefined; commitVolatile: (() => void) | null }> {
   const directory = join(DATA_DIR, "codex-instructions");
   const path = receiptFile(key, nativeThreadId);
   const fingerprint = digest(instructions);
@@ -135,7 +139,7 @@ export async function syncCodexInstructions(
     ? null
     : () => {
         mkdirSync(directory, { recursive: true });
-        writeFileAtomic(path, JSON.stringify({ instructions: fingerprint, volatile: volatileFingerprint }), { mode: 0o600 });
+        writeFileAtomic(path, JSON.stringify({ instructions: fingerprint, volatile: volatileFingerprint, ...(parts ? { parts } : {}) }), { mode: 0o600 });
       };
-  return { deliverVolatile, hadVolatile, commitVolatile };
+  return { deliverVolatile, hadVolatile, told: resumed ? previous?.parts : undefined, commitVolatile };
 }

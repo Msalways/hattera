@@ -22,7 +22,7 @@
 // stdout is the MCP channel — never console.log here.
 import { connect } from "node:net";
 import { randomUUID } from "node:crypto";
-import { parseAskQuestions, questionAnswersByQuestion, type AskQuestion } from "../shared/ask-question.ts";
+import { askQuestionSummary, ASK_USER_TOOL_DEFINITION, ASK_USER_TOOL, parseAskQuestions, questionAnswersByQuestion, type AskQuestion } from "../shared/ask-question.ts";
 import { allowsTool, parseToolScope } from "../shared/tool-scope.ts";
 
 const selection = parseToolScope(process.env.OMB_PERMISSION_TOOL_SCOPE === undefined
@@ -173,25 +173,9 @@ const TOOLS = [
     },
   },
   {
-    name: "ask_user",
-    description:
-      "Ask the human who owns this bot a question and wait for their answer. Use whenever you need a decision, a preference, missing information, or sign-off before doing something consequential — do not guess on things the owner would want to decide. Returns their answer as text.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        question: { type: "string", description: "The question, with enough context to answer at a glance" },
-        choices: {
-          type: "array",
-          items: { type: "string" },
-          description: "Optional 2-5 suggested answers, shown as one-tap buttons",
-        },
-        multiSelect: {
-          type: "boolean",
-          description: "Set true when the person may pick more than one of the choices. Their picks come back joined with commas.",
-        },
-      },
-      required: ["question"],
-    },
+    name: ASK_USER_TOOL,
+    description: `${ASK_USER_TOOL_DEFINITION.function.description} Where a skill says ${ASK_USER_QUESTION}, this is the tool.`,
+    inputSchema: ASK_USER_TOOL_DEFINITION.function.parameters,
   },
 ];
 
@@ -221,21 +205,26 @@ async function handle(msg: any) {
     }
     const askId = randomUUID();
     const isQuestion = name === "ask_user";
-    const picksSeveral = isQuestion ? multiSelectQuestion(args) : null;
+    // The older form, one question with flat choices, still answers.
+    const questions = isQuestion ? parseAskQuestions(args) ?? multiSelectQuestion(args) : null;
+    if (isQuestion && !questions && (typeof args.question !== "string" || !args.question.trim())) {
+      return reply("Hattera: nobody was asked: questions is a list, and each one needs its question text. Ask again that way.");
+    }
     // The CLI may suggest permission rules of its own. They go to the driver,
     // which names the ones a card can offer (drivers/claude-suggestions.ts),
     // and are never handed back: the driver applies what the person picked.
     const suggestions = [args.permission_suggestions, args.suggestions].find(Array.isArray);
     const answer: any = await askBroker(
       isQuestion
-        ? { t: "ask", id: askId, kind: "question", tool: "ask_user", input: { question: args.question, choices: args.choices, ...(picksSeveral ? { questions: picksSeveral } : {}) } }
+        ? { t: "ask", id: askId, kind: "question", tool: "ask_user", input: questions ? { question: askQuestionSummary(questions), questions } : { question: args.question, choices: args.choices } }
         : { t: "ask", id: askId, tool: args.tool_name, input: args.input, ...(suggestions ? { suggestions } : {}) },
     );
     let text = answer.message || "No answer was given — use your best judgment.";
-    // The card answers in its Q:/A: form; hand back just the picks, the way
-    // a one-tap answer arrives. Only the person's own words are unpacked.
-    if (picksSeveral && answer.source === "user" && typeof answer.message === "string") {
-      text = questionAnswersByQuestion(answer.message, picksSeveral)[picksSeveral[0]!.question] ?? text;
+    // The card answers in its Q:/A: form; for one question hand back just the
+    // pick, the way a one-tap answer arrives. Only the person's own words are
+    // unpacked.
+    if (questions?.length === 1 && answer.source === "user" && typeof answer.message === "string") {
+      text = questionAnswersByQuestion(answer.message, questions)[questions[0]!.question] ?? text;
     }
     if (!isQuestion) {
       if (answer.behavior === "allow") {

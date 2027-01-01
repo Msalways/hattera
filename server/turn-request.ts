@@ -126,6 +126,7 @@ export interface TurnRequest {
   text: string;
   stable: string;
   volatile: string;
+  volatileParts: ReturnType<typeof buildSystemPrompt>["volatileParts"];
   sections: ReturnType<typeof buildSystemPrompt>["sections"];
   tools: HatteraTools;
   /** What the usage record keeps of all this. */

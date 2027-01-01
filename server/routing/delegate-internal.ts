@@ -61,7 +61,7 @@ import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
 import type { RelatedRun, RouterWorld } from "./router.ts";
 import { chainLines, findingText, reviewRoleOf } from "./review-chain.ts";
-import { parseRequestReview, requestReview, requestReviewText } from "./review-groups.ts";
+import { parseRequestReview, readRunOf, requestReview, requestReviewText } from "./review-groups.ts";
 import type { RoutingSpine } from "./spine.ts";
 
 /** Why a routed hand-off (F1) is refused for its sender, and what to do. */
@@ -519,7 +519,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // when the same lead asks in the same conversation, has not taken the work,
     // and nobody has written there since it was handed out: their words may
     // have changed what is wanted.
-    const leadSendsBack = (run: Run) => run.leadRead === "due" && run.requester?.botId === from.id && run.requester.threadId === fromThreadId
+    const leadSendsBack = (run: Run) => (run.leadRead === "due" || run.leadRead === "approved") && run.requester?.botId === from.id && run.requester.threadId === fromThreadId
       && spine.runs.mergeOf(run.id) === null && !deps.personSpokeSince(fromThreadId, run.createdAt);
     // A run that starts now meets this check when its thread is opened.
     const refused = waitOn && target ? deps.handoffRefusal(from, target) : null;
@@ -986,7 +986,17 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const spine = deps.spine();
     if (!spine) return reply(409, { error: "request_review needs the routing spine, which is off" });
     if (caller.delegatedRunId) return reply(403, { error: "a delegated run does not request reviews; its lead does" });
-    const parsed = parseRequestReview(await readBody());
+    const body = await readBody();
+    const read = readRunOf(body);
+    if (read !== null) {
+      const run = spine.runs.get(read);
+      const mine = run?.requester?.botId === from.id && run.requester.threadId === caller.threadId;
+      if (!run || !mine || !spine.chains.leadApproves(run)) {
+        return reply(409, { error: `run ${read} does not wait for your word: run_id is for work you are the reader of, whose report or merge says that it changed tests` });
+      }
+      return reply(200, { text: `Kept: you read run ${run.id}, its tests too, and it is right. It can be merged.` });
+    }
+    const parsed = parseRequestReview(body);
     if (!parsed.ok) return reply(400, { error: parsed.error });
     try {
       const outcome = await requestReview({ runs: spine.runs, chains: spine.chains, workspaces: spine.workspaces, gitKind: spine.gitKind, projects: spine.projects },
@@ -1173,9 +1183,10 @@ export async function workspaceStamp(spine: RoutingSpine, workspaceId: string, r
   const from = workspace.purpose === "review" ? null : await workBase(spine, workspace, runId, headSha);
   const diff = await spine.gitKind.diff(workspaceId, from ? { base: from.base } : {});
   if (from) await spine.gitKind.noteWork(workspaceId, { id: runId, head: headSha, base: from.base, merged: from.merged, copies: [workspaceId] });
+  const makers = from ? await spine.gitKind.workMakers(workspaceId, runId) : undefined;
   spine.workspaces.setHead(workspaceId, headSha);
   const shown = from ? await workShown(spine, workspace, { base: from.base, head: headSha, totals: diff.totals }) : {};
-  return { stamp: { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, ...(from ? { baseSha: from.base } : {}), diff: diff.totals, ...shown }, paths: diff.files.map((file) => file.path) };
+  return { stamp: { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, ...(from ? { baseSha: from.base } : {}), diff: diff.totals, ...shown, ...(makers ? { makers } : {}) }, paths: diff.files.map((file) => file.path) };
 }
 
 /** The declared risk areas of the component a workspace belongs to. */

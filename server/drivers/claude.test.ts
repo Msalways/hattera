@@ -6,6 +6,7 @@
 // These used to be POSIX-only: the fake CLI is a shebang script Windows
 // cannot exec, and the broker is a unix socket. Both now go through
 // resolveCliSpawn / permissionSocketPath, so they run everywhere.
+import { FRESH_INSTRUCTIONS_NOTE } from "./prompt-split.ts";
 import { THIS_ACTION } from "../../shared/lasting-allow.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { reviewModel } from "./review-call.ts";
@@ -23,7 +24,7 @@ import { BUDGET_HEADER, EDITION_HEADER } from "../connections/types.ts";
 import { outsideToolScope } from "../outside-text.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import {
-  REPLACED_CLAUDE_TOOLS,
+  CLAUDE_HELPER_TOOLS, REPLACED_CLAUDE_TOOLS,
   autoCompactWindow,
   brokerSocketCandidates,
   claudeCliSupports,
@@ -1498,9 +1499,27 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
     it("gets fresh instructions when the lasting ones changed, or the provider's cache is gone", async () => {
       const send = await conversation();
-      await send("one", "Busy: Ana");
+      // Notes told earlier stand later in the conversation than the
+      // instructions, so it hears that these are the newer word.
+      const renewed = (text: string) => `<system-reminder>\n${FRESH_INSTRUCTIONS_NOTE}\n</system-reminder>\n\n${text}`;
+      expect((await send("one", "Busy: Ana")).sent).toBe("one");
+      expect((await send("one and a half", "Busy: Ben")).sent).toContain("Busy: Ben");
       const grumpy = await send("two", "Busy: Ben", { stable: "You are Grumpy." });
-      expect(grumpy).toMatchObject({ system: "You are Grumpy.\n\nBusy: Ben\n\nBe brief.", sent: "two" });
+      expect(grumpy).toMatchObject({ system: "You are Grumpy.\n\nBusy: Ben\n\nBe brief.", sent: renewed("two") });
+      expect((await send("two and a half", "Busy: Dan", { stable: "You are Grumpy." })).sent).toContain("Busy: Dan");
+      const later = Date.now() + 56 * 60_000;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
+      try {
+        expect(await send("three", "Busy: Cy", { stable: "You are Grumpy." })).toMatchObject({ system: "You are Grumpy.\n\nBusy: Cy\n\nBe brief.", sent: renewed("three"), resumed: true });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("says nothing about earlier notes in a conversation that was told none", async () => {
+      const send = await conversation();
+      await send("one", "Busy: Ana");
+      expect(await send("two", "Busy: Ben", { stable: "You are Grumpy." })).toMatchObject({ system: "You are Grumpy.\n\nBusy: Ben\n\nBe brief.", sent: "two", resumed: true });
       const later = Date.now() + 56 * 60_000;
       const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
       try {
@@ -1515,6 +1534,15 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       const first = await send("one", "Busy: Ana");
       expect(await send("/compact", "Busy: Ben")).toMatchObject({ system: first.system, sent: "/compact" });
       expect((await send("three", "Busy: Ben")).sent).toContain("Busy: Ben");
+    });
+
+    it("still says that its instructions are newer after a command that came first", async () => {
+      const send = await conversation();
+      await send("one", "Busy: Ana");
+      await send("one and a half", "Busy: Ben");
+      expect(await send("/cost", "Busy: Ben", { stable: "You are Grumpy." })).toMatchObject({ sent: "/cost" });
+      expect((await send("two", "Busy: Ben", { stable: "You are Grumpy." })).sent).toContain(FRESH_INSTRUCTIONS_NOTE);
+      expect((await send("three", "Busy: Ben", { stable: "You are Grumpy." })).sent).toBe("three");
     });
 
     it("repeats a tag's context, which is about that message", async () => {
@@ -1537,6 +1565,24 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     // From the second turn on, the fake summarises in every turn. The third
     // hears the same note again; the fourth is back to the launch's own copy.
     expect(sent.map((text) => /Busy: \w+/.exec(text)?.[0] ?? null)).toEqual([null, "Busy: Ben", "Busy: Ben", null]);
+  });
+
+  it.each([["keeps to the section that changed", false], ["tells what its launch does not say again once the CLI summarised the conversation", true]] as const)("%s", async (_what, compacts) => {
+    await create(undefined, compacts ? { FAKE_CLAUDE_COMPACT: "1" } : {});
+    const prompts = join(scratch, "parts-prompts.jsonl");
+    process.env.FAKE_CLAUDE_PROMPTS = prompts;
+    for (const [memory, jobs] of [["tea", "none"], ["coffee", "none"], ["coffee", "one"]]) {
+      const parts = [{ id: "memory", label: "Memory", text: ` Likes ${memory}.` }, { id: "jobs", label: "Jobs", text: ` Open: ${jobs}.` }, { id: "room", label: "Room", text: " Quiet room." }];
+      const volatile = parts.map((part) => part.text).join("");
+      recorder.events.length = 0;
+      await instance.adapter.sendTurn({ threadId: "t-parts", text: "go", system: `You are Testy.${volatile}`, systemStable: "You are Testy.", systemVolatile: volatile, systemVolatileParts: parts });
+      await recorder.until((e) => e.type === "turn.completed");
+    }
+    const sent = readFileSync(prompts, "utf8").trim().split("\n").map((line) => JSON.parse(line).message.content as string);
+    const told = sent.map((text) => ["Likes coffee.", "Open:", "Quiet room."].filter((words) => text.includes(words)));
+    // From the second turn on, the fake summarises in every turn: the memory
+    // it was told there is gone, and the launch still says the old one.
+    expect(told).toEqual([[], ["Likes coffee."], compacts ? ["Likes coffee.", "Open:"] : ["Open:"]]);
   });
 
   it("launches a new session with the volatile half already in the system prompt", async () => {
@@ -2200,8 +2246,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       const { argv } = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[] };
       return argv.includes("--disallowedTools") ? argv[argv.indexOf("--disallowedTools") + 1]!.split(",") : [];
     };
-    expect(await denied({})).toEqual([...REPLACED_CLAUDE_TOOLS]);
-    expect(await denied({ disallowedTools: ["Edit", "Workflow"] })).toEqual(["Edit", "Workflow", ...REPLACED_CLAUDE_TOOLS.filter((name) => name !== "Workflow")]);
+    expect(await denied({})).toEqual([...REPLACED_CLAUDE_TOOLS, "AskUserQuestion"]);
+    expect(await denied({ disallowedTools: ["Edit", "Workflow"] })).toEqual(["Edit", "Workflow", ...REPLACED_CLAUDE_TOOLS.filter((name) => name !== "Workflow"), "AskUserQuestion"]);
     // What the owner named stays, and without Hattera's tools nothing stands in.
     expect(await denied({ tools: ["Read", "CronCreate"] })).toEqual([]);
     expect(await denied({}, false)).toEqual([]);
@@ -2217,13 +2263,36 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await recorder.until((event) => event.type === "turn.completed");
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     const off = (seen.argv[seen.argv.indexOf("--disallowedTools") + 1] as string).split(",");
-    expect(off).toEqual([...REPLACED_CLAUDE_TOOLS]);
+    expect(off).toEqual([...REPLACED_CLAUDE_TOOLS, "AskUserQuestion"]);
     // A rule reaches an MCP tool only by its mcp__ name, or by a pattern.
     for (const name of off) expect(name).toMatch(/^[A-Za-z]+$/);
     // A server connected in Hattera is mounted, and the person's own from
     // Claude Code (and claude.ai connectors) are still read.
     expect(Object.keys(seen.mcpConfig.mcpServers)).toEqual(expect.arrayContaining(["agents", "docs"]));
     expect(seen.argv).not.toContain("--strict-mcp-config");
+  });
+
+  it("turns off Claude's helpers where Hattera's are there, and leaves skills, connections and the person's own agents", async () => {
+    const launched = async (env: Record<string, string>) => {
+      await create();
+      const dump = join(scratch, `helpers-${Math.random()}.json`);
+      process.env.FAKE_CLAUDE_DUMP = dump;
+      const agents = { command: process.execPath, args: ["-e", ""], env };
+      const docs = { type: "http" as const, url: "https://docs.example/mcp", headers: {} };
+      await instance.adapter.sendTurn({ threadId: `t-helpers-${Math.random()}`, text: "go", cwd: join(scratch, "app"), mcpFromUserConfig: true, integrations: { agents, custom: { docs } } });
+      await recorder.until((event) => event.type === "turn.completed");
+      const { argv, mcpConfig } = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; mcpConfig: { mcpServers: object } };
+      expect(Object.keys(mcpConfig.mcpServers)).toEqual(expect.arrayContaining(["agents", "docs"]));
+      return argv[argv.indexOf("--disallowedTools") + 1]!.split(",");
+    };
+    mkdirSync(join(scratch, "app"), { recursive: true });
+    const off = await launched({ OMB_ROUTING_SPINE: "1" });
+    expect(off).toEqual([...REPLACED_CLAUDE_TOOLS, "AskUserQuestion", ...CLAUDE_HELPER_TOOLS]);
+    for (const kept of ["Skill", "ToolSearch"]) expect(off).not.toContain(kept);
+    expect(await launched({})).toEqual([...REPLACED_CLAUDE_TOOLS, "AskUserQuestion"]);
+    mkdirSync(join(scratch, "app", ".claude", "agents"), { recursive: true });
+    writeFileSync(join(scratch, "app", ".claude", "agents", "tester.md"), "x");
+    expect(await launched({ OMB_ROUTING_SPINE: "1" })).toEqual([...REPLACED_CLAUDE_TOOLS, "AskUserQuestion"]);
   });
 
   it("passes an explicit empty available set to disable every Claude built-in", async () => {
