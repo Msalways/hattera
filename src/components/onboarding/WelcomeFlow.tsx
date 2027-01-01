@@ -170,7 +170,9 @@ export function WelcomeFlow({
         className="relative flex max-h-full w-full flex-col overflow-y-auto rounded-2xl border border-composer-ring bg-app p-5 sm:p-6 shadow-[0_8px_28px_-6px_rgba(0,0,0,0.12)] outline-none"
         style={{ maxWidth: WELCOME_CARD_WIDTH }}
       >
-        <QuietButton onClick={() => void finish("skipped")} className="absolute right-4 top-4">
+        {/* Above the screen's title row: that rises in an animation and would
+            otherwise lie over the button and take the clicks. */}
+        <QuietButton onClick={() => void finish("skipped")} className="absolute right-4 top-4 z-10">
           {t("onboarding.skipSetup")}
         </QuietButton>
 

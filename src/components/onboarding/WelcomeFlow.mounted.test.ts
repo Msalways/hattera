@@ -122,6 +122,10 @@ describe("the welcome flow (UI-53)", () => {
   it("lets Skip setup and Escape end the flow from any screen", async () => {
     mount();
     click("Continue");
+    // The title row's animation makes a layer of its own, which took the
+    // clicks in the middle of the button.
+    const skip = [...document.querySelectorAll("button")].find((button) => button.textContent === "Skip setup");
+    expect(skip?.className).toContain("z-10");
     click("Skip setup");
     await settle();
     expect(onDone).toHaveBeenCalledWith("skipped", { tour: false });
