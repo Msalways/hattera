@@ -46,6 +46,7 @@ import { outboxNotices, type NoticeOwner } from "../workspaces/notices.ts";
 import { ProjectError } from "../workspaces/projects.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { carriedOver, newlySettled, type Decision } from "./decisions.ts";
+import { mattersFor } from "./matters.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts";
 import { reviewPossible } from "./assurance.ts";
@@ -531,7 +532,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (redo) {
       const settled = settledForRedo(spine, redo.value.run, request.brief.decisions);
       if (!settled.ok) return reply(409, { error: settled.error });
-      request = { ...request, brief: { ...request.brief, ...(settled.value.length ? { decisions: settled.value } : {}) } };
+      const matters = mattersFor(redo.value.run.brief?.brief.matters, request.brief.matters);
+      request = { ...request, brief: { ...request.brief, ...(settled.value.length ? { decisions: settled.value } : {}), ...(matters.length ? { matters } : {}) } };
     }
     const world = await deps.world(spine);
     const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
@@ -540,6 +542,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // that run's result as escaped.
     const fixRefused = request.fixesRelated && request.relatedRun ? fixTargetRefusal(request.relatedRun, spine.runs.get(request.relatedRun)) : null;
     if (fixRefused) return reply(409, { error: fixRefused });
+    if (!redo && request.fixesRelated && request.relatedRun) {
+      const matters = mattersFor(spine.runs.get(request.relatedRun)?.brief?.brief.matters, request.brief.matters);
+      if (matters.length) request = { ...request, brief: { ...request.brief, matters } };
+    }
     // A run's project is a registered project, kept by its id, and its
     // links stay in it (rnd/project-scope-plan.md 4.1, 4.3): checked before
     // any workspace is made.

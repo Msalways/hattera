@@ -69,9 +69,9 @@ function trimUnit(value: string): string {
 /** The quote as it is matched: normalised and trimmed. */
 const quoteCore = (quote: string): string => trimUnit(normaliseQuote(quote));
 
-/** What a quote is checked against: a brief's goal, scope, done check and
- * decisions. */
-export type QuoteBrief = Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck" | "decisions">;
+/** What a quote is checked against: a brief's goal, scope, done check,
+ * what matters and decisions. */
+export type QuoteBrief = Pick<DelegateBrief, "goal" | "scopeIn" | "scopeOut" | "doneCheck" | "matters" | "decisions">;
 
 /** An owner's standing rule the reviewed work's brief carried (benchmark
  * fix F2c), checked as one whole field of its own: a reviewer quotes it as
@@ -81,7 +81,7 @@ export const ruleQuoteBrief = (rule: string): QuoteBrief => ({ goal: rule, doneC
 /** The brief fields a quote may come from; a decision's line, and what was
  * decided and its example on their own. */
 export const quoteTargets = (brief: QuoteBrief): string[] =>
-  [brief.goal, brief.scopeIn, brief.scopeOut, brief.doneCheck, ...(brief.decisions ?? []).flatMap((found) => [decisionLine(found), found.decided, found.example])].filter((field): field is string => typeof field === "string" && field.trim().length > 0);
+  [brief.goal, brief.scopeIn, brief.scopeOut, brief.doneCheck, ...(brief.matters ?? []), ...(brief.decisions ?? []).flatMap((found) => [decisionLine(found), found.decided, found.example])].filter((field): field is string => typeof field === "string" && field.trim().length > 0);
 
 /** A line that starts a list item, a heading or a block quote. */
 const ITEM_LINE = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/;
@@ -95,7 +95,7 @@ const NEGATION = /(?:^|\s)(?:not|no|never|without|cannot|only|none|nor|neither|u
 /** The verification rule in words, the same in every text a reviewer
  * reads (the tool schema, the submit_result guidance, the review bundle
  * and a refusal), so the guidance says exactly what the matcher does. */
-export const QUOTE_RULE = "A breaks quote is checked against the brief's goal, scope, done check and decisions, and each of the owner's standing rules the work was given (as listed with your own brief, unless recorded since), ignoring case, spacing, line breaks, quote marks, dashes, backticks and markdown. "
+export const QUOTE_RULE = "A breaks quote is checked against the brief's goal, scope, done check, what matters and decisions, and each of the owner's standing rules the work was given (as listed with your own brief, unless recorded since), ignoring case, spacing, line breaks, quote marks, dashes, backticks and markdown. "
   + "It verifies when it is: a whole field, list item or sentence, at any length (a whole sentence always verifies); "
   + "a whole run of adjacent clauses of one sentence, of at least 3 words (clauses split at a comma, semicolon or colon, a dash between spaces, and a parenthetical); "
   + "or the last 5 or more words of one clause, ending where the clause ends, that drop no negation from the clause's front "
