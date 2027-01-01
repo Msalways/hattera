@@ -683,7 +683,7 @@ export const MEMORY_ROUTING_GUIDANCE =
   " and pointers to files in <topicDir> for anything longer. Write each one as a plain statement of fact, never as an" +
   " instruction to yourself: an imperative is read back as a directive next session. A procedure for one kind of task" +
   " belongs in a memory/<topic>.md file or a skill, and what will be stale within a week in the conversation. When a fact" +
-  " starts or stops applying on a known day, say so in the entry, with that day as its until date. Start each memory/<topic>.md" +
+  " applies only from a known day, say so in the entry; one that stops applying on a known day gets that day as its until date. Start each memory/<topic>.md" +
   " with a short frontmatter block: title, a one-line description, and aliases, the other words someone might use for it.";
 
 /** The bot's topic files as an index for the prompt: name, title,
