@@ -880,7 +880,9 @@ export function latestSaidByBot(threadIds: readonly string[], botId: string, sin
         "ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.at DESC) AS rn " +
         "FROM messages m " +
         `WHERE m.kind = 'text' AND m.role = 'bot' AND m.text IS NOT NULL AND m.at >= ? AND m.thread_id IN (${placeholders}) ` +
-        "AND (json_extract(m.json, '$.from.botId') IS NULL OR json_extract(m.json, '$.from.botId') = ?)" +
+        "AND (json_extract(m.json, '$.from.botId') IS NULL OR json_extract(m.json, '$.from.botId') = ?) " +
+        // A copy of what it said elsewhere is listed where it was said.
+        "AND json_extract(m.json, '$.copyOf') IS NULL" +
         ") WHERE rn = 1 ORDER BY at DESC LIMIT ?",
     )
     .all(since, ...threadIds, botId, limit) as Array<{ thread_id: string; id: string; at: number; head: string }>;

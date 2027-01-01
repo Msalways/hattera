@@ -71,6 +71,11 @@ function markMirrored(bus: CommsBus, channel: GroupRecord, notify: boolean | und
   bus.store.patchGroup(channel.id, patch);
 }
 
+/** Marks a line in `channel` as a copy of what was said in another
+ * conversation. Said in the channel itself, it is no copy. */
+const copyFrom = (sourceThreadId: string, channel: GroupRecord): Pick<Message, "copyOf"> =>
+  sourceThreadId === channel.threadId ? {} : { copyOf: sourceThreadId };
+
 /** Mirror `from`'s outgoing message into the channel and drop chips into
  * both 1:1 threads linking to the channel. The chips are what make
  * bot-to-bot turns observable — those turns cost the user tokens, and a
@@ -96,6 +101,7 @@ export function mirrorExchange(
       kind: "text",
       text: message,
       from: { botId: from.id, name: from.name, color: from.color },
+      ...copyFrom(sourceThreadId, channel),
     });
   }
   note(sourceThreadId, {
@@ -125,6 +131,7 @@ export function mirrorReply(
   target: BotRecord,
   reply: string,
   channel: GroupRecord | undefined,
+  sourceThreadId: string,
   notify?: boolean,
 ): void {
   if (!channel || !reply.trim()) return;
@@ -133,6 +140,7 @@ export function mirrorReply(
     kind: "text",
     text: reply,
     from: { botId: target.id, name: target.name, color: target.color },
+    ...copyFrom(sourceThreadId, channel),
   });
   markMirrored(bus, channel, notify);
 }

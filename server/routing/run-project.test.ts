@@ -280,6 +280,26 @@ describe("the result card, the chain report and list_threads name the project re
     expect(settled?.reply).toContain("project: alpha (this thread's project)");
   });
 
+  // The end report stands in for the first one (job-reports.ts): what the lead
+  // was told there must be here too. Only the run's tokens and time are not:
+  // they are no part of the job, and nothing is decided by them.
+  it("the chain report says everything the work's first report said", () => {
+    const runs = openRuns();
+    const line = requesterProjectLine(runs, registry());
+    const result: DelegatedResult = {
+      status: "unstructured", summary: "SUMMARY", artifacts: ["ARTIFACT"], openQuestions: ["QUESTION"], proposedSplit: [{ title: "SPLIT", goal: "GOAL" }],
+      workspace: { workspaceId: "ws1", branch: "BRANCH", headSha: "a".repeat(40), baseSha: "b".repeat(40), purpose: "slice", diff: { files: 2, added: 3, removed: 1 } },
+    };
+    const work = { ...delegated(runs, ALPHA, { requester: { botId: LEAD, threadId: THREAD } }), workspaceId: "ws1", result };
+    const chain = { id: work.id, workRunId: work.id, anchorRunId: work.id, state: "passed", risk: "normal", round: 1, rounds: 1, sampled: false, endReason: "approved" } as unknown as ReviewChain;
+    const first = leadReport(work, { result }, { tokens: { input: 1, output: 1 }, durationMs: 1, project: line(work) });
+    const end = chainReport(chain, { get: () => work, reviewedByAnother: () => true, changedChecks: () => null }, [], [], null, line);
+    for (const said of ["SUMMARY", "ARTIFACT", "QUESTION", "SPLIT", "GOAL", "BRANCH", work.id, line(work), "model: ", "the worker ended without submit_result"]) {
+      expect(first).toContain(said);
+      expect(end).toContain(said);
+    }
+  });
+
   it("the chain report names the reviewed work's project", () => {
     const runs = openRuns();
     const projects = registry();

@@ -438,6 +438,7 @@ import { turnStartLogLine } from "./turn-log.ts";
 import { makeCapContinuationSubscriber, turnOwedToRequester } from "./turn-continuation.ts";
 import { TurnStops, stoppedTurnOutcome } from "./turn-outcome.ts";
 import { buildRecoveryText, buildTurnContext, engineIsFresh, NATIVELY_REPLAYING_DRIVER_KINDS } from "./turn-context.ts";
+import { coveredJobReports, type JobMark } from "./job-reports.ts";
 import { Handoffs, handedStateUsable, recordHanded, renderUnseen, sessionStart, unseenMessages, withUnseenMessages, type ContextMessage } from "./delta-context.ts";
 import { extractTurnImages } from "./turn-images.ts";
 import { threadTitlePrompt, titleConversationExcerpt, type ThreadTitleSource } from "./thread-title.ts";
@@ -10146,7 +10147,9 @@ ROUTES.push(createContextRoutes({
   refusal: cloudThreadRefusal,
   summarize: async (threadId) => {
     const bot = store.botByThread(threadId)!;
-    const history = directContext(bot, threadId, store.activePath(threadId)).filter((entry) => entry.text);
+    const messages = store.activePath(threadId);
+    const covered = coveredJobReports(messages);
+    const history = directContext(bot, threadId, messages).filter((entry) => entry.text && !covered.has(entry.id));
     const instance = registry.get((store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection).instanceId);
     return draftSummary(history, { signal: AbortSignal.timeout(75_000), generateText: summaryProviderOf(bot, threadId, instance).generateText });
   },
@@ -11819,10 +11822,11 @@ async function compactConversation(input: {
   instance: NonNullable<ReturnType<typeof registry.get>>; model: string;
   excludedIds: ReadonlySet<string>; manual: boolean;
 }): Promise<void> {
-  const { bot, threadId, generation, instance, model, excludedIds, manual } = input;
+  const { bot, threadId, generation, instance, model, manual } = input;
   const task = store.taskByThread(bot.id, threadId);
   if (!task || (!manual && cfg.context?.autoCompact === false)) return;
   const messages = store.activePath(threadId);
+  const excludedIds = new Set([...input.excludedIds, ...coveredJobReports(messages)]);
   const context = directContext(bot, threadId, messages);
   const record = latestCompaction(messages);
   // A retry must apply the existing record before considering another fold.
@@ -12207,7 +12211,9 @@ function settleDelegationWatch(threadId: string, watched: DelegationWatched, out
  * lead, whose other runs are still going (holdsLeadWake). */
 /** `quiet`: post only, never wake the lead, success or failure: a review
  * chain reports this run at its end (review-chain.ts). */
-function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok: boolean, reply: string, failureName: string, holdWake = false, quiet = false): boolean {
+/** `job`: the job this tells of, and whether it says all of it
+ * (job-reports.ts). */
+function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok: boolean, reply: string, failureName: string, holdWake = false, quiet = false, job?: JobMark): boolean {
   const target = store.bot(watched.toBotId);
   const targetName = target?.name ?? watched.toBotName ?? watched.toBotId;
   const source = watched.sourceBotId
@@ -12270,7 +12276,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
       // its result card there, in place of the reply line.
       const card = terminalThreadId && target ? roomRunCardMessage(delegationRunOf(threadId), threadId, terminalThreadId, ok ? reply : failureName, target) : null;
       if (terminalThreadId && card) {
-        store.appendMessage(terminalThreadId, card);
+        store.appendMessage(terminalThreadId, { ...card, ...(job ? { job } : {}) });
         store.patchGroup(sourceGroup.id, { unread: true });
         // The lead resumes there with it, as in a one-to-one conversation,
         // or with the last of its runs.
@@ -12281,6 +12287,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
             role: "bot",
             kind: "text",
             text: `@${targetName} replied to the delegated task:\n\n${reply.trim()}`,
+            ...(job ? { job } : {}),
           };
           if (target) sourceReply.from = { botId: target.id, name: target.name, color: target.color };
           store.appendMessage(terminalThreadId, withModels(sourceReply, delegationRunOf(threadId)));
@@ -12311,6 +12318,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
           role: "bot",
           kind: "text",
           text: `@${targetName} replied to the delegated task:\n\n${reply.trim()}`,
+          ...(job ? { job } : {}),
         };
         if (target) sourceReply.from = { botId: target.id, name: target.name, color: target.color };
         store.appendMessage(watched.sourceThreadId, withModels(sourceReply, delegationRunOf(threadId)));
@@ -12347,7 +12355,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
   }
 
   if (target && channel) {
-    if (ok && reply.trim()) mirrorReply(commsBus, target, reply, channel);
+    if (ok && reply.trim()) mirrorReply(commsBus, target, reply, channel, threadId);
     else if (ok) mirrorActivity(commsBus, target, channel, "Delegated turn completed", true);
     else mirrorActivity(commsBus, target, channel, failureChip, false);
   }
@@ -12433,12 +12441,12 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
     // A result whose review chain started is posted, awaiting review; the
     // chain's end wakes the lead (review-chain.ts).
     if (wake.chain === "pending") {
-      announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, true, true);
+      announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, true, true, { id: wake.runId, says: "full" });
       return;
     }
     // A review group's last slice, with slices awaiting the group's review:
     // the lead must call request_review, so this wake is never held.
-    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, wake.groupAwaits !== true && leadWakeHeld(spine, wake.runId, wake.wakeEach === true));
+    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, wake.groupAwaits !== true && leadWakeHeld(spine, wake.runId, wake.wakeEach === true), false, { id: wake.runId, says: "full" });
     return;
   }
   if (wake.kind === "chain_step") {
@@ -12446,17 +12454,17 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
     if (!run?.threadId) return;
     const verdict = spine.chains.stepOf(run.id)?.verdict;
     const line = `${wake.step === "review" ? "Review" : "Rework"} run ${run.id} of review chain ${wake.chainId} ended ${run.status}${verdict ? ` (verdict ${verdict})` : ""}; the chain's end reports it.`;
-    announceDelegatedTurn(run.threadId, watchOfRun(run), run.status === "succeeded", run.status === "succeeded" ? line : "", run.status === "succeeded" ? "" : line, true, true);
+    announceDelegatedTurn(run.threadId, watchOfRun(run), run.status === "succeeded", run.status === "succeeded" ? line : "", run.status === "succeeded" ? "" : line, true, true, { id: wake.chainId, says: "progress" });
     return;
   }
   if (wake.kind === "chain_ended") {
     const executor = spine.runs.get(wake.executorRunId);
     if (!executor?.threadId) return;
     if (wake.quiet) {
-      announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", true, true);
+      announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", true, true, { id: wake.chainId, says: "full" });
       return;
     }
-    announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", leadWakeHeld(spine, wake.runId, wake.wakeEach === true));
+    announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", leadWakeHeld(spine, wake.runId, wake.wakeEach === true), false, { id: wake.chainId, says: "full" });
     return;
   }
   if (wake.kind === "not_started") {
@@ -12476,7 +12484,7 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const last = lastWordsOf(run.threadId, run.id) ?? null;
   const report = interruptedReport(run, wake.reason, last, requesterProjectLine(spine.runs, spine.projects)(run), spine.checkStates.shown(run));
   // A result the worker submitted before the cut is its result.
-  announceDelegatedTurn(run.threadId, watchOfRun(run), run.result !== null, run.result !== null ? report : "", run.result !== null ? "" : report);
+  announceDelegatedTurn(run.threadId, watchOfRun(run), run.result !== null, run.result !== null ? report : "", run.result !== null ? "" : report, false, false, { id: run.id, says: "full" });
 }
 
 /** P1-16: a delegated run the failure table keeps going, parked until its
@@ -14403,8 +14411,9 @@ async function startTurn(
       }
       // Keep the full branch order for delivery bookkeeping, but select actual
       // replay entries by bytes. A compacted prefix is represented by its record.
-      const skipTranscript = new Set<string>([userMessage.id, ...(opts?.excludeMessageIds ?? [])]);
       const activeMessages = store.activePath(threadId);
+      // A report a later one covers counts as received: it is never offered.
+      const skipTranscript = new Set<string>([userMessage.id, ...(opts?.excludeMessageIds ?? []), ...coveredJobReports(activeMessages)]);
       const coordinationChildren = opts?.coordination?.resumed
         ? new Set(roomHandoffs.children(opts.coordination.id).map((child) => child.id)) : undefined;
       for (const m of activeMessages) {
@@ -15365,7 +15374,10 @@ async function startTurn(
       // Automatic recall rides in front of THIS turn's message, never in the
       // system prompt: the volatile half is re-sent whole whenever any part of
       // it changes, and recall changes nearly every turn.
-      const recalled = outsideText ? "" : autoRecallPrompt(bot, threadId, resolvedImages.text, {
+      // Recall answers words someone wrote to the bot. A turn that goes on with
+      // work in hand has none, in a room as here; a teammate's request has.
+      const goesOn = opts?.cardContinuation === true && (!opts.coordination || opts.coordination.resumed === true);
+      const recalled = outsideText || goesOn ? "" : autoRecallPrompt(bot, threadId, resolvedImages.text, {
         // a routine run starts fresh by design: it pulls no earlier
         // conversations in
         conversations: commsDepth === 0 && !coordinationNode && !opts?.automationSource && !opts?.unattended,
@@ -17498,8 +17510,10 @@ function roomContextRenderer(
   textOverrides?: ReadonlyArray<{ messageId: string; text: string }>,
   readerBotId?: string,
 ): { messages: Message[]; render: (m: Message) => string } {
-  const messages = store.messagesFor(threadId);
-  const messagesById = new Map(messages.map((message) => [message.id, message]));
+  const all = store.messagesFor(threadId);
+  const messagesById = new Map(all.map((message) => [message.id, message]));
+  const covered = coveredJobReports(all);
+  const messages = all.filter((message) => !covered.has(message.id));
   const overrides = new Map(textOverrides?.map((override) => [override.messageId, override.text]));
   const render = (m: Message): string => {
     // 1b-07: a delegated run's result card, as the harness reported it.
@@ -24627,7 +24641,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const reply = outcome.status === "timeout"
           ? outcome.text || "(timed out waiting for the bot to reply)"
           : outcome.text;
-        mirrorReply(commsBus, currentTarget, reply, channel);
+        mirrorReply(commsBus, currentTarget, reply, channel, targetThreadId);
         return json(res, 200, { botName: currentTarget.name, text: reply,
           receipt: peerDeliveryReceipt({ botId: toBotId, botName: currentTarget.name,
             outcome: dispatchFailed ? "failed" : "injected",
