@@ -1183,9 +1183,10 @@ export async function workspaceStamp(spine: RoutingSpine, workspaceId: string, r
   const from = workspace.purpose === "review" ? null : await workBase(spine, workspace, runId, headSha);
   const diff = await spine.gitKind.diff(workspaceId, from ? { base: from.base } : {});
   if (from) await spine.gitKind.noteWork(workspaceId, { id: runId, head: headSha, base: from.base, merged: from.merged, copies: [workspaceId] });
+  const makers = from ? await spine.gitKind.workMakers(workspaceId, runId) : undefined;
   spine.workspaces.setHead(workspaceId, headSha);
   const shown = from ? await workShown(spine, workspace, { base: from.base, head: headSha, totals: diff.totals }) : {};
-  return { stamp: { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, ...(from ? { baseSha: from.base } : {}), diff: diff.totals, ...shown }, paths: diff.files.map((file) => file.path) };
+  return { stamp: { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, ...(from ? { baseSha: from.base } : {}), diff: diff.totals, ...shown, ...(makers ? { makers } : {}) }, paths: diff.files.map((file) => file.path) };
 }
 
 /** The declared risk areas of the component a workspace belongs to. */

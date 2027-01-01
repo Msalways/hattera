@@ -131,6 +131,12 @@ function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { ri
     ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}),
     ...(options.level ? { routeDecisionId: decidedAt(spine, options.level) } : {}) });
   starting(spine, threadId);
+  // As a run hands in: who made the work stands in its stamp, and is recorded
+  // only once its turn is over (commit-makers.ts).
+  const handed: DelegatedResult = submitted.workspace && submitted.workspace.purpose !== "review"
+    ? { ...submitted, workspace: { ...submitted.workspace, makers: [`run:${run.id}`, ...(options.alsoBy ? [`run:${options.alsoBy}` as const] : [])] } } : submitted;
+  expect(spine.delegations.submit(threadId, "builder-bot", handed).ok).toBe(true);
+  const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
   if (submitted.workspace) {
     // The stamp's one commit, recorded as the run's (commit-makers.ts).
     const { workspaceId, headSha } = submitted.workspace;
@@ -139,8 +145,6 @@ function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { ri
     commits.put({ id: workspaceId, projectId: "p1", componentId: "web" }, [], { head: headSha, defaults: [], uncommitted: null, leftBy: [], heads: [] }, { began, made: [{ sha: headSha, patch: null, makers: [`run:${run.id}`] }, ...(options.alsoBy ? [{ sha: "c".repeat(40), patch: null, makers: [`run:${options.alsoBy}` as const] }] : [])] });
     commits.setWork(run.id, { base: "b".repeat(40), head: headSha, commits: [headSha, ...(options.alsoBy ? ["c".repeat(40)] : [])] });
   }
-  expect(spine.delegations.submit(threadId, "builder-bot", submitted).ok).toBe(true);
-  const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
   return { run: spine.runs.get(run.id)!, settled, threadId };
 }
 

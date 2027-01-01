@@ -85,6 +85,10 @@ async function open(reviewers: Bot[], prepare?: (spine: RoutingSpine) => void) {
         expect(reply).toMatchObject({ status: 200 });
         settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" });
         await settled(workspaceId);
+        // What its stamp said before the turn was over is what is recorded after.
+        const { commits } = spine.workspaces;
+        const recorded = commits.workOf(id)!.commits.flatMap((sha) => { const found = commits.recordedFor(sha); return found.length ? found : ["unknown" as const]; });
+        expect([...(spine.runs.get(id)!.result as DelegatedResult).workspace!.makers!].sort()).toEqual([...new Set(recorded)].sort());
         return id;
       },
     };

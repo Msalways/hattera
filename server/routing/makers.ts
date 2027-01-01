@@ -14,7 +14,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { hasColumn } from "../hdb/sql.ts";
-import { whoMade } from "../workspaces/commit-store.ts";
+import { whoMade, workMakersOf, type WorkMakers } from "../workspaces/commit-store.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { byAnotherBot, readTurns, reviewerKind, type Independence, type Maker, type NameFacts } from "./independence.ts";
 import type { Run, RunStore } from "./runs.ts";
@@ -66,17 +66,18 @@ function linkedTo(db: DatabaseSync, runs: MakerRuns, given: Run): Run[] {
 }
 
 /** The makers of a piece of work: the runs that delivered it, whoever made its
- * commits, and the runs linked to them. `ranges`: under which ids those commits are recorded
- * (work_ranges). */
-function makersOfWork(db: DatabaseSync, runs: MakerRuns, delivered: readonly string[], ranges: readonly string[], facts?: NameFacts): Maker[] {
+ * commits, and the runs linked to them. `commits`: who made those, for each
+ * piece; undefined where it is not recorded which they are. */
+function makersOfWork(db: DatabaseSync, runs: MakerRuns, delivered: readonly string[], commits: readonly (WorkMakers | undefined)[], facts?: NameFacts): Maker[] {
   let unknown = false;
   const given = delivered.map((id) => runs.get(id)).filter((run): run is Run => run !== null);
   const made = [...given];
   if (given.some(hasCommits)) {
-    for (const range of ranges) {
-      const work = whoMade(db, range).get(range);
-      if (!work || work.unknown) unknown = true;
-      made.push(...(work?.runs ?? []).map((id) => runs.get(id)).filter((run): run is Run => run !== null));
+    for (const work of commits) {
+      const makers = (work?.runs ?? []).map((id) => runs.get(id));
+      // A run that is no longer kept says nothing of whose bot it was.
+      if (!work || work.unknown || makers.includes(null)) unknown = true;
+      made.push(...makers.filter((run): run is Run => run !== null));
     }
   }
   const found = new Map(made.flatMap((run) => linkedTo(db, runs, run)).map((run) => [run.id, run]));
@@ -85,7 +86,7 @@ function makersOfWork(db: DatabaseSync, runs: MakerRuns, delivered: readonly str
 }
 
 /** The makers of one run's work, reviewed or not. */
-export const makersOf = (db: DatabaseSync, runs: MakerRuns, runId: string, facts?: NameFacts): Maker[] => makersOfWork(db, runs, [runId], [runId], facts);
+export const makersOf = (db: DatabaseSync, runs: MakerRuns, runId: string, facts?: NameFacts): Maker[] => makersOfWork(db, runs, [runId], [whoMade(db, runId).get(runId)], facts);
 
 /** The makers of the work a chain reviews now: its latest rework's, or for a
  * review group everything its review covers (review-start.ts records which
@@ -95,7 +96,7 @@ export function makersOfChain(db: DatabaseSync, runs: MakerRuns, chainId: string
   if (!chain) return [];
   if (chain.group_id === null) return makersOf(db, runs, chain.work_run_id, facts);
   const covered = (db.prepare("SELECT run_id FROM review_group_runs WHERE chain_id = ? ORDER BY rowid").all(chainId) as { run_id: string }[]).map((row) => row.run_id);
-  return makersOfWork(db, runs, [...new Set([...covered, chain.work_run_id])], [chainId], facts);
+  return makersOfWork(db, runs, [...new Set([...covered, chain.work_run_id])], [whoMade(db, chainId).get(chainId)], facts);
 }
 
 /** Who did a review, against who made the work: whether another bot did, and
@@ -127,9 +128,11 @@ export function reviewerOf(db: DatabaseSync, runs: MakerRuns, reviewRunId: strin
   return { ...judged, ...(row.independence !== null ? { independence: row.independence } : {}) };
 }
 
-/** Whether the bot made none of a run's work: every maker is known, and it is
- * none of them. */
-export const madeByOthers = (db: DatabaseSync, runs: MakerRuns, runId: string, botId: string): boolean => byAnotherBot(makersOf(db, runs, runId), { botId });
+/** Whether the bot made none of the work a run hands in: every maker is known,
+ * and it is none of them. Asked as the run ends, so from what its stamp says:
+ * its last commits are not recorded before its turn is over. */
+export const madeByOthers = (db: DatabaseSync, runs: MakerRuns, run: Run, botId: string): boolean =>
+  byAnotherBot(makersOfWork(db, runs, [run.id], [workMakersOf((run.result as DelegatedResult | null)?.workspace?.makers)]), { botId });
 
 /** Whether the run's review passed, and another bot than its makers did it. */
 export function reviewedByAnother(db: DatabaseSync, runs: MakerRuns, run: Pick<Run, "id" | "reviewState">): boolean {

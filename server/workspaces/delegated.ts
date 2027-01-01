@@ -22,6 +22,7 @@
 // (spine.ts delegatedRunLeaseGate), so a second writer waits in line.
 import type { WriterClass } from "../../shared/routing.ts";
 import type { Run } from "../routing/runs.ts";
+import type { CommitMaker } from "./commit-store.ts";
 import type { GitKind } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
 import { WorkspaceError, type Workspace, type WorkspacePurpose, type WorkspaceStore } from "./workspaces.ts";
@@ -234,6 +235,10 @@ export interface WorkspaceStamp {
   /** The default branch, when the work held its newest commit as it was
    * handed in (work-shown.ts). */
   holdsNewest?: string;
+  /** Who made its commits, as far as could be told when it was handed in
+   * (commit-makers.ts workMakers). What is recorded of them is complete only
+   * once the turn is over and the work copy was read. */
+  makers?: CommitMaker[];
 }
 
 export function stampLine(stamp: WorkspaceStamp | undefined, workspaceId: string | null): string {

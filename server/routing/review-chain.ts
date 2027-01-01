@@ -1527,7 +1527,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
   }
   /** The lead is the reader of this work, and made none of it. */
   const leadIsReader = (run: Run, asked: AssuranceStep): boolean =>
-    leadReads(run, resultOf(run), asked, levelOf(run)) && madeByOthers(db, runs, run.id, run.requester!.botId);
+    leadReads(run, resultOf(run), asked, levelOf(run)) && madeByOthers(db, runs, run, run.requester!.botId);
   /** The lead's time to say whether work it has to judge is right, as a timer,
    * so a restart keeps it. It runs from when the lead is told (leadTold). Before
    * that it is looked at again every time it is over, and holds while another
