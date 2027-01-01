@@ -36,7 +36,7 @@ describe("the change a report shows", () => {
   });
 
   it("is never a part of one: too many lines, too many bytes in a few, a file without lines, or a key", async () => {
-    expect((await (await work({ "a.txt": "a\n", "b.bin": "\0\1\0" })).shown()).patch).toBeUndefined();
+    expect((await (await work({ "a.txt": "a\n", "b.bin": "\u0000\u0001\u0000" })).shown()).patch).toBeUndefined();
     expect((await (await work({ "a.txt": `key ghp_${"a1B2".repeat(9)}\n` })).shown()).patch).toBeUndefined();
     expect((await (await work({ "many.txt": "x\n".repeat(400) })).shown()).patch).toBeUndefined();
     expect((await (await work({ "wide.txt": `${"x".repeat(5_000)}\n` })).shown()).patch).toBeUndefined();
