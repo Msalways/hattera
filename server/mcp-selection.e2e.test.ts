@@ -1,5 +1,6 @@
 import { request } from "node:http";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
@@ -16,6 +17,7 @@ async function withFixture(mode: string, run: (helpers: {
   dump: () => Promise<Dump>;
   clearDump: () => void;
   url: string;
+  dataDir: string;
   evidence: unknown[];
 }) => Promise<void>) {
   const fixture = await launchVerificationServer({ ...process.env, FAKE_CLAUDE_MODE: mode });
@@ -23,6 +25,7 @@ async function withFixture(mode: string, run: (helpers: {
   try {
     await run({
       url: fixture.info.url,
+      dataDir: fixture.info.dataDir,
       evidence,
       api: async (method, path, body, headers = {}) => {
         const response = await fetch(`${fixture.info.url}${path}`, {
@@ -114,7 +117,7 @@ it("imports atomically and mounts the selected MCP servers in fresh direct and r
 }, 90_000);
 
 it("validates MCP grants, refuses live changes and client sessions, and rechecks delayed imports after revocation", async () => {
-  await withFixture("hang", async ({ api, control, dump, clearDump, url, evidence }) => {
+  await withFixture("hang", async ({ api, control, dump, clearDump, url, dataDir, evidence }) => {
     const { bot } = await control(["new-bot", "--name", "Working fixture"]) as { bot: Bot };
     const { bot: idle } = await control(["new-bot", "--name", "Idle fixture"]) as { bot: Bot };
     for (const mcpServers of [null, "notes", [""], ["bad.name"], ["agents"], [1], Array.from({ length: 21 }, (_, i) => `server-${i}`)]) {
@@ -161,10 +164,18 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
     expect(later.status).toBe(201);
     expect(await listed(later.body.bot.id)).toEqual([]);
     expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
-    // Given to all: the bots that are there and the ones made later, with the same proof.
+    // Given to all: the bots that are there and the ones made later, with the same
+    // proof. An archived bot is not among them, and the saved default model stays
+    // (read from the file: the running server would still remember it).
+    const saved = () => JSON.parse(readFileSync(join(dataDir, "config.json"), "utf8"));
+    const model = { instanceId: "claude", model: "chosen-in-setup" };
+    writeFileSync(join(dataDir, "config.json"), JSON.stringify({ ...saved(), defaultModelSelection: model }));
+    const archived = (await api("POST", "/api/bots", { name: "Archived" })).body.bot.id as string;
+    expect((await api("PATCH", `/api/bots/${archived}`, { hidden: true })).status).toBe(200);
     expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: "all" })).status).toBe(409);
     expect((await api("POST", "/api/mcp/servers/import", { json: JSON.stringify({ extra: command }), bots: "all" }, { authorization: `Bearer ${person.token}` })).status).toBe(201);
-    expect([await listed(idle.id), await listed(bot.id)]).toEqual([["extra"], ["notes", "extra"]]);
+    expect([await listed(idle.id), await listed(bot.id), await listed(archived)]).toEqual([["extra"], ["notes", "extra"], []]);
+    expect(saved()).toMatchObject({ defaultModelSelection: model, newBotDefaults: { profile: { mcpServers: ["extra"] } } });
     const made = await api("POST", "/api/bots", { name: "Made after that" });
     expect(made.status).toBe(201);
     expect(await listed(made.body.bot.id)).toEqual(["extra"]);
