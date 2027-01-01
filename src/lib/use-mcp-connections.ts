@@ -19,6 +19,8 @@ export function isRemoteMcpListing(server: McpServerListing): server is McpServe
 }
 
 export interface ProbeResult {
+  /** the app refused the sign-in */
+  refused?: true;
   ok: boolean;
   tools?: Array<{ name: string; description?: string }>;
   /** how many tools the server advertised, when `tools` shows only the first */
@@ -154,7 +156,7 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
           await switchOn(server, result.startedOver ? { key: "mcp.auth.startedOver", params: { name: server.name } } : { key: "directApp.connected", params: { app: app.label } });
         } else setNotice({ key: result.startedOver ? "mcp.auth.startedOver" : "mcp.auth.done", params: { name: server.name } });
       } else if (result.phase !== "cancelled") {
-        setProbe((current) => ({ ...current, [server.name]: { ok: false, error: result.message || t("mcp.auth.failed") } }));
+        setProbe((current) => ({ ...current, [server.name]: { ok: false, error: result.message || t("mcp.auth.failed"), ...(result.phase === "failed" ? { refused: true as const } : {}) } }));
       }
     } catch (cause) {
       if (mounted.current && !controller.signal.aborted) setProbe((current) => ({ ...current, [server.name]: { ok: false, error: causeText(cause) } }));

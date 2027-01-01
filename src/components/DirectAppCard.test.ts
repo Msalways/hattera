@@ -2,6 +2,7 @@
 // Connecting an app from its card: it is added, the sign-in succeeds, its tools
 // are listed once, and only then it is switched on. The same for every app that
 // connects directly, so each of them is run through it.
+import { mcpOAuthRedirectUri } from "../../shared/app-registrations";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -352,6 +353,24 @@ describe("A registration that went wrong", () => {
     await showSteps(drive);
     await act(async () => cards(drive)[0]!.querySelector<HTMLButtonElement>('button[aria-label^="How to connect"]')!.click());
     expect(field(drive)).toBeNull();
+  });
+
+  it("leaves the steps closed when the sign-in only ran out of time", async () => {
+    list = [saved(drive, { oauth: registered("mine"), auth: "needs-sign-in" })];
+    fixture.runMcpSignIn.mockResolvedValueOnce({ phase: "expired", flowId: null, authorizationUrl: null, message: "Too late." });
+    await open(drive);
+    await press(drive, "Connect");
+    expect(alerts(drive)).toEqual(["Too late."]);
+    expect(field(drive)).toBeNull();
+  });
+
+  it("shows the address that the server which is there returns to", async () => {
+    const hubspot = DIRECT_APPS.find((app) => app.slug === "hubspot")!;
+    const url = "https://mcp.hubspot.com";
+    list = [saved(hubspot, { url, auth: "needs-sign-in" })];
+    await open(hubspot);
+    await press(hubspot, "Connect");
+    expect([...cards(hubspot)[0]!.querySelectorAll("[data-app-setup] code")].map((value) => value.textContent)).toEqual([mcpOAuthRedirectUri(url)]);
   });
 
   it("keeps what is being typed when another app of the group is registered meanwhile", async () => {

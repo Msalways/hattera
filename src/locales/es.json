@@ -26,7 +26,7 @@
   "dropbox.setup.create": "Elige «Create app», luego «Scoped access» y «Full Dropbox», y ponle un nombre. Después añade esta dirección en «OAuth 2».",
   "dropbox.setup.permissions": "Abre la pestaña «Permissions», activa estos y guarda: files.metadata.read, files.content.read, files.content.write, sharing.read, sharing.write, account_info.read, file_requests.read, file_requests.write.",
   "dropbox.setup.paste": "Abre «Settings». Introduce abajo la App key como Client ID y el App secret como secreto de cliente.",
-  "x.notice": "Tus bots pueden leer publicaciones, usuarios y tus marcadores, y cambiar tus marcadores. No pueden publicar. X cobra cada solicitud a tu cuenta de desarrollador, del crédito que compras allí.",
+  "x.notice": "Tus bots pueden leer publicaciones, usuarios y tus marcadores, y cambiar tus marcadores. Hattera no pide a X permiso para publicar. X cobra cada solicitud a tu cuenta de desarrollador, del crédito que compras allí.",
   "x.setup.create": "Elige «Create App». En sus ajustes de autenticación activa OAuth 2.0, elige «Native App» y añade esta dirección.",
   "x.setup.credits": "X necesita crédito prepago. Si rechaza el inicio de sesión, pasa la app allí a «Pay-per-use» y «Production».",
   "x.setup.paste": "Abre «Keys and tokens», copia el Client ID y pégalo abajo. Es el texto largo, no el número de la app. No hace falta ningún secreto.",

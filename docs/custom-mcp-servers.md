@@ -221,7 +221,7 @@ PKCE in Slack's settings; Slack cannot switch it off again.
 The card has the steps, the address to return to, and a link to the right page.
 Enter that address exactly as the card shows it.
 
-- **HubSpot:** make an MCP connector and enter its client ID and secret. What the
+- **HubSpot:** under **Development**, **MCP Connectors**, make an MCP connector and enter its client ID and secret. What the
   bots may do you choose at HubSpot when you sign in. HubSpot's own examples return
   to `localhost`; Hattera returns to `127.0.0.1`.
 - **Asana:** make an app of the kind **MCP app**. Under **Manage distribution** add
@@ -231,7 +231,7 @@ Enter that address exactly as the card shows it.
 - **X:** make a **Native App**, which has no secret. Use it for one Hattera only:
   X ends the older sign-in when a second program uses the same app. X charges your
   developer account for each request, from prepaid credits. The bots read posts and
-  users and keep your bookmarks; they do not post.
+  users and keep your bookmarks; Hattera does not ask for permission to post.
 
 ### Google
 

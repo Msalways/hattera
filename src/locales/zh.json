@@ -26,7 +26,7 @@
   "dropbox.setup.create": "选择“Create app”，再选择“Scoped access”和“Full Dropbox”，并取一个名称。然后在“OAuth 2”下添加此地址。",
   "dropbox.setup.permissions": "打开“Permissions”标签页，开启以下各项并保存：files.metadata.read, files.content.read, files.content.write, sharing.read, sharing.write, account_info.read, file_requests.read, file_requests.write。",
   "dropbox.setup.paste": "打开“Settings”。在下方将 App key 填为 Client ID，将 App secret 填为客户端密钥。",
-  "x.notice": "你的机器人可以读取帖子、用户和你的书签，并更改你的书签，但不能发帖。X 会按每次请求向你的开发者账户收费，从你在那里购买的额度中扣除。",
+  "x.notice": "你的机器人可以读取帖子、用户和你的书签，并更改你的书签。Hattera 不会向 X 请求发帖权限。X 会按每次请求向你的开发者账户收费，从你在那里购买的额度中扣除。",
   "x.setup.create": "选择“Create App”。在身份验证设置中开启 OAuth 2.0，选择“Native App”，并添加此地址。",
   "x.setup.credits": "X 需要预付额度。如果它拒绝登录，请在那里把应用改为“Pay-per-use”和“Production”。",
   "x.setup.paste": "打开“Keys and tokens”，复制 Client ID 并粘贴到下方。它是较长的文本，不是应用的编号。不需要密钥。",

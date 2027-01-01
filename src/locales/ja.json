@@ -27,7 +27,7 @@
   "dropbox.setup.create": "「Create app」を選び、「Scoped access」と「Full Dropbox」を選んで名前を付けます。次に「OAuth 2」にこのアドレスを追加します。",
   "dropbox.setup.permissions": "「Permissions」タブを開き、次の項目をオンにして保存します: files.metadata.read, files.content.read, files.content.write, sharing.read, sharing.write, account_info.read, file_requests.read, file_requests.write。",
   "dropbox.setup.paste": "「Settings」を開きます。下の Client ID に App key を、クライアントシークレットに App secret を入力します。",
-  "x.notice": "ボットは、投稿、ユーザー、あなたのブックマークを読み取り、ブックマークを変更できます。投稿はできません。X はリクエストごとに、あなたが購入したクレジットから開発者アカウントに課金します。",
+  "x.notice": "ボットは、投稿、ユーザー、あなたのブックマークを読み取り、ブックマークを変更できます。Hattera は X に投稿の許可を求めません。X はリクエストごとに、あなたが購入したクレジットから開発者アカウントに課金します。",
   "x.setup.create": "「Create App」を選びます。認証設定で OAuth 2.0 をオンにし、「Native App」を選んで、このアドレスを追加します。",
   "x.setup.credits": "X には前払いのクレジットが必要です。サインインが拒否されたら、アプリを「Pay-per-use」と「Production」に移してください。",
   "x.setup.paste": "「Keys and tokens」を開き、Client ID をコピーして下に貼り付けます。アプリの番号ではなく、長い文字列のほうです。シークレットは不要です。",

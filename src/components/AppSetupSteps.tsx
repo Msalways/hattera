@@ -4,16 +4,18 @@ import { useId, useState } from "react";
 import { ExternalLink } from "lucide-react";
 
 import { openExternalLink } from "@/lib/app-links";
-import type { AppSetup } from "@/lib/direct-apps";
+import { setupFields, type AppSetup } from "@/lib/direct-apps";
 import { t } from "@/lib/i18n";
 
 import { CopyableValue } from "./CopyableValue";
 
-export function AppSetupSteps({ id, label, setup, savedClientId = "", clientIds, disabled, onConnect }: {
+export function AppSetupSteps({ id, label, setup, url, savedClientId = "", clientIds, disabled, onConnect }: {
   id: string;
   /** whose page it is */
   label: string;
   setup: AppSetup;
+  /** the address of the server to sign in to */
+  url: string;
   savedClientId?: string;
   /** the client IDs whose secret is saved already */
   clientIds: readonly string[];
@@ -31,6 +33,7 @@ export function AppSetupSteps({ id, label, setup, savedClientId = "", clientIds,
   const keepsSecret = clientIds.includes(entered);
   const ready = entered !== "" && !disabled && (!setup.secret || secret.trim() !== "" || keepsSecret);
   const client = { clientId: entered, ...(setup.secret ? { clientSecret: secret.trim() || (true as const) } : {}) };
+  const fields = setupFields(setup, url);
   const [first, ...others] = setup.steps;
   return (
     <form
@@ -42,8 +45,8 @@ export function AppSetupSteps({ id, label, setup, savedClientId = "", clientIds,
       <ol className="mt-2 list-decimal space-y-3 ps-4 text-ink">
         <li>
           {t(first!)}
-          {setup.fields.length > 0 && <dl className="mt-1.5 space-y-1.5">
-            {setup.fields.map(([name, value]) => (
+          {fields.length > 0 && <dl className="mt-1.5 space-y-1.5">
+            {fields.map(([name, value]) => (
               <div key={name}>
                 <dt className="text-ink-secondary">{name}</dt>
                 <dd><CopyableValue value={value} copyLabel={t("settings.domain.copyField", { field: name })} /></dd>

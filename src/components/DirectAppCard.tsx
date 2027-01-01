@@ -42,10 +42,10 @@ export function DirectAppCard({ app, icon, connections, checking = false, otherW
   // Why Connect cannot be pressed, where the organization decides.
   const blocked = server?.managedBy ? t("policy.mcpBlocked", { organization: server.managedBy })
     : !server && restricted && policy && !policy.mcp.allowlist.length ? t("policy.mcpRestricted", { organization: policy.organizationName }) : null;
-  // The steps stay open over a sign-in that fails, and open by themselves then:
-  // what was entered may be the reason.
+  // The steps stay open over a sign-in that fails, and open by themselves when
+  // the app refused it: what was entered may be the reason.
   const [stepsChoice, setStepsOpen] = useState<boolean | null>(null);
-  const stepsOpen = stepsChoice ?? Boolean(failed && server?.oauth);
+  const stepsOpen = stepsChoice ?? Boolean(result?.refused && server?.oauth);
   const stepsId = useId();
   const hasSteps = app.setup !== undefined && !connected && !signingInHere && servers !== null;
   const cannotConnect = busy !== null || signingIn !== null || checking || blocked !== null;
@@ -100,7 +100,7 @@ export function DirectAppCard({ app, icon, connections, checking = false, otherW
         {failed && <p role="alert" className="mt-1.5 text-[12px] text-danger">{failed}</p>}
         {hasSteps && stepsOpen && app.setup && (
           <AppSetupSteps
-            id={stepsId} label={app.setup.provider ?? app.label} setup={app.setup} savedClientId={shared ?? server?.oauth?.clientId}
+            id={stepsId} label={app.setup.provider ?? app.label} setup={app.setup} url={server?.url ?? app.url} savedClientId={shared ?? server?.oauth?.clientId}
             clientIds={clientIds}
             disabled={cannotConnect} onConnect={(client) => void connections.connectApp(app, client)}
           />

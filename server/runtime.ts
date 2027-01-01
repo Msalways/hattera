@@ -31722,6 +31722,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       mcpConfigBusy = true;
       try {
         const name = mcpServerRoute[1];
+        // First the body, which may take its time: a sign-in can change what is saved meanwhile.
+        const body = method === "DELETE" ? null : await readBody(req);
         const current = cfg.mcpServers ?? {};
         if (!Object.hasOwn(current, name)) return json(res, 404, { error: "MCP server not found." });
         if (method === "DELETE") {
@@ -31734,7 +31736,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
         const existing = parseStoredMcpServer(name, current[name]);
         if (!existing.ok) return json(res, 400, { error: existing.error });
-        const body = await readBody(req);
         if (method === "PATCH") {
           const only = body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length === 1;
           if (only && typeof body.newBots === "boolean") {

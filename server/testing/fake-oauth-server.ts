@@ -19,8 +19,8 @@ export interface FakeOAuthOptions {
   noRegistration?: boolean;
   /** refuse to register a client for a redirect URI this matches */
   refuseRedirect?: (redirectUri: string) => boolean;
-  /** answer every refresh with invalid_grant */
-  rejectRefresh?: boolean;
+  /** answer every refresh with invalid_grant, or with this error */
+  rejectRefresh?: boolean | string;
   /** /authorize answers ?error=access_denied instead of a code */
   deny?: boolean;
   /** hold every token response this long */
@@ -218,7 +218,7 @@ export async function startFakeOAuth(options: FakeOAuthOptions = {}): Promise<Fa
           counts.refresh += 1;
           if (options.refreshStatus) return json(res, options.refreshStatus, { error: "slow_down" });
           const token = form.get("refresh_token") ?? "";
-          if (options.rejectRefresh || !refresh.has(token)) return json(res, 400, { error: options.errorsAs200 ? "bad_refresh_token" : "invalid_grant" });
+          if (options.rejectRefresh || !refresh.has(token)) return json(res, 400, { error: typeof options.rejectRefresh === "string" ? options.rejectRefresh : options.errorsAs200 ? "bad_refresh_token" : "invalid_grant" });
           refresh.delete(token);
           const renewed = issue();
           await options.beforeRefreshAnswer?.();

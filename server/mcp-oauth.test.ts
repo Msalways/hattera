@@ -302,6 +302,20 @@ describe("McpOAuthManager tokens", () => {
     expect(manager.authState("docs", mcp.url)).toBe("needs-sign-in");
   });
 
+  it("gives up on another refusal only once nothing works any more", async () => {
+    await signedIn({ expiresIn: 60, rejectRefresh: "invalid_request" });
+    const access = await manager.accessToken("docs", mcp.url);
+    expect(access).toEqual(expect.any(String));
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
+    // an answer that may pass ends nothing, whatever still works
+    oauth.options.rejectRefresh = "temporarily_unavailable";
+    expect(await manager.accessToken("docs", mcp.url, access!)).toBeNull();
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
+    oauth.options.rejectRefresh = "invalid_request";
+    expect(await manager.accessToken("docs", mcp.url, access!)).toBeNull();
+    expect(manager.authState("docs", mcp.url)).toBe("needs-sign-in");
+  });
+
   it("never hands a token to a different URL", async () => {
     await signedIn();
     expect(await manager.accessToken("docs", "https://elsewhere.example.com/mcp")).toBeNull();

@@ -20,6 +20,9 @@ export interface AppSetup {
   page: string;
   /** what to fill in there, by the names that page uses */
   fields: ReadonlyArray<readonly [name: string, value: string]>;
+  /** that page's name for the address the sign-in returns to, where it asks for
+   * it; the address itself goes by the server that is there (`setupFields`) */
+  returnField?: string;
   /** The first goes with the page and its fields, the last says what to bring back. */
   steps: readonly LocaleKey[];
   /** what to ask for, in place of everything the app's server lists */
@@ -46,6 +49,10 @@ export interface DirectApp {
   /** Needs an app the person registered there. */
   setup?: AppSetup;
 }
+
+/** Everything to fill in on the app's page, for a server at this address. */
+export const setupFields = (setup: AppSetup, url: string): AppSetup["fields"] =>
+  setup.returnField ? [...setup.fields, [setup.returnField, mcpOAuthRedirectUri(url)]] : setup.fields;
 
 const GITHUB_SETUP: AppSetup = {
   page: "https://github.com/settings/applications/new",
@@ -82,7 +89,8 @@ const SLACK_SETUP: AppSetup = {
 const HUBSPOT = "https://mcp.hubspot.com/";
 const HUBSPOT_SETUP: AppSetup = {
   page: "https://app.hubspot.com/l/mcp-auth-apps/",
-  fields: [["Redirect URL", mcpOAuthRedirectUri(HUBSPOT)]],
+  fields: [],
+  returnField: "Redirect URL",
   steps: ["hubspot.setup.create", "hubspot.setup.paste"],
   // HubSpot asks the person for the permissions itself
   scopes: [],
@@ -92,7 +100,8 @@ const HUBSPOT_SETUP: AppSetup = {
 const ASANA = "https://mcp.asana.com/v2/mcp";
 const ASANA_SETUP: AppSetup = {
   page: "https://app.asana.com/0/my-apps",
-  fields: [["Redirect URL", mcpOAuthRedirectUri(ASANA)]],
+  fields: [],
+  returnField: "Redirect URL",
   steps: ["asana.setup.create", "asana.setup.distribute", "asana.setup.paste"],
   // Asana refuses every other than the one its server lists
   scopes: [],
@@ -102,7 +111,8 @@ const ASANA_SETUP: AppSetup = {
 const DROPBOX = "https://mcp.dropbox.com/mcp";
 const DROPBOX_SETUP: AppSetup = {
   page: "https://www.dropbox.com/developers/apps/",
-  fields: [["Redirect URIs", mcpOAuthRedirectUri(DROPBOX)]],
+  fields: [],
+  returnField: "Redirect URIs",
   steps: ["dropbox.setup.create", "dropbox.setup.permissions", "dropbox.setup.paste"],
   scopes: [
     "account_info.read", "files.metadata.read", "files.content.read", "files.content.write",
@@ -115,7 +125,8 @@ const X = "https://api.x.com/mcp";
 const X_SETUP: AppSetup = {
   page: "https://console.x.com",
   provider: "X",
-  fields: [["Callback URL", mcpOAuthRedirectUri(X)]],
+  fields: [["Website URL", "https://github.com/Msalways/hattera"]],
+  returnField: "Callback URL",
   steps: ["x.setup.create", "x.setup.credits", "x.setup.paste"],
   scopes: ["tweet.read", "users.read", "bookmark.read", "bookmark.write", "offline.access"],
 };
@@ -125,7 +136,8 @@ const X_SETUP: AppSetup = {
 const googleSetup = (...scopes: string[]): AppSetup => ({
   provider: "Google",
   page: "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true",
-  fields: [["Authorized redirect URIs", mcpOAuthRedirectUri(GOOGLE_MCP.gmail)]],
+  fields: [],
+  returnField: "Authorized redirect URIs",
   steps: ["google.setup.create", "google.setup.agent", "google.setup.paste"],
   scopes: scopes.map((scope) => `https://www.googleapis.com/auth/${scope}`),
   secret: true,

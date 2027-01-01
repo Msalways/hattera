@@ -80,6 +80,10 @@ const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 /** The answers that end a saved sign-in: RFC 6749 §5.2, and the names GitHub
  * has for the same two. Anything else may pass. */
 const SIGN_IN_OVER = new Set(["invalid_grant", "invalid_client", "bad_refresh_token", "incorrect_client_credentials"]);
+/** The other refusals of RFC 6749 §5.2. They may be about the one request, so
+ * they end nothing that still works; but the next request is the same, and once
+ * the access token has run out only a new sign-in helps. */
+const RENEWAL_REFUSED = new Set(["invalid_request", "unauthorized_client", "unsupported_grant_type", "invalid_scope"]);
 /** complete()'s answer for a flow that ended while its code was spent. */
 const DISCARDED = "discarded";
 
@@ -503,8 +507,8 @@ export class McpOAuthManager {
       // Only a refused grant or client means the sign-in is over; a rate
       // limit, a proxy page or an outage keeps what still works.
       // Some servers say so with a 200, so the answer's own words decide.
-      const dead = (answer.status < 300 || answer.status === 400 || answer.status === 401)
-        && typeof answer.body.error === "string" && SIGN_IN_OVER.has(answer.body.error);
+      const refusal = (answer.status < 300 || answer.status === 400 || answer.status === 401) && typeof answer.body.error === "string" ? answer.body.error : "";
+      const dead = SIGN_IN_OVER.has(refusal) || (!stillValid && RENEWAL_REFUSED.has(refusal));
       if (!dead) return stillValid ? tokens.access : null;
       this.markNeedsSignIn(name, record.url);
       return null;
@@ -585,8 +589,9 @@ export class McpOAuthManager {
     // that is just being completed.
     for (const other of this.flows.values()) {
       if (!other.server || other.status.phase !== "waiting" || !shareRegistration(other.url, url)) continue;
-      if ((other.owner !== starting.owner && this.isOwnerLive(other.owner)) || other.consumed) {
-        throw new McpSignInError("A sign-in to another app with the same registration is under way. Finish or cancel it, then try again.", 409);
+      if (other.consumed) throw new McpSignInError("A sign-in to another app with the same registration is being completed. Try again in a moment.", 409);
+      if (other.owner !== starting.owner && this.isOwnerLive(other.owner)) {
+        throw new McpSignInError("A sign-in to another app with the same registration is open in another browser. Finish it there, or try again in a few minutes.", 409);
       }
       this.finish(other, "cancelled", "Another sign-in was started in its place. Start again.");
     }

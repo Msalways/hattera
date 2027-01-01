@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DIRECT_APPS, directAppOf, directServerOf, freeServerName, isDirectConnected, needsSetup, savedClientIds } from "./direct-apps";
+import { DIRECT_APPS, directAppOf, directServerOf, freeServerName, isDirectConnected, needsSetup, savedClientIds, setupFields } from "./direct-apps";
 import { mcpOAuthRedirectUri } from "../../shared/app-registrations";
 
 describe("An app the person registers first", () => {
@@ -33,9 +33,9 @@ describe("An app the person registers first", () => {
   it("names one address to return to for all of Google's apps, the one their sign-ins use", () => {
     const google = DIRECT_APPS.filter((app) => app.setup?.page.includes("console.cloud.google.com"));
     expect(google).toHaveLength(5);
-    const [address] = google.map((app) => app.setup!.fields[0]![1]);
+    const [address] = google.map((app) => setupFields(app.setup!, app.url)[0]![1]);
     for (const app of google) {
-      expect(app.setup!.fields).toEqual([["Authorized redirect URIs", address]]);
+      expect(setupFields(app.setup!, app.url)).toEqual([["Authorized redirect URIs", address]]);
       expect(mcpOAuthRedirectUri(app.url)).toBe(address);
     }
   });
@@ -48,7 +48,11 @@ describe("An app the person registers first", () => {
   it("names the address that the sign-in returns to, wherever one is asked for", () => {
     for (const slug of ["hubspot", "asana", "dropbox", "twitter"]) {
       const app = DIRECT_APPS.find((one) => one.slug === slug)!;
-      expect(app.setup!.fields.map(([, value]) => value)).toEqual([mcpOAuthRedirectUri(app.url)]);
+      expect(setupFields(app.setup!, app.url).at(-1)).toEqual([app.setup!.returnField, mcpOAuthRedirectUri(app.url)]);
+      // a server that was added by hand may be written a little differently
+      const other = app.url.endsWith("/") ? app.url.slice(0, -1) : `${app.url}/`;
+      expect(directAppOf({ url: other, type: "http" })).toBe(app);
+      expect(setupFields(app.setup!, other).at(-1)![1]).toBe(mcpOAuthRedirectUri(other));
     }
   });
   it("finds a registration with a secret at another app that takes the same one, and nowhere else", () => {
