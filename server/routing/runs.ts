@@ -21,10 +21,10 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
-import type { CheckState } from "../../shared/check-state.ts";
+import { isUnsettled, type CheckState, type UnsettledState } from "../../shared/check-state.ts";
 import type { AssurancePolicy, ModelIdentity } from "../../shared/routing.ts";
 import type { ActualModel } from "./actual-model.ts";
-import { parseAssurance } from "./assurance.ts";
+import { parseAssurance, seenInChange } from "./assurance.ts";
 import { reviewedByAnother } from "./makers.ts";
 import { readIdentity } from "./model-identity.ts";
 import type { DelegateBrief } from "./delegate.ts";
@@ -366,7 +366,12 @@ export interface RunStore {
   setLeadRead(id: string, state: LeadRead): void;
   /** Whether a review of the run's work passed that another bot than its
    * makers did (0110): the one answer for work that changed its own checks. */
-  reviewedByAnother(run: Pick<Run, "id" | "reviewState"> & Partial<Pick<Run, "leadRead">>): boolean;
+  reviewedByAnother(run: Run): boolean;
+  /** The changed checks the lead's word is about, whoever asks: the merge, the
+   * lead's own call, the reports and the owner's list. Null when its word
+   * settles nothing: it is not the reader, the work was marked wrong, nothing is
+   * open, or the change does not show all of it (assurance.ts seenInChange). */
+  leadJudges(run: Run): UnsettledState | null;
   /** Whether the run's work changed the checks it started with (risk.ts
    * changedChecks), as its result or a merge of it showed. */
   changedChecks(run: Pick<Run, "id" | "result" | "workspaceId">): ChangedChecks | null;
@@ -783,6 +788,17 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     return previous;
   }
 
+  /** The state that says the run changed the checks it started with, its
+   * result's or its latest merge's; null when neither does. */
+  function unsettledState(run: Pick<Run, "id" | "result" | "workspaceId">): CheckState | null {
+    const own = (run.result as { checkState?: CheckState } | null)?.checkState ?? null;
+    if (changedChecks(own) !== null) return own;
+    // A merge keeps a round for the run in the integration workspace.
+    const merge = db.prepare("SELECT state_json FROM check_rounds WHERE run_id = ? AND workspace_id IS NOT ? ORDER BY rowid DESC LIMIT 1").get(run.id, run.workspaceId) as { state_json: string } | undefined;
+    const merged = merge ? JSON.parse(merge.state_json) as CheckState : null;
+    return changedChecks(merged) !== null ? merged : null;
+  }
+
   const store: RunStore = {
     segments,
     checkRounds,
@@ -936,14 +952,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         return announce(id);
       });
     },
-    reviewedByAnother: (run) => reviewedByAnother(db, store, run),
-    changedChecks(run) {
-      const own = changedChecks((run.result as { checkState?: CheckState } | null)?.checkState);
-      if (own !== null) return own;
-      // A merge keeps a round for the run in the integration workspace.
-      const merge = db.prepare("SELECT state_json FROM check_rounds WHERE run_id = ? AND workspace_id IS NOT ? ORDER BY rowid DESC LIMIT 1").get(run.id, run.workspaceId) as { state_json: string } | undefined;
-      return merge ? changedChecks(JSON.parse(merge.state_json) as CheckState) : null;
+    reviewedByAnother: (run) => reviewedByAnother(db, store, run) || (run.leadRead === "approved" && store.leadJudges(run) !== null),
+    leadJudges(run) {
+      const state = run.leadRead === "due" || run.leadRead === "approved" ? unsettledState(run) : null;
+      return isUnsettled(state) && run.markedWrong === null && seenInChange(state.ownChecks) ? state : null;
     },
+    changedChecks: (run) => changedChecks(unsettledState(run)),
     noteMerged(id, into) {
       db.prepare("UPDATE runs SET merged_at = ?, merged_into = ? WHERE id = ?").run(into === null ? null : now(), into, id);
     },

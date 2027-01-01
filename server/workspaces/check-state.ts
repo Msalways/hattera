@@ -172,7 +172,7 @@ function startText(start: StartChecks | undefined): string {
  * of it. */
 export const ownChecksText = (own: OwnChecks, start: StartChecks | undefined, reviewed = false): string => `${own.unread !== undefined
   ? `Hattera could not tell whether this work changed what judges it: ${own.unread}`
-  : `this work changed what judges it: ${namedFiles(ownCheckNames(own), NAMED_FILES, own.count)}`}. ${startText(start)}${reviewed ? ". A review of this work passed" : ""}`;
+  : `this work changed what judges it: ${namedFiles(ownCheckNames(own), NAMED_FILES, own.count)}`}. ${startText(start)}${reviewed ? ". Another bot than its maker has read it and says it is right" : ""}`;
 
 function roundWords(state: CheckRoundState): string {
   const commands = state.commands.map((command) =>

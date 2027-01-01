@@ -144,7 +144,7 @@ import { ulid } from "../hdb/ulid.ts";
 import { NEEDS_YOU_REVIEW_WAITS, type NeedsYouReviewWait } from "../../shared/api/needs-you.ts";
 import type { AssuranceDiversity, AssuranceStep, Level, PoolKey, RolePolicy } from "../../shared/routing.ts";
 import { isLevel } from "../../shared/routing.ts";
-import { deliveredWork, isLasting, leadReads, leadReadsLine, reviewDue, testsToRead } from "./assurance.ts";
+import { changedTestsLine, deliveredWork, isLasting, leadReads, leadReadsLine, reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
 import { matterLines } from "./matters.ts";
@@ -152,7 +152,7 @@ import { carriedOver, decisionLines, type Decision, type ForLead } from "./decis
 import { leadModelLine, RESULT_SUMMARY_LIMIT, splitLine, statusNote, type ChainStep, type DelegatedResult, type DelegateRequest, type FindingSeverity, type SubmittedFinding } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
 import { lastRanAs, madeBy, makerNamesOf, NOT_KNOWN_ANOTHER, NOTHING_SEEN, reportsModel, standingOf, type Independence, type Maker, type ModelName, type NameFacts, type NamesSeen } from "./independence.ts";
-import { judgeReview, makersOf, makersOfChain, reviewerOf, type Reviewer } from "./makers.ts";
+import { judgeReview, madeByOthers, makersOf, makersOfChain, reviewerOf, type Reviewer } from "./makers.ts";
 import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
@@ -639,7 +639,7 @@ export interface ReviewChainDeps {
   db: DatabaseSync;
   runs: RunStore;
   outbox: Pick<Outbox, "enqueue" | "deliver">;
-  timers: Pick<TimerService, "schedule" | "cancel">;
+  timers: Pick<TimerService, "schedule" | "cancel" | "history">;
   queue: Pick<RunQueue, "enqueue">;
   now?: () => number;
   /** Told after a write to a chain commits (its waiting, its end, an
@@ -791,8 +791,17 @@ export interface ReviewChains {
   checkBefore(chainId: string): { step: ChainStepRow; risk: ReviewChain["risk"] } | null;
   /** Why integrate must not merge this run now, or null (C13). */
   integrateRefusal(run: Run): string | null;
-  /** The lead was given the run to read and has not had its time yet. */
+  /** The lead has to judge the run's changed tests and has not had its time yet. */
   leadStillReads(run: Run): boolean;
+  /** The lead was woken in that conversation: its time starts for the work
+   * there that waits for its word. */
+  leadTold(lead: { botId: string; threadId: string }): void;
+  /** That time is over: the owner's list is read again. False when the timer
+   * was for something else. */
+  leadTimeOver(ref: string): boolean;
+  /** The lead says the run's changed tests are right. False when its word is
+   * not what the run waits for. */
+  leadApproves(run: Run): boolean;
   /** The lead's override at integrate (D5): below high risk only (normal,
    * and a sampled low-risk review), and never while a finding that breaks
    * the brief is open (L6): that is the owner's to accept. */
@@ -1032,9 +1041,10 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
   }
 
   function nobodyToReview(chain: ReviewChain, reason: NobodyToReview, why: string, wait: boolean): void {
-    // Work held for its checks waits whatever the policy prefers.
+    // Work held for its checks waits whatever the policy prefers, unless the
+    // lead can be its reader: then its word is what it waits for.
     // So does high-risk work: its review starts once there is a reviewer.
-    if (wait || chain.risk === "high" || workChecks(chain, runs) !== null) return waitFor(chain, why, true, reason);
+    if (wait || chain.risk === "high" || (workChecks(chain, runs) !== null && !leadReadsInstead(chain, "unreviewed", steps(chain.id)))) return waitFor(chain, why, true, reason);
     // A sample that waited its day for a model that was there: skipped (R5).
     end(chain, "unreviewed", why, { unreviewedFor: reason, ...(isControl(chain) && chain.unavailableSince !== null ? { skippedFor: reason } : {}) });
     // Once per install and cause, whatever the number of runs: the row's key
@@ -1484,6 +1494,9 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     // Nobody could review it, and no policy asked for that to stop the
     // work: a missing second bot never refuses it. High
     // risk stays the owner's (D5), and so does work a review found wrong.
+    // The lead reads it in place of a review that could not be had; tests it
+    // has to judge hold it until then (heldForChecks).
+    if (run.reviewState === "unreviewed" && (run.leadRead === "due" || run.leadRead === "approved") && run.markedWrong === null) return null;
     if (run.reviewState === "unreviewed" && chain.unreviewedFor && chain.risk !== "high" && !openBlocking(findings(chain.id)).length) return null;
     const reviews = steps(chain.id).filter((step) => step.step === "review");
     const last = reviews.at(-1);
@@ -1510,11 +1523,19 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     const accepted = db.prepare("SELECT 1 FROM review_answers WHERE finding_id IS NULL AND kind = 'accepted' AND by = ? AND run_id = ? AND head_sha IS ? LIMIT 1").get(OWNER_ACCEPTS, run.id, stampOfWork(run)?.headSha ?? null);
     return accepted === undefined ? changed : null;
   }
-  /** The lead was given it to read and may still say whether it is right; after
-   * LEAD_READS_MS without a word, the owner is asked. */
-  const leadStillReads = (run: Run) => run.leadRead === "due" && now() - run.updatedAt < LEAD_READS_MS;
-  const heldText = (run: Run, changed: ChangedChecks) => run.leadRead === "due"
-    ? `run ${run.id} changed tests that judge it, and you, its reader, have not said that it is right. Read the change, tests first; then call request_review with only run_id ${run.id}, or redo it with previous_run`
+  /** The lead is the reader of this work, and made none of it. */
+  const leadIsReader = (run: Run, asked: AssuranceStep): boolean =>
+    leadReads(run, resultOf(run), asked, levelOf(run)) && madeByOthers(db, runs, run.id, run.requester!.botId);
+  /** The lead's time to say whether work it has to judge is right: a timer from
+   * the moment it is told (leadTold), kept over a restart. Until it is told, and
+   * while that runs, the owner is not asked. */
+  const leadTimer = (run: Pick<Run, "id">) => `lead_read:${run.id}`;
+  const leadStillReads = (run: Run) => run.leadRead === "due" && runs.leadJudges(run) !== null && !deps.timers.history("review_wait_deadline", leadTimer(run)).some((timer) => timer.state === "fired");
+  const startLeadTimer = (run: Run) => {
+    if (run.leadRead === "due" && runs.leadJudges(run) !== null && !deps.timers.history("review_wait_deadline", leadTimer(run)).length) deps.timers.schedule("review_wait_deadline", leadTimer(run), now() + LEAD_READS_MS);
+  };
+  const heldText = (run: Run, changed: ChangedChecks) => runs.leadJudges(run) !== null
+    ? `run ${run.id} waits for your word, as its reader. ${changedTestsLine(run.id, runs.leadJudges(run)!)} If it is not right, redo it with previous_run`
     : `run ${run.id}'s work ${changed === "failed" ? "changed the checks it started with and does not pass them" : "changed, or may have changed, the checks it started with, and nothing shows that it passes them"}, and no review of it by another bot passed: only the owner can accept it, in Needs you; or redo it with previous_run`;
 
   /** The review turned out to be by a bot that took part in the work, or
@@ -1636,10 +1657,10 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         // run until one does or the owner accepts it.
         const breaks = breaksOfRun(run.id).length;
         const asked = reviewDue({ policy: root?.assurance ?? null, risk: run.risk.level, result: resultOf(run) });
-        const easy = asked !== null && !breaks && leadReads(run, resultOf(run), asked.step, levelOf(run)) ? sampleOf(run) : null;
+        const easy = asked !== null && !breaks && leadIsReader(run, asked.step) ? sampleOf(run) : null;
         if (easy && !easy.sampled) {
           runs.setLeadRead(run.id, "due");
-          return { kind: "lead_reads" as const, line: leadReadsLine(run.id, run.brief?.brief.matters, testsToRead(resultOf(run))) };
+          return { kind: "lead_reads" as const, line: leadReadsLine(run.id, run.brief?.brief.matters, runs.leadJudges(runs.get(run.id)!)) };
         }
         const due = (asked && easy ? { ...asked, sampled: true as const, why: `easy work that the lead could read itself: sampled for review, as ${rateText(easy.rate)} such results are` } : asked) ?? breaksDue(run, root?.assurance ?? null, breaks) ?? sampleDue(run, root?.assurance ?? null);
         if (!due) return null;
@@ -1837,8 +1858,24 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       return last && step ? { step, risk: last.risk } : null;
     },
     leadStillReads,
+    leadTold({ botId, threadId }) {
+      const rows = db.prepare("SELECT id FROM runs WHERE requester_bot_id = ? AND requester_thread_id = ? AND lead_read = 'due' AND merged_at IS NULL").all(botId, threadId) as { id: string }[];
+      for (const { id } of rows) startLeadTimer(runs.get(id)!);
+    },
+    leadTimeOver(ref) {
+      if (!ref.startsWith("lead_read:")) return false;
+      deps.changed?.();
+      return true;
+    },
+    leadApproves(run) {
+      if (runs.leadJudges(run) === null) return false;
+      if (run.leadRead === "due") runs.setLeadRead(run.id, "approved");
+      return true;
+    },
     integrateRefusal(run) {
       const changed = heldForChecks(run);
+      // A merge may be what shows it: the lead hears it here.
+      if (changed !== null) startLeadTimer(run);
       return reviewRefusal(run) ?? (changed === null ? null : heldText(run, changed));
     },
     acceptReview(runId, reason, by) {
@@ -2179,9 +2216,10 @@ const QUOTE_SHOWN_CHARS = 300;
 /** What the chain's work as it stands changed of its own checks: its last
  * rework's, or its executor's. A group's slices were each held at their own
  * merge. */
-const workChecks = (chain: ReviewChain, runs: Pick<RunStore, "get" | "changedChecks">): ChangedChecks | null => {
+const workChecks = (chain: ReviewChain, runs: Pick<RunStore, "get" | "changedChecks" | "leadJudges">): ChangedChecks | null => {
   const work = chain.groupId !== null && chain.workRunId === chain.anchorRunId ? null : runs.get(chain.workRunId);
-  return work ? runs.changedChecks(work) : null;
+  // Where the lead is its reader, its word settles that.
+  return work && runs.leadJudges(work) === null ? runs.changedChecks(work) : null;
 };
 
 /** Whether the chain's acceptance covers the run's work: the run it was given
@@ -2194,7 +2232,7 @@ function acceptanceCovers(chain: Pick<ReviewChain, "accepted">, steps: readonly 
 
 /** Why only the owner may accept the chain's work, or null: high risk (D5),
  * unless its brief is all that stopped it, or it changed its own checks. */
-const mustReadOf = (chain: ReviewChain, runs: Pick<RunStore, "get" | "changedChecks">, found: readonly Finding[]): "high" | "checks" | null =>
+const mustReadOf = (chain: ReviewChain, runs: Pick<RunStore, "get" | "changedChecks" | "leadJudges">, found: readonly Finding[]): "high" | "checks" | null =>
   (chain.risk === "high" && !onlyUnclear(chain, found) ? "high" : workChecks(chain, runs) !== null ? "checks" : null);
 
 /** Nothing but the brief stopped the work: it can be read two ways, which the
@@ -2383,7 +2421,7 @@ function onlyForLead(work: Run): string[] {
  * review run ids. */
 /** `group`: a review group's chain, its label and the runs it covers. */
 /** `projectLine`: the reviewed work's project as its lead reads it. */
-export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "reviewedByAnother" | "changedChecks">, steps: readonly ChainStepRow[], found: readonly Finding[], group: { label: string; covered: readonly string[] } | null = null,
+export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "reviewedByAnother" | "changedChecks" | "leadJudges">, steps: readonly ChainStepRow[], found: readonly Finding[], group: { label: string; covered: readonly string[] } | null = null,
   projectLine?: (run: Run) => string, breaking: readonly Finding[] = briefBreaking(found), answers: readonly ReviewAnswer[] = [], spent = 0): string {
   const work = runs.get(chain.workRunId);
   const reviews = steps.filter((step) => step.step === "review");
@@ -2402,7 +2440,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
       : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${ownerOnly ? ` unless the owner accepts it in Needs you${read === "high" ? "" : ` (${ownerOnly.replace(/,$/, "")})`}` : " unless you accept it with accept_review and a reason"}; you may delegate the work again with previous_run ${chain.workRunId}.`;
   const lines = [
     lead,
-    ...(leadReadsInstead(chain, chain.state, steps) ? [leadReadsLine(chain.workRunId, work?.brief?.brief.matters, work ? testsToRead(resultOf(work)) : null)] : []),
+    ...(leadReadsInstead(chain, chain.state, steps) ? [leadReadsLine(chain.workRunId, work?.brief?.brief.matters, work ? runs.leadJudges(work) : null)] : []),
     ...forLeadLines(chain, blockingOpen, spent),
     ...(work && projectLine ? [projectLine(work)] : []),
     `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${!chain.sampled ? "" : isControl(chain) ? " (a sampled review of low-risk work)" : " (a sampled review: the lead could have read this work itself)"} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),

@@ -127,11 +127,12 @@ export function reviewerOf(db: DatabaseSync, runs: MakerRuns, reviewRunId: strin
   return { ...judged, ...(row.independence !== null ? { independence: row.independence } : {}) };
 }
 
-/** Whether the run's review passed, and another bot than its makers did it.
- * The lead's own word is one, where it was the reader: it is never the maker
- * (assurance.ts leadReads), and it gives its word with the change before it. */
-export function reviewedByAnother(db: DatabaseSync, runs: MakerRuns, run: Pick<Run, "id" | "reviewState"> & Partial<Pick<Run, "leadRead">>): boolean {
-  if (run.leadRead === "approved") return true;
+/** Whether the bot made none of a run's work: every maker is known, and it is
+ * none of them. */
+export const madeByOthers = (db: DatabaseSync, runs: MakerRuns, runId: string, botId: string): boolean => byAnotherBot(makersOf(db, runs, runId), { botId });
+
+/** Whether the run's review passed, and another bot than its makers did it. */
+export function reviewedByAnother(db: DatabaseSync, runs: MakerRuns, run: Pick<Run, "id" | "reviewState">): boolean {
   if (run.reviewState !== "passed" || !hasColumn(db, "review_runs", "independence")) return false;
   const reviews = db.prepare(`SELECT s.run_id FROM review_runs s WHERE s.step = 'review' AND s.outcome = 'passed' AND s.chain_id IN (
     SELECT id FROM review_chains WHERE id = ?1 AND group_id IS NULL

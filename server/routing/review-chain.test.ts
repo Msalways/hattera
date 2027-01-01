@@ -21,7 +21,7 @@ import { outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
 import { notKnown } from "./model-identity.ts";
 import { workSoFar } from "./work-so-far.ts";
 import { routeRework } from "./rework-route.ts";
-import { briefBreaking, LINEAGE_MAX, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
+import { briefBreaking, LEAD_READS_MS, LINEAGE_MAX, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput } from "./delegate-internal.ts";
 import { buildEnvelope, OWNER_RULES_HEADER } from "../knowledge/envelope.ts";
@@ -124,7 +124,7 @@ function decidedAt(spine: RoutingSpine, level: Level): string {
 let threads = 0;
 /** A delegated run of the lead's that runs and submits `submitted`, then
  * settles as the runtime settles it. */
-function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string; request?: DelegateRequest; previousRunId?: string; level?: Level } = {}) {
+function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string; request?: DelegateRequest; previousRunId?: string; level?: Level; alsoBy?: string } = {}) {
   const threadId = `t-exec-${++threads}`;
   const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"],
     requester: { botId: options.lead ?? "lead", threadId: options.leadThread ?? "t-lead" }, request: { ...(options.request ?? REQUEST), ...(options.wakeEach ? { wake: "each" as const } : {}) },
@@ -136,8 +136,8 @@ function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { ri
     const { workspaceId, headSha } = submitted.workspace;
     const { commits } = spine.workspaces;
     const began = commits.last(workspaceId)?.id ?? 0;
-    commits.put({ id: workspaceId, projectId: "p1", componentId: "web" }, [], { head: headSha, defaults: [], uncommitted: null, leftBy: [], heads: [] }, { began, made: [{ sha: headSha, patch: null, makers: [`run:${run.id}`] }] });
-    commits.setWork(run.id, { base: "b".repeat(40), head: headSha, commits: [headSha] });
+    commits.put({ id: workspaceId, projectId: "p1", componentId: "web" }, [], { head: headSha, defaults: [], uncommitted: null, leftBy: [], heads: [] }, { began, made: [{ sha: headSha, patch: null, makers: [`run:${run.id}`] }, ...(options.alsoBy ? [{ sha: "c".repeat(40), patch: null, makers: [`run:${options.alsoBy}` as const] }] : [])] });
+    commits.setWork(run.id, { base: "b".repeat(40), head: headSha, commits: [headSha, ...(options.alsoBy ? ["c".repeat(40)] : [])] });
   }
   expect(spine.delegations.submit(threadId, "builder-bot", submitted).ok).toBe(true);
   const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
@@ -2011,6 +2011,105 @@ describe("easy work that the lead reads itself", () => {
     expect(spine.runs.get(run.id)).toMatchObject({ leadRead: "due" });
     expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
     expect((payloadOf(spine, `chain_end:${run.id}`) as unknown as ChainEndWake).report).toContain(`You are its reader.`);
+  });
+
+  describe("whose changed tests it has to judge", () => {
+    const test = { kind: "test" as const, command: "pnpm test", outcome: "passed" as const };
+    const ownChecks = { count: 1, files: [{ path: "total.test.ts", why: "edited" as const }] };
+    const unsettled = { kind: "start_checks_failed" as const, sha: STAMP.headSha, commands: [test], ownChecks,
+      startChecks: { outcome: "failed" as const, base: "b".repeat(40), tree: "d".repeat(40), commands: [{ ...test, outcome: "failed" as const }] } };
+    const openUnsettled = (now?: () => number, state: unknown = unsettled) => {
+      const spine = open(now);
+      vi.spyOn(spine.checkStates, "stateFor").mockReturnValue(state as never);
+      writeSampleRate(spine.hdb.db, 0);
+      return spine;
+    };
+    const again = (spine: RoutingSpine, run: Run) => spine.runs.get(run.id)!;
+    const asksOwner = (spine: RoutingSpine, run: Run) => spine.chains.ownerAcceptState(again(spine, run)).due;
+    const LEAD = { botId: "lead", threadId: "t-lead" };
+
+    it("holds the work for the lead's word, and that word settles it", () => {
+      const spine = openUnsettled();
+      const { run, settled } = executor(spine, shown, { level: "easy" });
+      expect(settled?.reply).toContain("It changed tests that judge it: total.test.ts");
+      expect(spine.chains.integrateRefusal(run)).toMatch(/waits for your word.*total\.test\.ts.*request_review/s);
+      expect(spine.chains.leadApproves(run)).toBe(true);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+      expect(asksOwner(spine, run)).toBe(false);
+    });
+
+    it("is not the lead's to judge when its own bot made some of it, or nobody knows who did", () => {
+      const spine = openUnsettled();
+      const earlier = spine.delegations.open({ botId: "lead", roleId: "builder", threadId: "t-earlier", requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"], requester: { botId: "other-lead", threadId: "t-o" }, request: REQUEST });
+      for (const alsoBy of [earlier.id, "nobody-knows"]) {
+        const { run } = executor(spine, shown, { level: "easy", alsoBy });
+        expect(run).toMatchObject({ leadRead: null, reviewState: "pending" });
+        expect(spine.chains.leadApproves(run)).toBe(false);
+      }
+    });
+
+    it("starts the lead's time when it is woken, not when the work ends, and keeps it over other changes and a restart", async () => {
+      let now = NOW;
+      const dataDir = mkdtempSync(join(tmpdir(), "omb-lead-time-"));
+      let spine = startRoutingSpine({ dataDir, appVersion: "9.9.9", now: () => now });
+      vi.spyOn(spine.checkStates, "stateFor").mockReturnValue(unsettled as never);
+      writeSampleRate(spine.hdb.db, 0);
+      const { run } = executor(spine, shown, { level: "easy" });
+      // Its wake is held for hours while another run goes on.
+      now += 5 * 3_600_000;
+      expect(asksOwner(spine, run)).toBe(false);
+      spine.chains.leadTold(LEAD);
+      now += LEAD_READS_MS - 1;
+      spine.chains.leadTold(LEAD);
+      stopRoutingSpine();
+      spine = startRoutingSpine({ dataDir, appVersion: "9.9.9", now: () => now });
+      expect(asksOwner(spine, run)).toBe(false);
+      now += 1;
+      await spine.timers.fireDue();
+      expect(asksOwner(spine, run)).toBe(true);
+      // The lead may still say it, and then nobody is asked.
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(true);
+      expect(asksOwner(spine, run)).toBe(false);
+    });
+
+    it("takes the lead's word on what only the merge showed", () => {
+      const { kind: _kind, ...rest } = unsettled;
+      const spine = openUnsettled(undefined, { ...rest, kind: "passed", onlyChecks: false, startChecks: { ...unsettled.startChecks, outcome: "passed", commands: [test] } });
+      const { run } = executor(spine, shown, { level: "easy" });
+      expect(spine.chains.integrateRefusal(run)).toBeNull();
+      expect(spine.chains.leadApproves(run)).toBe(false);
+      spine.runs.checkRounds.record(run.id, "ws-merge", { ...unsettled, sha: "e".repeat(40) });
+      expect(spine.chains.integrateRefusal(run)).toContain("waits for your word");
+      expect(asksOwner(spine, run)).toBe(false);
+      expect(spine.chains.leadApproves(run)).toBe(true);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+    });
+
+    it("takes the lead's word when the second bot it was drawn for could not read it", () => {
+      const spine = openUnsettled();
+      writeSampleRate(spine.hdb.db, 1);
+      const { run } = executor(spine, shown, { level: "easy" });
+      spine.chains.nobodyToReview(run.id, "no_reviewer", "no other bot is bound", false);
+      const { report } = payloadOf(spine, `chain_end:${run.id}`) as unknown as ChainEndWake;
+      expect(report).toContain("You are its reader.");
+      expect(report).not.toContain("only the owner");
+      expect(spine.chains.integrateRefusal(again(spine, run))).toContain("waits for your word");
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(true);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+      spine.hdb.db.prepare("UPDATE review_chains SET unreviewed_for = NULL, end_reason = 'the review failed' WHERE id = ?").run(run.id);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+    });
+
+    it("never lets the lead's word stand over the owner's", () => {
+      const spine = openUnsettled();
+      const { run } = executor(spine, shown, { level: "easy" });
+      spine.runs.markWrong(run.id, "it drops the last line");
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(false);
+      spine.runs.markWrong(run.id, null);
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(true);
+      spine.runs.markWrong(run.id, "it drops the last line");
+      expect(spine.chains.integrateRefusal(again(spine, run))).toContain("only the owner can accept it");
+    });
   });
 
   it("never calls drawn work unread once a review found it wrong and nobody can read the rework", async () => {

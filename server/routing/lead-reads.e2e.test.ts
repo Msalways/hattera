@@ -136,11 +136,11 @@ describe.skipIf(process.platform === "win32")("easy work that the lead reads its
     expect(h.query("SELECT id FROM review_chains WHERE id = ?", done.runId)).toEqual([]);
 
     const merge = () => h.proxyCall(lead.threadId, "integrate", { runs: [done.runId] });
-    expect((await merge()).text).toContain("have not said that it is right");
+    expect((await merge()).text).toContain("waits for your word");
     const word = await h.proxyCall(lead.threadId, "request_review", { run_id: done.runId });
     expect(word.isError, word.text).toBe(false);
     expect(h.query("SELECT lead_read FROM runs WHERE id = ?", done.runId)).toEqual([{ lead_read: "approved" }]);
-    expect((await merge()).text).not.toContain("have not said that it is right");
+    expect((await merge()).text).not.toContain("waits for your word");
     expect(h.query("SELECT merged_at IS NOT NULL AS merged FROM runs WHERE id = ?", done.runId)).toEqual([{ merged: 1 }]);
   }, 180_000);
 });

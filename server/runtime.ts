@@ -10546,6 +10546,8 @@ onRunChanged(() => {
 });
 onCommandsTried(() => needsYou.checkSetupChanged());
 onReviewChainsChanged(() => {
+  // The lead's time to judge its work may be over (review-chain.ts).
+  needsYou.runChanged();
   needsYou.reviewsChanged();
   // A review that passed withdraws the notice of work that changed its checks.
   needsYou.workspaceNoticesChanged();
@@ -12503,6 +12505,8 @@ function leadWakeHeld(spine: RoutingSpine, runId: string, wakeEach: boolean): bo
  * end once, through the same path a live turn end takes. */
 function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const wake = requesterWakeSchema.parse(row.payload);
+  // Woken, the lead reads every result in its thread, those held until now too.
+  const leadTold = (run: Run | null) => { if (run?.requester?.threadId) spine.chains.leadTold({ botId: run.requester.botId, threadId: run.requester.threadId }); };
   if (wake.kind === "ended") {
     // A result whose review chain started is posted, awaiting review; the
     // chain's end wakes the lead (review-chain.ts).
@@ -12512,7 +12516,9 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
     }
     // A review group's last slice, with slices awaiting the group's review:
     // the lead must call request_review, so this wake is never held.
-    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, wake.groupAwaits !== true && leadWakeHeld(spine, wake.runId, wake.wakeEach === true), false, { id: wake.runId, says: "full" });
+    const held = wake.groupAwaits !== true && leadWakeHeld(spine, wake.runId, wake.wakeEach === true);
+    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, held, false, { id: wake.runId, says: "full" });
+    if (!held || !wake.ok) leadTold(spine.runs.get(wake.runId));
     return;
   }
   if (wake.kind === "chain_step") {
@@ -12530,11 +12536,14 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
       announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", true, true, { id: wake.chainId, says: "full" });
       return;
     }
-    announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", leadWakeHeld(spine, wake.runId, wake.wakeEach === true), false, { id: wake.chainId, says: "full" });
+    const held = leadWakeHeld(spine, wake.runId, wake.wakeEach === true);
+    announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", held, false, { id: wake.chainId, says: "full" });
+    if (!held) leadTold(executor);
     return;
   }
   if (wake.kind === "not_started") {
     reportUnstartedRun(spine, wake.runId, wake.why);
+    leadTold(spine.runs.get(wake.runId));
     return;
   }
   if (wake.kind === "review_waiting") {
@@ -12543,6 +12552,7 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   }
   if (wake.kind === "cancelled") {
     reportCancelledRuns(spine, row.target, wake);
+    if (wake.threadId) spine.chains.leadTold({ botId: row.target, threadId: wake.threadId });
     return;
   }
   const run = spine.runs.get(wake.runId);
@@ -12551,6 +12561,7 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const report = interruptedReport(run, wake.reason, last, requesterProjectLine(spine.runs, spine.projects)(run), spine.checkStates.shown(run));
   // A result the worker submitted before the cut is its result.
   announceDelegatedTurn(run.threadId, watchOfRun(run), run.result !== null, run.result !== null ? report : "", run.result !== null ? "" : report, false, false, { id: run.id, says: "full" });
+  leadTold(run);
 }
 
 /** P1-16: a delegated run the failure table keeps going, parked until its

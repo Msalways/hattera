@@ -49,7 +49,7 @@ import { carriedOver, newlySettled, type Decision } from "./decisions.ts";
 import { mattersFor } from "./matters.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts";
-import { reviewPossible, testsToRead } from "./assurance.ts";
+import { reviewPossible } from "./assurance.ts";
 import { willBeJudged } from "./judged.ts";
 import { heldBack } from "./hold.ts";
 import { MAX_TELL } from "./hand-in.ts";
@@ -991,10 +991,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (read !== null) {
       const run = spine.runs.get(read);
       const mine = run?.requester?.botId === from.id && run.requester.threadId === caller.threadId;
-      if (!run || !mine || (run.leadRead !== "due" && run.leadRead !== "approved") || testsToRead(run.result as DelegatedResult | null) === null) {
-        return reply(409, { error: `run ${read} does not wait for your word: run_id is for work whose report says that you are its reader and that it changed tests` });
+      if (!run || !mine || !spine.chains.leadApproves(run)) {
+        return reply(409, { error: `run ${read} does not wait for your word: run_id is for work you are the reader of, whose report or merge says that it changed tests` });
       }
-      if (run.leadRead === "due") spine.runs.setLeadRead(run.id, "approved");
       return reply(200, { text: `Kept: you read run ${run.id}, its tests too, and it is right. It can be merged.` });
     }
     const parsed = parseRequestReview(body);

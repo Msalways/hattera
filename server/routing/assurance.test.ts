@@ -2,7 +2,7 @@
 // that makes that enough is known to hold.
 import { describe, expect, it } from "vitest";
 
-import { DOING_ASSURANCE, leadReads, leadReadsLine, testsToRead } from "./assurance.ts";
+import { DOING_ASSURANCE, leadReads, leadReadsLine } from "./assurance.ts";
 import type { DelegatedResult } from "./delegate.ts";
 
 const SHA = "a".repeat(40);
@@ -27,9 +27,8 @@ describe("who reads easy work", () => {
   it("is the lead too when the work changed the text of tests, which the report shows", () => {
     const added = { ...passed, ownChecks: { count: 1, files: [{ path: "a.test.ts", why: "extended" as const }] }, startChecks: { ...unsettled.startChecks, outcome: "passed" as const, commands: [test] } };
     expect(leadReads(run, result({ checkState: added }), normal, "easy")).toBe(true);
-    expect(testsToRead(result({ checkState: added }))).toBeNull();
     expect(leadReads(run, result({ checkState: unsettled }), normal, "easy")).toBe(true);
-    expect(leadReadsLine("r", undefined, testsToRead(result({ checkState: unsettled })))).toMatch(/total\.test\.ts.*does not pass.*run_id r before/);
+    expect(leadReadsLine("r", undefined, unsettled)).toMatch(/total\.test\.ts.*does not pass.*run_id r before/);
     expect(leadReadsLine("r")).not.toContain("request_review");
   });
 
@@ -54,7 +53,7 @@ describe("who reads easy work", () => {
     ["a pass with the test left out", run, result({ checkState: { ...passed, commands: [{ ...test, outcome: "skipped" }] } }), normal, "easy"],
     ["a pass that does not cover all of it", run, result({ checkState: { ...passed, notCovered: { count: 1, files: ["a.sql"] } } as never }), normal, "easy"],
     ["a pass of which the cover is not known", run, result({ checkState: { ...passed, coverageUnknown: true } }), normal, "easy"],
-    ...(["deleted", "switched_off", "command", "settings", "added"] as const).map((why) =>
+    ...(["deleted", "moved", "switched_off", "command", "settings", "added"] as const).map((why) =>
       [`work with a test ${why}`, run, result({ checkState: { ...passed, ownChecks: { count: 2, files: [{ path: "a.test.ts", why: "edited" }, { path: "b", why }] } } }), normal, "easy"] as const),
     ["changed checks not all named", run, result({ checkState: { ...passed, ownChecks: { count: 60, files: [{ path: "a.test.ts", why: "edited" }] } } }), normal, "easy"],
     ["changed checks that could not be read", run, result({ checkState: { kind: "own_checks_changed", sha: SHA, commands: [test], ownChecks: { count: 0, files: [], unread: "git" } } }), normal, "easy"],
