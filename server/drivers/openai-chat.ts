@@ -23,7 +23,7 @@ import { awakeLimit, type AwakeLimit } from "../awake-limit.ts";
 import { missingAppsNotice, missingAppsPrompt } from "../connections/missing.ts";
 import { ChatToolSessionError, mountChatTools, type ChatToolDefinition, type ChatToolSession, type ChatToolResult } from "./chat-mcp-tools.ts";
 import { assertImageTransport, chatImageBudget, chatToolImages, chatUserContent, type ChatContentPart } from "./chat-images.ts";
-import { promptHalves, volatileContextNote, withContextNote } from "./prompt-split.ts";
+import { changedParts, changedPartsText, promptHalves, toldParts, volatileContextNote, withContextNote, type ToldParts } from "./prompt-split.ts";
 import { permissionLaunchCwd } from "./permission-command.ts";
 import { createChatToolApproval } from "./chat-tool-approval.ts";
 import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, object, type ChatToolCall } from "./openai-chat-protocol.ts";
@@ -204,6 +204,10 @@ interface DeliveredUserMessage {
   sent: string;
   /** The trimmed volatile half, when this message carried its note. */
   volatile?: string;
+  /** The sections that note told, when it did not tell the half whole. */
+  parts?: ToldParts;
+  gone?: readonly string[];
+  whole?: boolean;
   /** Fingerprint of the message just before it when it was sent ("" for
    * none), so an identical text sent elsewhere later is not mistaken for it. */
   after: string;
@@ -230,7 +234,7 @@ const fingerprint = (text: string) => createHash("sha256").update(text).digest("
 function replayDelivered(
   transcript: ReadonlyArray<{ role: "user" | "assistant"; text: string }>,
   records: readonly DeliveredUserMessage[],
-): { content: Map<number, string>; matched: DeliveredUserMessage[]; volatile: string | undefined } {
+): { content: Map<number, string>; matched: DeliveredUserMessage[]; volatile: string | undefined; told: ToldParts | undefined } {
   const found: Array<{ index: number; record: DeliveredUserMessage }> = [];
   let next = records.length - 1;
   for (let index = transcript.length - 1; index >= 0 && next >= 0; index--) {
@@ -248,15 +252,21 @@ function replayDelivered(
   }
   const content = new Map<number, string>();
   let volatile: string | undefined;
+  // Only what the replayed messages still say: a note that left the window,
+  // or the budget, tells the model nothing any more.
+  let told: ToldParts | undefined;
   let budget = MAX_REPLAY_EXTRA_BYTES;
   for (const { index, record } of found) {
     const extra = Buffer.byteLength(record.sent) - Buffer.byteLength(transcript[index]!.text);
     if (extra > budget) break;
     budget -= extra;
     content.set(index, record.sent);
-    if (record.volatile !== undefined) volatile = record.volatile;
+    if (record.volatile === undefined) continue;
+    volatile = record.volatile;
+    told = record.whole ? record.parts
+      : Object.fromEntries(Object.entries({ ...told, ...record.parts }).filter(([id]) => !record.gone?.includes(id)));
   }
-  return { content, matched: found.map(({ record }) => record), volatile };
+  return { content, matched: found.map(({ record }) => record), volatile, told };
 }
 
 const NUDGE_ANNOUNCED_ACTION = "You said what you would do next but called no tool. Do it now with your tools, or reply with your final answer if nothing is left to do.";
@@ -621,8 +631,11 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     const transcript = turn.transcript ?? [];
     const replay = replayDelivered(transcript, delivered.get(turn.threadId) ?? []);
     const volatile = halves.volatile.trim();
-    const note = halves.stable === null || (!turn.mentionTurn && replay.volatile === volatile) ? ""
-      : volatileContextNote(volatile, Boolean(replay.volatile));
+    const parts = turn.systemVolatileParts;
+    const changed = changedParts(parts, replay.told, turn.mentionTurn);
+    const same = changed ? !changed.changed.length && !changed.gone.length : !turn.mentionTurn && replay.volatile === volatile;
+    const some = same ? null : changedPartsText(parts, replay.told, turn.mentionTurn);
+    const note = halves.stable === null || same ? "" : some ?? volatileContextNote(volatile, Boolean(replay.volatile));
     const textOnly = (text: string) => !options.computerUse || seesImages(turn) || !turn.images?.length ? text
       : `${text}\n\n${TEXT_ONLY_ATTACHMENT_NOTE}`;
     const userTurn = note ? { ...turn, text: withContextNote(note, turn.text) } : turn;
@@ -631,7 +644,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     const record = {
       text: kept,
       sent: textOnly(withContextNote(note, kept)),
-      ...(note ? { volatile } : {}),
+      ...(note ? { volatile, ...(some !== null && changed ? { parts: toldParts(changed.changed), gone: changed.gone } : parts ? { parts: toldParts(parts), whole: true } : {}) } : {}),
       after: transcript.length ? fingerprint(transcript.at(-1)!.text) : "",
     };
     delivered.delete(turn.threadId);

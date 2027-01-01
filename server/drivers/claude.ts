@@ -62,7 +62,7 @@ import { askInputSummary, commandSummary, toolDetailPreview, toolInputPaths } fr
 import { claudeToolFacts, createCommandCalls } from "./tool-facts.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS, USAGE_LIMIT } from "./retry.ts";
 import { sessionIdlePolicy } from "./session-idle.ts";
-import { LaunchPrompts, type LaunchPrompt } from "./prompt-split.ts";
+import { changedPartsText, LaunchPrompts, toldParts, type LaunchPrompt } from "./prompt-split.ts";
 import { chatLimitSetting } from "../context-budget.ts";
 import { parseVersionTriple, versionAtLeast } from "./acp/core.ts";
 import {
@@ -1431,10 +1431,10 @@ type ClaudeUserMessage = {
  * reaches a model whose process was launched with the old copy. The CLI's
  * own out-of-band convention inside a user turn, and it costs one short
  * append rather than a relaunch that re-uploads the whole prompt cache. */
-function withVolatileNote(text: string, volatile: string): string {
-  const body = volatile.trim()
+function withVolatileNote(text: string, volatile: string, changed: string | null): string {
+  const body = changed ?? (volatile.trim()
     ? `This part of your instructions changed since this session started. It replaces the earlier copy:\n\n${volatile.trim()}`
-    : "The notes that were in your instructions when this session started have been cleared.";
+    : "The notes that were in your instructions when this session started have been cleared.");
   const note = `<system-reminder>\n${body}\n</system-reminder>`;
   return text ? `${note}\n\n${text}` : note;
 }
@@ -1782,7 +1782,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         awaitingInit?: boolean;
         /** the volatile half this turn's message carries as a note; the
          * conversation was told once the CLI takes the turn */
-        tells?: string;
+        tells?: Pick<LaunchPrompt, "told" | "toldParts">;
         authFailed?: boolean;
         updateRequired?: boolean;
         /** the window the latest `rate_limit_event` says refuses this
@@ -2253,14 +2253,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       });
 
       const volatile = turn.systemVolatile ?? "";
+      const tells = { told: volatile, toldParts: turn.systemVolatileParts ? toldParts(turn.systemVolatileParts) : undefined };
       /** The turn's message to a conversation launched with `launch`: with a
        * note when that conversation was last told something else. An engine's
        * own command must stay the first thing in its message, so it goes as it
        * is and the next turn brings the note. */
-      const messageAfter = ({ told }: LaunchPrompt) =>
+      const messageAfter = ({ told, toldParts: known }: LaunchPrompt) =>
         (volatile === told && !turn.mentionTurn) || turn.text.trimStart().startsWith("/")
           ? promptMsg
-          : claudeUserMessage(withVolatileNote(turn.text, volatile), turn.images);
+          : claudeUserMessage(withVolatileNote(turn.text, volatile, changedPartsText(turn.systemVolatileParts, known, Boolean(turn.mentionTurn))), turn.images);
 
       // Reuse the live process when it is idle, unchanged, and is the session
       // the harness wants resumed. Clearing a cursor alone does not opt out
@@ -2278,7 +2279,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }, turnId, broker: live.broker });
         emit({ ...base(threadId, turnId), type: "turn.started" });
         const message = messageAfter(live.launch);
-        if (message !== promptMsg) live.turn.tells = volatile;
+        if (message !== promptMsg) live.turn.tells = tells;
         const running = live.turn;
         // A warm process can end between turns just as the next one is
         // written: this driver learns of an exit only when the event loop
@@ -2460,7 +2461,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         replaysUserMessages,
         hooksRun: Boolean(hooks) && claudeHooksRun(cliVersion),
         turn: { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null,
-          ...(firstMessage !== promptMsg ? { tells: volatile } : {}) },
+          ...(firstMessage !== promptMsg ? { tells } : {}) },
         idleTimer: null,
         closing: false,
         stderr: "",
@@ -2602,7 +2603,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // Now, and not when it was written: a message the CLI never
               // took told the conversation nothing.
               if (session.turn?.tells !== undefined) {
-                session.launch.told = session.turn.tells;
+                Object.assign(session.launch, session.turn.tells);
                 session.turn.tells = undefined;
               }
               if (session.sessionId) launches.used(key, session.launch, session.sessionId);
@@ -2643,6 +2644,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // just summarised: the model has the launch's copy again, and
               // the next turn tells it what changed.
               session.launch.told = session.launch.volatile;
+              session.launch.toldParts = session.launch.parts;
             } else if (o.subtype === "thinking_tokens") {
               emit({ ...base(threadId, currentTurnId()), type: "item.updated", itemType: "reasoning", tokens: o.estimated_tokens });
             }

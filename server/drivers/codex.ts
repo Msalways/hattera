@@ -55,7 +55,7 @@ import { permissionCommand, permissionLaunchCwd } from "./permission-command.ts"
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { codexToolFacts, codexToolResult } from "./tool-facts.ts";
 import { codexDeveloperInstructions, forgetCodexVolatile, syncCodexInstructions } from "./codex-instructions.ts";
-import { volatileContextNote, withContextNote } from "./prompt-split.ts";
+import { changedPartsText, toldParts, volatileContextNote, withContextNote } from "./prompt-split.ts";
 import { chatLimitSetting } from "../context-budget.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { CodexBrowserAuthController, CodexDeviceAuthController } from "./codex-device-auth.ts";
@@ -2499,7 +2499,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           startedModel = typeof started?.model === "string" && started.model ? started.model : null;
         }
         if (!codexThreadId) throw new Error("Codex did not return a native thread id");
-        const { deliverVolatile, hadVolatile, commitVolatile } = await syncCodexInstructions(
+        const { deliverVolatile, hadVolatile, told, commitVolatile } = await syncCodexInstructions(
           threadId,
           codexThreadId,
           developerInstructions,
@@ -2507,6 +2507,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           resumedNativeThread,
           request,
           Boolean(turn.mentionTurn),
+          promptSplit && turn.systemVolatileParts ? toldParts(turn.systemVolatileParts) : undefined,
         );
         // A changed volatile half rides the next user input as a labelled
         // context block. It never touches the developer slot, so an
@@ -2514,7 +2515,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // copy of the prompt to history nor re-uploads the conversation.
         if (deliverVolatile) {
           promptText = withContextNote(
-            volatileContextNote(promptSplit ? turn.systemVolatile ?? "" : "", hadVolatile),
+            (promptSplit ? changedPartsText(turn.systemVolatileParts, told, Boolean(turn.mentionTurn)) : null)
+              ?? volatileContextNote(promptSplit ? turn.systemVolatile ?? "" : "", hadVolatile),
             promptText,
           );
         }

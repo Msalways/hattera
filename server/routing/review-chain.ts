@@ -2223,8 +2223,10 @@ const verdictText = (step: Pick<ChainStepRow, "verdict" | "outcome">) =>
 /** The most of a finding its readers are shown. The lead decides on these words
  * and has no others: half of one reads as an open question. */
 const FINDING_SHOWN_CHARS = 1_000;
-/** The most of a reviewer's summary in the chain's report. */
-const REVIEWER_WORDS_CHARS = 700;
+/** The most of a report before the change itself. It holds two accounts, the
+ * maker's and the reviewer's, each within RESULT_SUMMARY_LIMIT, and the
+ * findings: what one account takes never pushes out a finding. */
+const REPORT_SAID_CHARS = RESULT_SUMMARY_LIMIT * 5;
 export const findingText = (finding: Pick<Finding, "text">): string =>
   finding.text.length > FINDING_SHOWN_CHARS ? `${finding.text.slice(0, FINDING_SHOWN_CHARS - 1)}…` : finding.text;
 const forLeadText = (finding: Pick<Finding, "forLead">) => (finding.forLead ? ` [for the lead: ${finding.forLead}]` : "");
@@ -2417,17 +2419,19 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
       ...notes.map((note) => `- [${note.id}] round ${note.round}: ${findingText(note)}`));
   }
   const text = lines.join("\n");
-  const said = text.length > RESULT_SUMMARY_LIMIT * 4 ? `${text.slice(0, RESULT_SUMMARY_LIMIT * 4 - 1)}…` : text;
+  const said = text.length > REPORT_SAID_CHARS ? `${text.slice(0, REPORT_SAID_CHARS - 1)}…` : text;
   // Last, and beyond the limit above: a change never pushes out a finding.
   return [said, ...patchLines(work ? resultOf(work)?.workspace : undefined)].join("\n");
 }
 
-/** The last reviewer's own short account: what it looked at and ran. Without
- * it the lead opens the review to learn what the verdict rests on. */
+/** The last reviewer's own account, whole: what it looked at and ran. Without
+ * it, or with its end cut off, the lead opens the review to learn what the
+ * verdict rests on, which is a step of its own each time. It is within
+ * RESULT_SUMMARY_LIMIT since it was handed in. */
 function reviewerWords(step: Pick<ChainStepRow, "runId" | "verdict"> | undefined, runs: Pick<RunStore, "get">): string[] {
   const review = step?.verdict ? runs.get(step.runId) : null;
   const summary = review ? resultOf(review)?.summary.trim() : "";
-  return summary ? [`the reviewer's summary: ${summary.length > REVIEWER_WORDS_CHARS ? `${summary.slice(0, REVIEWER_WORDS_CHARS - 1)}…` : summary}`] : [];
+  return summary ? [`the reviewer's summary: ${summary}`] : [];
 }
 
 /** What the lead has to decide before the work goes on, when a check left it
