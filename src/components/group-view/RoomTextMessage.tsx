@@ -19,6 +19,8 @@ import { cn } from "@/lib/cn";
 import { splitTranscriptAttachments } from "@/lib/composer-attachments";
 import { splitTranscriptCitations, type CitationAttachment } from "@/lib/citations";
 import { highlightCitationSource } from "@/lib/citations-dom";
+import { internalMessageLine } from "@/lib/internal-message";
+import { InternalMessage } from "../InternalMessage";
 import { DecisionChip, RoutedByLine } from "./RoomLines";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
@@ -75,6 +77,8 @@ export function RoomTextMessage({
   }, [focusedSearch, collapsible, focus?.nonce]);
   const speakerBot = members.find((member) => member.id === m.from?.botId);
   const botText = rawText;
+  // Hattera's own words to a bot read as one plain line; the text stays whole under it.
+  const internalLine = user ? null : internalMessageLine(m);
   const pin = roomPin(group, m, dispatch);
   const botMenu = useBotMessageMenu({
     text: botText,
@@ -173,7 +177,11 @@ export function RoomTextMessage({
               {viewRaw && botText ? (
                 <div data-citation-source={m.id} data-citation-owner-type="group" data-citation-owner={group.id} data-citation-thread={group.threadId}><RawMarkdownView text={botText} /></div>
               ) : botText ? (
-                <div data-citation-source={m.id} data-citation-owner-type="group" data-citation-owner={group.id} data-citation-thread={group.threadId}><ChatMarkdown text={botText} portable={m.shared?.remote} mentionPeers={members} everyone={!group.dm} message={{ threadId: group.threadId, messageId: m.id }} delivered={replyGroup?.delivered} /></div>
+                <div data-citation-source={m.id} data-citation-owner-type="group" data-citation-owner={group.id} data-citation-thread={group.threadId}>
+                  {internalLine ? (
+                    <InternalMessage line={internalLine} reveal={focusedSearch}><ChatMarkdown text={botText} portable={m.shared?.remote} mentionPeers={members} everyone={!group.dm} message={{ threadId: group.threadId, messageId: m.id }} delivered={replyGroup?.delivered} /></InternalMessage>
+                  ) : <ChatMarkdown text={botText} portable={m.shared?.remote} mentionPeers={members} everyone={!group.dm} message={{ threadId: group.threadId, messageId: m.id }} delivered={replyGroup?.delivered} />}
+                </div>
               ) : null}
               {replyGroup && <AttachmentGallery images={replyGroup.images} files={replyGroup.files} message={{ threadId: group.threadId, messageId: m.id }} eager={eager} beneath />}
             </MessageBoundary>

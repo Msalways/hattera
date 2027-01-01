@@ -6,6 +6,7 @@ import { cn } from "@/lib/cn";
 import { searchMatchesThreads, useSearchDisclosure } from "@/lib/search-disclosure";
 import { lastNonReceipt } from "@/lib/receipts";
 import { activityPreview, botEngine } from "@/lib/failed-turn";
+import { internalMessageLine } from "@/lib/internal-message";
 import { activeLocale, t } from "@/lib/i18n";
 import { orderedThreadList, SidebarThreadRow, stampClock, threadRecency, useRelativeNow, visibleSidebarThreads } from "../SidebarThreadRow";
 import { type SidebarDensity } from "@/lib/sidebar-preferences";
@@ -27,6 +28,8 @@ function groupPreview(group: Group, bots: Bot[], instances: InstanceInfo[]): str
     const stopped = t("chat.turnStopped");
     return last.from ? `${last.from.name}: ${stopped}` : stopped;
   }
+  const internal = internalMessageLine(last);
+  if (internal) return internal;
   const text = last.kind === "activity" && last.tool
     ? activityPreview(last.tool, botEngine(bots.find((bot) => bot.id === last.from?.botId), instances), last.dataResult)
     : last.kind === "goal.run" && last.goalRun

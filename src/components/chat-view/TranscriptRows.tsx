@@ -8,6 +8,8 @@ import { mausColor, normalizeState } from "@/lib/mascot";
 import { type PeerLine } from "@/lib/peer-message";
 import { ThreadChip } from "../ThreadChip";
 import { ToolActivity } from "../ToolActivity";
+import { InternalMessage, InternalText } from "../InternalMessage";
+import { internalMessageLine } from "@/lib/internal-message";
 import { hasRoutineExecutionTask, RoutineRunCard } from "../RoutineRunCard";
 import { RenameTitle } from "../RenameTitle";
 import { toolPlace, type EffectivePlace } from "@/lib/place";
@@ -75,6 +77,8 @@ export const ActivityChip = memo(function ActivityChip({ message, place = "auto"
       </div>
     );
   }
+  const line = internalMessageLine(message);
+  if (line) return <InternalMessage line={line} failed={tool.ok === false}><InternalText>{tool.name}</InternalText></InternalMessage>;
   return <ToolActivity tool={tool} turnId={message.turnId} place={toolPlace(tool.name, place)} turnState={turnState} />;
 });
 

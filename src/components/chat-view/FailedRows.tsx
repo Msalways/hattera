@@ -8,6 +8,7 @@ import { ClaudeUpdatePrompt } from "../ClaudeUpdatePrompt";
 import { MacCuaRecoveryActions } from "../MacCuaRecoveryActions";
 import { macCuaPermissionMessage, missingMacCuaPermissions } from "@/lib/mac-cua-permissions";
 import { failedTurnCause, signedOutEngine } from "@/lib/failed-turn";
+import { internalMessageLine } from "@/lib/internal-message";
 import { plainErrorLine } from "@/lib/plain-error";
 import { openPlaceAction, placeRowViewFor, usePlaceSeat, worksOnSimpleLabel } from "@/lib/place-view";
 import type { PlaceRow } from "../../../shared/place-view";
@@ -173,7 +174,7 @@ export function FailedTurnRow({ tool, engine, onRetry, botId, threadId }: {
   return (
     <ErrorRow
       message={cause}
-      headline={signedOut ? t("chat.error.signedOut", { name: signedOut.displayName }) : plainErrorLine(cause, engine?.displayName)}
+      headline={signedOut ? t("chat.error.signedOut", { name: signedOut.displayName }) : internalMessageLine({ role: "bot", kind: "activity", tool }) ?? plainErrorLine(cause, engine?.displayName)}
       onRetry={onRetry}
       {...(settingsLink ? { action: { label: t("chat.error.openSettings"), onClick: () => openAppLink(settingsLink) } } : {})}
       setupInstance={tool.setup ? engine : undefined}

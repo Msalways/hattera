@@ -1,6 +1,7 @@
 import { Reply, X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { internalMessageLine } from "@/lib/internal-message";
 import { peerLine } from "@/lib/peer-message";
 import { replyAuthor, replySnippet } from "@/lib/replies";
 import { t } from "@/lib/i18n";
@@ -27,7 +28,7 @@ export function ReplyQuote({
       <Reply size={compact ? 14 : 15} strokeWidth={1.5} aria-hidden="true" className="shrink-0 rtl:-scale-x-100" />
       <span className="sr-only">{t("chat.reply.replyingTo", { name })}: </span>
       <span aria-hidden="true" className="shrink-0 font-medium text-ink">{name}</span>
-      <span dir="auto" className="min-w-0 flex-1 truncate">{replySnippet(peerLine(message)?.body ?? message.text ?? "")}</span>
+      <span dir="auto" className="min-w-0 flex-1 truncate">{internalMessageLine(message) ?? replySnippet(peerLine(message)?.body ?? message.text ?? "")}</span>
     </>
   );
   return (
@@ -64,7 +65,7 @@ export function ComposerReplyStrip({
   onClear?: () => void;
 }) {
   const who = t("chat.reply.replyingTo", { name: replyAuthor(message, fallbackName) });
-  const excerpt = replySnippet(peerLine(message)?.body ?? message.text ?? "");
+  const excerpt = internalMessageLine(message) ?? replySnippet(peerLine(message)?.body ?? message.text ?? "");
   return (
     <div
       role="group"
