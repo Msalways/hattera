@@ -218,11 +218,14 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
     }
   };
 
-  /** An app's Connect button: use the server that is there, or add it. */
-  const connectApp = async (app: DirectApp) => {
+  /** An app's Connect button: use the server that is there, or add it. With
+   * `clientId` it signs in as the app the person registered (`app.setup`). */
+  const connectApp = async (app: DirectApp, clientId?: string) => {
     if (!servers || busy !== null || signingIn !== null) return;
     const existing = directServerOf(servers.filter(isRemoteMcpListing), app);
-    if (existing && !(existing.auth === undefined && hasOwnKey(existing))) { await signIn(existing); return; }
+    const oauth = app.setup && clientId ? { clientId, scopes: [...app.setup.scopes], device: true } : undefined;
+    const newClient = Boolean(oauth && existing?.oauth?.clientId !== oauth.clientId);
+    if (existing && !newClient && (oauth || !(existing.auth === undefined && hasOwnKey(existing)))) { await signIn(existing); return; }
     setBusy(`connect:${app.slug}`);
     outdateReads();
     setError(null);
@@ -230,7 +233,14 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
     setNotice(null);
     let next: McpServerListing | undefined;
     try {
-      if (existing) {
+      if (existing && oauth) {
+        // Everything else about the server stays; `true` keeps a saved header.
+        const headers = Object.fromEntries(existing.headerKeys.map((key) => [key, true]));
+        const result = await api(`/api/mcp/servers/${existing.name}`, { method: "PUT", body: JSON.stringify({ type: existing.type, url: existing.url, headers, oauth, enabled: existing.enabled }) });
+        if (!mounted.current) return;
+        accept(result);
+        next = result.servers?.find((server: McpServerListing) => server.name === existing.name);
+      } else if (existing) {
         // A key of the person's own: nothing to sign in to, unless the app says so.
         clearProbe(existing.name);
         const tested: ProbeResult = await api(`/api/mcp/servers/${existing.name}/test`, { method: "POST" });
@@ -240,7 +250,7 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
         else setAppError({ slug: app.slug, text: tested.error || t("mcp.auth.failed") });
       } else {
         const name = freeServerName(servers, app.slug);
-        const result = await api("/api/mcp/servers", { method: "POST", body: JSON.stringify({ name, type: "http", url: app.url, enabled: false, bots: "all" }) });
+        const result = await api("/api/mcp/servers", { method: "POST", body: JSON.stringify({ name, type: "http", url: app.url, enabled: false, bots: "all", ...(oauth ? { oauth } : {}) }) });
         if (!mounted.current) return;
         accept(result);
         next = result.servers?.find((server: McpServerListing) => server.name === name && isRemoteMcpListing(server) && directAppOf(server)?.slug === app.slug);

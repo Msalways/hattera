@@ -310,14 +310,12 @@ describe("which app an entry is", () => {
 
 describe("the app a server is signed in to with", () => {
   const url = "https://docs.example/mcp";
-  const builtIn = (address: string) => (address === url ? { clientId: "hattera", scopes: ["read"], device: true as const } : undefined);
 
-  it("is the person's own before the one Hattera comes with", () => {
-    expect(mcpSignInClient("docs", { url, oauth: { clientId: "mine" } }, url, builtIn)).toEqual({ clientId: "mine" });
-    expect(mcpSignInClient("docs", { url }, url, builtIn)).toEqual({ clientId: "hattera", scopes: ["read"], device: true });
-    expect(mcpSignInClient("docs", { url: "https://other.example/mcp" }, url, builtIn)).toBeUndefined();
-    expect(mcpSignInClient("docs", { command: "npx" }, url, builtIn)).toBeUndefined();
-    expect(mcpSignInClient("docs", undefined, url, builtIn)).toBeUndefined();
+  it("is the one saved with it, for the address it was saved with", () => {
+    const oauth = { clientId: "mine", device: true };
+    expect(mcpSignInClient("docs", { url, oauth }, url)).toEqual(oauth);
+    expect(mcpSignInClient("docs", { url: "https://other.example/mcp", oauth }, url)).toBeUndefined();
+    for (const other of [{ url }, { command: "npx" }, undefined]) expect(mcpSignInClient("docs", other, url)).toBeUndefined();
   });
 
   it("keeps that it signs in with a code: when stored, listed and edited", () => {

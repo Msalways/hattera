@@ -1854,7 +1854,15 @@
       "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
       "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
       "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83",
-      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0"
+      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0",
+      "github.setup.fill": "4220a92dfd4dfff25b671b9ff567385965c7c588ff678d11af4959c135caf1bf",
+      "github.setup.device": "110f71a1da5ddbe43fd3e9381614ae9857d38142edddb5c63665d44219eeee3e",
+      "github.setup.paste": "877fecdeda91cfedd1ece54410fc030f6ab019030d8147b0be48e437b488bc9d",
+      "directApp.setup.show": "1687e0563629afa773bace4fff9a3291fc9a6ffc4743de82000706c68ea4ecfd",
+      "directApp.setup.why": "03cb3c2d55de2b178bd91b356b3faa212bc1ad508c8f79d0ff68be9c4af00512",
+      "directApp.setup.open": "ffc42b07ba452476f96723b6472fa288b2da7e1d897f05b86f11bdd2cfcb1257",
+      "directApp.setup.openFailed": "621f57d9bef0c6f5cece6c93703103e69ee2aafba0c8427612b79cfcc3c4a04b",
+      "directApp.setup.save": "3466c1c0c0852e21eba585c7585b4b74c565bb0ccf3698ded8375bece76ee3ac"
     },
     "es": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -3691,7 +3699,15 @@
       "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
       "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
       "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83",
-      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0"
+      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0",
+      "github.setup.fill": "4220a92dfd4dfff25b671b9ff567385965c7c588ff678d11af4959c135caf1bf",
+      "github.setup.device": "110f71a1da5ddbe43fd3e9381614ae9857d38142edddb5c63665d44219eeee3e",
+      "github.setup.paste": "877fecdeda91cfedd1ece54410fc030f6ab019030d8147b0be48e437b488bc9d",
+      "directApp.setup.show": "1687e0563629afa773bace4fff9a3291fc9a6ffc4743de82000706c68ea4ecfd",
+      "directApp.setup.why": "03cb3c2d55de2b178bd91b356b3faa212bc1ad508c8f79d0ff68be9c4af00512",
+      "directApp.setup.open": "ffc42b07ba452476f96723b6472fa288b2da7e1d897f05b86f11bdd2cfcb1257",
+      "directApp.setup.openFailed": "621f57d9bef0c6f5cece6c93703103e69ee2aafba0c8427612b79cfcc3c4a04b",
+      "directApp.setup.save": "3466c1c0c0852e21eba585c7585b4b74c565bb0ccf3698ded8375bece76ee3ac"
     },
     "fr": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -5528,7 +5544,15 @@
       "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
       "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
       "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83",
-      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0"
+      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0",
+      "github.setup.fill": "4220a92dfd4dfff25b671b9ff567385965c7c588ff678d11af4959c135caf1bf",
+      "github.setup.device": "110f71a1da5ddbe43fd3e9381614ae9857d38142edddb5c63665d44219eeee3e",
+      "github.setup.paste": "877fecdeda91cfedd1ece54410fc030f6ab019030d8147b0be48e437b488bc9d",
+      "directApp.setup.show": "1687e0563629afa773bace4fff9a3291fc9a6ffc4743de82000706c68ea4ecfd",
+      "directApp.setup.why": "03cb3c2d55de2b178bd91b356b3faa212bc1ad508c8f79d0ff68be9c4af00512",
+      "directApp.setup.open": "ffc42b07ba452476f96723b6472fa288b2da7e1d897f05b86f11bdd2cfcb1257",
+      "directApp.setup.openFailed": "621f57d9bef0c6f5cece6c93703103e69ee2aafba0c8427612b79cfcc3c4a04b",
+      "directApp.setup.save": "3466c1c0c0852e21eba585c7585b4b74c565bb0ccf3698ded8375bece76ee3ac"
     },
     "hi": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -7365,7 +7389,15 @@
       "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
       "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
       "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83",
-      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0"
+      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0",
+      "github.setup.fill": "4220a92dfd4dfff25b671b9ff567385965c7c588ff678d11af4959c135caf1bf",
+      "github.setup.device": "110f71a1da5ddbe43fd3e9381614ae9857d38142edddb5c63665d44219eeee3e",
+      "github.setup.paste": "877fecdeda91cfedd1ece54410fc030f6ab019030d8147b0be48e437b488bc9d",
+      "directApp.setup.show": "1687e0563629afa773bace4fff9a3291fc9a6ffc4743de82000706c68ea4ecfd",
+      "directApp.setup.why": "03cb3c2d55de2b178bd91b356b3faa212bc1ad508c8f79d0ff68be9c4af00512",
+      "directApp.setup.open": "ffc42b07ba452476f96723b6472fa288b2da7e1d897f05b86f11bdd2cfcb1257",
+      "directApp.setup.openFailed": "621f57d9bef0c6f5cece6c93703103e69ee2aafba0c8427612b79cfcc3c4a04b",
+      "directApp.setup.save": "3466c1c0c0852e21eba585c7585b4b74c565bb0ccf3698ded8375bece76ee3ac"
     },
     "ja": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -11474,7 +11506,15 @@
       "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
       "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
       "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83",
-      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0"
+      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0",
+      "github.setup.fill": "4220a92dfd4dfff25b671b9ff567385965c7c588ff678d11af4959c135caf1bf",
+      "github.setup.device": "110f71a1da5ddbe43fd3e9381614ae9857d38142edddb5c63665d44219eeee3e",
+      "github.setup.paste": "877fecdeda91cfedd1ece54410fc030f6ab019030d8147b0be48e437b488bc9d",
+      "directApp.setup.show": "1687e0563629afa773bace4fff9a3291fc9a6ffc4743de82000706c68ea4ecfd",
+      "directApp.setup.why": "03cb3c2d55de2b178bd91b356b3faa212bc1ad508c8f79d0ff68be9c4af00512",
+      "directApp.setup.open": "ffc42b07ba452476f96723b6472fa288b2da7e1d897f05b86f11bdd2cfcb1257",
+      "directApp.setup.openFailed": "621f57d9bef0c6f5cece6c93703103e69ee2aafba0c8427612b79cfcc3c4a04b",
+      "directApp.setup.save": "3466c1c0c0852e21eba585c7585b4b74c565bb0ccf3698ded8375bece76ee3ac"
     },
     "pt-br": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -13327,7 +13367,15 @@
       "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
       "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
       "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83",
-      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0"
+      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0",
+      "github.setup.fill": "4220a92dfd4dfff25b671b9ff567385965c7c588ff678d11af4959c135caf1bf",
+      "github.setup.device": "110f71a1da5ddbe43fd3e9381614ae9857d38142edddb5c63665d44219eeee3e",
+      "github.setup.paste": "877fecdeda91cfedd1ece54410fc030f6ab019030d8147b0be48e437b488bc9d",
+      "directApp.setup.show": "1687e0563629afa773bace4fff9a3291fc9a6ffc4743de82000706c68ea4ecfd",
+      "directApp.setup.why": "03cb3c2d55de2b178bd91b356b3faa212bc1ad508c8f79d0ff68be9c4af00512",
+      "directApp.setup.open": "ffc42b07ba452476f96723b6472fa288b2da7e1d897f05b86f11bdd2cfcb1257",
+      "directApp.setup.openFailed": "621f57d9bef0c6f5cece6c93703103e69ee2aafba0c8427612b79cfcc3c4a04b",
+      "directApp.setup.save": "3466c1c0c0852e21eba585c7585b4b74c565bb0ccf3698ded8375bece76ee3ac"
     },
     "zh": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -16025,7 +16073,15 @@
       "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
       "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
       "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83",
-      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0"
+      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0",
+      "github.setup.fill": "4220a92dfd4dfff25b671b9ff567385965c7c588ff678d11af4959c135caf1bf",
+      "github.setup.device": "110f71a1da5ddbe43fd3e9381614ae9857d38142edddb5c63665d44219eeee3e",
+      "github.setup.paste": "877fecdeda91cfedd1ece54410fc030f6ab019030d8147b0be48e437b488bc9d",
+      "directApp.setup.show": "1687e0563629afa773bace4fff9a3291fc9a6ffc4743de82000706c68ea4ecfd",
+      "directApp.setup.why": "03cb3c2d55de2b178bd91b356b3faa212bc1ad508c8f79d0ff68be9c4af00512",
+      "directApp.setup.open": "ffc42b07ba452476f96723b6472fa288b2da7e1d897f05b86f11bdd2cfcb1257",
+      "directApp.setup.openFailed": "621f57d9bef0c6f5cece6c93703103e69ee2aafba0c8427612b79cfcc3c4a04b",
+      "directApp.setup.save": "3466c1c0c0852e21eba585c7585b4b74c565bb0ccf3698ded8375bece76ee3ac"
     },
     "zh-tw": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -19917,7 +19973,15 @@
       "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
       "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
       "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83",
-      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0"
+      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0",
+      "github.setup.fill": "4220a92dfd4dfff25b671b9ff567385965c7c588ff678d11af4959c135caf1bf",
+      "github.setup.device": "110f71a1da5ddbe43fd3e9381614ae9857d38142edddb5c63665d44219eeee3e",
+      "github.setup.paste": "877fecdeda91cfedd1ece54410fc030f6ab019030d8147b0be48e437b488bc9d",
+      "directApp.setup.show": "1687e0563629afa773bace4fff9a3291fc9a6ffc4743de82000706c68ea4ecfd",
+      "directApp.setup.why": "03cb3c2d55de2b178bd91b356b3faa212bc1ad508c8f79d0ff68be9c4af00512",
+      "directApp.setup.open": "ffc42b07ba452476f96723b6472fa288b2da7e1d897f05b86f11bdd2cfcb1257",
+      "directApp.setup.openFailed": "621f57d9bef0c6f5cece6c93703103e69ee2aafba0c8427612b79cfcc3c4a04b",
+      "directApp.setup.save": "3466c1c0c0852e21eba585c7585b4b74c565bb0ccf3698ded8375bece76ee3ac"
     },
     "uk": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -22229,7 +22293,15 @@
       "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
       "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
       "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83",
-      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0"
+      "mcp.oauth.hintDevice": "efcc738205929fe2f3dad6ae3ae6aa823eb0f01fa4b75aa6ffe092d7df78def0",
+      "github.setup.fill": "4220a92dfd4dfff25b671b9ff567385965c7c588ff678d11af4959c135caf1bf",
+      "github.setup.device": "110f71a1da5ddbe43fd3e9381614ae9857d38142edddb5c63665d44219eeee3e",
+      "github.setup.paste": "877fecdeda91cfedd1ece54410fc030f6ab019030d8147b0be48e437b488bc9d",
+      "directApp.setup.show": "1687e0563629afa773bace4fff9a3291fc9a6ffc4743de82000706c68ea4ecfd",
+      "directApp.setup.why": "03cb3c2d55de2b178bd91b356b3faa212bc1ad508c8f79d0ff68be9c4af00512",
+      "directApp.setup.open": "ffc42b07ba452476f96723b6472fa288b2da7e1d897f05b86f11bdd2cfcb1257",
+      "directApp.setup.openFailed": "621f57d9bef0c6f5cece6c93703103e69ee2aafba0c8427612b79cfcc3c4a04b",
+      "directApp.setup.save": "3466c1c0c0852e21eba585c7585b4b74c565bb0ccf3698ded8375bece76ee3ac"
     }
   }
 }

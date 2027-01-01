@@ -1,13 +1,14 @@
 // An app that Hattera connects to itself (lib/direct-apps.ts), as one row of
 // the Apps list: connect, sign in, choose bots, disconnect.
-import type { ReactNode } from "react";
-import { Check, Loader2 } from "lucide-react";
+import { useId, useState, type ReactNode } from "react";
+import { Check, Info, Loader2 } from "lucide-react";
 
-import { directServerOf, isDirectConnected, type DirectApp } from "@/lib/direct-apps";
+import { directServerOf, isDirectConnected, needsSetup, type DirectApp } from "@/lib/direct-apps";
 import { t } from "@/lib/i18n";
 import { isRemoteMcpListing, type McpConnections } from "@/lib/use-mcp-connections";
 import { useStore } from "@/state/store";
 
+import { AppSetupSteps } from "./AppSetupSteps";
 import { McpServerBots } from "./McpServerBots";
 import { McpSignInPrompt } from "./McpSignInPrompt";
 
@@ -38,6 +39,11 @@ export function DirectAppCard({ app, icon, connections, checking = false, otherW
   // Why Connect cannot be pressed, where the organization decides.
   const blocked = server?.managedBy ? t("policy.mcpBlocked", { organization: server.managedBy })
     : !server && restricted && policy && !policy.mcp.allowlist.length ? t("policy.mcpRestricted", { organization: policy.organizationName }) : null;
+  // The steps stay open over a sign-in that fails: the client ID may be the reason.
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const stepsId = useId();
+  const hasSteps = app.setup !== undefined && !connected && !signingInHere && servers !== null;
+  const cannotConnect = busy !== null || signingIn !== null || checking || blocked !== null;
   const button = "inline-flex h-7 min-w-[64px] shrink-0 items-center justify-center gap-2 rounded-full bg-control/80 px-3 text-[13px] font-medium leading-5 text-ink";
   // the same row as every other app in the Apps list (PluginsPanel)
   return (
@@ -48,6 +54,15 @@ export function DirectAppCard({ app, icon, connections, checking = false, otherW
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-[14px] font-semibold leading-5 text-ink">{app.label}</span>
             {connected && <Check size={13} strokeWidth={2.5} className="shrink-0 text-success" aria-label={t("apps.connected")} />}
+            {hasSteps && (
+              <button
+                type="button" aria-label={t("directApp.setup.show", { app: app.label })} title={t("directApp.setup.show", { app: app.label })}
+                aria-expanded={stepsOpen} aria-controls={stepsOpen ? stepsId : undefined} onClick={() => setStepsOpen(!stepsOpen)}
+                className="-my-1 flex size-7 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink"
+              >
+                <Info size={14} aria-hidden="true" />
+              </button>
+            )}
           </div>
           <p className="truncate text-[12.5px] leading-[18px] text-ink-secondary" title={description}>{description}</p>
         </div>
@@ -57,8 +72,13 @@ export function DirectAppCard({ app, icon, connections, checking = false, otherW
           <button
             type="button"
             aria-label={servers === null ? undefined : t(connected ? "directApp.disconnect" : "directApp.connect", { app: app.label })}
-            disabled={busy !== null || signingIn !== null || (servers !== null && !connected && (checking || blocked !== null))}
-            onClick={() => void (servers === null ? connections.load() : connected && server ? connections.disconnectApp(app, server) : connections.connectApp(app))}
+            disabled={servers !== null && !connected ? cannotConnect : busy !== null || signingIn !== null}
+            onClick={() => {
+              if (servers === null) void connections.load();
+              else if (connected && server) { setStepsOpen(false); void connections.disconnectApp(app, server); }
+              else if (needsSetup(app, server)) setStepsOpen(true);
+              else void connections.connectApp(app);
+            }}
             className={`${button} hover:bg-raised-hover disabled:opacity-40`}
           >
             {working ? <Loader2 size={14} className="animate-spin" />
@@ -72,6 +92,12 @@ export function DirectAppCard({ app, icon, connections, checking = false, otherW
       <div className="ps-[52px]">
         {blocked && <p className="mt-1 text-[12px] text-ink-secondary">{blocked}</p>}
         {failed && <p role="alert" className="mt-1.5 text-[12px] text-danger">{failed}</p>}
+        {hasSteps && stepsOpen && app.setup && (
+          <AppSetupSteps
+            key={server?.oauth?.clientId} id={stepsId} label={app.label} setup={app.setup} savedClientId={server?.oauth?.clientId}
+            disabled={cannotConnect} onConnect={(clientId) => void connections.connectApp(app, clientId)}
+          />
+        )}
         {server && <McpSignInPrompt connections={connections} server={server.name} label={app.label} />}
         {server?.enabled && !server.managedBy && (
           <McpServerBots

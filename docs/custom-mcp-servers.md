@@ -47,13 +47,15 @@ whatever you named it.
 If you use Composio, an app you connected through it keeps that card, and **Use
 Composio for this app** on the other cards offers that way instead.
 
+**GitHub** has a **Connect** button too, after one step of your own: GitHub only
+signs in apps that were registered there. The **i** beside its name shows what to
+do, see [GitHub](#github).
+
 The list is [`src/lib/direct-apps.ts`](../src/lib/direct-apps.ts). An app can be
-on it when its server lets Hattera register itself for the sign-in, or when
-Hattera is registered there in advance
-([`shared/app-sign-in.ts`](../shared/app-sign-in.ts)). GitHub, Slack and Gmail
-do not let an app register itself. GitHub works with an app of your own, see
-[Example: GitHub](#example-github); Slack and Gmail need their own token or
-registered app (below) or Composio.
+on it when its server lets Hattera register itself for the sign-in, or when it
+signs in with a code and the person can register an app there; then its row has
+the steps. Slack and Gmail need their own token or registered app (below) or
+Composio.
 
 Jira's sign-in is Atlassian's: which of its products and sites a bot can reach
 is what you approve there. Whop currently requests admin access across
@@ -163,21 +165,24 @@ the server's address. Sign-in with a registered app always uses that port; if
 another program holds it, sign-in stops and says so. Changing the client ID
 or the scopes signs the server out; a new secret for the same app does not.
 
-### Example: GitHub
+### GitHub
 
-GitHub's own MCP server needs an app registered at GitHub. Register one once;
-there is no secret to copy.
+GitHub's own MCP server needs an app registered at GitHub. Register one once for
+this Hattera; there is no secret to copy. The same steps are on the card.
 
-1. On GitHub, open **Settings → Developer settings → OAuth apps** and choose
-   **New OAuth app**. Give it a name and a homepage URL. The callback URL has to
-   be filled in but is not used: `http://127.0.0.1/mcp-oauth/callback`.
+1. Under **Plugins**, press **Connect** on GitHub, or the **i** beside its name.
+   **Open the registration page at GitHub** leads to GitHub's form for a new OAuth
+   app. Copy the three values from the card. GitHub asks for the callback URL, but
+   it is not used.
 2. Tick **Enable Device Flow**, leave **Expire user access tokens** on if it is
-   shown, and choose **Register application**. Copy the **Client ID**.
-3. In Hattera, add a URL server with the address
-   `https://api.githubcopilot.com/mcp/`. Under **Sign-in app** paste the client
-   ID, enter the scopes `repo read:org read:user project notifications`, and tick
-   **Sign in with a code**.
-4. Press **Sign in**, then **Test**, and turn the server on.
+   shown, and choose **Register application**. Do not create a client secret.
+3. Paste the **Client ID** on the card and press **Save and connect**. Hattera
+   shows a short code; enter it on the page that opens at GitHub.
+
+If a sign-in fails, the steps stay open, so that you can correct the client ID.
+GitHub can also be added as a server of your own with the address
+`https://api.githubcopilot.com/mcp/`, and with a personal access token in an
+`Authorization` header in place of the sign-in.
 
 `repo` lets the bots read and change every repository you can, private ones
 included; GitHub has no narrower scope for an OAuth app. An organization can

@@ -1,21 +1,19 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { DIRECT_APPS, directAppOf, directServerOf, freeServerName, isDirectConnected } from "./direct-apps";
+import { describe, expect, it } from "vitest";
+import { DIRECT_APPS, directAppOf, directServerOf, freeServerName, isDirectConnected, needsSetup } from "./direct-apps";
 
-describe("An app that needs Hattera's own registration", () => {
-  afterEach(() => { vi.doUnmock("../../shared/app-sign-in"); vi.resetModules(); });
-  const withRegistration = async (clientId: string) => {
-    vi.resetModules();
-    vi.doMock("../../shared/app-sign-in", async (original) => {
-      const real = await original<typeof import("../../shared/app-sign-in")>();
-      return { ...real, appSignInClient: (url: string) => real.appSignInClient(url, [{ url: real.GITHUB_MCP_URL, clientId, scopes: [], device: true }]) };
-    });
-    return import("./direct-apps");
-  };
-  it("is offered once Hattera has its client ID there, and not as a button that cannot work", async () => {
-    expect((await withRegistration("")).directAppBySlug("github")).toBeUndefined();
-    const { directAppBySlug, directAppOf: appOf } = await withRegistration("hattera");
-    expect(directAppBySlug("github")).toBeDefined();
-    expect(appOf({ type: "http", url: "https://api.githubcopilot.com/mcp" })).toBe(directAppBySlug("github"));
+describe("An app the person registers first", () => {
+  const github = DIRECT_APPS.find((app) => app.slug === "github")!;
+  it("needs that once: not with a saved client ID, and not with a key that works", () => {
+    expect(needsSetup(github, undefined)).toBe(true);
+    const server = { name: "github", url: github.url, type: "http" };
+    expect(needsSetup(github, { ...server, auth: "needs-sign-in" })).toBe(true);
+    expect(needsSetup(github, { ...server, oauth: { clientId: "mine" }, auth: "needs-sign-in" })).toBe(false);
+    expect(needsSetup(github, { ...server, headerKeys: ["Authorization"] })).toBe(false);
+    expect(needsSetup(github, { ...server, headerKeys: ["Authorization"], auth: "needs-sign-in" })).toBe(true);
+    expect(needsSetup(DIRECT_APPS[1]!, undefined)).toBe(false);
+  });
+  it("opens a page of the app itself", () => {
+    for (const { setup, domain } of DIRECT_APPS) if (setup) expect(new URL(setup.page).origin).toBe(`https://${domain}`);
   });
 });
 

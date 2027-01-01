@@ -32,9 +32,10 @@ import { useMcpConnections } from "@/lib/use-mcp-connections";
 import { DirectAppCard } from "./DirectAppCard";
 import { McpServersPanel } from "./McpServersPanel";
 
-type Saved = { name: string; type: string; url: string; headerKeys: string[]; enabled: boolean; auth?: string };
+type Saved = { name: string; type: string; url: string; headerKeys: string[]; enabled: boolean; auth?: string; oauth?: { clientId: string } };
 const saved = (app: DirectApp, extra: Partial<Saved> = {}): Saved => ({ name: app.slug, type: "http", url: app.url, headerKeys: [], enabled: false, ...extra });
 const SIGNED_IN = { phase: "succeeded", flowId: "00000000-0000-4000-8000-000000000000", authorizationUrl: null };
+const CLIENT_ID = "registered-by-me";
 const [first, second] = [DIRECT_APPS[1]!, DIRECT_APPS[2]!];
 
 let host: HTMLDivElement;
@@ -61,6 +62,16 @@ async function open(...shown: DirectApp[]) {
   await settle();
 }
 const press = async (app: DirectApp, label: string) => { await act(async () => button(app, label).click()); await settle(); };
+const field = (app: DirectApp) => cards(app)[0]!.querySelector<HTMLInputElement>("[data-app-setup] input");
+const enter = async (app: DirectApp, value: string) => {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(app)!, value);
+    field(app)!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await press(app, "Save and connect");
+};
+/** Connect, and for an app the person registers first also its client ID. */
+const connect = async (app: DirectApp) => { await press(app, "Connect"); if (field(app)) await enter(app, CLIENT_ID); };
 const answer = async (value: unknown) => { await act(async () => testRequest!.resolve(value)); await settle(); };
 
 beforeEach(() => {
@@ -90,6 +101,10 @@ beforeEach(() => {
       });
     }
     if (action === "sign-out") list = list.map((server) => (server.name === name ? { ...server, auth: "needs-sign-in" } : server));
+    else if (init?.method === "PUT") {
+      const { headers, ...rest } = body;
+      list = list.map((server) => (server.name === name ? { ...server, ...rest, headerKeys: Object.keys(headers), auth: "needs-sign-in" } : server));
+    }
     else if (init?.method === "PATCH") list = list.map((server) => (server.name === name ? { ...server, ...body } : server));
     else throw new Error(`unexpected ${init?.method ?? "GET"} ${path}`);
     return { servers: list };
@@ -107,8 +122,8 @@ describe.each(DIRECT_APPS.map((app) => [app.label, app] as const))("Connecting %
   it("adds it switched off for every bot, signs in, lists its tools and only then switches it on", async () => {
     await open(app);
     expect(button(app, "Connect").getAttribute("aria-label")).toBe(`Connect ${label}`);
-    await press(app, "Connect");
-    expect(requests("POST")[0]).toEqual(["/api/mcp/servers", { name: app.slug, type: "http", url: app.url, enabled: false, bots: "all" }]);
+    await connect(app);
+    expect(requests("POST")[0]).toEqual(["/api/mcp/servers", { name: app.slug, type: "http", url: app.url, enabled: false, bots: "all", ...(app.setup && { oauth: { clientId: CLIENT_ID, scopes: app.setup.scopes, device: true } }) }]);
     expect(fixture.runMcpSignIn.mock.calls[0]![0]).toBe(app.slug);
     expect(cards(app)[0]!.querySelector('[role="status"]')?.textContent).toContain(`Signed in. Loading ${label}’s tools…`);
     expect(cards(app)[0]!.textContent).not.toContain("Waiting");
@@ -131,7 +146,7 @@ describe.each(DIRECT_APPS.map((app) => [app.label, app] as const))("Connecting %
       [() => Promise.reject(new Error("Two MCP connection tests are already running.")), "Two MCP connection tests are already running."],
       [() => Promise.reject(new Error("504 Gateway Timeout")), "504 Gateway Timeout."],
     ] as const) {
-      await press(app, "Connect");
+      await connect(app);
       await answer(answered());
       expect(alerts(app)).toEqual([`Signed in, but ${label}’s tools could not be loaded: ${reason} Please connect again to retry.`]);
     }
@@ -142,12 +157,97 @@ describe.each(DIRECT_APPS.map((app) => [app.label, app] as const))("Connecting %
 
   it("closes the request when the person cancels", async () => {
     await open(app);
-    await press(app, "Connect");
+    await connect(app);
     expect(testRequest?.signal?.aborted).toBe(false);
     await press(app, "Cancel");
     expect(testRequest?.signal?.aborted).toBe(true);
     expect(alerts(app)).toEqual([]);
     expect(list[0]!.enabled).toBe(false);
+  });
+});
+
+describe("An app the person registers first", () => {
+  const github = DIRECT_APPS.find((app) => app.slug === "github")!;
+  const info = () => cards(github)[0]!.querySelector<HTMLButtonElement>('button[aria-label="How to connect GitHub"]');
+  const click = async (element: HTMLElement) => { await act(async () => element.click()); await settle(); };
+
+  it("explains behind the i what to do there, with the values to copy, and opens the app's own page", async () => {
+    await open(github, first);
+    expect(field(github)).toBeNull();
+    await click(info()!);
+    expect(info()!.getAttribute("aria-expanded")).toBe("true");
+    const steps = [...cards(github)[0]!.querySelectorAll("ol > li")];
+    expect(steps).toHaveLength(3);
+    expect([...steps[0]!.querySelectorAll("code")].map((value) => value.textContent)).toEqual(github.setup!.fields.map(([, value]) => value));
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    await click(steps[0]!.querySelector<HTMLButtonElement>('[aria-label="Copy Homepage URL"]')!);
+    expect(writeText).toHaveBeenCalledWith("https://github.com/Msalways/hattera");
+    await press(github, "Open the registration page at GitHub");
+    expect(openExternalLink).toHaveBeenCalledWith(github.setup!.page);
+    await click(info()!);
+    expect(field(github)).toBeNull();
+    expect(requests("POST")).toEqual([]);
+    expect(cards(first)[0]!.querySelector('[aria-label^="How to connect"]')).toBeNull();
+  });
+
+  it("shows the same steps when Connect is pressed without a client ID, and adds nothing until there is one", async () => {
+    await open(github);
+    await press(github, "Connect");
+    expect(field(github)).toBeTruthy();
+    expect(button(github, "Save and connect").disabled).toBe(true);
+    await press(github, "Connect");
+    expect(field(github)).toBeTruthy();
+    expect(requests("POST")).toEqual([]);
+    await enter(github, `  ${CLIENT_ID} `);
+    expect(list).toMatchObject([{ name: "github", oauth: { clientId: CLIENT_ID } }]);
+    expect(info()).toBeNull();
+    await answer({ ok: true });
+    expect(button(github, "Disconnect")).toBeTruthy();
+    // Connecting again needs no setup any more.
+    await press(github, "Disconnect");
+    expect(field(github)).toBeNull();
+    await press(github, "Connect");
+    expect(fixture.runMcpSignIn).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a wrong client ID be corrected after the app refused it, on the same entry", async () => {
+    fixture.runMcpSignIn.mockResolvedValueOnce({ phase: "failed", flowId: null, authorizationUrl: null, message: "The app was not accepted." });
+    await open(github);
+    await press(github, "Connect");
+    await enter(github, "wrong");
+    expect(alerts(github)).toEqual(["The app was not accepted."]);
+    expect(field(github)!.value).toBe("wrong");
+    await enter(github, CLIENT_ID);
+    expect(requests("PUT")).toEqual([["/api/mcp/servers/github", {
+      type: "http", url: github.url, headers: {}, enabled: false, oauth: { clientId: CLIENT_ID, scopes: github.setup!.scopes, device: true },
+    }]]);
+    expect(list).toHaveLength(1);
+    expect(fixture.runMcpSignIn).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives a server that is already there its client ID and keeps the rest of it", async () => {
+    list = [saved(github, { name: "work", headerKeys: ["X-Team"], enabled: true, auth: "needs-sign-in" })];
+    await open(github);
+    await connect(github);
+    expect(requests("POST").filter(([path]) => path === "/api/mcp/servers")).toEqual([]);
+    expect(requests("PUT")[0]).toMatchObject(["/api/mcp/servers/work", { headers: { "X-Team": true }, enabled: true }]);
+    expect(fixture.runMcpSignIn.mock.calls[0]![0]).toBe("work");
+  });
+
+  it("uses a token the person gave it, without any setup", async () => {
+    list = [saved(github, { headerKeys: ["Authorization"] })];
+    await open(github);
+    await press(github, "Connect");
+    await answer({ ok: true });
+    expect(field(github)).toBeNull();
+    expect(button(github, "Disconnect")).toBeTruthy();
+  });
+
+  it("cannot be set up where the organization allows no servers of one's own", async () => {
+    fixture.config = { managedPolicy: { mcp: { allowCustom: false, allowlist: [] } } };
+    await open(github);
+    await click(info()!);
+    expect(field(github)!.disabled).toBe(true);
   });
 });
 
