@@ -6,11 +6,11 @@
 
 **Run the coding agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team of bots that keep their memory when you switch models.**
 
-A lead bot hands work to teammates on other engines, and each bot's notes stay with the bot, not the engine. Hattera is an app on your own computer that uses the CLIs and accounts you already have.
+Give a job to a lead. One bot does it, another one checks it, and you see what was checked. Hattera is an app on your own computer, and it uses the CLIs and accounts you already have.
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[Try it](#try-it) | [What you can do](#what-you-can-do) | [Memory](#how-hattera-remembers) | [How it works](#how-it-works) | [What's new](#whats-new-in-this-release) | [Opt-in features](#opt-in-delegate-check-review-and-merge)
+[Try it](#try-it) | [Why a team](#why-a-team) | [What it costs](#what-it-costs-measured) | [How it stays small](#how-hattera-keeps-the-work-small) | [What you can do](#what-you-can-do) | [Memory](#how-hattera-remembers) | [Limits](#engines-hattera-can-run)
 
 </div>
 
@@ -33,25 +33,110 @@ npm exec --yes --package=hattera@latest -- hattera stop
 
 </details>
 
-## A team made of the agents you already use
+## Why a team
 
-Every bot has its own engine, model, instructions, folder and memory. Make one bot the **Chief of Staff** and it sees the teammates it can reach, hands each a piece of the job, and gets their results back in its own conversation.
+An agent that checks its own work knows all its reasons for doing it that way. So it tends to defend the work, and to miss what a fresh pair of eyes sees.
+
+In Hattera, the bot that checks is never the one that made the work.
 
 ```mermaid
-flowchart TB
-    you(["You"]) --> lead["Lead bot<br/>Chief of Staff"]
-    lead --> a["Bot on<br/>Claude Code"]
-    lead --> b["Bot on<br/>Codex"]
-    lead --> c["Bot on<br/>Gemini CLI"]
-    a --> back["Results return<br/>to the lead"]
-    b --> back
-    c --> back
-    back --> you
+flowchart LR
+    you(["You"]) --> lead["<b>Lead</b><br/>hands the work out"]
+    lead --> build["<b>Builder</b><br/>does it"]
+    build --> check["<b>Checker</b><br/>another bot,<br/>in its own chat"]
+    check -->|"a fault"| build
+    check -->|"passed"| lead
+    lead --> back(["The result, and<br/>what was checked"])
     classDef accent stroke:#c2453b,stroke-width:2px
-    class lead accent
+    class check accent
 ```
 
-Hattera registers 20 engines: three native CLI agents, eleven ACP agents and six API providers. Each still needs its own install or sign-in on your machine. The [full list](#engines-hattera-can-run) is below.
+**What that looks like.** We let a team build a web app and then change it, twice. Both times the builder handed in the change as done. Both times the checker sent it back: merging two people's edits went wrong. Once fixed, neither app gave a silently wrong result in 124,096 generated merges.
+
+Each bot has its own engine, model, instructions, folder and memory, so the builder can run on Claude Code and the checker on Codex. Hattera knows 20 engines. [The full list](#engines-hattera-can-run)
+
+> **Checking by a second bot is off until you turn it on,** under **Settings, Model routing**. Once on, risk decides: high-risk work is always checked, normal work when it changed files in a project, low-risk work only as a sample. You can change that for each role. Without it, bots still work together and hand results back. [What it adds](#opt-in-delegate-check-review-and-merge)
+
+### One bot or a team?
+
+| Use one bot when | Use a team when |
+| --- | --- |
+| the job is small and you will look at the result yourself | a mistake could go unseen and cost you later |
+| you want it fast and cheap | you want to hand it over and walk away |
+| | you want a model from another maker to look at it |
+
+One bot costs far less. The next part shows how much.
+
+## What it costs, measured
+
+These are our own tests, also where Hattera does worse. Prices are list prices. On a subscription you pay with your plan's limit instead.
+
+### Small jobs: one agent is cheaper
+
+| Job | Claude Code alone, Opus 5.6 | Hattera team, Opus 5.6 as lead |
+| --- | --- | --- |
+| Rename a function everywhere | $0.06 | $0.26 |
+| Add a search that ignores accents | $0.12 | $0.59 |
+| Find the cheapest way to use vouchers | $0.32 | $1.51 |
+
+A team costs **four to five times as much** here, and takes longer. Every finished run was right, on both sides, so on jobs this small the second pair of eyes bought nothing you could see. One more team run of the voucher job did not finish: it reached the test's limit of $2.
+
+### A larger app: fewer tokens, not a lower price
+
+A notebook app of seven modules and a server, built from a spec and then changed.
+
+| | Claude Code alone, Sonnet 5.6 | Team, routing off, Sonnet 5.6 | Team, routing on, two runs |
+| --- | --- | --- | --- |
+| Hidden checks | all passed | all passed | all passed |
+| Tokens | 0.87M | 10.75M | **3.51M** and **6.55M** |
+| List price | **$1.00** | $5.67 | $8.61 and $11.49 |
+
+- **Routing used 39 and 67% fewer tokens than the same team without it.** It cost more, because the strongest model did the hard part and every check. The run without routing is of an older version.
+- **What the extra money bought:** the team's reviews found three faults that the hidden checks missed and that were still in the app one agent had built alone. The cases come from the team's own reviews, so they favour the team. In a separate test of merging, the newest team runs and the single agent did equally well.
+
+### What a bot is sent before it reads your question
+
+Instructions and tools go along with every step. We cut them for one simple question:
+
+| | Before | Now | |
+| --- | --- | --- | --- |
+| Claude Code | 27,800 | 11,600 | **58% smaller** |
+| Codex | 25,200 | 15,500 | **39% smaller** |
+| OpenCode | 27,600 | 16,200 | **41% smaller** |
+| API engine | 15,800 | 7,100 | **55% smaller** |
+
+Claude Code without Hattera sends about 12,850. These are estimates of size (characters divided by four), not a bill. A bill falls by much less, because most of this text is read from a cheap cache.
+
+**What we have not shown:** all paid runs used Claude models, with one or two runs for each job. That is a direction, not proof. Teams of several makers have not been measured yet. [All figures, and what each test leaves out](docs/benchmarks.md)
+
+## How Hattera keeps the work small
+
+New since 3.2.0. Each of these removes work that added nothing to the result.
+
+- **A bot is shown what its role needs.** The rest waits in a menu it can open. Your own skills and connected apps stay.
+- **The bot that did the work fixes it first,** in the same chat, so nothing has to be read again. Only a second failure moves the work to a stronger model.
+- **Finished work is read once.** The lead gets one full report for each job. When the change is small, it is in the report.
+- **Helpers do the looking up.** They search many files and bring back a short answer, so the files stay out of the bot's own chat. They only read.
+- **"Small" does not mean "easy".** The lead rates work by what can go wrong unseen. When such work keeps coming back wrong from a model, Hattera starts it a level higher, and lowers it again when it goes well. You can undo that.
+- **The check fits the risk.** For easy work whose tests passed, the lead can be the second reader. About 1 in 10 of those still goes to another bot, to find out whether that is enough. The lead never settles high-risk work this way.
+
+All but the first need the [opt-in features](#opt-in-delegate-check-review-and-merge).
+
+### What we took from SMAT, and what we did not
+
+[SMAT](https://delicatenorman.github.io/SMAT/) (Self-Managing Agent Teams, [paper](https://arxiv.org/abs/2612.34628), December 2026) is research on teams of agents that organize themselves. Hattera is not an implementation of it. We took three ideas:
+
+| Idea in the paper | In Hattera |
+| --- | --- |
+| A team starts small and grows with the work | A bot starts with a few helpers and adds more from what their answers show |
+| Shared notes are corrected, not piled up | A question asked again replaces the old answer, and Hattera marks what was built on it |
+| The next step follows from the last one | The fix stays with the same bot until it fails again, and levels move with results |
+
+**We left out its main idea, a team without a lead.** In Hattera somebody has to answer for the result, so there is a lead, and roles stay fixed.
+
+The single record for each job follows another paper, [Handoff Debt](https://arxiv.org/abs/2606.02875): an agent that takes over work needs far fewer tokens when it is told what came before.
+
+The results in those papers are theirs. We have not repeated them, and the figures above are only our own.
 
 ## What you can do
 
@@ -141,7 +226,12 @@ flowchart TB
     class load,tidy accent
 ```
 
-How the approach compares, from each product's documentation:
+Hattera's difference is where the notes belong. They are tied to the bot, so a change of engine under it leaves them in place.
+
+<details>
+<summary>How that compares with Claude Code, Codex, Gemini CLI and Cursor</summary>
+
+From each product's documentation:
 
 | | Where memory lives | Who writes it | How you manage it |
 | --- | --- | --- | --- |
@@ -151,11 +241,13 @@ How the approach compares, from each product's documentation:
 | **Gemini CLI** | `GEMINI.md` (global, repo) and private per-project memory [4], [5] | You, and experimental Auto Memory, which only proposes patches [5] | `/memory show` [8]; review diffs in `/memory inbox` before anything is applied [5] |
 | **Cursor** | Per-project Memories, managed in Settings [6]; team rules [7] | Memories are generated in the background, with your approval [6] | Settings [6]; admins centrally manage team rules [7] |
 
-Hattera's difference is where the notes belong. They are tied to the bot, so a change of engine under it leaves them in place. The pages cited above do not describe how those tools' memory behaves across a model or engine change.
+The pages cited above do not describe how those tools' memory behaves across a model or engine change.
 
 <sub>Sources: [1] [Claude Code memory](https://code.claude.com/docs/en/memory) · [2] [Codex prompting guide](https://developers.openai.com/cookbook/examples/codex/codex_prompting_guide) · [3] [Codex configuration reference](https://developers.openai.com/codex/config-reference/) · [4] [Gemini CLI memory files](https://geminicli.com/docs/tools/memory/) · [5] [Gemini CLI Auto Memory](https://geminicli.com/docs/cli/auto-memory/) · [6] [Cursor changelog: Memories](https://cursor.com/changelog/page/16) · [7] [Cursor 2.0 changelog](https://cursor.com/changelog/2-0) · [8] [Gemini CLI memory management](https://geminicli.com/docs/cli/tutorials/memory-management/)</sub>
 
 <sub>Compared from each product's documentation on 26 December 2026. This compares documented features, not measured recall. Cursor's site now presents it as Grok Build; the cited Memories entries are from its 2025 changelog. The Gemini CLI pages carry a notice that Antigravity CLI replaced it for unpaid-tier and Google One users on 18 June 2026. Hattera's side is described in [the memory guide](docs/memory.md).</sub>
+
+</details>
 
 [1]: https://code.claude.com/docs/en/memory
 [2]: https://developers.openai.com/cookbook/examples/codex/codex_prompting_guide
@@ -166,28 +258,9 @@ Hattera's difference is where the notes belong. They are tied to the bot, so a c
 [7]: https://cursor.com/changelog/2-0
 [8]: https://geminicli.com/docs/cli/tutorials/memory-management/
 
-## What's new in this release
-
-- **One connection per app, for every engine,** and you choose which bots get it. [How it works](#connected-apps)
-- **One form for routines,** with versions, a separate step to turn them on, and a hold when something changed. [How it works](#routines)
-- **Fewer cards.** A bot's lasting change is checked and can be undone, instead of waiting for a click. [How it works](#changes-a-bot-makes-by-itself)
-- **Interruptions do not lose your work silently.** [How it works](#when-something-is-interrupted)
-- **Models by difficulty, across providers,** and results that count only when something checked them, for the [opt-in features](#opt-in-delegate-check-review-and-merge).
-
-**If you upgrade from 3.1.0:**
-
-- Your bots keep the MCP servers they could reach. Only new servers and new bots start with none.
-- A run started by a webhook now works with less: no commands, web, connected apps or bot memory, and it writes no files. It reads what came in, follows your instruction and reports in a conversation of its own.
-- Routines that are on stay on. Those a bot had turned on are listed once for you to look at.
-- If you use the opt-in features, the model tiers are replaced by five levels. Look at them once under **Settings, Model routing**.
-
-[Everything since 3.1.0](https://github.com/Msalways/hattera/compare/v3.1.0...v3.2.0)
-
-**Next:** routines that start when something happens in an app, setting those up by asking a bot, and going through many files one by one without forgetting any.
-
 ## Opt-in: delegate, check, review and merge
 
-Everything above works on a default install. The features below are off until you turn them on under **Settings, Model routing**: for everyone, or for one team of bots, whose own choice always wins. Hattera asks for a restart the first time. Turning routing off works at once.
+These features are off until you turn them on under **Settings, Model routing**: for everyone, or for one team of bots, whose own choice always wins. Hattera asks for a restart the first time. Turning routing off works at once.
 
 With it on, a lead can:
 
@@ -210,26 +283,6 @@ There are five levels: very easy, easy, normal, hard and extra hard. Each is an 
 
 Hattera counts a result as good only when a check or another bot's review passed. Work that nobody checked is marked that way.
 
-### Measured: the same team, with and without routing
-
-**The same app, with up to 67% fewer tokens.** A team of three bots (Chief, Builder, Verifier) built a web app of seven modules and a server from a spec, then changed it on request. Hidden checks scored both results. Without routing, every bot ran on Sonnet 5.6. With routing, Hattera picked the model for each job: Sonnet 5.6 or Opus 5.6 for the building, by how hard it was, and Opus 5.6 for every check.
-
-| | Routing off | Routing on, best run | Routing on, other run |
-| --- | --- | --- | --- |
-| Hidden checks passed, build and change | 27 of 27, 37 of 37 | 27 of 27, 37 of 37 | 27 of 27, 37 of 37 |
-| **All tokens** | **10.75M** | **3.51M (67% fewer)** | **6.55M (39% fewer)** |
-| Read again from the engine's cache | 9.90M | 2.73M | 5.40M |
-| New to the engine | 0.64M | 0.59M | 0.89M |
-| Written by the models | 0.21M | 0.19M | 0.26M |
-
-A routed piece of work starts in a fresh chat, so each step reads about 30% less. In the other run the lead also sent out two extra jobs over harmless review notes, 3.03M tokens. A change made since is meant to stop that. No run has measured it yet.
-
-**What the reviews caught.** In both routed runs the Builder handed in the change as done, and the check sent it back over faults in merging two people's edits. After the fixes, neither finished app gave a silently wrong result in 124,096 generated merges.
-
-**Shorter tool lists.** A bot with three plugins of 30 tools each read about 13,600 tokens of tool definitions at every step on Gemini CLI. It now reads about 5,200 (61% fewer): Hattera lists what fits and lets the bot search the rest. This is estimated from the size of recorded requests.
-
-**What this does not show.** Fewer tokens is not a lower price here: at Anthropic's list prices the routed runs come to about 1.5 and 2 times the run without routing, because Opus does the hard work and the checks. These are two runs with routing (30 and 31 December 2026) and one without (29 December, on an earlier version whose bots had shorter instructions), with Claude models only. Every setup passes all hidden checks, so they do not show which does better work. This compares the team with itself, not with Claude Code alone. [The method, all figures, and how to run it yourself](evals/live/token-bench/README.md#results)
-
 <details>
 <summary>How a delegated result moves through checks and review</summary>
 
@@ -250,6 +303,29 @@ flowchart TB
 ```
 
 </details>
+
+## What's new
+
+**Since 3.2.0:** the smaller start, fixes in the same chat, helpers, levels that learn from results, and checks that fit the risk. [How they work](#how-hattera-keeps-the-work-small)
+
+**In 3.2.0:**
+
+- **One connection per app, for every engine,** and you choose which bots get it. [How it works](#connected-apps)
+- **One form for routines,** with versions, a separate step to turn them on, and a hold when something changed. [How it works](#routines)
+- **Fewer cards.** A bot's lasting change is checked and can be undone, instead of waiting for a click. [How it works](#changes-a-bot-makes-by-itself)
+- **Interruptions do not lose your work silently.** [How it works](#when-something-is-interrupted)
+- **Models by difficulty, across providers,** and results that count only when something checked them, for the [opt-in features](#opt-in-delegate-check-review-and-merge).
+
+**If you upgrade from 3.1.0:**
+
+- Your bots keep the MCP servers they could reach. Only new servers and new bots start with none.
+- A run started by a webhook now works with less: no commands, web, connected apps or bot memory, and it writes no files. It reads what came in, follows your instruction and reports in a conversation of its own.
+- Routines that are on stay on. Those a bot had turned on are listed once for you to look at.
+- If you use the opt-in features, the model tiers are replaced by five levels. Look at them once under **Settings, Model routing**.
+
+[Everything since 3.1.0](https://github.com/Msalways/hattera/compare/v3.1.0...v3.2.0)
+
+**Next:** routines that start when something happens in an app, setting those up by asking a bot, and going through many files one by one without forgetting any.
 
 ## Engines Hattera can run
 
