@@ -6,10 +6,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DelegatedResult } from "./delegate.ts";
 import { createDelegateInternal } from "./delegate-internal.ts";
 import { startRoutingSpine, stopRoutingSpine } from "../testing/spine-with-store.ts";
-import { createHandIns, handedInWords, type HandInDeps } from "./hand-in.ts";
+import { createHandIns, ENDED_AT_HAND_IN, handedInWords, type HandInDeps } from "./hand-in.ts";
 
 const result = (more: Partial<DelegatedResult> = {}): DelegatedResult =>
   ({ status: "done", summary: "The date helper is built and tested.", artifacts: [], openQuestions: [], proposedSplit: [], ...more }) as DelegatedResult;
+
+describe("why a turn ended at its result", () => {
+  // Claude Code gives this to the model after the next request in the same
+  // chat. Read there, "this turn is over" stopped the fix it was asked for.
+  it("never says the turn it is read in is over, and sends the worker to the newer request", () => {
+    expect(ENDED_AT_HAND_IN).not.toMatch(/this turn|now over|is over|stop/i);
+    expect(ENDED_AT_HAND_IN).toMatch(/any request after that call is new work: do it now/i);
+  });
+});
 
 describe("a result in its worker's words", () => {
   it("is the summary alone when the work is done and nothing is open", () => {
