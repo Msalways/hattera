@@ -1612,10 +1612,13 @@ export function saveConfig(
   // Replace the complete template so clearing a field, file or routine
   // cannot revive an old value through the general section merge above.
   if (checkedPatch.newBotDefaults !== undefined) {
+    const heldModel = newBotDefaultsSchema.safeParse(disk.newBotDefaults).data?.profile.modelSelection !== undefined;
     disk.newBotDefaults = checkedPatch.newBotDefaults;
     if (checkedPatch.newBotDefaults.profile.modelSelection) {
       disk.defaultModelSelection = checkedPatch.newBotDefaults.profile.modelSelection;
-    } else {
+    } else if (heldModel) {
+      // Taken out of the template. One that never held a model says nothing
+      // about the default model, which setup saves without a template.
       delete disk.defaultModelSelection;
     }
   }

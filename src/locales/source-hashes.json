@@ -1849,7 +1849,11 @@
       "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c",
       "mcp.auth.codeHint": "a9cd5a4276f73f0fac503171e5385551a16ac2cc8b034b7afb5f706e8ce1b690",
       "mcp.auth.codeOpen": "6382f1a51e1034300cac73807dd35f961e9dafd86f034df7faef9ad8839944e7",
-      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e"
+      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e",
+      "mcp.bots.later": "5dc10e29c30942c7b23e4130735ea61b091b1a49f62f2dade5cd63cc159f7181",
+      "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
+      "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
+      "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83"
     },
     "es": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -3681,7 +3685,11 @@
       "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c",
       "mcp.auth.codeHint": "a9cd5a4276f73f0fac503171e5385551a16ac2cc8b034b7afb5f706e8ce1b690",
       "mcp.auth.codeOpen": "6382f1a51e1034300cac73807dd35f961e9dafd86f034df7faef9ad8839944e7",
-      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e"
+      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e",
+      "mcp.bots.later": "5dc10e29c30942c7b23e4130735ea61b091b1a49f62f2dade5cd63cc159f7181",
+      "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
+      "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
+      "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83"
     },
     "fr": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -5513,7 +5521,11 @@
       "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c",
       "mcp.auth.codeHint": "a9cd5a4276f73f0fac503171e5385551a16ac2cc8b034b7afb5f706e8ce1b690",
       "mcp.auth.codeOpen": "6382f1a51e1034300cac73807dd35f961e9dafd86f034df7faef9ad8839944e7",
-      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e"
+      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e",
+      "mcp.bots.later": "5dc10e29c30942c7b23e4130735ea61b091b1a49f62f2dade5cd63cc159f7181",
+      "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
+      "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
+      "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83"
     },
     "hi": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -7345,7 +7357,11 @@
       "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c",
       "mcp.auth.codeHint": "a9cd5a4276f73f0fac503171e5385551a16ac2cc8b034b7afb5f706e8ce1b690",
       "mcp.auth.codeOpen": "6382f1a51e1034300cac73807dd35f961e9dafd86f034df7faef9ad8839944e7",
-      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e"
+      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e",
+      "mcp.bots.later": "5dc10e29c30942c7b23e4130735ea61b091b1a49f62f2dade5cd63cc159f7181",
+      "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
+      "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
+      "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83"
     },
     "ja": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -11449,7 +11465,11 @@
       "mcp.auth.codeHint": "a9cd5a4276f73f0fac503171e5385551a16ac2cc8b034b7afb5f706e8ce1b690",
       "mcp.auth.codeOpen": "6382f1a51e1034300cac73807dd35f961e9dafd86f034df7faef9ad8839944e7",
       "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e",
-      "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c"
+      "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c",
+      "mcp.bots.later": "5dc10e29c30942c7b23e4130735ea61b091b1a49f62f2dade5cd63cc159f7181",
+      "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
+      "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
+      "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83"
     },
     "pt-br": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -13297,7 +13317,11 @@
       "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c",
       "mcp.auth.codeHint": "a9cd5a4276f73f0fac503171e5385551a16ac2cc8b034b7afb5f706e8ce1b690",
       "mcp.auth.codeOpen": "6382f1a51e1034300cac73807dd35f961e9dafd86f034df7faef9ad8839944e7",
-      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e"
+      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e",
+      "mcp.bots.later": "5dc10e29c30942c7b23e4130735ea61b091b1a49f62f2dade5cd63cc159f7181",
+      "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
+      "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
+      "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83"
     },
     "zh": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -15990,7 +16014,11 @@
       "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c",
       "mcp.auth.codeHint": "a9cd5a4276f73f0fac503171e5385551a16ac2cc8b034b7afb5f706e8ce1b690",
       "mcp.auth.codeOpen": "6382f1a51e1034300cac73807dd35f961e9dafd86f034df7faef9ad8839944e7",
-      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e"
+      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e",
+      "mcp.bots.later": "5dc10e29c30942c7b23e4130735ea61b091b1a49f62f2dade5cd63cc159f7181",
+      "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
+      "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
+      "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83"
     },
     "zh-tw": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -19877,7 +19905,11 @@
       "mcp.auth.codeHint": "a9cd5a4276f73f0fac503171e5385551a16ac2cc8b034b7afb5f706e8ce1b690",
       "mcp.auth.codeOpen": "6382f1a51e1034300cac73807dd35f961e9dafd86f034df7faef9ad8839944e7",
       "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e",
-      "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c"
+      "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c",
+      "mcp.bots.later": "5dc10e29c30942c7b23e4130735ea61b091b1a49f62f2dade5cd63cc159f7181",
+      "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
+      "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
+      "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83"
     },
     "uk": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -22184,7 +22216,11 @@
       "mcp.oauth.device": "feb49bfff33c755a397290523440b62747b3e8d05886b0786859a4d11406686c",
       "mcp.auth.codeHint": "a9cd5a4276f73f0fac503171e5385551a16ac2cc8b034b7afb5f706e8ce1b690",
       "mcp.auth.codeOpen": "6382f1a51e1034300cac73807dd35f961e9dafd86f034df7faef9ad8839944e7",
-      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e"
+      "mcp.auth.codeCopyFailed": "c5c9fef6022f613618e03565c7e3eed8c8c51643abb259c7c795df589932090e",
+      "mcp.bots.later": "5dc10e29c30942c7b23e4130735ea61b091b1a49f62f2dade5cd63cc159f7181",
+      "mcp.bots.listLater": "6981f858839fa02f163fd84972d7519e4647f5d687d1c3f492d072a70139dc1f",
+      "mcp.bots.onlyLater": "c112b8fc96093c9c2c162586cc02a35316f17431baff2ed4acafb1e3a1d21a84",
+      "mcp.bots.allowLater": "c2593a96834b595958869eeaef6420709b26e66fe55f62bc268247744d90fe83"
     }
   }
 }

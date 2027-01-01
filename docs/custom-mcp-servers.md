@@ -17,7 +17,9 @@ no app restart is needed.
 
 Every bot can use a new server, also the bots you make later. **Which bots may
 use it?** in the add form and under **Paste config** lets you leave bots out,
-and **Choose bots** on a saved server changes them later. A bot's own **Tools →
+and **Choose bots** on a saved server changes them later. **Bots you add later**
+is a choice of its own there: switch it off as well when only the bots you see
+should have the server. An archived bot keeps the servers it had. A bot's own **Tools →
 Access → MCP servers** shows and changes the same choice from the bot's side.
 Bots that the Chief of Staff makes, and imported or restored ones, start
 without servers, and a server that a bot added is given to none: choose there.
