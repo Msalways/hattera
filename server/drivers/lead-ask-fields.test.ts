@@ -44,7 +44,7 @@ describe("coordinate_bots for a lead's ask (1b-04)", () => {
     const of = (name: string) => tools.find((tool) => tool.name === name)!.inputSchema.properties;
     const said = [of("delegate").difficulty, of("route_preview").profile.properties.difficulty, of("coordinate_bots").difficulty];
     for (const difficulty of said) expect(difficulty.enum).toEqual(["hard", "normal"]);
-    expect(said[0].description).toBe("Say how hard the work is, not which model you want. Not sure: normal.\n- normal: the rest\n- hard: touches payments");
+    expect(said[0].description).toBe("Judge by what can go wrong: small is not easy. Name no model. Not sure: normal.\n- normal: the rest\n- hard: touches payments");
     expect(said.slice(1).map((difficulty) => difficulty.description)).toEqual(["As delegate's difficulty.", "As delegate's difficulty."]);
     // Without them: every level.
     const { OMB_LEVELS: _levels, ...plain } = env;
