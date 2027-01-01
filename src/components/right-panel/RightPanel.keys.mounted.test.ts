@@ -15,6 +15,7 @@ vi.mock("@/components/DesktopCapabilities", async (importOriginal) => ({
 vi.mock("./DetailsTab", () => ({ DetailsTab: () => createElement("input", { "aria-label": "field in details" }) }));
 vi.mock("./LibraryTab", () => ({ LibraryTab: () => null }));
 vi.mock("./ChangesTab", () => ({ ChangesTab: () => null }));
+vi.mock("./HelpersTab", () => ({ HelpersTab: () => null }));
 vi.mock("@/components/lazy-screens", () => ({ ComputerPanel: () => null, RemoteDesktopPanel: () => null, TerminalTab: () => createElement("p", null, "terminal body") }));
 
 const { RightPanel, usePanelToggleShortcut } = await import("./RightPanel");
@@ -123,7 +124,7 @@ describe("the Terminal tab on a phone (K4, UI-61)", () => {
     }));
     mount(createElement(RightPanel, { bot, remoteClient: false, changes, mode: "code" }), "terminal");
     expect([...host.querySelectorAll("[data-panel-tab]")].map((tab) => tab.getAttribute("data-panel-tab")))
-      .toEqual(["details", "library", "computer", "changes", "terminal"]);
+      .toEqual(["details", "library", "computer", "changes", "terminal", "helpers"]);
     const phone = host.querySelector("[data-phone-terminal]");
     expect(phone?.textContent).toContain("read only");
     expect(phone?.querySelector("[data-phone-terminal-empty]")).not.toBeNull();

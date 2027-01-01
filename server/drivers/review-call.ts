@@ -30,6 +30,8 @@ import { listPriceFor } from "../model-prices.ts";
 export const REVIEW_TIMEOUT_MS = 60_000;
 /** Far more than one verdict object needs; past it the answer is refused. */
 export const REVIEW_MAX_CHARS = 20_000;
+/** The same for a question asked through the isolated call (plainText). */
+export const PLAIN_TEXT_MAX_CHARS = 60_000;
 /** Temp folders of engine-process reviews start with this. */
 export const REVIEW_FOLDER_PREFIX = "omb-review-";
 
@@ -80,10 +82,10 @@ export async function inReviewFolder<T>(engine: string, review: (cwd: string) =>
 }
 
 /** The answer, trimmed; an empty or oversized one is an error. */
-export function reviewAnswer(text: string, engine: string): string {
+export function reviewAnswer(text: string, engine: string, maxChars = REVIEW_MAX_CHARS): string {
   const answer = text.trim();
   if (!answer) throw new Error(`${engine} review returned no answer`);
-  if (answer.length > REVIEW_MAX_CHARS) throw new Error(`${engine} review answer exceeded its limit`);
+  if (answer.length > maxChars) throw new Error(`${engine} review answer exceeded its limit`);
   return answer;
 }
 

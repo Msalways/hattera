@@ -1158,7 +1158,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         return () => listeners.delete(listener);
       },
     },
-    generateText: async (prompt, { signal, onUsage, model: named } = {}) => {
+    generateText: async (prompt, { signal: asked, onUsage, model: named, timeoutMs } = {}) => {
+      const signal = timeoutMs ? AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(asked ? [asked] : [])]) : asked;
       const model = named ?? options.generateModel?.() ?? options.models().default;
       const { text, reasoning, toolCalls } = await completeText(prompt, model, signal, onUsage);
       if (toolCalls.length) throw new ChatProtocolError("provider returned tool calls to a text-only helper");

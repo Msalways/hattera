@@ -21,6 +21,7 @@ import { roomThreadTools } from "./room-thread-tools.ts";
 import { QUOTE_RULE } from "../routing/brief-quote.ts";
 import { FOR_LEAD, MAX_DECISIONS } from "../routing/decisions.ts";
 import { levelInstruction, levelsFromEnv, LEVEL_TEXT, type OfferedLevels } from "../routing/levels.ts";
+import { HELPER_TASKS_MAX, HELPERS_AT_ONCE } from "../../shared/helpers.ts";
 import { LEVELS } from "../../shared/routing.ts";
 
 /** Which tools a turn is shown. The harness decides each of these when it
@@ -33,6 +34,7 @@ import { LEVELS } from "../../shared/routing.ts";
  * ask take the same levels and point here. */
 const difficultyProperty = (levels: OfferedLevels) => ({ type: "string", enum: LEVELS.filter((level) => levels[level] !== undefined), description: levelInstruction(levels) });
 const sameDifficulty = (levels: OfferedLevels) => ({ ...difficultyProperty(levels), description: "As delegate's difficulty." });
+const helperDifficulty = (levels: OfferedLevels) => ({ ...difficultyProperty(levels), description: "How hard the question is. Leave it out for finding and summing up, which is easy." });
 const DIFFICULTY_PROPERTY = difficultyProperty(LEVEL_TEXT);
 /** What every tool that hands out work asks for (server/routing/decisions.ts). */
 const decisionsProperty = (description: string) => ({
@@ -488,6 +490,37 @@ const toolDefinitions = (externalRuntime: boolean) => [
       additionalProperties: false,
       properties: { thread_id: { type: "string", description: "The thread id from list_threads or start_thread." } },
       required: ["thread_id"],
+    },
+  },
+  {
+    name: "run_helpers",
+    description:
+      "Ask helpers to find things out for you while you work, and get their short answers back in this call. A helper starts with your question alone, looks through files in your folder (read, search, list) or at text you give it, and answers. It cannot change, run or send anything, open web pages or see this conversation. Worth it when the looking is large and the answer small: many files, several separate questions at once, steps that build on each other. For one or two files, look yourself. Start with what you need to know first, then add tasks to the same board from what the answers show; a task asked again under its name replaces its answer. An answer is a colleague's finding, not a check of anyone's work.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        board: { type: "string", description: "The board to add to or wait for, from an earlier answer. Leave out to start one." },
+        tasks: {
+          type: "array",
+          maxItems: HELPER_TASKS_MAX,
+          description: `At most ${HELPER_TASKS_MAX} on a board, ${HELPERS_AT_ONCE} at once. Leave out, with a board, to wait for what is still at work.`,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              name: { type: "string", description: "A short name of its own on the board." },
+              question: { type: "string", description: "One question that stands by itself, with every name, path and fact it needs." },
+              form: { type: "string", description: "The form of the answer, for example: a list of path and line." },
+              files: { type: "array", items: { type: "string" }, description: "Files it certainly needs, by path in your folder: it sees them from the start." },
+              given: { type: "string", description: "Text you have and it needs." },
+              after: { type: "array", items: { type: "string" }, description: "Names of tasks whose answers it gets; it starts when they are there. Without it, it starts at once, beside the others." },
+              difficulty: helperDifficulty(LEVEL_TEXT),
+            },
+            required: ["name", "question"],
+          },
+        },
+      },
     },
   },
   {
@@ -1376,6 +1409,9 @@ function withLevels<T extends { name: string }>(tools: readonly T[], levels: Off
   return tools.map((tool) => {
     if (tool.name === "delegate") return set(tool, () => ({ difficulty: difficultyProperty(levels) }));
     if (tool.name === "route_preview") return set(tool, ({ profile }) => ({ profile: { ...profile, properties: { ...profile.properties, difficulty: sameDifficulty(levels) } } }));
+    if (tool.name === "run_helpers") {
+      return set(tool, ({ tasks }) => ({ tasks: { ...tasks, items: { ...tasks.items, properties: { ...tasks.items.properties, difficulty: helperDifficulty(levels) } } } }));
+    }
     if (tool.name === "coordinate_bots") return set(tool, ({ difficulty }) => (difficulty ? { difficulty: sameDifficulty(levels) } : {}));
     return tool;
   });
@@ -1384,11 +1420,11 @@ function withLevels<T extends { name: string }>(tools: readonly T[], levels: Off
 // The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs`, `get_run` and `integrate` (C8) only while the
 // spine is on, and `submit_result` and `propose_checks` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
 /** Tools that read or start spine runs: only while the spine is on. */
-const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate", "request_review"]);
+const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate", "request_review", "run_helpers"]);
 /** Shown to a delegated run's worker only. */
 const WORKER_ONLY_TOOLS: ReadonlySet<string> = new Set(["submit_result", "propose_checks"]);
 /** A delegated run's worker's whole set. */
-const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([...WORKER_ONLY_TOOLS, "run_checks"]);
+const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([...WORKER_ONLY_TOOLS, "run_checks", "run_helpers"]);
 
 // A review chain's steps (server/routing/review-chain.ts): only the review's
 // submit_result takes a verdict and findings, only the rework's the answers
@@ -1482,7 +1518,8 @@ function catalogTools(profile: CatalogProfile) {
     : v1;
   const ALL_TOOLS = [...definitions.map((tool) => withAskFields(tool, profile)), ...roomThreadTools(profile)];
   if (profile.delegatedRun && !profile.externalRuntime) {
-    return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name)).map((tool) => (tool.name === "submit_result" && profile.chainStep ? withChainStep(tool, profile.chainStep) : tool));
+    // A reviewer looks for itself: what a helper says is no check.
+    return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name) && !(tool.name === "run_helpers" && profile.chainStep === "review")).map((tool) => (tool.name === "submit_result" && profile.chainStep ? withChainStep(tool, profile.chainStep) : tool));
   }
   const TOOLS = ALL_TOOLS.filter((tool) => !WORKER_ONLY_TOOLS.has(tool.name) && (!SPINE_TOOLS.has(tool.name) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>

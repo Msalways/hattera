@@ -51,6 +51,7 @@ import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, t
 import { createGapRefetch } from "./gap-refetch";
 import { createServerCache, ServerCacheContext } from "./server-cache";
 import { ROUTING_HEALTH_KEY, RUNS_KEY_PREFIX } from "./routing-reads";
+import { helpersKey } from "./helpers";
 import { presenceFromList, withPresence, withToolEvent, withTurnChanges, type PanelFileFocus, type TurnChangesFrame } from "./live-v2";
 import { api, ApiError, ContractError, request } from "@/lib/api";
 import { botRoutes, type MessagePage } from "../../shared/api/bots";
@@ -3736,6 +3737,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "turn.changes":
           rawDispatch({ type: "turnChanges", frame });
+          break;
+        case "helpers.changed":
+          serverCache.invalidate((key) => key === helpersKey(frame.threadId));
           break;
         case "run.changed":
           // The runs list asks again; a burst of frames costs one request.

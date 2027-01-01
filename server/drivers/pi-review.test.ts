@@ -91,6 +91,18 @@ describe("PiDriver reviewPermission (fake CLI)", () => {
     expect(reviewFolders()).toEqual([]);
   });
 
+  it("answers a question by the same call, on the named model and with its usage", async () => {
+    const pi = await create({ FAKE_PI_ANSWER: '{"answer":"9001"}' });
+    const named = pi.models.options.map(({ id }) => id).find((id) => id !== reviewModel(pi.models))!;
+    const used: Array<{ model: string; input?: number; output?: number }> = [];
+    await expect(pi.plainText!("Which port?", { model: named, timeoutMs: 20_000, onUsage: (usage) => used.push(usage) })).resolves.toBe('{"answer":"9001"}');
+    expect(rows().filter((row) => row.setModel).map((row) => row.setModel)).toEqual([splitPiModel(named)]);
+    expect(reviewRow()!.mcpConfig).toMatchObject({ mcpServers: {}, toolScope: { allow: [] } });
+    expect(used).toHaveLength(1);
+    expect(used[0]).toMatchObject({ model: named });
+    expect(used[0]!.input).toBeGreaterThan(0);
+  });
+
   it("runs on reviewModel's pick from the catalog", async () => {
     const review = await create({ FAKE_PI_ANSWER: "ok" });
     const picked = reviewModel(review.models);

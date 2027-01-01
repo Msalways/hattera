@@ -49,7 +49,7 @@ export function workingFilesQueryRefusal(query: string): string | null {
   return null;
 }
 
-function inside(root: string, path: string): boolean {
+export function inside(root: string, path: string): boolean {
   const rel = relative(root, path);
   return rel !== "" && !rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel);
 }
@@ -144,6 +144,16 @@ export type WorkingFilesListing =
  * could not be read that way, and the caller walks instead. */
 export type WorkCopyListing = () => Promise<string[] | null>;
 
+/** Every path the folder lists, relative to `root` (its real path): git's view
+ * of it, else a walk. What is offered or read is still checked one by one. */
+export async function listedIn(root: string, options: { signal?: AbortSignal; workCopy?: WorkCopyListing | null } = {}): Promise<string[]> {
+  const fromGit = options.workCopy ? await options.workCopy() : await gitListing(root, options.signal);
+  // A cancelled git run is not "no git here": stop rather than walk.
+  options.signal?.throwIfAborted();
+  const listed = fromGit?.slice(0, WORKING_FILES_SCAN_MAX) ?? (await walkListing(root, options.signal));
+  return listed.filter(plainRelative);
+}
+
 /** The files in `folder` that match `query`, best first, at most `limit`.
  * The query must already have passed workingFilesQueryRefusal. */
 export async function listWorkingFiles(folder: string, query: string, options: { limit?: number; signal?: AbortSignal; workCopy?: WorkCopyListing | null } = {}): Promise<WorkingFilesListing> {
@@ -156,11 +166,7 @@ export async function listWorkingFiles(folder: string, query: string, options: {
   } catch {
     return { ok: false, reason: "folder_missing" };
   }
-  const fromGit = options.workCopy ? await options.workCopy() : await gitListing(root, options.signal);
-  // A cancelled git run is not "no git here": stop rather than walk.
-  options.signal?.throwIfAborted();
-  const listed = fromGit?.slice(0, WORKING_FILES_SCAN_MAX) ?? (await walkListing(root, options.signal));
-  const ranked = rankPaths(listed.filter(plainRelative), query);
+  const ranked = rankPaths(await listedIn(root, options), query);
   const files: WorkingFileEntry[] = [];
   let index = 0;
   for (; index < ranked.length && files.length < limit; index++) {

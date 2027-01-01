@@ -90,6 +90,7 @@ import { migration0110ReviewedByAnotherBot } from "./0110_reviewed_by_another_bo
 import { migration0111FindingsForLead } from "./0111_findings_for_lead.ts";
 import { migration0112Rechecks } from "./0112_rechecks.ts";
 import { migration0113LearnedLevels } from "./0113_learned_levels.ts";
+import { migration0114HelperBoards } from "./0114_helper_boards.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -180,4 +181,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0111FindingsForLead,
   migration0112Rechecks,
   migration0113LearnedLevels,
+  migration0114HelperBoards,
 ];

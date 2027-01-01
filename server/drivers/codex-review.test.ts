@@ -101,6 +101,16 @@ describe("Codex reviewPermission (fake app-server)", () => {
     expect(call("thread/start")).toMatchObject({ ephemeral: true, sandbox: "read-only", environments: [] });
   });
 
+  it("answers a question by the same call, on the named model and with its usage", async () => {
+    const codex = await create({ mode: "review-answer", environment: { FAKE_CODEX_REVIEW_ANSWER: '{"answer":"9001"}' } });
+    const named = codex.models.options.map(({ id }) => id).find((id) => id !== reviewModel(codex.models))!;
+    const used: unknown[] = [];
+    await expect(codex.plainText!("Which port?", { model: named, timeoutMs: 20_000, onUsage: (usage) => used.push(usage) })).resolves.toBe('{"answer":"9001"}');
+    expect(call("thread/start")).toMatchObject({ model: decodeCodexSelection(named).model, ephemeral: true, sandbox: "read-only", environments: [] });
+    expect(used).toEqual([{ model: named, input: 100, output: 10, cachedInput: 50 }]);
+    expect(reviewFolders()).toEqual([]);
+  });
+
   it("answers from a fresh, tool-free, ephemeral app-server with the prompt only on stdin", async () => {
     const answer = '{"decision":"deny","reason":"deletes a home folder"}';
     const codex = await create({ mode: "review-answer", environment: { FAKE_CODEX_REVIEW_ANSWER: answer } });

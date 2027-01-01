@@ -75,8 +75,10 @@ export const INTEGRATE_PATH = "/api/internal/integrate";
 export const PROPOSE_CHECKS_PATH = "/api/internal/propose-checks";
 /** request_review (0083): a lead's call only. */
 export const REQUEST_REVIEW_PATH = "/api/internal/request-review";
+/** run_helpers (helpers/service.ts). */
+export const HELPERS_PATH = "/api/internal/helpers";
 /** The routes a delegated run's worker may call. */
-export const DELEGATED_RUN_PATHS: ReadonlySet<string> = new Set([DELEGATED_RESULT_PATH, RUN_CHECKS_PATH, PROPOSE_CHECKS_PATH]);
+export const DELEGATED_RUN_PATHS: ReadonlySet<string> = new Set([DELEGATED_RESULT_PATH, RUN_CHECKS_PATH, PROPOSE_CHECKS_PATH, HELPERS_PATH]);
 
 /** The owner's workspace notices, each delivered as it is written: Needs
  * you shows a delivered notice, and the same key twice is one notice. */

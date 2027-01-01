@@ -2688,6 +2688,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }),
             } : {}),
             options,
+            ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
             ...(review ? { purpose: "review", timeoutMs: REVIEW_TIMEOUT_MS, maxChars: REVIEW_MAX_CHARS } : {}),
           });
         };

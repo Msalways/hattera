@@ -39,11 +39,13 @@ import type {
   SendTurnInput,
   StdioMcpSpec,
   SteerOutcome,
+  TextGenerationOptions,
+  TextGenerationUsage,
 } from "../contracts.ts";
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
-import { inReviewFolder, REVIEW_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
+import { inReviewFolder, PLAIN_TEXT_MAX_CHARS, REVIEW_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
 import { augmentedPath, splitCliString } from "../env-path.ts";
 import { awakeLimit } from "../awake-limit.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
@@ -555,8 +557,17 @@ export interface CodexReviewLaunch {
   shellExclusions: readonly string[];
 }
 
-/** One isolated, tool-free review turn on a fresh app-server. */
-function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: AbortSignal): Promise<string> {
+/** What a question may have that a review does not: more time, a longer answer
+ * and its usage reported. */
+interface CodexTextLimits {
+  timeoutMs?: number;
+  maxChars?: number;
+  onUsage?: (usage: Omit<TextGenerationUsage, "model">) => void;
+}
+
+/** One isolated, tool-free turn on a fresh app-server: a review, or a question. */
+function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: AbortSignal, limits: CodexTextLimits = {}): Promise<string> {
+  const maxChars = limits.maxChars ?? REVIEW_MAX_CHARS;
   if (signal?.aborted) return Promise.reject(reviewAborted(CODEX_REVIEW_ENGINE));
   return inReviewFolder(CODEX_REVIEW_ENGINE, (cwd) => new Promise<string>((resolve, reject) => {
     const child = spawnCli(launch.cli, launch.args, { cwd, env: launch.env, stdio: ["pipe", "pipe", "pipe"] });
@@ -567,6 +578,7 @@ function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: Abor
     let finalText = "";
     let streamed = "";
     let lastError = "";
+    let used: Omit<TextGenerationUsage, "model"> | undefined;
     let stderr = "";
     let stdoutBytes = 0;
     let settled = false;
@@ -592,15 +604,16 @@ function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: Abor
       void grace.then(() => killCliTree(child)).then((stopped) => {
         for (const entry of pending.values()) entry.reject(new Error(`${CODEX_REVIEW_ENGINE} review ended`));
         pending.clear();
+        if (used) limits.onUsage?.(used);
         if (!stopped) return reject(new Error(`${CODEX_REVIEW_ENGINE} review process did not stop`));
         if (error) return reject(error);
-        try { resolve(reviewAnswer(finalText || streamed, CODEX_REVIEW_ENGINE)); } catch (refused) { reject(refused as Error); }
+        try { resolve(reviewAnswer(finalText || streamed, CODEX_REVIEW_ENGINE, maxChars)); } catch (refused) { reject(refused as Error); }
       });
     };
     const fail = (message: string, interruptFirst = false) => finish(new Error(`${CODEX_REVIEW_ENGINE} review ${message}`), interruptFirst);
     const onAbort = () => finish(reviewAborted(CODEX_REVIEW_ENGINE));
     signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => fail("timed out"), REVIEW_TIMEOUT_MS);
+    const timer = setTimeout(() => fail("timed out"), limits.timeoutMs ?? REVIEW_TIMEOUT_MS);
     if (typeof timer.unref === "function") timer.unref();
 
     const handle = (msg: any) => {
@@ -636,7 +649,13 @@ function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: Abor
       if (!threadId || p.threadId !== threadId) return;
       if (msg.method === "item/agentMessage/delta" && typeof p.delta === "string") {
         streamed += p.delta;
-        if (streamed.length > REVIEW_MAX_CHARS) fail("answer exceeded its limit");
+        if (streamed.length > maxChars) fail("answer exceeded its limit");
+      } else if (msg.method === "thread/tokenUsage/updated") {
+        // The thread is this one turn's, so its total is the turn's.
+        const total = p.tokenUsage?.total;
+        const counts = total && tokenUsage(total.inputTokens, total.outputTokens);
+        const cached = tokenCount(total?.cachedInputTokens);
+        if (counts) used = { input: counts.input, output: counts.output, ...(cached === undefined ? {} : { cachedInput: cached }) };
       } else if (msg.method === "error" && p.willRetry !== true) {
         const error = p.error && typeof p.error === "object" ? p.error : { message: p.message };
         if (typeof error.message === "string" && error.message) lastError = error.message;
@@ -2596,7 +2615,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   /** Reviews in flight; sign-out and dispose wait for their processes. */
   const reviews = new Set<{ stop: AbortController; done: Promise<unknown> }>();
   const stopReviews = () => Promise.all([...reviews].map((review) => { review.stop.abort(); return review.done; }));
-  const reviewPermission = async (prompt: string, signal?: AbortSignal): Promise<string> => {
+  const reviewPermission = (prompt: string, signal?: AbortSignal): Promise<string> => isolatedText(prompt, signal);
+  const plainText = (prompt: string, options: TextGenerationOptions = {}): Promise<string> => isolatedText(prompt, options.signal, options);
+  const isolatedText = async (prompt: string, signal?: AbortSignal, question?: TextGenerationOptions): Promise<string> => {
     if (signal?.aborted) throw reviewAborted(CODEX_REVIEW_ENGINE);
     if (startupModelRefresh) await startupModelRefresh;
     const generation = planGeneration;
@@ -2612,7 +2633,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       await refreshModels();
       assertCurrent();
     }
-    const model = reviewModel(models);
+    const model = question?.model ?? reviewModel(models);
     if (planAuth) {
       if (!model || !models.options.some((option) => option.id === model)) throw new Error(PLAN_MODEL_UNAVAILABLE);
       mkdirSync(join(planDirectory, "codex"), { recursive: true, mode: 0o700 });
@@ -2635,7 +2656,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       model: selection.model || null,
       modelProvider: selection.modelProvider,
       shellExclusions: plan ? ["OPENMAUSBOT_CHATGPT_TOKEN"] : [],
-    }, prompt, stop.signal);
+    }, prompt, stop.signal, question ? {
+      maxChars: PLAIN_TEXT_MAX_CHARS,
+      ...(question.timeoutMs ? { timeoutMs: question.timeoutMs } : {}),
+      ...(question.onUsage ? { onUsage: (usage) => question.onUsage!({ model, ...usage }) } : {}),
+    } : {});
     const review = { stop, done: done.catch(() => undefined) };
     reviews.add(review);
     try {
@@ -2760,6 +2785,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     snapshot,
     usesOwnSignIn: (model) => !ownLogin || onOfficialProvider(model),
     reviewPermission,
+    plainText,
     adapter: {
       provider: DRIVER_KIND,
       capabilities: {

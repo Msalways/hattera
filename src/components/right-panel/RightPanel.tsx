@@ -13,7 +13,7 @@
 // UI-60: the phone sheet has peek, half and full heights (drag or tap its
 // handle, arrow keys on it), kept on this device across reloads; Details
 // rows open as their own pages there (DetailsTab).
-import { BookOpen, Info, Monitor, SquareTerminal, X, GitCompareArrows, type LucideIcon } from "lucide-react";
+import { BookOpen, Info, Monitor, SquareTerminal, Users, X, GitCompareArrows, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { Bot } from "@/state/store";
 import { useAppSelector, useStoreActions } from "@/state/app-store";
@@ -33,6 +33,7 @@ import type { LocaleKey } from "@/locales";
 import { DetailsTab } from "./DetailsTab";
 import { LibraryTab } from "./LibraryTab";
 import { ChangesTab } from "./ChangesTab";
+import { HelpersTab } from "./HelpersTab";
 import { PhoneTerminal } from "@/components/phone/PhoneTerminal";
 
 const TAB_META: Record<PanelTab, { icon: LucideIcon; label: LocaleKey }> = {
@@ -41,6 +42,7 @@ const TAB_META: Record<PanelTab, { icon: LucideIcon; label: LocaleKey }> = {
   computer: { icon: Monitor, label: "panel.tab.computer" },
   changes: { icon: GitCompareArrows, label: "panel.tab.changes" },
   terminal: { icon: SquareTerminal, label: "panel.tab.terminal" },
+  helpers: { icon: Users, label: "panel.tab.helpers" },
 };
 
 // The laptop frame is `lg:max-[1440px]:` (from 1024 up to the wide frame).
@@ -234,6 +236,8 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
             <ChangesTab key={`changes:${bot.threadId}`} bot={bot} state={changes.state} reload={changes.reload} />
           ) : tab === "library" ? (
             <LibraryTab key={`library:${bot.id}`} bot={bot} />
+          ) : tab === "helpers" ? (
+            <HelpersTab key={`helpers:${bot.threadId}`} bot={bot} />
           ) : tab === "terminal" ? (
             phone ? <PhoneTerminal key={`terminal:${bot.threadId}`} bot={bot} /> : <TerminalTab key={`terminal:${bot.threadId}`} bot={bot} />
           ) : remoteClient ? (
