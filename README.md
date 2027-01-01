@@ -79,7 +79,7 @@ This part is off until you want it, because it costs more.
 - **Your data** is in `~/.hattera`. An older `~/.openmausbot` is used as it is. Folders for coding jobs are in `~/Hattera/worktrees`, and on Windows in `%LOCALAPPDATA%\Hattera\wt`.
 - **API keys you enter** are in `config.json` in that folder, as plain text that only your user can read on macOS and Linux. Sign-ins of a CLI stay with that CLI.
 - **What you send to a bot goes to that bot's provider,** as it does when you use the provider directly.
-- **Usage statistics are off** until you turn them on in Settings.
+- **Hattera sends no usage statistics.**
 - Hattera fetches a public list of models and prices from models.dev about twice a day.
 
 <details>
