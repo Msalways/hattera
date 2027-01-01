@@ -17,7 +17,11 @@ import { connectorServiceAccess, isConnectorToolGrantShape } from "@/lib/connect
 import { BotAvatar } from "./Avatar";
 import { SidebarPopoverMenu } from "./SidebarPopoverMenu";
 import { CATEGORY_SECTION_SIZE, catalogSections, inCategory, rankCategories } from "@/lib/app-catalog";
+import { DIRECT_APPS, directAppBySlug, directServerOf, isDirectConnected } from "@/lib/direct-apps";
+import { isRemoteMcpListing, useMcpConnections } from "@/lib/use-mcp-connections";
+import { DirectAppCard } from "./DirectAppCard";
 import { McpServersPanel } from "./McpServersPanel";
+import { WhopIcon } from "./WhopIcon";
 
 export interface ToolkitCard {
   slug: string;
@@ -298,6 +302,18 @@ export type AppsFilter = "all" | "connected" | "mcp";
  * "Show all" button. */
 export const APPS_PREVIEW_COUNT = 48;
 
+/** The marketplace's cards, and one for each app that connects directly and is
+ * not among them: such an app is there whatever the marketplace answers. */
+export function withDirectApps(cards: readonly ToolkitCard[]): ToolkitCard[] {
+  const known = new Set(cards.map((card) => card.slug));
+  return [
+    ...DIRECT_APPS.filter((app) => !known.has(app.slug)).map((app) => ({
+      slug: app.slug, label: app.label, blurb: app.blurbKey ? t(app.blurbKey) : app.blurb, logo: null, domain: app.domain, categories: app.categories,
+    })),
+    ...cards,
+  ];
+}
+
 /** A "used by" bot avatar, drawn inside its 20px ring (size-5). The farthest
  * any mascot body reaches from the centre is 0.55 of its box (the shield; a
  * cursor's tip is 0.54), so at 16px every shape stays a pixel clear of the
@@ -367,11 +383,12 @@ export function PluginsPanel() {
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<"marketplace" | "connected">("marketplace");
   const [showAllApps, setShowAllApps] = useState(false);
-  const [whopConnected, setWhopConnected] = useState<boolean | null>(null);
-  const [whopRefresh, setWhopRefresh] = useState(0);
   // a marketplace category the list is narrowed to (null: every app)
   const [category, setCategory] = useState<string | null>(null);
   const [catalogProblem, setCatalogProblem] = useState<string | null>(null);
+  /** apps that connect directly, where the person asked for Composio instead */
+  const [throughComposio, setThroughComposio] = useState<string[]>([]);
+  const connections = useMcpConnections();
 
   const pollTimers = useRef(new Map<string, ReturnType<typeof setInterval>>());
   const statusGenerations = useRef(new Map<string, number>());
@@ -633,20 +650,39 @@ export function PluginsPanel() {
       .finally(() => setBusySlug(null));
   };
 
-  const matching = (cards ?? []).filter(
+  const allCards = withDirectApps(cards ?? []);
+  const matching = allCards.filter(
     (c) => !search || `${c.label} ${c.slug} ${c.blurb}`.toLowerCase().includes(search.toLowerCase()),
   );
-  const isConnected = (slug: string) => Boolean(status[slug]?.connected || status[slug]?.accounts?.length);
+  const directServer = (slug: string) => {
+    const app = directAppBySlug(slug);
+    return app && directServerOf(connections.servers?.filter(isRemoteMcpListing) ?? null, app);
+  };
+  const offeredByComposio = (slug: string) => cards?.some((card) => card.slug === slug && !card.noAuth && !managedConnectorUnavailableReason(mode, slug)) ?? false;
+  const directlyConnected = (slug: string) => {
+    const server = directServer(slug);
+    return Boolean(server && isDirectConnected(server));
+  };
+  const hasComposioAccount = (slug: string) => Boolean(status[slug]?.connected || status[slug]?.accounts?.length);
+  const isConnected = (slug: string) => hasComposioAccount(slug) || directlyConnected(slug);
+  /** Which of its two cards an app has. Whoever connected it through Composio, or
+   * is in the middle of that, keeps that card. */
+  const connectsDirectly = (slug: string) => directAppBySlug(slug) !== undefined
+    && !hasComposioAccount(slug) && !status[slug]?.pending && !throughComposio.includes(slug);
   const filter: AppsFilter = surface === "mcp" ? "mcp" : tab === "connected" ? "connected" : "all";
-  const whopMatches = !search || `whop ${t("whop.description")}`.toLowerCase().includes(search.toLowerCase().trim());
-  const showWhop = whopMatches && (filter === "all" || (filter === "connected" && whopConnected !== false));
   // Connected apps lead the grid, so the ones you use are never a scroll away.
+  // After them come the apps that connect right here, with nothing to set up first.
+  const rank = (slug: string) => (isConnected(slug) ? 2 : connectsDirectly(slug) ? 1 : 0);
   const visible = (filter === "connected" ? matching.filter((card) => isConnected(card.slug)) : matching)
     .map((card, index) => ({ card, index }))
-    .sort((a, b) => Number(isConnected(b.card.slug)) - Number(isConnected(a.card.slug)) || a.index - b.index)
+    .sort((a, b) => rank(b.card.slug) - rank(a.card.slug) || a.index - b.index)
     .map(({ card }) => card);
-  const connectedCount = Object.values(status).filter((service) => service.connected || service.accounts?.length).length + Number(whopConnected === true);
-  const connectedEmptyCopy = connectedInventoryCopy(inventoryPhase);
+  const connectedCount = new Set([...Object.keys(status), ...DIRECT_APPS.map((app) => app.slug)].filter(isConnected)).size;
+  // Nothing is missing before both lists were read.
+  const connectedPhase = connections.servers !== null ? inventoryPhase : connections.error ? "error" : "loading";
+  const connectedEmptyCopy = connectedInventoryCopy(connectedPhase);
+  // A server its app's card speaks for is not listed a second time below.
+  const shownOnCards = new Set(visible.filter((card) => connectsDirectly(card.slug)).flatMap((card) => directServer(card.slug)?.name ?? []));
   const close = () => dispatch({ type: "togglePlugins", open: false });
   // Only worth saying once an app is actually connected and reachable.
   const setupNotice = connectorSetupNotice({ configured, stale, setup, remoteClient });
@@ -666,7 +702,7 @@ export function PluginsPanel() {
 
   // Category pills, most used first. The selected one stays in view even
   // when it ranks under More.
-  const ranked = rankCategories(cards ?? []);
+  const ranked = rankCategories(cards === null ? [] : allCards);
   const moreCategories = ranked.more;
   const categoryInMore = category !== null && moreCategories.includes(category);
   const inCategoryView = filter === "all" && category !== null;
@@ -675,10 +711,10 @@ export function PluginsPanel() {
   const sectioned = filter === "all" && !search && category === null;
   const sections = sectioned ? catalogSections(visible, isConnected, ranked.inline) : [];
   const allSection = sections.find((section) => section.kind === "all");
-  const allCards = sectioned ? allSection?.cards ?? [] : categoryCards;
-  const allCapped = sectioned && !showAllApps && allCards.length > APPS_PREVIEW_COUNT;
-  const allShown = allCapped ? allCards.slice(0, APPS_PREVIEW_COUNT) : allCards;
-  const connectedCards = (cards ?? []).filter((card) => isConnected(card.slug));
+  const listCards = sectioned ? allSection?.cards ?? [] : categoryCards;
+  const allCapped = sectioned && !showAllApps && listCards.length > APPS_PREVIEW_COUNT;
+  const allShown = allCapped ? listCards.slice(0, APPS_PREVIEW_COUNT) : listCards;
+  const connectedCards = allCards.filter((card) => isConnected(card.slug));
   const pickCategory = (next: string | null) => {
     setCategory(next);
     setTab("marketplace");
@@ -743,7 +779,7 @@ export function PluginsPanel() {
                 <ChevronRight size={14} aria-hidden="true" className="shrink-0 rtl:-scale-x-100" />
               </button>
               <button
-                onClick={() => { setWhopRefresh((value) => value + 1); void loadConnectionInventory(true); }}
+                onClick={() => { if (connections.busy === null && connections.signingIn === null) void connections.load(); void loadConnectionInventory(true); }}
                 disabled={refreshing}
                 className="flex size-8 items-center justify-center rounded-full text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-50"
                 title={t("connectors.refreshTitle")}
@@ -844,7 +880,7 @@ export function PluginsPanel() {
                 setupNotice.tone === "warning" ? "bg-warning/10 text-warning" : "bg-control/50 text-ink-secondary",
               )}
             >
-              {t(whopConnected ? "whop.otherAppsSetup" : setupNotice.key)}{" "}
+              {t(setupNotice.key)}{" "}
               <button
                 className={cn(
                   "font-medium underline underline-offset-2",
@@ -940,11 +976,11 @@ export function PluginsPanel() {
                           onClick={() => setShowAllApps(true)}
                           className={cn(pill, "bg-control/70 px-4 text-ink hover:bg-raised-hover")}
                         >
-                          {t("apps.showAll", { count: allCards.length.toLocaleString() })}
+                          {t("apps.showAll", { count: listCards.length.toLocaleString() })}
                         </button>
                       </div>
                     )}
-                    {cards !== null && allShown.length === 0 && !(showWhop && !inCategoryView) && sections.length <= 1 && (
+                    {cards !== null && allShown.length === 0 && sections.length <= 1 && (
                       <div className="flex min-h-40 flex-col items-center justify-center text-center">
                         <div className="text-[14px] font-medium text-ink">
                           {filter === "connected" ? connectedEmptyCopy.title : t("connectors.noAppsFound")}
@@ -952,11 +988,11 @@ export function PluginsPanel() {
                         <div className="mt-1 text-[12.5px] text-ink-secondary">
                           {filter === "connected" ? connectedEmptyCopy.description : t("connectors.tryDifferentSearch")}
                         </div>
-                        {filter === "connected" && inventoryPhase === "error" && (
+                        {filter === "connected" && connectedPhase === "error" && (
                           <button
                             type="button"
                             disabled={refreshing}
-                            onClick={() => void loadConnectionInventory(true)}
+                            onClick={() => { if (connections.servers === null) void connections.load(); void loadConnectionInventory(true); }}
                             className={cn(pill, "mt-4 bg-raised text-ink hover:bg-raised-hover disabled:opacity-50")}
                           >
                             <RefreshCw size={14} className={cn(refreshing && "animate-spin")} />
@@ -968,11 +1004,6 @@ export function PluginsPanel() {
                   </>
                 )}
               >
-                {/* Whop is its own sign-in, not a Composio app: it stays mounted in
-                    the main list whichever chip is chosen, hidden where it does not belong. */}
-                <div className={showWhop && !inCategoryView ? "contents" : "hidden"}>
-                  <McpServersPanel whopCard refreshKey={whopRefresh} onWhopConnection={setWhopConnected} />
-                </div>
                 {allShown.map((card) => renderTile(card))}
               </AppsSection>
             </div>
@@ -980,7 +1011,7 @@ export function PluginsPanel() {
 
           {filter !== "connected" && category === null && (
             <div className={cn(filter === "all" && "mt-8 border-t border-hairline/30 pt-6", filter === "mcp" && "pt-1")}>
-              <McpServersPanel embedded hideWhop={filter === "all"} />
+              <McpServersPanel embedded connections={connections} hidden={filter === "all" ? shownOnCards : undefined} />
             </div>
           )}
         </div>
@@ -989,6 +1020,25 @@ export function PluginsPanel() {
   );
 
   function renderTile(card: ToolkitCard) {
+    const direct = directAppBySlug(card.slug);
+    if (direct && connectsDirectly(card.slug)) {
+      return (
+        <DirectAppCard
+          key={card.slug}
+          app={direct}
+          icon={direct.slug === "whop" ? <WhopIcon /> : <ServiceIcon card={card} className="size-10 shrink-0 rounded-[10px]" />}
+          connections={connections}
+          otherWay={configured && inventoryPhase === "ready" && offeredByComposio(card.slug) ? {
+            label: t("directApp.useComposio"),
+            onClick: () => {
+              setThroughComposio((current) => [...current, card.slug]);
+              setAliasSlug(card.slug);
+              setAliasDraft("");
+            },
+          } : undefined}
+        />
+      );
+    }
     const serviceStatus = status[card.slug];
     const failed = serviceStatus?.status && /^(expired|failed)$/i.test(serviceStatus.status);
     const pending = serviceStatus?.pending && !failed;

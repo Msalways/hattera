@@ -22,23 +22,35 @@ MCP servers** shows and changes the same choice from the bot's side.
 
 Tokens for URL servers go in headers, never in the address.
 
-### Whop
+### Apps that connect directly
 
-In Plugins, find **Whop** alongside Gmail, Slack and the other apps and click **Connect**. The built-in card
-uses Whop's official hosted MCP endpoint and opens Whop's browser sign-in;
-no API key, local CLI or Composio connection is needed. After successful
-sign-in and tool discovery it enables the connection. A cancelled or failed
-first setup remains off and can be retried without adding another server.
+**Notion, Linear, Sentry, Jira, Todoist and Whop** have a working **Connect**
+button under **Plugins**, with nothing to set up first: no API key, no command
+line tool and no Composio account. Hattera uses the app's own hosted MCP server
+and opens the app's sign-in in your browser. After you approve, it lists the
+app's tools once and then switches the connection on. A first setup that was
+cancelled or failed stays off, and **Connect** tries again with the same entry.
 
-Once Whop is connected, **Choose bots** on its card says which bots may use it.
-No bot can until you choose one, and a bot's next task uses the choice. Whop also appears in the **Connected** filter. **Disconnect** disables the connection and signs out;
-the saved entry remains available to reconnect. Existing custom Whop entries
-at the official HTTP endpoint are recognized rather than replaced.
+Once an app is connected, **Choose bots** on its card says which bots may use it.
+No bot can until you choose one, and a bot's next task uses the choice. The app
+also appears in the **Connected** filter. **Disconnect** switches the connection
+off and signs out; the entry stays, so you can connect again. A server you added
+yourself at the app's official address is recognized rather than added twice,
+whatever you named it.
 
-Whop currently requests admin access across businesses your Whop account can
-manage, and its own consequential-action confirmations still apply. See the
+If you use Composio, an app you connected through it keeps that card, and **Use
+Composio for this app** on the other cards offers that way instead.
+
+The list is [`src/lib/direct-apps.ts`](../src/lib/direct-apps.ts). An app can be
+on it when its server lets Hattera register itself for the sign-in. GitHub,
+Slack and Gmail do not; until Hattera has another way in, they need their own
+token or registered app (below) or Composio.
+
+Jira's sign-in is Atlassian's: which of its products and sites a bot can reach
+is what you approve there. Whop currently requests admin access across
+businesses your Whop account can manage, and its own consequential-action
+confirmations still apply. See the
 [official Whop MCP documentation](https://github.com/whopio/whop-mcp-server).
-This is an optional connected tool, not a change to OMB's subscription billing.
 
 ### Servers that ask you to sign in
 

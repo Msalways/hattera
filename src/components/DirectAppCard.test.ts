@@ -1,0 +1,249 @@
+// @vitest-environment happy-dom
+// Connecting an app from its card: it is added, the sign-in succeeds, its tools
+// are listed once, and only then it is switched on. The same for every app that
+// connects directly, so each of them is run through it.
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { DIRECT_APPS, type DirectApp } from "@/lib/direct-apps";
+import { setLocale } from "@/lib/i18n";
+
+const fixture = vi.hoisted(() => ({
+  api: vi.fn(),
+  runMcpSignIn: vi.fn(),
+  config: null as unknown,
+}));
+vi.mock("@/state/store", () => ({
+  api: fixture.api,
+  useStore: () => ({ state: { config: fixture.config, bots: [] }, dispatch: vi.fn() }),
+}));
+vi.mock("@/lib/mcp-sign-in", async (original) => ({
+  ...(await original<typeof import("@/lib/mcp-sign-in")>()),
+  runMcpSignIn: fixture.runMcpSignIn,
+}));
+vi.mock("@/lib/app-links", () => ({ openExternalLink: vi.fn(async () => {}) }));
+vi.mock("@/lib/mcp-servers", async (original) => ({ ...(await original<typeof import("@/lib/mcp-servers")>()), updateMcpServers: vi.fn() }));
+
+import { useMcpConnections } from "@/lib/use-mcp-connections";
+import { DirectAppCard } from "./DirectAppCard";
+import { McpServersPanel } from "./McpServersPanel";
+
+type Saved = { name: string; type: string; url: string; headerKeys: string[]; enabled: boolean; auth?: string };
+const saved = (app: DirectApp, extra: Partial<Saved> = {}): Saved => ({ name: app.slug, type: "http", url: app.url, headerKeys: [], enabled: false, ...extra });
+const SIGNED_IN = { phase: "succeeded", flowId: "00000000-0000-4000-8000-000000000000", authorizationUrl: null };
+const [first, second] = [DIRECT_APPS[1]!, DIRECT_APPS[2]!];
+
+let host: HTMLDivElement;
+let root: Root;
+/** what the installation has saved, changed by the requests below */
+let list: Saved[];
+let addRefusal: string | null;
+let testRequest: { resolve: (value: unknown) => void; signal?: AbortSignal } | null;
+
+const settle = () => act(async () => { for (let turn = 0; turn < 8; turn += 1) await Promise.resolve(); });
+const cards = (app: DirectApp) => [...host.querySelectorAll<HTMLElement>(`[data-app-tile="${app.slug}"]`)];
+const button = (app: DirectApp, label: string) => [...cards(app)[0]!.querySelectorAll("button")].find((element) => element.textContent?.trim() === label)!;
+const alerts = (app: DirectApp) => [...cards(app)[0]!.querySelectorAll('[role="alert"]')].map((element) => element.textContent);
+const requests = (method: string) => fixture.api.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === method)
+  .map(([path, init]) => [path, (init as RequestInit).body ? JSON.parse(String((init as RequestInit).body)) : undefined]);
+
+/** One state for all cards, as on the Apps page; `shown` may name an app twice. */
+function Page({ shown }: { shown: DirectApp[] }) {
+  const connections = useMcpConnections();
+  return createElement("div", null, shown.map((app, index) => createElement(DirectAppCard, { key: index, app, icon: null, connections })));
+}
+async function open(...shown: DirectApp[]) {
+  await act(async () => root.render(createElement(Page, { shown })));
+  await settle();
+}
+const press = async (app: DirectApp, label: string) => { await act(async () => button(app, label).click()); await settle(); };
+const answer = async (value: unknown) => { await act(async () => testRequest!.resolve(value)); await settle(); };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  setLocale("en");
+  list = [];
+  addRefusal = null;
+  testRequest = null;
+  fixture.config = null;
+  fixture.runMcpSignIn.mockImplementation(async (name: string) => {
+    list = list.map((server) => (server.name === name ? { ...server, auth: "signed-in" } : server));
+    return SIGNED_IN;
+  });
+  fixture.api.mockImplementation(async (path: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (path === "/api/mcp/servers" && !init) return { servers: list };
+    if (path === "/api/mcp/servers" && init?.method === "POST") {
+      if (addRefusal) throw new Error(addRefusal);
+      list = [...list, { headerKeys: [], ...body }];
+      return { servers: list };
+    }
+    const [, name, action] = /^\/api\/mcp\/servers\/([\w-]+)(?:\/(test|sign-out))?$/.exec(path) ?? [];
+    if (action === "test") {
+      return new Promise((resolve, reject) => {
+        testRequest = { resolve, signal: init?.signal ?? undefined };
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      });
+    }
+    if (action === "sign-out") list = list.map((server) => (server.name === name ? { ...server, auth: "needs-sign-in" } : server));
+    else if (init?.method === "PATCH") list = list.map((server) => (server.name === name ? { ...server, ...body } : server));
+    else throw new Error(`unexpected ${init?.method ?? "GET"} ${path}`);
+    return { servers: list };
+  });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+describe.each(DIRECT_APPS.map((app) => [app.label, app] as const))("Connecting %s from its card", (label, app) => {
+  it("adds it switched off and for no bot, signs in, lists its tools and only then switches it on", async () => {
+    await open(app);
+    expect(button(app, "Connect").getAttribute("aria-label")).toBe(`Connect ${label}`);
+    await press(app, "Connect");
+    expect(requests("POST")[0]).toEqual(["/api/mcp/servers", { name: app.slug, type: "http", url: app.url, enabled: false }]);
+    expect(fixture.runMcpSignIn.mock.calls[0]![0]).toBe(app.slug);
+    expect(cards(app)[0]!.querySelector('[role="status"]')?.textContent).toContain(`Signed in. Loading ${label}’s tools…`);
+    expect(cards(app)[0]!.textContent).not.toContain("Waiting");
+    expect(button(app, "Cancel")).toBeTruthy();
+    expect(requests("PATCH")).toEqual([]);
+
+    await answer({ ok: true, tools: [{ name: "search" }] });
+    expect(requests("PATCH")).toEqual([[`/api/mcp/servers/${app.slug}`, { enabled: true }]]);
+    expect(button(app, "Disconnect").getAttribute("aria-label")).toBe(`Disconnect ${label}`);
+    expect(alerts(app)).toEqual([]);
+  });
+
+  it("says in one line why the tools could not be loaded, and stays off", async () => {
+    await open(app);
+    for (const [answered, reason] of [
+      [() => ({ ok: false, error: "The server did not answer in time." }), "The server did not answer in time."],
+      // the test itself refused, and a proxy's reason that has no period of its own
+      [() => Promise.reject(new Error("Two MCP connection tests are already running.")), "Two MCP connection tests are already running."],
+      [() => Promise.reject(new Error("504 Gateway Timeout")), "504 Gateway Timeout."],
+    ] as const) {
+      await press(app, "Connect");
+      await answer(answered());
+      expect(alerts(app)).toEqual([`Signed in, but ${label}’s tools could not be loaded: ${reason} Please connect again to retry.`]);
+    }
+    expect(requests("PATCH")).toEqual([]);
+    // every retry used the entry that was there
+    expect(list).toHaveLength(1);
+  });
+
+  it("closes the request when the person cancels", async () => {
+    await open(app);
+    await press(app, "Connect");
+    expect(testRequest?.signal?.aborted).toBe(false);
+    await press(app, "Cancel");
+    expect(testRequest?.signal?.aborted).toBe(true);
+    expect(alerts(app)).toEqual([]);
+    expect(list[0]!.enabled).toBe(false);
+  });
+});
+
+describe("App cards that share one page", () => {
+  it("shows one sign-in on every card of its app, each with a field of its own, and lets no second one start", async () => {
+    fixture.runMcpSignIn.mockImplementation((_name, deps) => {
+      deps.onStarted({ phase: "waiting", flowId: SIGNED_IN.flowId, authorizationUrl: "https://app.example/authorize", pasteBack: true }, () => {});
+      return new Promise(() => {});
+    });
+    await open(first, second, first);
+    await press(first, "Connect");
+    const fields = cards(first).map((card) => card.querySelector<HTMLInputElement>('input[type="text"]')!.id);
+    expect(new Set(fields).size).toBe(2);
+    expect(cards(second)[0]!.querySelector("input")).toBeNull();
+    expect(button(second, "Connect").disabled).toBe(true);
+  });
+
+  it("says what went wrong on the card it went wrong on, and Connect tries again", async () => {
+    await open(first, second);
+    addRefusal = "You can add at most 20 MCP servers.";
+    await press(first, "Connect");
+    expect(alerts(first)).toEqual(["You can add at most 20 MCP servers."]);
+    expect(alerts(second)).toEqual([]);
+    expect(fixture.runMcpSignIn).not.toHaveBeenCalled();
+    addRefusal = null;
+    await press(first, "Connect");
+    expect(alerts(first)).toEqual([]);
+    expect(fixture.runMcpSignIn).toHaveBeenCalledOnce();
+  });
+
+  it("leaves an unrelated server with the app's name alone", async () => {
+    list = [saved(first, { url: "https://unrelated.example/mcp", enabled: true })];
+    await open(first);
+    await press(first, "Connect");
+    expect(requests("POST")[0]![1]).toMatchObject({ name: `${first.slug}-2`, url: first.url });
+  });
+
+  it("uses a key the person gave it: no sign-in, one check, then on", async () => {
+    list = [saved(first, { name: "mine", headerKeys: ["Authorization"] })];
+    await open(first);
+    await press(first, "Connect");
+    await answer({ ok: true });
+    expect(fixture.runMcpSignIn).not.toHaveBeenCalled();
+    expect(list).toEqual([saved(first, { name: "mine", headerKeys: ["Authorization"], enabled: true })]);
+    expect(button(first, "Disconnect")).toBeTruthy();
+  });
+
+  it("offers the sign-in when the app no longer takes that key", async () => {
+    list = [saved(first, { headerKeys: ["Authorization"] })];
+    await open(first);
+    await press(first, "Connect");
+    await answer({ ok: false, auth: "required" });
+    expect(fixture.runMcpSignIn).toHaveBeenCalledOnce();
+  });
+
+  it("switches the app off before it signs out", async () => {
+    list = [saved(first, { enabled: true, auth: "signed-in" })];
+    await open(first);
+    await press(first, "Disconnect");
+    expect(fixture.api.mock.calls.slice(1).map(([path, init]) => `${init.method} ${path}`)).toEqual([
+      `PATCH /api/mcp/servers/${first.slug}`, `POST /api/mcp/servers/${first.slug}/sign-out`,
+    ]);
+    expect(button(first, "Connect")).toBeTruthy();
+  });
+
+  it("says that a sign-in ended, and Connect renews it", async () => {
+    list = [saved(first, { enabled: true, auth: "needs-sign-in" })];
+    await open(first);
+    expect(cards(first)[0]!.textContent).toContain("Authorization expired");
+    await press(first, "Connect");
+    expect(fixture.runMcpSignIn).toHaveBeenCalledOnce();
+    expect(list).toHaveLength(1);
+  });
+
+  it("offers a retry when the list could not be read, and no Connect", async () => {
+    fixture.api.mockRejectedValueOnce(new Error("Failed to fetch"));
+    await open(first);
+    await press(first, "Retry");
+    expect(button(first, "Connect").disabled).toBe(false);
+  });
+
+  it("cannot be pressed where the organization allows no servers of one's own", async () => {
+    fixture.config = { managedPolicy: { mcp: { allowCustom: false, allowlist: [] } } };
+    await open(first);
+    expect(button(first, "Connect").disabled).toBe(true);
+  });
+});
+
+describe("Signing in to a server of one's own", () => {
+  it("says that the other apps need a new sign-in when the saved ones were damaged", async () => {
+    const docs = { ...saved(first), name: "docs", url: "https://mcp.example.com/mcp", auth: "needs-sign-in" };
+    fixture.api.mockImplementation(() => Promise.resolve({ servers: [docs] }));
+    for (const [startedOver, notice] of [[{ startedOver: true }, "Your other apps need a new sign-in."], [{}, "Test it, then turn it on."]] as const) {
+      fixture.runMcpSignIn.mockResolvedValue({ phase: "succeeded", flowId: "00000000-0000-4000-8000-000000000000", authorizationUrl: null, ...startedOver });
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(createElement(() => McpServersPanel({}))));
+      await settle();
+      await act(async () => [...host.querySelectorAll("button")].find((element) => element.textContent?.trim() === "Sign in")!.click());
+      await settle();
+      expect([...host.querySelectorAll('[role="status"]')].map((element) => element.textContent).join(" ")).toContain(notice);
+    }
+  });
+});

@@ -231,7 +231,7 @@ flowchart LR
     class gate accent
 ```
 
-1. Open **Plugins**, then **MCP servers**, and add a server by its address or by a command.
+1. Open **Plugins** and press **Connect** on Notion, Linear, Sentry, Jira, Todoist or Whop, then sign in to the app in your browser. For any other app, choose **MCP servers** there and add a server by its address or by a command.
 2. Choose which bots may use it. A new server starts with none.
 3. Each call is checked when it arrives and again before it leaves. Take the app away from a bot, or edit or remove it, and that acts at once, also in the middle of a turn.
 
