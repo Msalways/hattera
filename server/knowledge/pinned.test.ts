@@ -307,9 +307,10 @@ describe("withPinnedCore and the hidden v1 tools (K-13)", () => {
     const core = { sessionId: "s#1", text: "", tokens: 0, budget: 0, served: 0, cut: 0 };
     const next = withPinnedCore([
       { id: "recall", label: "Recall", text: " Use session_search." },
-      { id: "team-memory", label: "Team memory", text: `Team notes.${TEAM_MEMORY_PROMPT}` },
+      { id: "team-memory", label: "Team memory", text: "Team notes." },
+      { id: "team-memory-rule", label: "Team memory changes", text: TEAM_MEMORY_PROMPT },
     ], core);
-    expect(next).toEqual([{ id: "recall", label: "Recall", text: "" }, { id: "team-memory", label: "Team memory", text: "Team notes." }]);
+    expect(next).toEqual([{ id: "recall", label: "Recall", text: "" }, { id: "team-memory", label: "Team memory", text: "Team notes." }, { id: "team-memory-rule", label: "Team memory changes", text: "" }]);
   });
 });
 

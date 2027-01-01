@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { availableTools, catalogProfileFromEnv } from "./drivers/agents-catalog.ts";
 import { MORE_TOOLS } from "./drivers/more-tools.ts";
 import { withPinnedCore, type PinnedCore } from "./knowledge/pinned.ts";
-import { CREDENTIAL_PROMPT, LEARN_PROMPT, PROFILE_PROMPT, ROUTINE_PROMPT, THREADS_PROMPT } from "./system-prompt.ts";
+import { CREDENTIAL_PROMPT, LEARN_PROMPT, PROFILE_PROMPT, ROUTINE_PROMPT, TEAM_MEMORY_PROMPT, THREADS_PROMPT } from "./packs.ts";
 import { hatteraTools, turnRequest, type Mounted } from "./turn-request.ts";
 
-const env = (more: Record<string, string> = {}) => ({ OMB_BOT_ID: "ann", OMB_ROOM_TURN: "1", OMB_OWN_THREAD_CREATION: "1", OMB_MORE_TOOLS: "1", ...more });
+const env = (more: Record<string, string> = {}) => ({ OMB_BOT_ID: "ann", OMB_ROOM_TURN: "1", OMB_OWN_THREAD_CREATION: "1", OMB_SHOWN_PACKS: "base,teammates", ...more });
 const request = (mounted: Mounted, given: Parameters<typeof turnRequest>[0]["given"] = {}) =>
   turnRequest({ identity: "You are Ann.", instructions: "", mounted, given });
 const ids = (built: ReturnType<typeof turnRequest>) => built.sections.map((section) => section.id);
@@ -13,7 +13,7 @@ const ids = (built: ReturnType<typeof turnRequest>) => built.sections.map((secti
 describe("turnRequest", () => {
   it("sends the sections in one order, whatever order they are given in", () => {
     const built = request({ agents: true, recall: true, data: true }, { memory: " M", "user-profile": " U", coordination: " T" });
-    expect(ids(built)).toEqual(["persona", "user-profile", "data", "coordination", "credential", "recall", "routine", "profile", "memory"]);
+    expect(ids(built)).toEqual(["persona", "user-profile", "data", "coordination", "recall", "memory"]);
     expect(built.text).toBe(built.sections.map((section) => section.text).join(""));
   });
 
@@ -21,15 +21,33 @@ describe("turnRequest", () => {
     expect(ids(request({}))).toEqual(["persona"]);
     expect(ids(request({ recall: true, threads: true }))).toEqual(["persona"]);
     expect(ids(request({ servers: ["mail"], browser: true, computer: "box" }))).toEqual(["persona", "computer", "mcp", "browser"]);
-    expect(request({ agents: true }).text).not.toContain(LEARN_PROMPT);
-    expect(request({ agents: true, skills: true }).text).toContain(LEARN_PROMPT);
     expect(request({ agents: true }).text).not.toContain(THREADS_PROMPT);
-    expect(request({ agents: true, threads: true }).text).toContain(CREDENTIAL_PROMPT + THREADS_PROMPT);
+    expect(request({ agents: true, threads: true }).text).toContain(THREADS_PROMPT);
   });
 
-  it("does not repeat the rules a room says in its identity", () => {
-    const text = request({ agents: true, skills: true, rulesInIdentity: true }).text;
-    for (const rule of [CREDENTIAL_PROMPT, ROUTINE_PROMPT, PROFILE_PROMPT, LEARN_PROMPT]) expect(text).not.toContain(rule);
+  it("sends a pack's rules where its tools are shown, and nowhere else", () => {
+    const rules = [CREDENTIAL_PROMPT, ROUTINE_PROMPT, PROFILE_PROMPT, LEARN_PROMPT, TEAM_MEMORY_PROMPT];
+    const quiet = request({ agents: true, tools: { env: env({ OMB_SKILL_AUTHORING_ENABLED: "1" }) } }).text;
+    for (const rule of rules) expect(quiet).not.toContain(rule);
+    const all = "base,teammates,keys,routines,profile,skills,team-memory";
+    const told = request({ agents: true, tools: { env: env({ OMB_SKILL_AUTHORING_ENABLED: "1", OMB_SHOWN_PACKS: all }) } }).text;
+    for (const rule of rules) expect(told).toContain(rule);
+    // It may not write skills, so it has none of their tools and is told nothing of them.
+    expect(request({ agents: true, tools: { env: env({ OMB_SHOWN_PACKS: all }) } }).text).not.toContain(LEARN_PROMPT);
+    // A run's worker is told by its brief.
+    expect(request({ tools: { env: env({ OMB_SHOWN_PACKS: all }) } }).text).toBe("You are Ann.");
+  });
+
+  it("names no tool the owner did not choose", () => {
+    const chosen = (selection: object) => request({ agents: true, threads: true, recall: true,
+      tools: { env: env({ OMB_SHOWN_PACKS: "base,teammates,routines", OMB_TOOL_SELECTION: JSON.stringify(selection) }) } }).text;
+    const only = chosen({ allow: ["mcp:agents:list_routines"] });
+    for (const name of ["start_thread", "list_threads", "session_search", "propose_routine"]) expect(only, name).not.toContain(name);
+    const less = chosen({ deny: ["mcp:agents:propose_routine_action"] });
+    expect(less).not.toContain("propose_routine_action");
+    // What does not speak of it is still said.
+    expect(less).toContain("Never replace a calendar rule");
+    expect(less).toContain(THREADS_PROMPT);
   });
 
   it("keeps what changes during a chat out of the half that lasts", () => {
@@ -64,7 +82,7 @@ describe("hatteraTools", () => {
     const names = listed.map((tool) => tool.name);
     expect(names).toContain(MORE_TOOLS);
     expect([...names.filter((name) => name !== MORE_TOOLS), ...waiting].sort()).toEqual([...all].sort());
-    expect(hatteraTools(env({ OMB_MORE_TOOLS: "0" })).waiting).toEqual([]);
+    expect(hatteraTools({ OMB_BOT_ID: "ann", OMB_ROOM_TURN: "1" }).waiting).toEqual([]);
   });
 
   it("tells one kind of bot from another, not one chat from another", () => {

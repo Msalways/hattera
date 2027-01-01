@@ -72,8 +72,18 @@ function permits(scope: ToolScope | undefined, tool: ToolIdentity): boolean {
     && !scope?.deny?.some((selector) => matches(selector, tool));
 }
 
+/** The tool of Hattera's own server that opens the tools a bot is not shown
+ * from the start (server/drivers/more-tools.ts). */
+export const MENU_TOOL = "more_tools";
+const HATTERA_SERVER = "agents";
+
 export function allowsTool(scope: unknown, tool: ToolIdentity): boolean {
   const parsed = parseToolScope(scope);
+  // The menu goes with any tool of its server that is selected. It holds none
+  // that is not: the process that lists those tools has the selection too.
+  if (tool.kind === "mcp" && tool.server === HATTERA_SERVER && tool.name === MENU_TOOL) {
+    return parsed.ok && !parsed.scope?.deny?.some((selector) => matches(selector, tool)) && canUseMcpServer(scope, HATTERA_SERVER);
+  }
   return parsed.ok && permits(parsed.scope, tool);
 }
 

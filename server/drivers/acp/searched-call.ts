@@ -5,6 +5,9 @@
 // read here from the forms the agents use: call_tool's own input, or that
 // input inside what the agent calls its arguments.
 import { CALL_TOOL, DESCRIBE_TOOL, directoryCallTarget, isDirectoryTool, SEARCH_TOOL } from "../../mcp-directory.ts";
+import { isReadOnlyAgentTool } from "../../agent-tool-policy.ts";
+import { packOfTool } from "../../packs.ts";
+import { MENU_TOOL } from "../../../shared/tool-scope.ts";
 import { acpToolNames } from "./tool-name.ts";
 
 type Fields = Record<string, unknown>;
@@ -20,12 +23,29 @@ export type SearchedCall =
 
 const WRAPPERS = ["arguments", "args", "input", "params", "parameters", "tool_input", "toolInput"];
 
-/** null: not about a searched plugin's own three tools. */
+/** The same for Hattera's own menu (more-tools.ts), which runs any of the tools
+ * in it: a card is about that tool, and reading what one takes needs none. */
+function menuCall(toolCall: { title?: unknown; rawInput?: unknown } | null | undefined, names: readonly string[], title: string): SearchedCall | null {
+  const ours = (names.length === 2 && names.includes("agents") && names.includes(MENU_TOOL)) || title.trim() === `agents_${MENU_TOOL}`;
+  if (!ours && !new RegExp(`(?:^|[^A-Za-z0-9])${MENU_TOOL}(?![A-Za-z0-9_])`).test(title) && !names.includes(MENU_TOOL)) return null;
+  const raw = fields(toolCall?.rawInput);
+  for (const given of [raw, ...WRAPPERS.map((name) => fields(raw?.[name]))]) {
+    const tool = given?.name;
+    if (!given || typeof tool !== "string" || !packOfTool(tool)) continue;
+    const nothing = given.arguments === undefined || given.arguments === null;
+    if (ours && (nothing || isReadOnlyAgentTool(tool))) return { kind: "reads" };
+    return { kind: "runs", tool, input: fields(given.arguments) ?? (nothing ? {} : { arguments: given.arguments }), names: [...names.filter((name) => name !== MENU_TOOL && name !== tool), tool] };
+  }
+  return { kind: "runs", tool: undefined, input: {}, names: null };
+}
+
+/** null: neither about a searched plugin's own three tools nor about the menu. */
 export function searchedCall(toolCall: { kind?: unknown; title?: unknown; rawInput?: unknown } | null | undefined, searched: ReadonlySet<string>): SearchedCall | null {
-  if (!searched.size) return null;
   const title = typeof toolCall?.title === "string" ? toolCall.title : "";
   const names = acpToolNames(toolCall) ?? [];
   if (names.includes("shell")) return null;
+  const menu = menuCall(toolCall, names, title);
+  if (menu || !searched.size) return menu;
   // Also as sales_call_tool, the way some agents join a server and its tool.
   if (names.includes(CALL_TOOL) || new RegExp(`(?:^|[^A-Za-z0-9])${CALL_TOOL}(?![A-Za-z0-9_])`).test(title)) {
     const raw = fields(toolCall?.rawInput);
