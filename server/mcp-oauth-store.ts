@@ -76,6 +76,14 @@ export class McpOAuthStore {
     return recordFrom(this.readable()?.servers[name])?.tokens !== undefined;
   }
 
+  /** Whether somebody is signed in at one of these addresses under another name. */
+  holdsTokensFor(urls: readonly string[], except: string): boolean {
+    return urls.length > 0 && Object.entries(this.readable()?.servers ?? {}).some(([name, raw]) => {
+      const record = name === except ? undefined : recordFrom(raw);
+      return record?.tokens !== undefined && urls.includes(record.url);
+    });
+  }
+
   /** Whether there is anything to go by; a missing file is empty, not that. */
   isReadable(): boolean {
     return this.readable() !== undefined;

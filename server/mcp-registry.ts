@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
+import { sharedRegistration } from "../shared/app-registrations.ts";
 import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "./contracts.ts";
 
 /** One server as kept in config.json `mcpServers`. The shape is the block
@@ -159,6 +160,18 @@ const remoteMutationSchema = remoteEntrySchema.extend({
   }).optional(),
 });
 
+/** An app saved for another server that takes the same registration. */
+function sharedOAuthClient(url: string, clientId: string, servers: Record<string, unknown>): McpOAuthClientConfig | undefined {
+  const group = sharedRegistration(url);
+  if (!group.length) return undefined;
+  for (const [name, raw] of Object.entries(servers)) {
+    const parsed = parseStoredMcpServer(name, raw);
+    if (parsed.ok && isRemoteMcpServer(parsed.server) && group.includes(parsed.server.url)
+      && parsed.server.oauth?.clientId === clientId && parsed.server.oauth.clientSecret) return parsed.server.oauth;
+  }
+  return undefined;
+}
+
 /** The sign-in app for a mutation: a `true` secret keeps the saved one, but
  * only for the same client ID — a secret never moves to another app. */
 function resolveOAuthClient(
@@ -245,7 +258,7 @@ function parseStdio(raw: unknown, mutation: boolean, existing?: StoredMcpServer)
   };
 }
 
-function parseRemote(raw: unknown, mutation: boolean, existing?: StoredMcpServer): Parsed {
+function parseRemote(raw: unknown, mutation: boolean, existing?: StoredMcpServer, servers: Record<string, unknown> = {}): Parsed {
   const parsed = (mutation ? remoteMutationSchema : remoteEntrySchema).safeParse(raw);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid MCP server." };
@@ -260,7 +273,10 @@ function parseRemote(raw: unknown, mutation: boolean, existing?: StoredMcpServer
   if (!headers.ok) return headers;
   const invalidHeader = Object.entries(headers.values).map(([name, value]) => headerError(name, value)).find((error) => error !== null);
   if (invalidHeader) return { ok: false, error: invalidHeader };
-  const oauth = resolveOAuthClient(parsed.data.oauth, existing && isRemoteMcpServer(existing) ? existing.oauth : undefined);
+  const own = existing && isRemoteMcpServer(existing) ? existing.oauth : undefined;
+  const clientId = parsed.data.oauth?.clientId;
+  const oauth = resolveOAuthClient(parsed.data.oauth,
+    clientId === undefined || (own?.clientSecret && own.clientId === clientId) ? own : sharedOAuthClient(parsed.data.url, clientId, servers) ?? own);
   if (!oauth.ok) return oauth;
   return {
     ok: true,
@@ -302,10 +318,12 @@ export function parseMcpServerMutation(
   name: string,
   raw: unknown,
   existing?: StoredMcpServer,
+  /** all saved servers, for a registration that several of them share */
+  servers?: Record<string, unknown>,
 ): Parsed {
   const nameError = mcpServerNameError(name);
   if (nameError) return { ok: false, error: nameError };
-  return looksRemote(raw) ? parseRemote(raw, true, existing) : parseStdio(raw, true, existing);
+  return looksRemote(raw) ? parseRemote(raw, true, existing, servers) : parseStdio(raw, true, existing);
 }
 
 /** The fields POST /api/mcp/servers keeps (`mcpServerBody` in server/index.ts),

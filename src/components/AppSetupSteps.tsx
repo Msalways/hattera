@@ -9,38 +9,46 @@ import { t } from "@/lib/i18n";
 
 import { CopyableValue } from "./CopyableValue";
 
-export function AppSetupSteps({ id, label, setup, savedClientId = "", disabled, onConnect }: {
+export function AppSetupSteps({ id, label, setup, savedClientId = "", secretSaved = false, disabled, onConnect }: {
   id: string;
-  /** the app's name */
+  /** whose page it is */
   label: string;
   setup: AppSetup;
   savedClientId?: string;
+  /** there is a client secret for that client ID */
+  secretSaved?: boolean;
   disabled: boolean;
-  onConnect: (clientId: string) => void;
+  onConnect: (client: { clientId: string; clientSecret?: string | true }) => void;
 }) {
   const inputId = useId();
   const [clientId, setClientId] = useState(savedClientId);
   const [openFailed, setOpenFailed] = useState(false);
+  const [secret, setSecret] = useState("");
+  const secretId = useId();
   const entered = clientId.trim();
-  const [fill, set, paste] = setup.steps;
+  // A secret belongs to one client ID: another ID needs its own.
+  const keepsSecret = secretSaved && entered === savedClientId;
+  const ready = entered !== "" && !disabled && (!setup.secret || secret.trim() !== "" || keepsSecret);
+  const client = { clientId: entered, ...(setup.secret ? { clientSecret: secret.trim() || (true as const) } : {}) };
+  const [first, ...others] = setup.steps;
   return (
     <form
       id={id} data-app-setup
       className="mt-3 rounded-lg bg-raised px-3 py-3 text-[12px] leading-relaxed text-ink-secondary"
-      onSubmit={(event) => { event.preventDefault(); if (entered && !disabled) onConnect(entered); }}
+      onSubmit={(event) => { event.preventDefault(); if (ready) onConnect(client); }}
     >
       <p>{t("directApp.setup.why", { app: label })}</p>
       <ol className="mt-2 list-decimal space-y-3 ps-4 text-ink">
         <li>
-          {t(fill)}
-          <dl className="mt-1.5 space-y-1.5">
+          {t(first!)}
+          {setup.fields.length > 0 && <dl className="mt-1.5 space-y-1.5">
             {setup.fields.map(([name, value]) => (
               <div key={name}>
                 <dt className="text-ink-secondary">{name}</dt>
                 <dd><CopyableValue value={value} copyLabel={t("settings.domain.copyField", { field: name })} /></dd>
               </div>
             ))}
-          </dl>
+          </dl>}
           <button
             type="button" className="mt-1.5 inline-flex items-center gap-1.5 text-start text-accent hover:underline"
             onClick={() => { setOpenFailed(false); void openExternalLink(setup.page).catch(() => setOpenFailed(true)); }}
@@ -49,8 +57,7 @@ export function AppSetupSteps({ id, label, setup, savedClientId = "", disabled, 
           </button>
           {openFailed && <p role="alert" className="text-danger">{t("directApp.setup.openFailed")} <span className="select-all break-all">{setup.page}</span></p>}
         </li>
-        <li>{t(set)}</li>
-        <li>{t(paste)}</li>
+        {others.map((step) => <li key={step}>{t(step)}</li>)}
       </ol>
       <label htmlFor={inputId} className="mt-3 block text-ink">{t("mcp.oauth.clientId")}</label>
       <input
@@ -58,7 +65,17 @@ export function AppSetupSteps({ id, label, setup, savedClientId = "", disabled, 
         autoComplete="off" spellCheck={false}
         className="mt-1 w-full rounded-lg border border-hairline bg-inset px-3 py-2 text-ink outline-none focus:border-accent"
       />
-      <button type="submit" disabled={disabled || !entered} className="mt-2 inline-flex items-center rounded-lg bg-accent px-3 py-2 font-medium text-white disabled:opacity-40">
+      {setup.secret && (
+        <>
+          <label htmlFor={secretId} className="mt-2 block text-ink">{t("mcp.oauth.clientSecret")}</label>
+          <input
+            id={secretId} type="password" value={secret} disabled={disabled} onChange={(event) => setSecret(event.target.value)}
+            autoComplete="off" spellCheck={false} placeholder={keepsSecret ? t("mcp.oauth.secretSaved") : undefined}
+            className="mt-1 w-full rounded-lg border border-hairline bg-inset px-3 py-2 text-ink outline-none focus:border-accent"
+          />
+        </>
+      )}
+      <button type="submit" disabled={!ready} className="mt-2 inline-flex items-center rounded-lg bg-accent px-3 py-2 font-medium text-white disabled:opacity-40">
         {t("directApp.setup.save")}
       </button>
     </form>

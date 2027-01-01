@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { McpOAuthError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, type McpSignInStatus, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
+import { McpOAuthError, McpOAuthManager, authorizeExtras, mcpCallbackOrigin, type McpSignInStatus, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
+import { GOOGLE_MCP, mcpOAuthRedirectUri } from "../shared/app-registrations.ts";
+import { McpOAuthStore } from "./mcp-oauth-store.ts";
 import type { McpOAuthClientConfig } from "./mcp-registry.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "./testing/fake-oauth-server.ts";
@@ -580,6 +582,27 @@ describe("a sign-in app registered in advance", () => {
     expect(oauth.counts.register).toBe(0);
     expect(oauth.clientAuths).toEqual([{ method: "none", clientId: "entra-app" }]);
     expect(oauth.isValid(`Bearer ${await manager.accessToken("docs", mcp.url)}`)).toBe(true);
+  });
+
+  it("asks Google, and nobody else, for a sign-in that can be renewed", () => {
+    expect(authorizeExtras("https://accounts.google.com/o/oauth2/v2/auth")).toEqual({ access_type: "offline", prompt: "consent" });
+    for (const other of ["https://accounts.google.com.example/auth", "https://slack.com/oauth/v2_user/authorize"]) expect(authorizeExtras(other)).toEqual({});
+  });
+
+  it("leaves the app's access alone at sign-out while another server uses the same registration", async () => {
+    await setup({ noRegistration: true, preRegistered: { shared: null } });
+    const store = new McpOAuthStore(join(dir, "mcp-oauth.json"));
+    const record = (url: string) => ({
+      url, clientId: "shared", resource: url, tokenEndpoint: `${oauth.issuer}/token`, revocationEndpoint: `${oauth.issuer}/revoke`,
+      state: "signed-in" as const, tokens: { access: `token-for-${url}`, refresh: `refresh-for-${url}` },
+    });
+    store.put("mail", record(GOOGLE_MCP.gmail));
+    store.put("drive", record(GOOGLE_MCP.drive));
+    await manager.signOut("mail", GOOGLE_MCP.gmail);
+    expect(manager.authState("mail", GOOGLE_MCP.gmail)).toBe("none");
+    expect(oauth.counts.revoke).toBe(0);
+    await manager.signOut("drive", GOOGLE_MCP.drive);
+    expect(oauth.counts.revoke).toBe(1);
   });
 
   it("uses the app in place of registration even when the server offers it", async () => {

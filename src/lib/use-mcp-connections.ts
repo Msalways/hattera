@@ -219,12 +219,13 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
   };
 
   /** An app's Connect button: use the server that is there, or add it. With
-   * `clientId` it signs in as the app the person registered (`app.setup`). */
-  const connectApp = async (app: DirectApp, clientId?: string) => {
+   * `client` it signs in as the app the person registered (`app.setup`); `true`
+   * is the secret that is already saved for that client ID. */
+  const connectApp = async (app: DirectApp, client?: { clientId: string; clientSecret?: string | true }) => {
     if (!servers || busy !== null || signingIn !== null) return;
     const existing = directServerOf(servers.filter(isRemoteMcpListing), app);
-    const oauth = app.setup && clientId ? { clientId, scopes: [...app.setup.scopes], device: true } : undefined;
-    const newClient = Boolean(oauth && existing?.oauth?.clientId !== oauth.clientId);
+    const oauth = app.setup && client ? { ...client, scopes: [...app.setup.scopes], ...(app.setup.device ? { device: true } : {}) } : undefined;
+    const newClient = Boolean(oauth && (existing?.oauth?.clientId !== oauth.clientId || typeof oauth.clientSecret === "string"));
     if (existing && !newClient && (oauth || !(existing.auth === undefined && hasOwnKey(existing)))) { await signIn(existing); return; }
     setBusy(`connect:${app.slug}`);
     outdateReads();

@@ -1,3 +1,4 @@
+import { GOOGLE_MCP } from "../shared/app-registrations.ts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -325,5 +326,28 @@ describe("the app a server is signed in to with", () => {
     expect(parseMcpServerMutation("docs", stored)).toMatchObject({ ok: true, server: { oauth: { device: true } } });
     const off = parseStoredMcpServer("docs", { url, oauth: { clientId: "mine", device: false } });
     expect(off.ok && "oauth" in off.server && off.server.oauth).toEqual({ clientId: "mine" });
+  });
+});
+
+describe("a registration that several servers take", () => {
+  const oauth = { clientId: "mine", clientSecret: "for-google" };
+  const servers = { mail: { url: GOOGLE_MCP.gmail, oauth } };
+  const add = (url: string, clientId = "mine", saved: Record<string, unknown> = servers) =>
+    parseMcpServerMutation("new", { url, oauth: { clientId, clientSecret: true, scopes: ["drive"] } }, undefined, saved);
+
+  it("takes the secret that is saved for another of them", () => {
+    expect(add(GOOGLE_MCP.drive)).toMatchObject({ ok: true, server: { url: GOOGLE_MCP.drive, oauth: { ...oauth, scopes: ["drive"] } } });
+  });
+  it("gives it to no other address and no other client ID", () => {
+    for (const url of ["https://drive.example/mcp/v1self", `${GOOGLE_MCP.drive}/`, `${GOOGLE_MCP.drive}?to=elsewhere`, "https://mcp.slack.com/mcp"]) expect(add(url), url).toMatchObject({ ok: false });
+    expect(add(GOOGLE_MCP.drive, "another")).toMatchObject({ ok: false });
+  });
+  it("takes none from a server outside the group, whatever its client ID", () => {
+    expect(add(GOOGLE_MCP.drive, "mine", { other: { url: "https://mail.example/mcp", oauth } })).toMatchObject({ ok: false });
+  });
+  it("prefers the one saved for the server itself", () => {
+    const existing = { type: "http" as const, url: GOOGLE_MCP.drive, headers: {}, enabled: true, oauth: { clientId: "mine", clientSecret: "own" } };
+    expect(parseMcpServerMutation("drive", { url: GOOGLE_MCP.drive, oauth: { clientId: "mine", clientSecret: true } }, existing, servers))
+      .toMatchObject({ ok: true, server: { oauth: { clientSecret: "own" } } });
   });
 });

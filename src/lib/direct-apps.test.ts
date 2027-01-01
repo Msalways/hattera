@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DIRECT_APPS, directAppOf, directServerOf, freeServerName, isDirectConnected, needsSetup } from "./direct-apps";
+import { DIRECT_APPS, directAppOf, directServerOf, freeServerName, isDirectConnected, needsSetup, sharedClientId } from "./direct-apps";
+import { mcpOAuthRedirectUri } from "../../shared/app-registrations";
 
 describe("An app the person registers first", () => {
   const github = DIRECT_APPS.find((app) => app.slug === "github")!;
@@ -13,7 +14,40 @@ describe("An app the person registers first", () => {
     expect(needsSetup(DIRECT_APPS[1]!, undefined)).toBe(false);
   });
   it("opens a page of the app itself", () => {
-    for (const { setup, domain } of DIRECT_APPS) if (setup) expect(new URL(setup.page).origin).toBe(`https://${domain}`);
+    const pages = new Map(DIRECT_APPS.flatMap(({ slug, setup }) => (setup ? [[slug, new URL(setup.page).origin]] : [])));
+    const google = "https://console.cloud.google.com";
+    expect(Object.fromEntries(pages)).toEqual({
+      github: "https://github.com", slack: "https://api.slack.com",
+      gmail: google, googlecalendar: google, googledrive: google, googledocs: google, googlesheets: google,
+    });
+  });
+  it("gives Slack a filled-in form that asks for what the sign-in asks for", () => {
+    const { setup } = DIRECT_APPS.find((app) => app.slug === "slack")!;
+    expect(JSON.parse(new URL(setup!.page).searchParams.get("manifest_json")!)).toEqual({
+      display_information: { name: "Hattera" },
+      oauth_config: { redirect_urls: ["http://127.0.0.1"], scopes: { user: setup!.scopes } },
+      settings: { is_mcp_enabled: true },
+    });
+  });
+  it("names one address to return to for all of Google's apps, the one their sign-ins use", () => {
+    const google = DIRECT_APPS.filter((app) => app.setup?.page.includes("console.cloud.google.com"));
+    expect(google).toHaveLength(5);
+    const [address] = google.map((app) => app.setup!.fields[0]![1]);
+    for (const app of google) {
+      expect(app.setup!.fields).toEqual([["Authorized redirect URIs", address]]);
+      expect(mcpOAuthRedirectUri(app.url)).toBe(address);
+    }
+  });
+  it("finds a registration with a secret at another app that takes the same one, and nowhere else", () => {
+    const by = (slug: string) => DIRECT_APPS.find((app) => app.slug === slug)!;
+    const entry = (slug: string, oauth: { clientId: string; clientSecretConfigured?: boolean }) => ({ name: slug, type: "http", url: by(slug).url, oauth });
+    const gmail = entry("gmail", { clientId: "mine", clientSecretConfigured: true });
+    expect(sharedClientId([gmail], by("googledrive"))).toBe("mine");
+    expect(sharedClientId([gmail], by("slack"))).toBeUndefined();
+    expect(sharedClientId([{ ...gmail, url: "https://gmail.example/mcp/v1self" }], by("googledrive"))).toBeUndefined();
+    expect(sharedClientId([entry("gmail", { clientId: "mine" })], by("googledrive"))).toBeUndefined();
+    expect(sharedClientId([entry("slack", { clientId: "mine", clientSecretConfigured: true })], by("slack"))).toBeUndefined();
+    expect(sharedClientId(null, by("googledrive"))).toBeUndefined();
   });
 });
 

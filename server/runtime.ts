@@ -313,7 +313,8 @@ import { notConnected } from "./mcp-http.ts";
 import { notPerformed } from "./routes/connections.ts";
 import { type MissingApp, missingAppsNotice, missingAppsPrompt, openingApps } from "./connections/missing.ts";
 import { CutTurns, NotedSpeakers } from "./cut-turns.ts";
-import { MCP_OAUTH_CALLBACK_PATH, McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
+import { McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
+import { MCP_CALLBACK_PATH, mcpOAuthRedirectUri } from "../shared/app-registrations.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
 import {
   GROUP_GOAL_MAX_TURNS,
@@ -22854,7 +22855,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // An MCP server's sign-in, started in a browser on another computer,
     // comes back here (server/mcp-oauth.ts). Public like the loopback
     // listener it stands in for: the state is the credential, checked once.
-    if (path === MCP_OAUTH_CALLBACK_PATH) {
+    if (path === MCP_CALLBACK_PATH) {
       const answer = method === "GET"
         ? await mcpOAuth.publicCallback(req.headers.host, url.search)
         : { status: 400, text: "Invalid sign-in callback. Return to Hattera and try again." };
@@ -31647,7 +31648,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (Object.keys(current).length >= MAX_MCP_SERVERS) {
           return json(res, 400, { error: `You can add at most ${MAX_MCP_SERVERS} MCP servers.` });
         }
-        const parsed = parseMcpServerMutation(name, mcpServerBody(body));
+        const parsed = parseMcpServerMutation(name, mcpServerBody(body), undefined, current);
         if (!parsed.ok) return json(res, 400, { error: parsed.error });
         const refusal = mcpPolicyRefusal(name, parsed.server);
         if (refusal) return json(res, 403, { error: refusal, code: "managed_policy" });
@@ -31737,7 +31738,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, mcpServerResponse());
         }
 
-        const parsed = parseMcpServerMutation(name, body, existing.server);
+        const parsed = parseMcpServerMutation(name, body, existing.server, current);
         if (!parsed.ok) return json(res, 400, { error: parsed.error });
         const refusal = mcpPolicyRefusal(name, parsed.server);
         if (refusal) return json(res, 403, { error: refusal, code: "managed_policy" });

@@ -47,15 +47,18 @@ whatever you named it.
 If you use Composio, an app you connected through it keeps that card, and **Use
 Composio for this app** on the other cards offers that way instead.
 
-**GitHub** has a **Connect** button too, after one step of your own: GitHub only
-signs in apps that were registered there. The **i** beside its name shows what to
-do, see [GitHub](#github).
+PostHog, Stripe, Airtable and Zapier have the same button. Zapier documents this
+sign-in only for the clients on its own list; if it refuses Hattera, add Zapier as a
+server of your own with a token from mcp.zapier.com.
+
+**GitHub, Slack, Gmail, Google Calendar, Google Drive, Google Docs and Google
+Sheets** have a **Connect** button too, after one step of your own: they only sign
+in apps that were registered with them. The **i** beside the name shows what to do,
+see [GitHub](#github), [Slack](#slack) and [Google](#google).
 
 The list is [`src/lib/direct-apps.ts`](../src/lib/direct-apps.ts). An app can be
-on it when its server lets Hattera register itself for the sign-in, or when it
-signs in with a code and the person can register an app there; then its row has
-the steps. Slack and Gmail need their own token or registered app (below) or
-Composio.
+on it when its server lets Hattera register itself for the sign-in, or when the
+person can register an app there; then its row has the steps.
 
 Jira's sign-in is Atlassian's: which of its products and sites a bot can reach
 is what you approve there. Whop currently requests admin access across
@@ -189,6 +192,55 @@ included; GitHub has no narrower scope for an OAuth app. An organization can
 require that an owner approves the app before its repositories are reachable.
 **Sign out** forgets the sign-in here; to end the access at GitHub too, remove
 the app there under **Settings → Applications**.
+
+### Slack
+
+Slack's own MCP server takes only apps that were made in your workspace or are on
+Slack's Marketplace, so you make one for this Hattera. The steps are on the card.
+
+1. Under **Plugins**, press **Connect** on Slack. **Open the registration page at
+   Slack** leads to a form that is already filled in: the name, the address
+   `http://127.0.0.1` to return to, the permissions, and the MCP server switched on.
+   Choose your workspace and create the app.
+2. In the app, check under **Agents** that **Slack Model Context Protocol (MCP)
+   Server** is on. Where your workspace requires it, an admin approves the app.
+3. Enter the **Client ID** and **Client Secret** from **Basic Information** on the
+   card and press **Save and connect**.
+
+The bots act as you: they see the channels and direct messages that you see, and
+messages are sent in your name. To allow less, remove permissions in the app at
+Slack and the same ones from **Scopes** under **Sign-in app**. You need not switch on
+PKCE in Slack's settings; Slack cannot switch it off again.
+
+### Google
+
+Gmail, Google Calendar, Drive, Docs and Sheets use Google's own MCP servers and
+share one registration.
+
+1. Press **Connect** on one of them. **Open the registration page at Google** leads
+   to Google's quick setup for personal use, which makes a project and switches the
+   services on. Create a project, choose **Add URI** under **Authorized redirect
+   URIs** and enter the address from the card.
+2. Leave **Use this client for an AI-powered agent** ticked: without it Google
+   refuses every request. Read and accept Google's policy and choose **Continue**.
+3. Enter the **Client ID** and **Client Secret** on the card and press **Save and
+   connect**. Google shows the secret once.
+
+The other four then need only **Connect** and a sign-in each, because Hattera uses
+the saved registration again. It does so only for these five addresses of Google's.
+**Disconnect** keeps the access at Google while another of the five is signed in,
+since ending it there could end it for all. End it at
+[myaccount.google.com/connections](https://myaccount.google.com/connections).
+
+The quick setup works only for the Google account that made it. For several people,
+or where an organization does not allow it, follow
+[Google's full guide](https://developers.google.com/workspace/guides/configure-mcp-servers)
+with a **Web application** client and the same address. A project that is
+"External" and in "Testing" has its sign-ins end after seven days.
+
+Hattera uses the addresses that end in `/mcp/v1self`, for programs that do not pass
+on a server's questions to you. Google leaves out there what it would ask you about
+first.
 
 ### Example: give your bots web search
 

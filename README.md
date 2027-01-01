@@ -231,7 +231,7 @@ flowchart LR
     class gate accent
 ```
 
-1. Open **Plugins** and press **Connect** on Notion, Linear, Sentry, Jira, Todoist or Whop, then sign in to the app in your browser. GitHub first needs an app you register there once; the **i** on its card shows how. For any other app, choose **MCP servers** there and add a server by its address or by a command.
+1. Open **Plugins** and press **Connect** on Notion, Linear, Sentry, Jira, Todoist, PostHog, Stripe, Airtable, Zapier or Whop, then sign in to the app in your browser. GitHub, Slack and Google's apps (Gmail, Calendar, Drive, Docs, Sheets) first need an app you register there once; the **i** on the card shows how. For any other app, choose **MCP servers** there and add a server by its address or by a command.
 2. Every bot can use it, also the ones you make later. To limit it, leave bots out.
 3. Each call is checked when it arrives and again before it leaves. Take the app away from a bot, or edit or remove it, and that acts at once, also in the middle of a turn.
 

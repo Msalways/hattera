@@ -32,10 +32,11 @@ import { useMcpConnections } from "@/lib/use-mcp-connections";
 import { DirectAppCard } from "./DirectAppCard";
 import { McpServersPanel } from "./McpServersPanel";
 
-type Saved = { name: string; type: string; url: string; headerKeys: string[]; enabled: boolean; auth?: string; oauth?: { clientId: string } };
+type Saved = { name: string; type: string; url: string; headerKeys: string[]; enabled: boolean; auth?: string; oauth?: { clientId: string; clientSecretConfigured?: boolean } };
 const saved = (app: DirectApp, extra: Partial<Saved> = {}): Saved => ({ name: app.slug, type: "http", url: app.url, headerKeys: [], enabled: false, ...extra });
 const SIGNED_IN = { phase: "succeeded", flowId: "00000000-0000-4000-8000-000000000000", authorizationUrl: null };
 const CLIENT_ID = "registered-by-me";
+const CLIENT_SECRET = "only-for-the-app";
 const [first, second] = [DIRECT_APPS[1]!, DIRECT_APPS[2]!];
 
 let host: HTMLDivElement;
@@ -63,15 +64,25 @@ async function open(...shown: DirectApp[]) {
 }
 const press = async (app: DirectApp, label: string) => { await act(async () => button(app, label).click()); await settle(); };
 const field = (app: DirectApp) => cards(app)[0]!.querySelector<HTMLInputElement>("[data-app-setup] input");
-const enter = async (app: DirectApp, value: string) => {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(app)!, value);
-    field(app)!.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+const secretField = (app: DirectApp) => cards(app)[0]!.querySelector<HTMLInputElement>('[data-app-setup] input[type="password"]');
+const type = (input: HTMLInputElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const enter = async (app: DirectApp, value: string, secret?: string) => {
+  await type(field(app)!, value);
+  if (secret !== undefined) await type(secretField(app)!, secret);
   await press(app, "Save and connect");
 };
-/** Connect, and for an app the person registers first also its client ID. */
-const connect = async (app: DirectApp) => { await press(app, "Connect"); if (field(app)) await enter(app, CLIENT_ID); };
+/** Connect, and for an app the person registers first also what it was given. */
+const connect = async (app: DirectApp) => {
+  await press(app, "Connect");
+  if (field(app)) await enter(app, CLIENT_ID, app.setup!.secret ? CLIENT_SECRET : undefined);
+};
+/** A saved secret is never listed, only that there is one. */
+const listed = ({ oauth, ...rest }: { oauth?: { clientId: string; clientSecret?: string | true } }) => ({
+  ...rest, ...(oauth ? { oauth: { clientId: oauth.clientId, clientSecretConfigured: oauth.clientSecret !== undefined } } : {}),
+});
 const answer = async (value: unknown) => { await act(async () => testRequest!.resolve(value)); await settle(); };
 
 beforeEach(() => {
@@ -90,7 +101,7 @@ beforeEach(() => {
     if (path === "/api/mcp/servers" && !init) return { servers: list };
     if (path === "/api/mcp/servers" && init?.method === "POST") {
       if (addRefusal) throw new Error(addRefusal);
-      list = [...list, { headerKeys: [], ...body }];
+      list = [...list, { headerKeys: [], ...body, ...listed(body) }];
       return { servers: list };
     }
     const [, name, action] = /^\/api\/mcp\/servers\/([\w-]+)(?:\/(test|sign-out))?$/.exec(path) ?? [];
@@ -103,7 +114,7 @@ beforeEach(() => {
     if (action === "sign-out") list = list.map((server) => (server.name === name ? { ...server, auth: "needs-sign-in" } : server));
     else if (init?.method === "PUT") {
       const { headers, ...rest } = body;
-      list = list.map((server) => (server.name === name ? { ...server, ...rest, headerKeys: Object.keys(headers), auth: "needs-sign-in" } : server));
+      list = list.map((server) => (server.name === name ? { ...server, ...rest, ...listed(rest), headerKeys: Object.keys(headers), auth: "needs-sign-in" } : server));
     }
     else if (init?.method === "PATCH") list = list.map((server) => (server.name === name ? { ...server, ...body } : server));
     else throw new Error(`unexpected ${init?.method ?? "GET"} ${path}`);
@@ -123,7 +134,7 @@ describe.each(DIRECT_APPS.map((app) => [app.label, app] as const))("Connecting %
     await open(app);
     expect(button(app, "Connect").getAttribute("aria-label")).toBe(`Connect ${label}`);
     await connect(app);
-    expect(requests("POST")[0]).toEqual(["/api/mcp/servers", { name: app.slug, type: "http", url: app.url, enabled: false, bots: "all", ...(app.setup && { oauth: { clientId: CLIENT_ID, scopes: app.setup.scopes, device: true } }) }]);
+    expect(requests("POST")[0]).toEqual(["/api/mcp/servers", { name: app.slug, type: "http", url: app.url, enabled: false, bots: "all", ...(app.setup && { oauth: { clientId: CLIENT_ID, ...(app.setup.secret ? { clientSecret: CLIENT_SECRET } : {}), scopes: app.setup.scopes, ...(app.setup.device ? { device: true } : {}) } }) }]);
     expect(fixture.runMcpSignIn.mock.calls[0]![0]).toBe(app.slug);
     expect(cards(app)[0]!.querySelector('[role="status"]')?.textContent).toContain(`Signed in. Loading ${label}’s tools…`);
     expect(cards(app)[0]!.textContent).not.toContain("Waiting");
@@ -248,6 +259,55 @@ describe("An app the person registers first", () => {
     await open(github);
     await click(info()!);
     expect(field(github)!.disabled).toBe(true);
+  });
+});
+
+describe("An app that gives a client secret", () => {
+  const bySlug = (slug: string) => DIRECT_APPS.find((app) => app.slug === slug)!;
+  const [slack, gmail, drive] = [bySlug("slack"), bySlug("gmail"), bySlug("googledrive")];
+
+  it("needs both, hides the secret, and signs in with a return to Hattera", async () => {
+    await open(slack, gmail);
+    await press(gmail, "Connect");
+    expect(button(gmail, "Open the registration page at Google")).toBeTruthy();
+    await press(slack, "Connect");
+    expect(secretField(slack)!.autocomplete).toBe("off");
+    await type(field(slack)!, CLIENT_ID);
+    expect(button(slack, "Save and connect").disabled).toBe(true);
+    await type(secretField(slack)!, "   ");
+    expect(button(slack, "Save and connect").disabled).toBe(true);
+    await enter(slack, CLIENT_ID, ` ${CLIENT_SECRET} `);
+    expect(requests("POST")[0]).toMatchObject(["/api/mcp/servers", { oauth: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, scopes: slack.setup!.scopes } }]);
+    expect(requests("POST")[0]![1].oauth).not.toHaveProperty("device");
+    expect(host.innerHTML).not.toContain(CLIENT_SECRET);
+  });
+
+  it("keeps a saved secret for the same client ID only, and takes a corrected one", async () => {
+    list = [saved(slack, { oauth: { clientId: CLIENT_ID, clientSecretConfigured: true }, auth: "needs-sign-in" })];
+    fixture.runMcpSignIn.mockResolvedValue({ phase: "failed", flowId: null, authorizationUrl: null, message: "Not accepted." });
+    await open(slack);
+    await press(slack, "Connect");
+    const info = cards(slack)[0]!.querySelector<HTMLButtonElement>('button[aria-label="How to connect Slack"]')!;
+    if (!field(slack)) { await act(async () => info.click()); await settle(); }
+    expect(field(slack)!.value).toBe(CLIENT_ID);
+    expect(secretField(slack)!.value).toBe("");
+    expect(button(slack, "Save and connect").disabled).toBe(false);
+    await type(field(slack)!, "another-app");
+    expect(button(slack, "Save and connect").disabled).toBe(true);
+    await enter(slack, CLIENT_ID, "corrected");
+    expect(requests("PUT")).toMatchObject([["/api/mcp/servers/slack", { oauth: { clientId: CLIENT_ID, clientSecret: "corrected" } }]]);
+  });
+
+  it("asks nothing for a second app that takes the same registration", async () => {
+    list = [saved(gmail, { oauth: { clientId: CLIENT_ID, clientSecretConfigured: true }, auth: "signed-in", enabled: true })];
+    await open(drive, slack);
+    await press(drive, "Connect");
+    expect(field(drive)).toBeNull();
+    expect(requests("POST")[0]).toMatchObject(["/api/mcp/servers", { url: drive.url, oauth: { clientId: CLIENT_ID, clientSecret: true, scopes: drive.setup!.scopes } }]);
+    await answer({ ok: true });
+    expect(button(drive, "Disconnect")).toBeTruthy();
+    await press(slack, "Connect");
+    expect(field(slack)!.value).toBe("");
   });
 });
 

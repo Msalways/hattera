@@ -17,6 +17,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
+import { MCP_CALLBACK_PATH, mcpCallbackPort, sharedRegistration } from "../shared/app-registrations.ts";
 import { describeFailure, holdRequests } from "../shared/request-listener.mjs";
 import { readRequestTarget } from "../shared/request-target.mjs";
 import type { McpServerSpec } from "./contracts.ts";
@@ -79,10 +80,6 @@ const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 /** The answers that end a saved sign-in: RFC 6749 §5.2, and the names GitHub
  * has for the same two. Anything else may pass. */
 const SIGN_IN_OVER = new Set(["invalid_grant", "invalid_client", "bad_refresh_token", "incorrect_client_credentials"]);
-/** The callback path, on a loopback listener and on this server's own
- * https address alike. */
-export const MCP_OAUTH_CALLBACK_PATH = "/mcp-oauth/callback";
-const CALLBACK_PATH = MCP_OAUTH_CALLBACK_PATH;
 /** complete()'s answer for a flow that ended while its code was spent. */
 const DISCARDED = "discarded";
 
@@ -122,22 +119,12 @@ export class McpSignInError extends Error {
   }
 }
 
-/** A port derived from the server URL: the same redirect URI on every
- * attempt, so a registered client can be reused instead of re-registered. */
-function preferredPort(url: string): number {
-  let hash = 0x811c9dc5;
-  for (const char of url) {
-    hash ^= char.charCodeAt(0);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return 20_000 + (hash % 20_000);
-}
-
-/** The redirect URI a sign-in for this server uses, to register with an
- * app made in advance for it. */
-export function mcpOAuthRedirectUri(url: string): string {
-  return `http://127.0.0.1:${preferredPort(url)}${CALLBACK_PATH}`;
-}
+/** What an app's own sign-in page needs beside the standard. Google gives a
+ * sign-in that can be renewed only when asked, and again only with consent. */
+const AUTHORIZE_EXTRAS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "https://accounts.google.com": { access_type: "offline", prompt: "consent" },
+};
+export const authorizeExtras = (endpoint: string): Readonly<Record<string, string>> => AUTHORIZE_EXTRAS[new URL(endpoint).origin] ?? {};
 
 /** An exact https origin (no path, no credentials), or null. */
 function httpsOrigin(value: string | null | undefined): string | null {
@@ -422,7 +409,7 @@ export class McpOAuthManager {
       if (expected.host === host?.trim().toLowerCase() && sameSecret(state, flow.back.state)) [match, origin] = [flow, expected.origin];
     }
     if (!match) return { status: 400, text: "Invalid sign-in callback. Return to Hattera and try again." };
-    return this.answer(match, new URL(`${origin}${CALLBACK_PATH}${search.startsWith("?") ? search : ""}`));
+    return this.answer(match, new URL(`${origin}${MCP_CALLBACK_PATH}${search.startsWith("?") ? search : ""}`));
   }
 
   /** Forget, then revoke with the server when it offers that (best effort).
@@ -433,11 +420,14 @@ export class McpOAuthManager {
     this.store.delete(name);
     this.unsaved.delete(name);
     this.onChange(name);
-    if (record?.tokens) await this.revoke(record, record.tokens, this.recordClient(name, record) ?? undefined);
+    if (record?.tokens) await this.revoke(name, record, record.tokens, this.recordClient(name, record) ?? undefined);
   }
 
-  /** Tells the server that these tokens are not used any more (best effort). */
-  private async revoke(record: McpOAuthRecord, tokens: NonNullable<McpOAuthRecord["tokens"]>, client: Parameters<typeof postForm>[2]): Promise<void> {
+  /** Tells the server that these tokens are not used any more (best effort).
+   * Not while another app is signed in with the same registration: the server
+   * may end the whole access of that registration, and so the other app's. */
+  private async revoke(name: string, record: Pick<McpOAuthRecord, "url" | "revocationEndpoint">, tokens: McpOAuthTokens, client: Parameters<typeof postForm>[2]): Promise<void> {
+    if (this.store.holdsTokensFor(sharedRegistration(record.url), name)) return;
     if (record.revocationEndpoint) await postForm(record.revocationEndpoint, { token: tokens.refresh ?? tokens.access }, client).catch(() => undefined);
   }
 
@@ -499,7 +489,7 @@ export class McpOAuthManager {
       // new sign-in, at this address or another, which some servers would end
       // along with the old one.
       const late = !this.store.holdsTokens(name) && answer && answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body, tokens) : null;
-      if (late) void this.revoke(record, late, client);
+      if (late) void this.revoke(name, record, late, client);
       return now?.state === "signed-in" ? now.tokens?.access ?? null : null;
     }
     // offline or the server is down: keep what still works, retry next turn
@@ -576,7 +566,7 @@ export class McpOAuthManager {
     // registered in advance keeps the loopback redirect it was given. A
     // server that refuses the address gets the loopback callback, pasted.
     if (!registered && starting.browser.remote && starting.browser.origin) {
-      const redirectUri = `${starting.browser.origin}${CALLBACK_PATH}`;
+      const redirectUri = `${starting.browser.origin}${MCP_CALLBACK_PATH}`;
       let clientId: string | null = null;
       try {
         clientId = await this.register(meta, redirectUri);
@@ -588,18 +578,18 @@ export class McpOAuthManager {
 
     const server = createServer();
     try {
-      await listen(server, preferredPort(url));
+      await listen(server, mcpCallbackPort(url));
     } catch {
       // An app registered in advance was given this exact redirect URI.
       if (registered) {
-        throw new McpOAuthError("port-busy", `Port ${preferredPort(url)} on this computer is in use, and sign-ins for this server's app return there. Close what is using it and try again.`);
+        throw new McpOAuthError("port-busy", `Port ${mcpCallbackPort(url)} on this computer is in use, and sign-ins for this server's app return there. Close what is using it and try again.`);
       }
       await listen(server, 0);
     }
     try {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("The sign-in listener could not start.");
-      const redirectUri = `http://127.0.0.1:${address.port}${CALLBACK_PATH}`;
+      const redirectUri = `http://127.0.0.1:${address.port}${MCP_CALLBACK_PATH}`;
       const client: ClientAuth = registered
         ? { id: registered.clientId, ...(registered.clientSecret ? { secret: registered.clientSecret } : {}), method: tokenAuthMethod(meta, registered.clientSecret) }
         : { id: await this.register(meta, redirectUri), method: "none" };
@@ -622,6 +612,7 @@ export class McpOAuthManager {
     const state = randomBytes(32).toString("base64url");
     const verifier = randomBytes(32).toString("base64url");
     const authorize = new URL(meta.authorizationEndpoint);
+    for (const [key, value] of Object.entries(authorizeExtras(meta.authorizationEndpoint))) authorize.searchParams.set(key, value);
     authorize.searchParams.set("response_type", "code");
     authorize.searchParams.set("client_id", client.id);
     authorize.searchParams.set("redirect_uri", redirectUri);
@@ -812,11 +803,7 @@ export class McpOAuthManager {
 
   /** Save what a sign-in brought; the error message on failure, null on success. */
   private keep(flow: Flow, tokens: McpOAuthTokens): string | null {
-    const giveBack = () => {
-      if (flow.meta.revocationEndpoint) {
-        void postForm(flow.meta.revocationEndpoint, { token: tokens.refresh ?? tokens.access }, flow.client).catch(() => undefined);
-      }
-    };
+    const giveBack = () => void this.revoke(flow.name, { url: flow.url, revocationEndpoint: flow.meta.revocationEndpoint }, tokens, flow.client);
     // Cancelled, signed out or removed while the tokens were on their way:
     // hand the tokens back rather than resurrect a sign-in.
     if (!this.isOwnerLive(flow.owner)) this.finish(flow, "cancelled", "Your session ended. Start again.");
