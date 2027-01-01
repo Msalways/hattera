@@ -82,7 +82,7 @@ export const NOTHING_LASTING: ReadonlySet<string> = new Set([
   "check_delegation", "wait_delegation", "route_preview",
   "create_options_card", "attach_file", "send_voice_note", "post_to_room",
   "ask_bot", "delegate_bot", "delegate", "coordinate_bots", "start_thread", "send_to_bot", "retry_thread", "stop_thread", "cancel_request",
-  "submit_result", "run_checks", "integrate", "request_review",
+  "submit_result", "run_checks", "integrate", "request_review", "run_helpers",
   "select_computer", "shared_computer", "vm_exec",
 ]);
 

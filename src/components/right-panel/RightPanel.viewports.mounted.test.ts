@@ -16,6 +16,7 @@ vi.mock("@/components/DesktopCapabilities", async (importOriginal) => ({
 vi.mock("./DetailsTab", () => ({ DetailsTab: () => createElement("p", null, "details body") }));
 vi.mock("./LibraryTab", () => ({ LibraryTab: () => createElement("p", null, "library body") }));
 vi.mock("./ChangesTab", () => ({ ChangesTab: () => createElement("p", null, "changes body") }));
+vi.mock("./HelpersTab", () => ({ HelpersTab: () => createElement("p", null, "helpers body") }));
 vi.mock("@/components/lazy-screens", () => ({
   ComputerPanel: () => createElement("p", null, "computer body"),
   RemoteDesktopPanel: () => createElement("p", null, "remote body"),

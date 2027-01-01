@@ -61,8 +61,8 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       {
         id: "panel-tab",
         labelKey: "shortcuts.item.panelTab",
-        macKeys: ["⌘", "⇧", "1–5"],
-        winKeys: ["Ctrl", "Shift", "1–5"],
+        macKeys: ["⌘", "⇧", "1–6"],
+        winKeys: ["Ctrl", "Shift", "1–6"],
       },
       {
         id: "toggle-panel",

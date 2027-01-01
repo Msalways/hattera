@@ -37,7 +37,7 @@ describe("packs", () => {
 
   it("are shown by what the bot is", () => {
     expect(shownPacks({})).toEqual(["base", "teammates"]);
-    expect(shownPacks({ lead: true })).toEqual(["base", "teammates", "runs", "threads"]);
+    expect(shownPacks({ lead: true })).toEqual(["base", "teammates", "helpers", "runs", "threads"]);
     expect(shownPacks({ keepsRoom: true, localVm: true })).toEqual(["base", "teammates", "rooms", "vm"]);
     expect(isPackId("runs")).toBe(true);
     expect(isPackId("constructor")).toBe(false);

@@ -461,6 +461,8 @@ export const CLIENT_ALLOW: ReadonlyArray<{ methods: readonly string[]; path: Reg
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/active-branch$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/compact$/ },
   { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/context$/ }, // "What is in it" (SV-07)
+  { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/helpers$/ }, // the Helpers tab
+  { methods: ["POST"], path: /^\/api\/threads\/[\w-]+\/helpers\/stop$/ },
   { methods: ["POST"], path: /^\/api\/threads\/[\w-]+\/fresh$/ }, // Fresh thread (SV-07)
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/interrupt$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/read$/ },

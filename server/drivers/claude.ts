@@ -3256,7 +3256,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
      * call. The model is the one the caller names (K-04), else the catalog's
      * review model (cheapest listed); a hosted workspace runs only the
      * models assigned to it, as a turn does. */
-    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string, thinkingOff = false): Promise<string> => {
+    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string, thinkingOff = false, timeoutMs = 60_000): Promise<string> => {
       if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) return Promise.reject(new Error(NO_ANTHROPIC_KEY));
       if (signal?.aborted) return Promise.reject(new Error("Claude review aborted"));
       if (named !== undefined && config.managedModels && !config.managedModels.includes(named)) return Promise.reject(new Error("This model is not assigned to this workspace."));
@@ -3265,9 +3265,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const env = environment();
       return cliFactsFor(env)
         .then(() => (cliVersionText !== null && cliHelpVersion !== cliVersionText ? readCliHelp(cliVersionText, env) : undefined))
-        .then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage, named, thinkingOff)));
+        .then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage, named, thinkingOff, timeoutMs)));
     };
-    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string, thinkingOff = false): Promise<string> =>
+    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string, thinkingOff = false, timeoutMs = 60_000): Promise<string> =>
       new Promise((resolve, reject) => {
         const model = named ?? config.managedModels?.[0] ?? reviewModel(models);
         const env = environment(model);
@@ -3303,7 +3303,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const timer = setTimeout(() => {
           killCliTree(child);
           finish(new Error("Claude review timed out"));
-        }, 60_000);
+        }, timeoutMs);
         timer.unref?.();
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
@@ -3459,7 +3459,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           return () => listeners.delete(listener);
         },
       },
-      generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage, options?.model, options?.reasoning === "off"),
+      generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage, options?.model, options?.reasoning === "off", options?.timeoutMs),
       reviewPermission: async (prompt, signal) => reviewAnswer(await generateReview(prompt, signal), "Claude"),
       retireSessions: () => {
         for (const [key, session] of sessions) {

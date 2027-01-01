@@ -986,6 +986,9 @@ export type V2Frame =
   | { kind: "presence.changed"; presence: Presence }
   | { kind: "tool.event"; botId: string; threadId: string; event: ToolEvent }
   | { kind: "turn.changes"; threadId: string; turnId: string; files: TurnFileChange[] }
+  /** A board of helpers of this conversation changed: the Helpers tab asks
+   * again. */
+  | { kind: "helpers.changed"; threadId: string }
   /** No `botId` for a setup item (an engine or a model): owner-only. */
   | { kind: "needs_you.changed"; itemId: string; botId?: string; threadId?: string; open: boolean }
   /** A run was created, changed status (with what it waits on), recorded

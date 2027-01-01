@@ -85,6 +85,12 @@ import { engineMemoryOff } from "./engine-memory.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate, commandMayBeSaved } from "./command-allowlist.ts";
 import { createTurnApprovalRoutes } from "./routes/turn-approvals.ts";
 import { createContextRoutes } from "./routes/context.ts";
+import { createHelperRoutes } from "./routes/helpers.ts";
+import { createHelpers } from "./helpers/service.ts";
+import { createHelperStore, type HelperStore } from "./helpers/store.ts";
+import { helperModel } from "./helpers/models.ts";
+import { secretPlaces } from "./workspaces/hidden-places.ts";
+import { canonicalPath } from "./workspaces/real-path.ts";
 import { createWhyModelRoutes } from "./routes/why-model.ts";
 import type { BotCommandAllowlistRule, CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
 import { updateClaudeCli } from "./claude-update.ts";
@@ -126,7 +132,7 @@ import { createFileShares, readSavedFileEvents, type SavedFileEvent } from "./fi
 import { createMessageFileRoutes } from "./routes/message-files.ts";
 import { createTurnChangesRoutes, turnFileChanges } from "./routes/turn-changes.ts";
 import { createWorkingFilesRoutes } from "./routes/working-files.ts";
-import { conversationWorkingFolder } from "./working-files.ts";
+import { conversationWorkingFolder, inside } from "./working-files.ts";
 import { createTurnChanges, turnKey } from "./turn-changes.ts";
 import {
   avatarGenerationRequestSchema,
@@ -837,7 +843,7 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { OWNER_ACTOR, roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksTestCommand, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput, type QueueAccess } from "./routing/delegate-internal.ts";
+import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, HELPERS_PATH, lacksTestCommand, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput, type QueueAccess } from "./routing/delegate-internal.ts";
 import type { Candidates, QueueEntry } from "./routing/queue.ts";
 import { createAwakeClock, type SleepGap } from "./routing/awake-clock.ts";
 import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.ts";
@@ -2427,7 +2433,8 @@ function operatorPrices(): PriceList | null {
  * engine reported tokens but no price, and let the spend cap see it at once.
  * The first booking that takes the month past the warning threshold, or to
  * the cap, notifies admins (once per month each; server/spend.ts). */
-function bookTurnUsage(row: Omit<UsageRow, "at" | "costSource">, tokensReported = true, notificationThreadId = row.threadId): void {
+/** What the row cost, as the ledger has it; null when that is not known. */
+function bookTurnUsage(row: Omit<UsageRow, "at" | "costSource">, tokensReported = true, notificationThreadId = row.threadId): number | null {
   // Missing helper usage is unpriced, not an estimated zero-dollar call.
   const cost = tokensReported || row.costUsd !== null ? ledgerCost(row, operatorPrices()) : { costUsd: null };
   const booked = { ...row, ...cost, tokensReported, at: new Date().toISOString() };
@@ -2440,6 +2447,7 @@ function bookTurnUsage(row: Omit<UsageRow, "at" | "costSource">, tokensReported 
   if (alert && state) {
     broadcast({ kind: "notify", notification: buildSpendNotification({ id: row.botId, name: row.botName }, notificationThreadId, spendAlertText(alert, state)) }, { adminOnly: true });
   }
+  return booked.costUsd;
 }
 
 /** A queued line from before triggers were stored with it: its sender, else
@@ -2938,6 +2946,7 @@ function endForeignTurns(threadId: string, generation?: string): void {
 }
 
 function revokeInternalCapabilityGeneration(threadId: string, generation: string): void {
+  helpers.turnEnded(threadId, generation);
   endForeignTurns(threadId, generation);
   if (guestDrivenTurns.get(threadId) === generation) guestDrivenTurns.delete(threadId);
   for (const [token, capability] of internalCapabilities) {
@@ -10186,10 +10195,9 @@ ROUTES.push(createTurnChangesRoutes({
   },
 }));
 
-// The message box's "@" files (C14): the folder the next turn works in,
-// as the dispatch pins it (see the bot turn and the room member turn).
-ROUTES.push(createWorkingFilesRoutes({
-  workingFolder: (threadId) => {
+/** The folder a conversation's next turn works in, as the dispatch pins it
+ * (see the bot turn and the room member turn); null or undefined when none. */
+function workingFolderOf(threadId: string): string | null | undefined {
     const bot = store.botByThread(threadId);
     if (bot) {
       const instance = registry.get(bot.modelSelection.instanceId);
@@ -10209,13 +10217,75 @@ ROUTES.push(createWorkingFilesRoutes({
       pinned: task ? task.pinnedCwd : roomOwnsThread(group, threadId) ? group.pinnedCwd : undefined,
       configured: group.cwd,
     });
+}
+/** The one place that tells a work copy of Hattera's from any other folder. */
+const workCopyListing = (folder: string) => {
+  const workspaceId = workspaceAtFolder(folder);
+  const spine = currentRoutingSpine();
+  return workspaceId && spine ? () => spine.gitKind.listFiles(workspaceId).catch(() => null) : null;
+};
+// The message box's "@" files (C14).
+ROUTES.push(createWorkingFilesRoutes({ workingFolder: workingFolderOf, workCopy: workCopyListing }));
+
+// Helpers a bot asks during its turn (server/helpers/), and their tab.
+let helperStore: { spine: RoutingSpine; store: HelperStore } | null = null;
+/** The boards of the running spine. The first read after a start ends what a
+ * stop of Hattera had cut. */
+function helperBoards(): HelperStore | null {
+  const spine = currentRoutingSpine();
+  if (!spine) return null;
+  if (helperStore?.spine !== spine) {
+    helperStore = { spine, store: createHelperStore(spine.hdb.db) };
+    helperStore.store.endLeftovers("Hattera was stopped while it worked");
+  }
+  return helperStore.store;
+}
+const helpers = createHelpers({
+  store: helperBoards,
+  folder: (botId, threadId) => {
+    // A bot whose owner chose which of its engine's own tools it has may not
+    // read files itself, so its helpers do not read them for it.
+    const scope = toolScopeForTurn(botId);
+    if (scope && !(scope.allow ?? ["native:*"]).includes("native:*") || scope?.deny?.some((selector) => selector.startsWith("native:"))) return null;
+    const path = workingFolderOf(threadId);
+    if (!path) return null;
+    const data = canonicalPath(DATA_DIR);
+    return { path, workCopy: workCopyListing(path), secret: secretPlaces(homedir(), inside(data, canonicalPath(path)) ? [] : [data]) };
   },
-  // The one place that tells a work copy of Hattera's from any other folder.
-  workCopy: (folder) => {
-    const workspaceId = workspaceAtFolder(folder);
+  model: (level) => {
     const spine = currentRoutingSpine();
-    return workspaceId && spine ? () => spine.gitKind.listFiles(workspaceId).catch(() => null) : null;
+    if (!spine) throw new Error("model routing is off");
+    return helperModel({
+      world: () => spineRouterWorld(spine),
+      roles: () => spineRoles(spine),
+      decisions: spine.routeDecisions,
+      instance: (instanceId) => registry.get(instanceId) ?? undefined,
+      refusal: (instance) => policyModelRefusal(instance),
+      guard: () => assertWithinBudget(cfg, DATA_DIR),
+    }, level);
   },
+  // To the conversation that asked, so its price holds what its helpers cost.
+  book: ({ botId, threadId, runId }, model, usage) => {
+    const tokensReported = !usage.estimated && reportedTokens(usage);
+    const costUsd = bookTurnUsage({
+      ...(runId ? { runId } : {}), botId, botName: store.bot(botId)?.name ?? botId, threadId, instanceId: model.instanceId, driverKind: model.driverKind, model: usage.model,
+      input: usage.input ?? 0, output: usage.output ?? 0, ...(usage.cachedInput !== undefined ? { cachedInput: usage.cachedInput } : {}),
+      costUsd: usage.costUsd ?? null, trigger: { kind: "bot", botId },
+    }, tokensReported);
+    // A room adds up its own from the ledger.
+    store.addTaskUsage(botId, threadId, { input: usage.input, output: usage.output, cachedInput: usage.cachedInput, tokensReported, costUsd, helper: true });
+    return costUsd;
+  },
+  changed: (threadId) => broadcast({ kind: "helpers.changed", threadId }),
+});
+store.onChange((change) => {
+  if (change.type === "thread.deleted") helperBoards()?.drop(change.threadId);
+});
+ROUTES.push(createHelperRoutes({
+  exists: (threadId) => Boolean(store.botByThread(threadId) ?? store.groupByThread(threadId)),
+  refusal: cloudThreadRefusal,
+  boards: helpers.boards,
+  stop: helpers.stopThread,
 }));
 // The Terminal tab (K4): a shell in a thread's project folder for the owner
 // on this machine (server/routes/terminal.ts). Off wherever a local request
@@ -25530,6 +25600,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         openedRoomThreads.set(roomThreadReply.body.threadId, turnStanding(internalCapability).kind === "outside" ? "outside" : "unproven");
       }
       if (roomThreadReply) return json(res, roomThreadReply.status, roomThreadReply.body);
+      if (method === "POST" && path === HELPERS_PATH) {
+        if (confinedTurn(internalCapability.threadId)) return json(res, 403, { error: "helpers are not for a guest's turn" });
+        if (internalCapability.delegatedRunId && chainStepOfRun(internalCapability.delegatedRunId) === "review") {
+          return json(res, 403, { error: "a reviewer looks for itself: what a helper says is no check" });
+        }
+        const answered = await helpers.run({ botId: internalSender.id, threadId: internalCapability.threadId, generation: internalCapability.generation,
+          ...(internalCapability.delegatedRunId ? { runId: internalCapability.delegatedRunId } : {}) }, await readInternalBody());
+        return json(res, answered.status, answered.body);
+      }
       // route_preview (P1-14), delegate (P1-08) and submit_result (routing/delegate-internal.ts).
       const delegateReply = await delegateInternal(method, path, readInternalBody, internalCapability, internalSender);
       // A lead's runs, read with what the workers wrote in their results.

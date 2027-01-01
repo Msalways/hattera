@@ -39,7 +39,7 @@ export interface Pack {
   rules?: string;
 }
 
-export type PackId = "base" | "teammates" | "runs" | "threads" | "rooms" | "routines" | "profile" | "bots" | "skills" | "team-memory" | "diary" | "keys" | "servers" | "vm";
+export type PackId = "base" | "teammates" | "helpers" | "runs" | "threads" | "rooms" | "routines" | "profile" | "bots" | "skills" | "team-memory" | "diary" | "keys" | "servers" | "vm";
 
 export const PACKS: Readonly<Record<PackId, Pack>> = {
   base: {
@@ -50,6 +50,10 @@ export const PACKS: Readonly<Record<PackId, Pack>> = {
   teammates: {
     about: "ask a teammate or give it work",
     tools: ["list_bots", "list_room_targets", "coordinate_bots", "ask_bot", "delegate_bot", "check_delegation", "wait_delegation", "start_thread"],
+  },
+  helpers: {
+    about: "have helpers look through many files or several questions at once, in steps if needed, and get short answers back while you work",
+    tools: ["run_helpers"],
   },
   runs: {
     about: "lead work in several parts: choose who and which level does each, follow it, have it checked, bring the results together",
@@ -153,7 +157,7 @@ export interface PackReader {
 /** The packs shown from the start, in their order. */
 export function shownPacks(bot: PackReader): PackId[] {
   const shown = new Set<PackId>(["base", "teammates"]);
-  if (bot.lead) for (const id of ["runs", "threads"] as const) shown.add(id);
+  if (bot.lead) for (const id of ["helpers", "runs", "threads"] as const) shown.add(id);
   if (bot.keepsRoom) shown.add("rooms");
   if (bot.localVm) shown.add("vm");
   return PACK_IDS.filter((id) => shown.has(id));

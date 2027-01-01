@@ -42,7 +42,7 @@ import { baseUrlInEnv } from "./catalog-vendor.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { createCommandCalls, piToolFacts } from "./tool-facts.ts";
 import { type AwakeLimit, awakeLimit } from "../awake-limit.ts";
-import { inReviewFolder, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
+import { inReviewFolder, PLAIN_TEXT_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
 
 import type {
   DriverCreateInput,
@@ -56,6 +56,7 @@ import type {
   SendTurnInput,
   SteerOutcome,
   TurnImageInput,
+  TextGenerationOptions,
 } from "../contracts.ts";
 import { EFFORT_LEVELS } from "../../shared/wire.ts";
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
@@ -692,6 +693,9 @@ async function piReview(options: {
   model: string;
   prompt: string;
   signal?: AbortSignal;
+  timeoutMs?: number;
+  maxChars?: number;
+  onUsage?: (usage: TokenUsage) => void;
 }): Promise<string> {
   const engine = "pi";
   if (options.signal?.aborted) throw reviewAborted(engine);
@@ -711,6 +715,7 @@ async function piReview(options: {
         let done = false;
         let text = "";
         let bytes = 0;
+        let used: TokenUsage | undefined;
         let lastTurn: { stopReason?: string; errorMessage?: string } | undefined;
         let graceTimer: ReturnType<typeof setTimeout> | undefined;
         const waiters = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
@@ -722,11 +727,12 @@ async function piReview(options: {
           options.signal?.removeEventListener("abort", onAbort);
           for (const waiter of waiters.values()) waiter.reject(error ?? new Error("pi review ended"));
           waiters.clear();
+          if (used && used.tokensReported !== false) options.onUsage?.(used);
           if (error) { reject(error); return; }
-          try { resolve(reviewAnswer(text, engine)); } catch (answerError) { reject(answerError as Error); }
+          try { resolve(reviewAnswer(text, engine, options.maxChars)); } catch (answerError) { reject(answerError as Error); }
         };
         const onAbort = () => finish(reviewAborted(engine));
-        const timer = setTimeout(() => finish(new Error("pi review timed out")), REVIEW_TIMEOUT_MS);
+        const timer = setTimeout(() => finish(new Error("pi review timed out")), options.timeoutMs ?? REVIEW_TIMEOUT_MS);
         timer.unref?.();
         options.signal?.addEventListener("abort", onAbort, { once: true });
         const send = (frame: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(frame)}\n`);
@@ -761,6 +767,8 @@ async function piReview(options: {
             if (delta?.type === "text_delta" && typeof delta.delta === "string") text += delta.delta;
           } else if (evt.type === "turn_end") {
             lastTurn = { stopReason: evt.message?.stopReason, errorMessage: evt.message?.errorMessage };
+            const request = piRequestUsage(evt.message?.usage ?? evt.usage);
+            if (request) used = addUsage(used, request);
             if (graceTimer) clearTimeout(graceTimer);
             graceTimer = setTimeout(endRun, PI_REVIEW_AGENT_END_GRACE_MS);
             graceTimer.unref?.();
@@ -1576,11 +1584,20 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       return piReview({ cli: config.cli, environment: { ...process.env, ...input.environment }, model: reviewModel(models), prompt, signal });
     };
 
+    const plainText = async (prompt: string, { model, signal, timeoutMs, onUsage }: TextGenerationOptions = {}) => {
+      if (startupModelRefresh) await startupModelRefresh;
+      const named = model ?? reviewModel(models);
+      return piReview({ cli: config.cli, environment: { ...process.env, ...input.environment }, model: named, prompt, maxChars: PLAIN_TEXT_MAX_CHARS,
+        ...(signal ? { signal } : {}), ...(timeoutMs ? { timeoutMs } : {}),
+        ...(onUsage ? { onUsage: ({ input, output, cachedInput }) => onUsage({ model: named, input, output, ...(cachedInput === undefined ? {} : { cachedInput }) }) } : {}) });
+    };
+
     return {
       instanceId,
       driverKind: DRIVER_KIND,
       displayName: input.displayName,
       reviewPermission,
+      plainText,
       enabled: input.enabled,
       get models() {
         return models;

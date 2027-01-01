@@ -814,6 +814,12 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (r.error) return { text: `Couldn't close that thread: ${String(r.error)}`, isError: true };
     return { text: `Closed #${String(r.title)}${r.botName ? ` on @${String(r.botName)}` : ""}. It stays in the person's sidebar, idle, with a note that you closed it.` };
   }
+  if (name === "run_helpers") {
+    const body = { ...(args.board !== undefined ? { board: args.board } : {}), ...(args.tasks !== undefined ? { tasks: args.tasks } : {}) };
+    const { ok, body: r } = await apiResponse("/api/internal/helpers", { method: "POST", body: JSON.stringify(body) });
+    if (!ok || r.error) return { text: `The helpers did not start: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
+  }
   if (name === "route_preview") {
     const profile = (args.profile && typeof args.profile === "object" && !Array.isArray(args.profile) ? args.profile : {}) as Record<string, unknown>;
     const body: Record<string, unknown> = {

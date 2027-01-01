@@ -2656,11 +2656,14 @@ export class Store {
 
   /** Bank one settled turn onto its task. Called once per turn.completed;
    * the running per-driver token indicator is deliberately not used here
-   * because its meaning differs by driver. */
+   * because its meaning differs by driver.
+   * `helper`: a call one of the chat's helpers made (server/helpers), not a
+   * turn: it counts in the chat's tokens and cost, and says nothing about
+   * its turns, its last turn or how full its window is. */
   addTaskUsage(
     botId: string,
     threadId: string,
-    turn: { input?: number; output?: number; cachedInput?: number; tokensReported?: boolean; costUsd: number | null; context?: { tokens?: number; window?: number } },
+    turn: { input?: number; output?: number; cachedInput?: number; tokensReported?: boolean; costUsd: number | null; context?: { tokens?: number; window?: number }; helper?: true },
   ): TaskUsage | null {
     const task = this.taskByThread(botId, threadId);
     if (!task) return null;
@@ -2686,13 +2689,13 @@ export class Store {
       ...(cachedKnown ? { cachedInput: nextCachedInput } : {}),
       ...(prev.cachedInputReported === false || tokenCount(turn.cachedInput) === undefined && (turnInput > 0 || !reportedTokens(turn)) ? { cachedInputReported: false } : {}),
       costUsd: cost === null ? prevCost : (prevCost ?? 0) + cost,
-      turns: prev.turns + 1,
-      lastTurn: {
+      turns: prev.turns + (turn.helper ? 0 : 1),
+      ...(turn.helper ? prev.lastTurn ? { lastTurn: prev.lastTurn } : {} : { lastTurn: {
         input: turnInput, output: clean(turn.output),
         ...(!reportedTokens(turn) ? { tokensReported: false } : {}),
         ...(tokenCount(turn.cachedInput) !== undefined ? { cachedInput: Math.min(clean(turn.cachedInput), turnInput) } : {}),
         costUsd: cost,
-      },
+      } }),
       // a turn that reported no context keeps the previous reading rather
       // than pretending the window emptied
       ...(contextTokens > 0

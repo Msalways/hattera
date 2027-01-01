@@ -719,6 +719,8 @@ export interface TextGenerationOptions {
    * it. Absent: the engine's own default. */
   reasoning?: "off";
   onUsage?: (usage: TextGenerationUsage) => void;
+  /** How long the call may take, in place of the driver's own limit. */
+  timeoutMs?: number;
 }
 
 export interface ProviderInstance {
@@ -765,6 +767,11 @@ export interface ProviderInstance {
    * session on the engine's own provider, so it is never offered to titles,
    * which would then spawn a process for every new chat. */
   generateMemoryText?(prompt: string, options?: TextGenerationOptions): Promise<string>;
+  /** The isolated call below for a question instead of a review, on the model
+   * that is named and with its usage reported: for an engine that has neither
+   * of the two above (one-text-call.ts namedTextCall). It starts a process of
+   * the engine, so titles and memory do not use it. */
+  plainText?(prompt: string, options?: TextGenerationOptions): Promise<string>;
   /** Isolated, tool-free permission review on this same provider. Kept
    * separate from generateText so the UI never infers a security capability
    * from a generic helper that may expose prompts in argv or lack approvals.

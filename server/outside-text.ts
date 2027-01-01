@@ -42,7 +42,7 @@ export const OUTSIDE_TOOLS: Readonly<Record<string, boolean>> = {
   post_to_room: false, send_to_bot: false, ask_bot: false, delegate_bot: false, delegate: false, coordinate_bots: false,
   check_delegation: false, wait_delegation: false, start_thread: false, retry_thread: false, stop_thread: false, cancel_request: false,
   close_thread: false, create_room_thread: false, update_task_card: false, close_room_thread: false, close_discussion: false,
-  route_preview: false, submit_result: false, run_checks: false, integrate: false, request_review: false,
+  route_preview: false, submit_result: false, run_checks: false, integrate: false, request_review: false, run_helpers: false,
   // computers, the person's attention and secrets
   select_computer: false, list_shared_computers: false, shared_computer: false, vm_exec: false,
   create_options_card: false, send_voice_note: false, request_credential: false,
