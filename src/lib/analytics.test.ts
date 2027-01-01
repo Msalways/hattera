@@ -17,6 +17,7 @@ const ph = vi.hoisted(() => {
     fail: false,
     initThrows: false,
     calls: [] as string[],
+    projects: [] as string[],
     options: [] as Record<string, unknown>[],
     registered: [] as Record<string, unknown>[],
     module: () => {
@@ -25,9 +26,10 @@ const ph = vi.hoisted(() => {
       let optedOut = false;
       return {
         default: {
-          init: (_token: string, options: Record<string, unknown>) => {
+          init: (token: string, options: Record<string, unknown>) => {
             if (ph.initThrows) throw new Error("init failed");
             ph.calls.push("init");
+            ph.projects.push(token);
             ph.options.push(options);
           },
           has_opted_out_capturing: () => optedOut,
@@ -66,6 +68,8 @@ beforeEach(() => {
   ph.fail = false;
   ph.initThrows = false;
   ph.calls = [];
+  ph.projects = [];
+  vi.stubEnv("VITE_POSTHOG_KEY", "phc_test");
   ph.options = [];
   ph.registered = [];
 });
@@ -162,6 +166,27 @@ describe("the stored choice", () => {
     expect(() => fresh.setAnalyticsEnabled(false)).not.toThrow();
     await fresh.initAnalytics();
     expect(ph.loads).toBe(0);
+  });
+});
+
+describe("a build without a project", () => {
+  it("loads and sends nothing, also for someone who switched analytics on before", async () => {
+    vi.stubEnv("VITE_POSTHOG_KEY", "");
+    const fresh = await freshAnalytics();
+    expect(fresh.analyticsEnabled()).toBe(false);
+    await fresh.initAnalytics();
+    fresh.setAnalyticsEnabled(true);
+    await fresh.initAnalytics();
+    fresh.track("bot_created");
+    fresh.identifyEmail("someone@example.com");
+    expect(ph.loads).toBe(0);
+    expect(ph.calls).toEqual([]);
+  });
+
+  it("sends to the project the build names, and no other", async () => {
+    const fresh = await freshAnalytics();
+    await fresh.initAnalytics();
+    expect(ph.projects).toEqual(["phc_test"]);
   });
 });
 
