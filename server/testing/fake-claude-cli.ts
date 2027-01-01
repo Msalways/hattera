@@ -98,6 +98,9 @@
 //   FAKE_CLAUDE_HANDS_IN JSON arguments of submit_result: a delegated run's
 //                      turn first hands that result in itself, through the
 //                      agents server it was launched with, over stdio.
+//   FAKE_CLAUDE_HANDS_OFF path of a file with JSON arguments of delegate: the
+//                      next turn of a chat (no delegated run) takes the file
+//                      away and makes that hand-off itself, the same way.
 //   FAKE_CLAUDE_COMPACT 1: on this process's second and later turns, play a
 //                      compaction the way the CLI does — run the PreCompact
 //                      hooks (trigger auto), then the SessionStart hooks with
@@ -658,6 +661,18 @@ const handIn = (): boolean => {
   return endsTurn(runHooks("PostToolUse", { tool_name: "mcp__agents__submit_result", tool_input: input, tool_response: reply.result?.content ?? "", tool_use_id: id }));
 };
 
+/** One hand-off of a lead's turn, made through its own agents server. True
+ * when a hook then ended the turn. */
+const handOff = (): boolean => {
+  const file = process.env.FAKE_CLAUDE_HANDS_OFF;
+  const server = launchedServer("agents");
+  if (!file || !existsSync(file) || !server?.command || server.env?.OMB_DELEGATED_RUN === "1") return false;
+  const input = JSON.parse(readFileSync(file, "utf8"));
+  unlinkSync(file);
+  const { id, reply } = callServer(server, "mcp__agents__delegate", "delegate", input);
+  return endsTurn(runHooks("PostToolUse", { tool_name: "mcp__agents__delegate", tool_input: input, tool_response: reply.result?.content ?? "", tool_use_id: id }));
+};
+
 /** Asks a server one thing and waits for its answer with the connection open,
  * as the real CLI does: Hattera's own servers leave once it is closed. */
 const ASK_SERVER = `
@@ -1030,7 +1045,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
   }
 
   if (process.env.FAKE_CLAUDE_USES_CLOUD_COMPUTER === "1") useCloudComputer();
-  if (handIn()) return finishAtHook();
+  if (handIn() || handOff()) return finishAtHook();
 
   let replyParts = nextScriptedReply();
   const defaultToolId = `tu-${process.pid}-${++toolUseCount}`;

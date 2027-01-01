@@ -256,7 +256,7 @@ async function emptyMerges(git: WorkCopyGit, range: readonly string[], among: Re
 }
 
 /** Where the default branch is now, and the branch it follows elsewhere. */
-async function defaultHeads(gitDir: string, options: RunGitOptions, defaultBranch: string): Promise<string[]> {
+export async function defaultHeads(gitDir: string, options: RunGitOptions, defaultBranch: string): Promise<string[]> {
   const ref = `refs/heads/${defaultBranch}`;
   const upstream = (await runGit(gitDir, ["for-each-ref", "--format=%(upstream)", ref], options)).trim();
   const heads = await Promise.all([ref, ...(upstream ? [upstream] : [])].map((name) => askGit(gitDir, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`], options)));

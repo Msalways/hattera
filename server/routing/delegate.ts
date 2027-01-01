@@ -47,7 +47,7 @@ import type { CheckState } from "../../shared/check-state.ts";
 import type { RunCheckStates } from "../workspaces/check-gate.ts";
 import { checkStateLine } from "../workspaces/check-state.ts";
 import { entryOf, whyNotUsable } from "./usable.ts";
-import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
+import { parseWorkspaceAsk, patchLines, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
 export const RESULT_SUMMARY_LIMIT = 1_500;
@@ -807,6 +807,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
   if (state) lines.push(checkStateLine(state));
   if (hint) lines.push(hint);
   lines.push("The full transcript stays in the run's thread.");
+  if ("result" in outcome) lines.push(...patchLines(outcome.result.workspace));
   return lines.join("\n");
 }
 

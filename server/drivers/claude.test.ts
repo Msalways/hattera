@@ -2207,6 +2207,25 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(await denied({}, false)).toEqual([]);
   });
 
+  it("leaves every connected MCP server as it is when it turns those built-ins off", async () => {
+    await create();
+    const dump = join(scratch, "replaced-with-mcp.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const agents = { command: process.execPath, args: ["-e", ""], env: {} };
+    const docs = { type: "http" as const, url: "https://docs.example/mcp", headers: {} };
+    await instance.adapter.sendTurn({ threadId: "t-replaced-mcp", text: "go", mcpFromUserConfig: true, integrations: { agents, custom: { docs } } });
+    await recorder.until((event) => event.type === "turn.completed");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    const off = (seen.argv[seen.argv.indexOf("--disallowedTools") + 1] as string).split(",");
+    expect(off).toEqual([...REPLACED_CLAUDE_TOOLS]);
+    // A rule reaches an MCP tool only by its mcp__ name, or by a pattern.
+    for (const name of off) expect(name).toMatch(/^[A-Za-z]+$/);
+    // A server connected in Hattera is mounted, and the person's own from
+    // Claude Code (and claude.ai connectors) are still read.
+    expect(Object.keys(seen.mcpConfig.mcpServers)).toEqual(expect.arrayContaining(["agents", "docs"]));
+    expect(seen.argv).not.toContain("--strict-mcp-config");
+  });
+
   it("passes an explicit empty available set to disable every Claude built-in", async () => {
     await create(undefined, {}, { tools: [], disallowedTools: [] });
     const dump = join(scratch, "no-builtins.json");

@@ -864,6 +864,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (typeof args.previous_run === "string") body.previousRun = args.previous_run;
     if (typeof args.related_run === "string") body.relatedRun = args.related_run;
     if (args.fixes_related !== undefined) body.fixesRelated = args.fixes_related;
+    if (args.tell !== undefined) body.tell = args.tell;
     if (args.workspace && typeof args.workspace === "object" && !Array.isArray(args.workspace)) {
       const workspace = args.workspace as Record<string, Json>;
       body.workspace = { workspaceId: workspace.workspace_id, project: workspace.project, component: workspace.component, purpose: workspace.purpose,
@@ -892,6 +893,10 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const result = r.resultCard === true
       ? " When it ends, its result card is posted in this thread, and you read it in your next turn here."
       : " Its short result is delivered here automatically.";
+    const told = r.told === true ? { endsTurn: true as const } : {};
+    const ending = r.told === true ? " The person is told, and your turn ends here."
+      : r.told === false ? " Your words were not passed on, and your turn goes on: tell the person yourself, then finish. Do not check or wait for it in this turn."
+      : " Acknowledge it and finish your turn; do not check or wait for it in this turn.";
     if (r.state === "waiting") {
       // P2-12: no slot was free, so the run waits in line without a thread.
       const on = (r.waitingOn ?? {}) as Record<string, Json>;
@@ -903,14 +908,14 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         };
       }
       return {
-        text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${project}${raised}${counted}${grouped}${reviewed}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+        text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${project}${raised}${counted}${grouped}${reviewed}${approval}${result}${ending}`, ...told,
       };
     }
     const timing = r.state === "queued"
       ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
       : " It starts when this turn ends.";
     return {
-      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on model id ${String(r.modelId)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${project}${raised}${counted}${grouped}${reviewed}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on model id ${String(r.modelId)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${project}${raised}${counted}${grouped}${reviewed}${timing}${approval}${result}${ending}`, ...told,
     };
   }
   if (name === "list_runs") {
