@@ -19,6 +19,7 @@ describe("An app the person registers first", () => {
     expect(Object.fromEntries(pages)).toEqual({
       github: "https://github.com", slack: "https://api.slack.com",
       gmail: google, googlecalendar: google, googledrive: google, googledocs: google, googlesheets: google,
+      hubspot: "https://app.hubspot.com", asana: "https://app.asana.com", dropbox: "https://www.dropbox.com", twitter: "https://console.x.com",
     });
   });
   it("gives Slack a filled-in form that asks for what the sign-in asks for", () => {
@@ -43,6 +44,12 @@ describe("An app the person registers first", () => {
     const server = { name: "slack", url: slack.url, type: "http" };
     expect(needsSetup(slack, { ...server, oauth: { clientId: "mine" } })).toBe(true);
     expect(needsSetup(slack, { ...server, oauth: { clientId: "mine", clientSecretConfigured: true } })).toBe(false);
+  });
+  it("names the address that the sign-in returns to, wherever one is asked for", () => {
+    for (const slug of ["hubspot", "asana", "dropbox", "twitter"]) {
+      const app = DIRECT_APPS.find((one) => one.slug === slug)!;
+      expect(app.setup!.fields.map(([, value]) => value)).toEqual([mcpOAuthRedirectUri(app.url)]);
+    }
   });
   it("finds a registration with a secret at another app that takes the same one, and nowhere else", () => {
     const by = (slug: string) => DIRECT_APPS.find((app) => app.slug === slug)!;

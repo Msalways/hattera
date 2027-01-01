@@ -311,6 +311,18 @@ describe("An app that gives a client secret", () => {
   });
 });
 
+describe("An app that gives no secret and returns to Hattera", () => {
+  it("asks for the client ID alone", async () => {
+    const x = DIRECT_APPS.find((app) => app.slug === "twitter")!;
+    await open(x);
+    await press(x, "Connect");
+    expect(button(x, "Open the registration page at X")).toBeTruthy();
+    expect(secretField(x)).toBeNull();
+    await enter(x, CLIENT_ID);
+    expect(requests("POST")[0]![1].oauth).toEqual({ clientId: CLIENT_ID, scopes: x.setup!.scopes });
+  });
+});
+
 describe("A registration that went wrong", () => {
   const bySlug = (slug: string) => DIRECT_APPS.find((app) => app.slug === slug)!;
   const [slack, gmail, drive] = [bySlug("slack"), bySlug("gmail"), bySlug("googledrive")];

@@ -119,10 +119,12 @@ export class McpSignInError extends Error {
   }
 }
 
-/** What an app's own sign-in page needs beside the standard. Google gives a
- * sign-in that can be renewed only when asked, and again only with consent. */
+/** What an app's own sign-in page needs beside the standard. Google and Dropbox
+ * give a sign-in that can be renewed only when asked, Google again only with
+ * consent. */
 const AUTHORIZE_EXTRAS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "https://accounts.google.com": { access_type: "offline", prompt: "consent" },
+  "https://www.dropbox.com": { token_access_type: "offline" },
 };
 const authorizeExtras = (endpoint: string): Readonly<Record<string, string>> => AUTHORIZE_EXTRAS[new URL(endpoint).origin] ?? {};
 

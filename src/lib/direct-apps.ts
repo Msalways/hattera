@@ -79,6 +79,47 @@ const SLACK_SETUP: AppSetup = {
   secret: true,
 };
 
+const HUBSPOT = "https://mcp.hubspot.com/";
+const HUBSPOT_SETUP: AppSetup = {
+  page: "https://app.hubspot.com/l/mcp-auth-apps/",
+  fields: [["Redirect URL", mcpOAuthRedirectUri(HUBSPOT)]],
+  steps: ["hubspot.setup.create", "hubspot.setup.paste"],
+  // HubSpot asks the person for the permissions itself
+  scopes: [],
+  secret: true,
+};
+
+const ASANA = "https://mcp.asana.com/v2/mcp";
+const ASANA_SETUP: AppSetup = {
+  page: "https://app.asana.com/0/my-apps",
+  fields: [["Redirect URL", mcpOAuthRedirectUri(ASANA)]],
+  steps: ["asana.setup.create", "asana.setup.distribute", "asana.setup.paste"],
+  // Asana refuses every other than the one its server lists
+  scopes: [],
+  secret: true,
+};
+
+const DROPBOX = "https://mcp.dropbox.com/mcp";
+const DROPBOX_SETUP: AppSetup = {
+  page: "https://www.dropbox.com/developers/apps/",
+  fields: [["Redirect URIs", mcpOAuthRedirectUri(DROPBOX)]],
+  steps: ["dropbox.setup.create", "dropbox.setup.permissions", "dropbox.setup.paste"],
+  scopes: [
+    "account_info.read", "files.metadata.read", "files.content.read", "files.content.write",
+    "sharing.read", "sharing.write", "file_requests.read", "file_requests.write",
+  ],
+  secret: true,
+};
+
+const X = "https://api.x.com/mcp";
+const X_SETUP: AppSetup = {
+  page: "https://console.x.com",
+  provider: "X",
+  fields: [["Callback URL", mcpOAuthRedirectUri(X)]],
+  steps: ["x.setup.create", "x.setup.credits", "x.setup.paste"],
+  scopes: ["tweet.read", "users.read", "bookmark.read", "bookmark.write", "offline.access"],
+};
+
 /** Google's quick setup makes the project, switches its services on and makes
  * the registration on one page. It is the same one for all five apps. */
 const googleSetup = (...scopes: string[]): AppSetup => ({
@@ -108,6 +149,10 @@ export const DIRECT_APPS: readonly DirectApp[] = [
   { slug: "googledrive", label: "Google Drive", url: GOOGLE_MCP.drive, blurb: "Browse and manage files", domain: "drive.google.com", categories: ["Files"], noticeKey: "google.notice", setup: googleSetup("drive.readonly", "drive.file") },
   { slug: "googledocs", label: "Google Docs", url: GOOGLE_MCP.docs, blurb: "Read and write documents", domain: "docs.google.com", categories: ["Productivity"], noticeKey: "google.notice", setup: googleSetup("drive.readonly", "drive.file", "documents.readonly", "documents") },
   { slug: "googlesheets", label: "Google Sheets", url: GOOGLE_MCP.sheets, blurb: "Read and update spreadsheets", domain: "sheets.google.com", categories: ["Productivity"], noticeKey: "google.notice", setup: googleSetup("drive.readonly", "drive.file", "spreadsheets.readonly", "spreadsheets") },
+  { slug: "hubspot", label: "HubSpot", url: HUBSPOT, blurb: "CRM search & updates", domain: "hubspot.com", categories: ["Sales and CRM"], noticeKey: "hubspot.notice", setup: HUBSPOT_SETUP },
+  { slug: "asana", label: "Asana", url: ASANA, blurb: "Tasks and projects", domain: "asana.com", categories: ["Productivity"], noticeKey: "asana.notice", setup: ASANA_SETUP },
+  { slug: "dropbox", label: "Dropbox", url: DROPBOX, blurb: "Files and folders", domain: "dropbox.com", categories: ["Files"], noticeKey: "dropbox.notice", setup: DROPBOX_SETUP },
+  { slug: "twitter", label: "X (Twitter)", url: X, blurb: "Read posts and keep bookmarks", domain: "x.com", categories: ["Social"], noticeKey: "x.notice", setup: X_SETUP },
 ];
 
 export const directAppBySlug = (slug: string): DirectApp | undefined => DIRECT_APPS.find((app) => app.slug === slug);

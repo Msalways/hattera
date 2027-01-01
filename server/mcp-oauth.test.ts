@@ -583,16 +583,17 @@ describe("a sign-in app registered in advance", () => {
     expect(oauth.isValid(`Bearer ${await manager.accessToken("docs", mcp.url)}`)).toBe(true);
   });
 
-  it("asks Google, and nobody else, for a sign-in that can be renewed", async () => {
+  it("asks Google and Dropbox, and nobody else, for a sign-in that can be renewed", async () => {
     const extras = async (authorizationEndpoint: string) => {
       await setup({ authorizationEndpoint });
       const { searchParams } = new URL((await manager.start("docs", mcp.url)).authorizationUrl!);
       manager.dispose();
       await Promise.all([mcp.close(), oauth.close()]);
-      return [searchParams.get("access_type"), searchParams.get("prompt")];
+      return [searchParams.get("access_type"), searchParams.get("prompt"), searchParams.get("token_access_type")];
     };
-    expect(await extras("https://accounts.google.com/o/oauth2/v2/auth")).toEqual(["offline", "consent"]);
-    expect(await extras("https://accounts.google.com.example/auth")).toEqual([null, null]);
+    expect(await extras("https://accounts.google.com/o/oauth2/v2/auth")).toEqual(["offline", "consent", null]);
+    expect(await extras("https://www.dropbox.com/oauth2/authorize")).toEqual([null, null, "offline"]);
+    expect(await extras("https://accounts.google.com.example/auth")).toEqual([null, null, null]);
   });
 
   it("accepts the return of a sign-in server whose name the MCP server writes with a slash", async () => {

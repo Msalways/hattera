@@ -51,10 +51,11 @@ PostHog, Stripe, Airtable and Zapier have the same button. Zapier documents this
 sign-in only for the clients on its own list; if it refuses Hattera, add Zapier as a
 server of your own with a token from mcp.zapier.com.
 
-**GitHub, Slack, Gmail, Google Calendar, Google Drive, Google Docs and Google
-Sheets** have a **Connect** button too, after one step of your own: they only sign
+**GitHub, Slack, HubSpot, Asana, Dropbox, X, Gmail, Google Calendar, Google Drive,
+Google Docs and Google Sheets** have a **Connect** button too, after one step of your own: they only sign
 in apps that were registered with them. The **i** beside the name shows what to do,
-see [GitHub](#github), [Slack](#slack) and [Google](#google).
+see [GitHub](#github), [Slack](#slack), [HubSpot, Asana, Dropbox and
+X](#hubspot-asana-dropbox-and-x) and [Google](#google).
 
 The list is [`src/lib/direct-apps.ts`](../src/lib/direct-apps.ts). An app can be
 on it when its server lets Hattera register itself for the sign-in, or when the
@@ -214,6 +215,23 @@ The bots act as you: they see the channels and direct messages that you see, and
 messages are sent in your name. To allow less, remove permissions in the app at
 Slack and the same ones from **Scopes** under **Sign-in app**. You need not switch on
 PKCE in Slack's settings; Slack cannot switch it off again.
+
+### HubSpot, Asana, Dropbox and X
+
+The card has the steps, the address to return to, and a link to the right page.
+Enter that address exactly as the card shows it.
+
+- **HubSpot:** make an MCP connector and enter its client ID and secret. What the
+  bots may do you choose at HubSpot when you sign in. HubSpot's own examples return
+  to `localhost`; Hattera returns to `127.0.0.1`.
+- **Asana:** make an app of the kind **MCP app**. Under **Manage distribution** add
+  your workspace, or Asana refuses the sign-in.
+- **Dropbox:** make an app with **Full Dropbox** access and turn on the permissions
+  from the card. The App key is the client ID, the App secret the client secret.
+- **X:** make a **Native App**, which has no secret. Use it for one Hattera only:
+  X ends the older sign-in when a second program uses the same app. X charges your
+  developer account for each request, from prepaid credits. The bots read posts and
+  users and keep your bookmarks; they do not post.
 
 ### Google
 
