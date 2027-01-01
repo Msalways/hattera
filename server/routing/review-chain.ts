@@ -143,7 +143,7 @@ import { deliveredWork, isLasting, reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { checkQuote, QUOTE_MISS_TEXT, QUOTE_RULE, quoteInBriefs, ruleQuoteBrief, type QuoteBrief, type QuoteMiss } from "./brief-quote.ts";
 import { carriedOver, decisionLines, type Decision, type ForLead } from "./decisions.ts";
-import { RESULT_SUMMARY_LIMIT, type ChainStep, type DelegatedResult, type DelegateRequest, type FindingSeverity, type SubmittedFinding } from "./delegate.ts";
+import { leadModelLine, RESULT_SUMMARY_LIMIT, splitLine, statusNote, type ChainStep, type DelegatedResult, type DelegateRequest, type FindingSeverity, type SubmittedFinding } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
 import { lastRanAs, madeBy, makerNamesOf, NOT_KNOWN_ANOTHER, NOTHING_SEEN, reportsModel, standingOf, type Independence, type Maker, type ModelName, type NameFacts, type NamesSeen } from "./independence.ts";
 import { judgeReview, makersOf, makersOfChain, reviewerOf, type Reviewer } from "./makers.ts";
@@ -2315,6 +2315,14 @@ export function reworkText(chain: Pick<ReviewChain, "round" | "rounds"> & Partia
   ].join("\n");
 }
 
+/** What the job's first report told the lead and its reviewer is not told. The
+ * end report stands in for the first (job-reports.ts), so it says this too. */
+function onlyForLead(work: Run): string[] {
+  const result = resultOf(work);
+  const note = result ? statusNote(result).trim() : "";
+  return [leadModelLine(work), ...(note ? [`status note: ${note}`] : []), ...(result?.proposedSplit?.length ? [splitLine(result.proposedSplit)] : [])];
+}
+
 /** What the lead reads at the chain's end: one line first, then the
  * reviewed result, the verdict, the findings with their fates and the
  * review run ids. */
@@ -2345,7 +2353,7 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get" | "re
     `review runs: ${reviews.map((step) => `${step.runId} (round ${step.round}${verdictText(step)}${reviewerText(step)})`).join(", ") || "none ran"}`,
     ...reviews.flatMap((step) => checkoutChangedLine(step.runId, runs.get(step.runId))),
     ...(reworks.length ? [`rework runs: ${reworks.map((step) => `${step.runId} (round ${step.round})`).join(", ")}`] : []),
-    ...(work ? resultLines(work, runs.reviewedByAnother(work)) : []),
+    ...(work ? [...resultLines(work, runs.reviewedByAnother(work)), ...onlyForLead(work)] : []),
   ];
   const notes = openNotes(found);
   const others = found.filter((finding) => !notes.includes(finding));

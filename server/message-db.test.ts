@@ -205,6 +205,8 @@ describe("message-db", () => {
     insertMessage("room", msg("r2", "and I'll review it", { role: "bot", at: now - 30 * 60_000, from: { botId: "them", name: "Them", color: "#111" } }));
     // an old thread, outside the window
     insertMessage("stale", msg("s1", "last week's summary", { role: "bot", at: now - 72 * hour }));
+    // nor is a copy of what it said elsewhere
+    insertMessage("room", msg("r3", "the brief I handed out in another chat", { role: "bot", at: now - 10 * 60_000, from: { botId: "me", name: "Me", color: "#000" }, copyOf: "dm" }));
     // a chip is not something the bot said
     insertMessage("dm", { ...msg("chip", "ran tests", { at: now }), role: "bot", kind: "activity" });
 

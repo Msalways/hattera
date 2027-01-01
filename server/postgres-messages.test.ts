@@ -78,6 +78,7 @@ it.skipIf(!url)("persists followups and receipts atomically across PostgreSQL co
     expect(await transcripts.recentMessages([threadId], { since: 1 }, 2)).toMatchObject([{ messageId: "one" }]);
     await transcripts.indexMemoryFile("bot", `memory/${threadId}.md`, "durable memory", { mtimeMs: 3, bytes: 14 });
     await transcripts.insertMessage(threadId, { id: "two", at: 2, role: "bot", kind: "text", text: "hello from bot" } as Message);
+    await transcripts.insertMessage(threadId, { id: "copy", at: 3, role: "bot", kind: "text", text: "a copy", copyOf: "elsewhere" } as Message);
     expect(await transcripts.latestSaidByBot([threadId], "bot", 0)).toMatchObject([{ messageId: "two", head: "hello from bot" }]);
   } finally { await first.destroy(); }
   const second = open();

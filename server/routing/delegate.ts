@@ -774,12 +774,15 @@ export function nameless(run: Pick<Run, "requested" | "actualModel" | "modelIden
 }
 
 /** What a status means when the worker did not say it itself. */
-function statusNote(result: DelegatedResult): string {
+export function statusNote(result: DelegatedResult): string {
   if (result.status === "unstructured") return " (the worker ended without submit_result; its last message, cut)";
   if (result.status !== DONE_UNVERIFIED) return "";
   // How they were checked is the check state's to say, on its own line.
   return " (the worker ended without submit_result and left commits, which Hattera took as done; the check state says how they were checked; the summary is its last message, cut)";
 }
+
+export const splitLine = (slices: DelegatedResult["proposedSplit"]): string =>
+  `proposed split: ${slices.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`;
 
 /** What the lead reads: short, structured, and stamped by the harness. */
 /** `state`: how the run's work was checked, when it writes (check-state.ts). */
@@ -796,7 +799,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     lines.push(`summary: ${result.summary}${result.truncated ? " [cut]" : ""}`);
     if (result.artifacts.length) lines.push(`artifacts: ${result.artifacts.join(", ")}`);
     if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
-    if (result.proposedSplit.length) lines.push(`proposed split: ${result.proposedSplit.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`);
+    if (result.proposedSplit.length) lines.push(splitLine(result.proposedSplit));
     lines.push(stampLine(result.workspace, run.workspaceId));
   } else {
     lines.push(`failure: ${nameless(run, outcome.failure, figures.engineNames).slice(0, RESULT_SUMMARY_LIMIT)}`);

@@ -126,13 +126,24 @@ describe("bot⇄bot mirrors and the badge", () => {
 
   it("keeps a peer reply and a terminal chip silent in the same way", () => {
     const { store, target, channel, bus, changes } = pair();
-    mirrorReply(bus, target, "on it", channel);
+    mirrorReply(bus, target, "on it", channel, target.threadId);
     mirrorActivity(bus, target, channel, "Delegated turn completed", true);
 
     expect(store.messagesFor(channel.threadId).some((m) => m.text === "on it")).toBe(true);
     expect(store.messagesFor(channel.threadId).some((m) => m.tool?.name === "Delegated turn completed")).toBe(true);
     expect(store.group(channel.id)?.unread).toBe(false);
     expect(groupFrames(changes, channel.id)).toBe(2);
+  });
+
+  it("marks a line of the pair channel as a copy of where it was said, and one said there as none", () => {
+    const { store, from, target, channel, bus } = pair();
+    mirrorExchange(bus, from, target, "asked elsewhere", channel);
+    mirrorReply(bus, target, "answered elsewhere", channel, target.threadId);
+    mirrorReply(bus, target, "said right here", channel, channel.threadId);
+    const copyOf = (text: string) => store.messagesFor(channel.threadId).find((message) => message.text === text)?.copyOf;
+    expect(copyOf("asked elsewhere")).toBe(from.threadId);
+    expect(copyOf("answered elsewhere")).toBe(target.threadId);
+    expect(copyOf("said right here")).toBeUndefined();
   });
 
   it("still badges a shared room — people are reading that one", () => {
@@ -147,7 +158,7 @@ describe("bot⇄bot mirrors and the badge", () => {
     mirrorExchange(bus, from, target, "heads up", channel, from.threadId, true);
     expect(store.group(channel.id)?.unread).toBe(true);
     store.patchGroup(channel.id, { unread: false });
-    mirrorReply(bus, target, "noted", channel, true);
+    mirrorReply(bus, target, "noted", channel, target.threadId, true);
     expect(store.group(channel.id)?.unread).toBe(true);
     store.patchGroup(channel.id, { unread: false });
     mirrorActivity(bus, target, channel, "Delegated turn completed", true, true);
