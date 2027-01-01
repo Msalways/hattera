@@ -434,6 +434,7 @@ posixOnly("route_preview and routing by role or level (P1-14)", () => {
       "Where is the price set": '{"look":[{"search":"price"}]}',
       "Never to be answered": "__HANG__",
     }));
+    const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
     const lead = await createBot("Helped lead", "gated", gatedDefault);
     expect((await api("PATCH", `/api/bots/${lead.id}`, { cwd: shop })).status).toBe(200);
     await holdLead(lead, "look around");
