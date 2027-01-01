@@ -729,6 +729,17 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     expect(report).toContain(`[breaks the brief: "${STALE.breaks}" (verified; the reviewer said minor)]`);
   });
 
+  it("gives the lead the reviewer's summary whole, end included", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    const summary = `Ran the suite. ${"Read each changed file. ".repeat(55)}Nothing covers an empty list.`;
+    expect(summary.length).toBeGreaterThan(1_300);
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", { ...submitted("approve", []), summary });
+    const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
+    expect(report).toContain(`the reviewer's summary: ${summary}`);
+  });
+
   it("keeps a minor finding with breaks none minor, and an approve with notes passes", async () => {
     const spine = open();
     bindReviewer(spine);

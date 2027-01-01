@@ -1539,6 +1539,24 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(sent.map((text) => /Busy: \w+/.exec(text)?.[0] ?? null)).toEqual([null, "Busy: Ben", "Busy: Ben", null]);
   });
 
+  it.each([["keeps to the section that changed", false], ["tells what its launch does not say again once the CLI summarised the conversation", true]] as const)("%s", async (_what, compacts) => {
+    await create(undefined, compacts ? { FAKE_CLAUDE_COMPACT: "1" } : {});
+    const prompts = join(scratch, "parts-prompts.jsonl");
+    process.env.FAKE_CLAUDE_PROMPTS = prompts;
+    for (const [memory, jobs] of [["tea", "none"], ["coffee", "none"], ["coffee", "one"]]) {
+      const parts = [{ id: "memory", label: "Memory", text: ` Likes ${memory}.` }, { id: "jobs", label: "Jobs", text: ` Open: ${jobs}.` }, { id: "room", label: "Room", text: " Quiet room." }];
+      const volatile = parts.map((part) => part.text).join("");
+      recorder.events.length = 0;
+      await instance.adapter.sendTurn({ threadId: "t-parts", text: "go", system: `You are Testy.${volatile}`, systemStable: "You are Testy.", systemVolatile: volatile, systemVolatileParts: parts });
+      await recorder.until((e) => e.type === "turn.completed");
+    }
+    const sent = readFileSync(prompts, "utf8").trim().split("\n").map((line) => JSON.parse(line).message.content as string);
+    const told = sent.map((text) => ["Likes coffee.", "Open:", "Quiet room."].filter((words) => text.includes(words)));
+    // From the second turn on, the fake summarises in every turn: the memory
+    // it was told there is gone, and the launch still says the old one.
+    expect(told).toEqual([[], ["Likes coffee."], compacts ? ["Likes coffee.", "Open:"] : ["Open:"]]);
+  });
+
   it("launches a new session with the volatile half already in the system prompt", async () => {
     await create();
     const dump = join(scratch, "volatile-spawn.json");

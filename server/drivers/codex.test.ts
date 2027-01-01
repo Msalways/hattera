@@ -985,6 +985,26 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(turnText(fourth)).toContain("fourth");
   });
 
+  it("sends only the sections that changed, and a section that came back to what it was", async () => {
+    await create({ mode: "resume" });
+    const send = async (jobs: string, cursor?: string) => {
+      const dump = join(scratch, `parts-${Math.random()}.json`);
+      process.env.FAKE_CODEX_DUMP = dump;
+      const parts = [{ id: "memory", label: "Memory", text: " Memory: likes quiet hours." }, { id: "jobs", label: "Jobs", text: ` Jobs: ${jobs}.` }];
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-parts", text: "go", system: "Stable rules.", systemStable: "Stable rules.",
+        systemVolatile: parts.map((part) => part.text).join(""), systemVolatileParts: parts, ...(cursor ? { resumeCursor: cursor } : {}) });
+      await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+      return JSON.parse(readFileSync(dump, "utf8")).calls.find((c: { method: string }) => c.method === "turn/start").params.input[0].text as string;
+    };
+    expect(await send("none")).toContain("likes quiet hours");
+    for (const jobs of ["one", "none"]) {
+      const text = await send(jobs, "codex-thread-1");
+      expect(text).toContain(`Jobs: ${jobs}.`);
+      expect(text).not.toContain("likes quiet hours");
+    }
+    expect(await send("none", "codex-thread-1")).toBe("go");
+  });
+
   describe("the size of a conversation", () => {
     const configOf = async (dumpName: string, resumeCursor?: string) => {
       const dump = join(scratch, dumpName);
