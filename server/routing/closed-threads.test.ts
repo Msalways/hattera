@@ -108,6 +108,7 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
   "/api/internal/bot-deletion-requests": { guarded: false, why: "a request card in the calling turn's own conversation" },
   "/api/internal/create-bot": { guarded: false, why: "a new bot" },
   "/api/internal/mcp-servers": { guarded: false, why: "the bot's servers" },
+  "/api/internal/helpers": { guarded: false, why: "small jobs for the calling turn, answered to that turn alone; no thread message or turn" },
   "/api/internal/run-checks": { guarded: false, why: "runs the project's own commands in the caller's run's workspace and keeps their evidence; no thread message or turn" },
   "/api/internal/integrate": { guarded: false, why: "Hattera merges the caller's finished slices into an integration workspace and runs its checks; no thread message or turn" },
   "/api/internal/propose-checks": { guarded: false, why: "stores the caller's proposed check commands for the owner and notifies the owner; no thread message or turn" },
