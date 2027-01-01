@@ -126,6 +126,9 @@ export interface LaunchPrompt {
   /** The conversation has yet to hear that these instructions are newer than
    * the notes told in it before (FRESH_INSTRUCTIONS_NOTE). */
   renewed?: boolean;
+  /** A note about changes was told in the conversation since its instructions
+   * were last made or said to be newer. */
+  noted?: boolean;
   usedAt: number;
 }
 
@@ -142,6 +145,9 @@ export const LAUNCH_PROMPT_REUSE_MS = 55 * 60_000;
  * the turn's message, when `volatile` differs from `told`. */
 export class LaunchPrompts {
   private readonly kept = new Map<string, LaunchPrompt>();
+  /** By key, the conversation known to hold no note that new instructions
+   * would have to overrule. Outlives `kept`; one not known here may hold one. */
+  private readonly withoutNotes = new Map<string, string>();
 
   /** What to launch the next process with: the last launch's own instructions
    * (`again`) when it resumes that conversation, soon enough and with nothing
@@ -159,7 +165,7 @@ export class LaunchPrompts {
     const before = this.kept.get(key);
     if (before && stable !== null && session.resumed && before.sessionId === session.id && before.sameFor === sameFor) return { launch: before, again: true };
     const parts = turn.systemVolatileParts ? toldParts(turn.systemVolatileParts) : undefined;
-    return { launch: { sessionId: session.id, sameFor, system: turn.system ?? "", volatile, told: volatile, ...(parts ? { parts, toldParts: parts } : {}), ...(session.resumed && stable !== null ? { renewed: true } : {}), usedAt: now }, again: false };
+    return { launch: { sessionId: session.id, sameFor, system: turn.system ?? "", volatile, told: volatile, ...(parts ? { parts, toldParts: parts } : {}), ...(session.resumed && stable !== null && this.withoutNotes.get(key) !== session.id ? { renewed: true } : {}), usedAt: now }, again: false };
   }
 
   /** The engine took a turn on these instructions. */
@@ -167,6 +173,8 @@ export class LaunchPrompts {
     launch.sessionId = sessionId;
     launch.usedAt = now;
     this.kept.set(key, launch);
+    if (launch.noted || launch.renewed) this.withoutNotes.delete(key);
+    else this.withoutNotes.set(key, sessionId);
   }
 }
 

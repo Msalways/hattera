@@ -1503,12 +1503,27 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       // instructions, so it hears that these are the newer word.
       const renewed = (text: string) => `<system-reminder>\n${FRESH_INSTRUCTIONS_NOTE}\n</system-reminder>\n\n${text}`;
       expect((await send("one", "Busy: Ana")).sent).toBe("one");
+      expect((await send("one and a half", "Busy: Ben")).sent).toContain("Busy: Ben");
       const grumpy = await send("two", "Busy: Ben", { stable: "You are Grumpy." });
       expect(grumpy).toMatchObject({ system: "You are Grumpy.\n\nBusy: Ben\n\nBe brief.", sent: renewed("two") });
+      expect((await send("two and a half", "Busy: Dan", { stable: "You are Grumpy." })).sent).toContain("Busy: Dan");
       const later = Date.now() + 56 * 60_000;
       const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
       try {
         expect(await send("three", "Busy: Cy", { stable: "You are Grumpy." })).toMatchObject({ system: "You are Grumpy.\n\nBusy: Cy\n\nBe brief.", sent: renewed("three"), resumed: true });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("says nothing about earlier notes in a conversation that was told none", async () => {
+      const send = await conversation();
+      await send("one", "Busy: Ana");
+      expect(await send("two", "Busy: Ben", { stable: "You are Grumpy." })).toMatchObject({ system: "You are Grumpy.\n\nBusy: Ben\n\nBe brief.", sent: "two", resumed: true });
+      const later = Date.now() + 56 * 60_000;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
+      try {
+        expect(await send("three", "Busy: Cy", { stable: "You are Grumpy." })).toMatchObject({ system: "You are Grumpy.\n\nBusy: Cy\n\nBe brief.", sent: "three", resumed: true });
       } finally {
         clock.mockRestore();
       }
@@ -1524,6 +1539,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     it("still says that its instructions are newer after a command that came first", async () => {
       const send = await conversation();
       await send("one", "Busy: Ana");
+      await send("one and a half", "Busy: Ben");
       expect(await send("/cost", "Busy: Ben", { stable: "You are Grumpy." })).toMatchObject({ sent: "/cost" });
       expect((await send("two", "Busy: Ben", { stable: "You are Grumpy." })).sent).toContain(FRESH_INSTRUCTIONS_NOTE);
       expect((await send("three", "Busy: Ben", { stable: "You are Grumpy." })).sent).toBe("three");

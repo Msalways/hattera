@@ -156,7 +156,10 @@ export async function runRoomHandoffAgent(argv: string[], planPath: string, prom
   const plan: any = entry ?? (basePlan.turns ? basePlan.turns[turnIndex] : basePlan);
   if (!plan) throw new Error(`Unexpected extra fixture turn ${turnIndex} for ${botId}`);
   for (const expected of plan.expectSystemIncludes ?? []) if (!system.includes(expected)) throw new Error(`Missing discussion context: ${expected}`);
-  for (const expected of plan.expectContextIncludes ?? []) if (!turnContext.includes(expected)) throw new Error(`Missing conversation context: ${expected}`);
+  // A note is told once and stands until it changes, so the model also has the
+  // ones this conversation was told earlier on the same instructions.
+  const told = previous.filter(p => p.threadId === threadId && p.system === system).map(p => JSON.stringify(p.prompt)).join("\n");
+  for (const expected of plan.expectContextIncludes ?? []) if (!turnContext.includes(expected) && !told.includes(expected)) throw new Error(`Missing conversation context: ${expected}`);
   const indexed = Boolean(entry || basePlan.turns);
   const steps = indexed ? plan.steps ?? [] : resumed ? plan.resumeSteps ?? [] : plan.steps ?? [];
   const child = spawn(integration.command, integration.args, { env: { ...process.env, ...integration.env }, stdio: ["pipe", "pipe", "pipe"] });
