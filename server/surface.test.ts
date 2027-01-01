@@ -1,6 +1,7 @@
 // Where a turn's hands land. The policy is small but every branch was a
 // real confusion: a browser-only bot that still got a computer, an Auto
 // task that hopped surfaces between turns, a plea that named no place.
+import { availableTools, catalogProfileFromEnv } from "./drivers/agents-catalog.ts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -20,7 +21,7 @@ import {
  * turn's place note (volatile half). */
 type Mounted = Parameters<typeof surfacePrompt>[0];
 const placeText = (mounted: Mounted, opts: { canSelect?: boolean; pinned?: "cloud" | "local" | "vm" | "browser" | null; note?: string; cloudHome?: boolean } = {}) =>
-  surfacePrompt(mounted, { pinned: opts.pinned, note: opts.note, cloudHome: opts.cloudHome }) + surfaceSwitchPrompt(mounted, { canSelect: opts.canSelect, pinned: opts.pinned, cloudHome: opts.cloudHome });
+  surfacePrompt(mounted, { pinned: opts.pinned, note: opts.note, cloudHome: opts.cloudHome }) + surfaceSwitchPrompt({ canSelect: opts.canSelect, pinned: opts.pinned, cloudHome: opts.cloudHome });
 
 describe("browserIsThePlace", () => {
   it("is true only where the conversation works on the built-in browser", () => {
@@ -170,17 +171,21 @@ describe("surfacePrompt", () => {
 
   it("chooses and starts configured targets through chat instead of requiring menu nudges", () => {
     const text = placeText({ computer: null, browser: false }, { canSelect: true });
-    expect(text).toContain("use select_computer with no arguments");
+    expect(text).toContain("use select_computer; with no arguments it lists what is available");
     expect(text).toContain("surface auto instead of asking them to operate the menu");
-    expect(text).toContain("highlight the selected target");
-    expect(text).toContain("when it needs desktop apps or capabilities the current Browser lacks, select an available Local VM");
-    expect(text).toContain("then you must carry out the task");
+    expect(text).toContain("When the Browser lacks what the task needs, select an available Local VM");
+    // How a switch goes is the tool's to say, once.
+    const tool = JSON.stringify(availableTools(catalogProfileFromEnv({})).find((one) => one.name === "select_computer"));
+    for (const rule of ["A pending result means end this turn immediately", "resumes the original request", "repeat the task", "Do not provision for ordinary chat", "reuses an existing computer first"]) {
+      expect(tool).toContain(rule);
+      expect(text).not.toContain(rule);
+    }
     expect(text).not.toContain("ask the user to choose and connect a computer");
   });
 
   it("keeps explicit destinations and uses a turn-bound switch when supported", () => {
     const text = placeText({ computer: "local", browser: false }, { pinned: "local", canSelect: true });
-    expect(text).toContain("select the requested available place");
+    expect(text).toContain("Choose the requested place");
     expect(text).toContain("changes through select_computer or the user's choice in the Computer panel");
     expect(text).toContain("Never silently replace an explicitly requested VM with the host desktop");
     expect(text).not.toContain("ask the user to change where this conversation works");
@@ -318,7 +323,7 @@ describe("the place paragraph and the turn's place note", () => {
         const paragraph = surfacePrompt(mounted, { pinned });
         expect(paragraph).not.toContain("select_computer");
         expect(paragraph).not.toContain("ask the user to change where this conversation works");
-        expect(surfaceSwitchPrompt(mounted, { canSelect: true, pinned })).not.toBe(surfaceSwitchPrompt(mounted, { pinned }));
+        expect(surfaceSwitchPrompt({ canSelect: true, pinned })).not.toBe(surfaceSwitchPrompt({ pinned }));
       }
     }
   });
@@ -328,12 +333,12 @@ describe("the place paragraph and the turn's place note", () => {
     expect(asks).toContain("ask the user to change where this conversation works in the Computer panel (this conversation is pinned)");
     expect(asks).not.toContain("select_computer");
     const switches = placeText({ computer: "cloud", browser: false }, { pinned: "cloud", canSelect: true });
-    expect(switches).toContain("inspect connected choices with select_computer");
+    expect(switches).toContain("use select_computer");
     expect(switches).not.toContain("ask the user to change where this conversation works");
   });
 
   it("carries this turn's own note after the place note", () => {
     const note = computerSkippedNote("The team's cloud computer is missing.");
-    expect(surfaceSwitchPrompt({ computer: null, browser: false }, { note }).endsWith(note)).toBe(true);
+    expect(surfaceSwitchPrompt({ note }).endsWith(note)).toBe(true);
   });
 });

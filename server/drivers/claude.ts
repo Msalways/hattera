@@ -51,7 +51,7 @@ import type {
 } from "../contracts.ts";
 import { gateServer, resultBudget, withResultBudget } from "../mcp-gate-config.ts";
 import { directLoopback } from "../proxy-env.ts";
-import { canUseMcpServer } from "../../shared/tool-scope.ts";
+import { allowsTool, canUseMcpServer } from "../../shared/tool-scope.ts";
 import { THIS_ACTION, type LastingAllow } from "../../shared/lasting-allow.ts";
 import { stableJson } from "./action-key.ts";
 import { KeptAnswers, type AskedAction } from "../kept-answers.ts";
@@ -477,6 +477,9 @@ export const GUEST_CLAUDE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "Web
  * Off when Hattera's tools are mounted and the instance does not name its
  * tools itself (ClaudeConfig.tools). */
 export const REPLACED_CLAUDE_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "ListAgents", "ReportFindings", "Workflow"] as const;
+/** Its question tool, where Hattera's ask_user stands on the list: the same
+ * form on every engine (shared/ask-question.ts). */
+const CLAUDE_QUESTION_TOOLS = [ASK_USER_QUESTION_TOOL] as const;
 /** Its helpers, by both names it has had for them (own-helpers.ts). */
 export const CLAUDE_HELPER_TOOLS = ["Agent", "Task"] as const;
 /** In a conversation that holds text from outside (SendTurnInput.outsideText)
@@ -1992,8 +1995,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const worksIn = turn.cwd ?? homedir();
       const helpersOff = replaces && hasHatteraHelpers(turn.integrations?.agents)
         && !claudeHasOwnHelpers(inheritsUserConfig(turnEnvironment) ? ownConfigDir : null, worksIn);
+      const asksHere = replaces && allowsTool(turn.toolScope, { kind: "mcp", server: "ogb", name: ASK_USER_TOOL });
       const skillOverrides = replaces ? claudeSkillOverrides(ownConfigDir, worksIn, helpersOff) : {};
-      const disallowed = [...new Set([...(config.disallowedTools ?? []), ...(replaces ? REPLACED_CLAUDE_TOOLS : []), ...(helpersOff ? CLAUDE_HELPER_TOOLS : [])])];
+      const disallowed = [...new Set([...(config.disallowedTools ?? []), ...(replaces ? REPLACED_CLAUDE_TOOLS : []), ...(asksHere ? CLAUDE_QUESTION_TOOLS : []), ...(helpersOff ? CLAUDE_HELPER_TOOLS : [])])];
       if (disallowed.length) args.push("--disallowedTools", disallowed.join(","));
       // The flags below follow the binary this turn starts, not the one a
       // snapshot last read (an update or downgrade since).

@@ -2200,8 +2200,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       const { argv } = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[] };
       return argv.includes("--disallowedTools") ? argv[argv.indexOf("--disallowedTools") + 1]!.split(",") : [];
     };
-    expect(await denied({})).toEqual([...REPLACED_CLAUDE_TOOLS]);
-    expect(await denied({ disallowedTools: ["Edit", "Workflow"] })).toEqual(["Edit", "Workflow", ...REPLACED_CLAUDE_TOOLS.filter((name) => name !== "Workflow")]);
+    expect(await denied({})).toEqual([...REPLACED_CLAUDE_TOOLS, "AskUserQuestion"]);
+    expect(await denied({ disallowedTools: ["Edit", "Workflow"] })).toEqual(["Edit", "Workflow", ...REPLACED_CLAUDE_TOOLS.filter((name) => name !== "Workflow"), "AskUserQuestion"]);
     // What the owner named stays, and without Hattera's tools nothing stands in.
     expect(await denied({ tools: ["Read", "CronCreate"] })).toEqual([]);
     expect(await denied({}, false)).toEqual([]);
@@ -2217,7 +2217,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await recorder.until((event) => event.type === "turn.completed");
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     const off = (seen.argv[seen.argv.indexOf("--disallowedTools") + 1] as string).split(",");
-    expect(off).toEqual([...REPLACED_CLAUDE_TOOLS]);
+    expect(off).toEqual([...REPLACED_CLAUDE_TOOLS, "AskUserQuestion"]);
     // A rule reaches an MCP tool only by its mcp__ name, or by a pattern.
     for (const name of off) expect(name).toMatch(/^[A-Za-z]+$/);
     // A server connected in Hattera is mounted, and the person's own from
@@ -2241,12 +2241,12 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     };
     mkdirSync(join(scratch, "app"), { recursive: true });
     const off = await launched({ OMB_ROUTING_SPINE: "1" });
-    expect(off).toEqual([...REPLACED_CLAUDE_TOOLS, ...CLAUDE_HELPER_TOOLS]);
-    for (const kept of ["Skill", "AskUserQuestion", "ToolSearch"]) expect(off).not.toContain(kept);
-    expect(await launched({})).toEqual([...REPLACED_CLAUDE_TOOLS]);
+    expect(off).toEqual([...REPLACED_CLAUDE_TOOLS, "AskUserQuestion", ...CLAUDE_HELPER_TOOLS]);
+    for (const kept of ["Skill", "ToolSearch"]) expect(off).not.toContain(kept);
+    expect(await launched({})).toEqual([...REPLACED_CLAUDE_TOOLS, "AskUserQuestion"]);
     mkdirSync(join(scratch, "app", ".claude", "agents"), { recursive: true });
     writeFileSync(join(scratch, "app", ".claude", "agents", "tester.md"), "x");
-    expect(await launched({ OMB_ROUTING_SPINE: "1" })).toEqual([...REPLACED_CLAUDE_TOOLS]);
+    expect(await launched({ OMB_ROUTING_SPINE: "1" })).toEqual([...REPLACED_CLAUDE_TOOLS, "AskUserQuestion"]);
   });
 
   it("passes an explicit empty available set to disable every Claude built-in", async () => {

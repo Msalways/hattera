@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { brokerSocketPath } from "./procs.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
-import { formatQuestionAnswers } from "../shared/ask-question.ts";
+import { ASK_USER_TOOL_DEFINITION, formatQuestionAnswers } from "../shared/ask-question.ts";
 
 const PROXY = join(dirname(fileURLToPath(import.meta.url)), "permission-proxy.ts");
 
@@ -412,6 +412,27 @@ describe("permission proxy", () => {
       params: { name: "ask_user", arguments: { question: "Which fruits?", choices: ["Apple", "Banana"], multiSelect: true } },
     });
     expect((await waitFor(2)).result.content[0].text).toBe("Nobody answered in time.");
+  });
+
+  it("takes the questions form every engine has, several at once, and lists it as they do", async () => {
+    rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    const tool = (await waitFor(2)).result.tools.find((one: any) => one.name === "ask_user");
+    expect(tool.inputSchema).toEqual(ASK_USER_TOOL_DEFINITION.function.parameters);
+    expect(tool.description).toContain("Where a skill says AskUserQuestion, this is the tool.");
+    const answer = "The user answered your questions.\n\nQ: Which framework?\nA: React\n\nQ: Which features?\nA: Auth, Search";
+    answerWith = () => ({ behavior: "answer", message: answer, source: "user" });
+    const questions = [{ question: "Which framework?", options: [{ label: "React", description: "In use" }, { label: "Vue" }] }, { question: "Which features?", multiSelect: true, options: [{ label: "Auth" }, { label: "Search" }] }];
+    rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "ask_user", arguments: { questions } } });
+    expect((await waitFor(3)).result.content[0].text).toBe(answer);
+    expect(asks[0]).toMatchObject({ kind: "question", tool: "ask_user", input: { questions } });
+    // One question: the pick alone.
+    answerWith = () => ({ behavior: "answer", message: "The user answered your questions.\n\nQ: Which framework?\nA: React", source: "user" });
+    rpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "ask_user", arguments: { questions: [questions[0]] } } });
+    expect((await waitFor(4)).result.content[0].text).toBe("React");
+    // Nothing to ask: nobody is shown an empty card.
+    rpc({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "ask_user", arguments: { questions: [{}] } } });
+    expect((await waitFor(5)).result.content[0].text).toContain("nobody was asked");
+    expect(asks).toHaveLength(2);
   });
 
   it("leaves a single-pick ask_user without a question card", async () => {

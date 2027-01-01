@@ -5223,10 +5223,7 @@ function previewSystemPrompt(bot: BotRecord) {
       computer: previewPlan.computer && previewPlan.computer !== "off" && computerPromptKind ? previewPlan.computer : null,
       browser: previewPlan.computer === undefined ? false : previewPlan.browser,
       }, { note: previewPlan.note, cloudHome: Boolean(CLOUD_HOME) }),
-      "plan-turn": previewPlan.computer === undefined ? "" : surfaceSwitchPrompt({
-      computer: previewPlan.computer && previewPlan.computer !== "off" && computerPromptKind ? previewPlan.computer : null,
-      browser: previewPlan.browser,
-      }, { cloudHome: Boolean(CLOUD_HOME) }),
+      "plan-turn": previewPlan.computer === undefined ? "" : surfaceSwitchPrompt({ cloudHome: Boolean(CLOUD_HOME) }),
       "cloud-home": CLOUD_HOME ? cloudHomePrompt(agentsMounted && lendingEnabled()) : "",
       composio: caps?.composioMcp && bot.composio !== false && composio.configured(cfg) ? composioSystemPrompt(bot.connectorTools) + describeConnectorScopes(bot.connectorScopes) : "",
       coordination: agentsMounted && coordination ? ` ${coordination}` : "",
@@ -15406,7 +15403,7 @@ async function startTurn(
           // What only this turn has: whether it may switch places itself, and
           // its own notes. Volatile, so a teammate's result or a resumed card
           // keeps the stable half of the turn the person started.
-          "plan-turn": surfaceSwitchPrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: vpsUnavailableNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : ""), canSelect: computerSelectionTurns.has(threadId), cloudHome: Boolean(CLOUD_HOME) }),
+          "plan-turn": surfaceSwitchPrompt({ pinned: plan.pinned, note: vpsUnavailableNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : ""), canSelect: computerSelectionTurns.has(threadId), cloudHome: Boolean(CLOUD_HOME) }),
           "cloud-home": CLOUD_HOME ? cloudHomePrompt(Boolean(integrations.agents) && lendingEnabled()) : "",
           // gated on the integration, not the key: the hint only goes to a
           // bot whose driver actually mounted the tools
@@ -18491,7 +18488,7 @@ async function runGroupMemberTurn(
       "missing-apps": missingApps,
       "team-computer": teamComputerPrompt(roomTeamComputer),
       plan: surfacePrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { note: roomPlan.note, cloudHome: Boolean(CLOUD_HOME) }),
-      "plan-turn": surfaceSwitchPrompt({ computer: roomTeamComputer ? "cloud" : roomVmTarget ? "vm" : surfaceOfComputerKind(roomComputerKind), browser: Boolean(integrations.browser) }, { cloudHome: Boolean(CLOUD_HOME) }),
+      "plan-turn": surfaceSwitchPrompt({ cloudHome: Boolean(CLOUD_HOME) }),
       "cloud-home": CLOUD_HOME ? cloudHomePrompt(Boolean(integrations.agents) && lendingEnabled()) : "",
       availability: teammateAvailabilityPrompt(outsideRoom),
       recent: recentWorkPrompt(recentLines),
