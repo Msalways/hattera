@@ -167,7 +167,7 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
         <div
           {...dragProps}
           className={cn(
-            "flex shrink-0 items-center gap-1 border-b border-hairline/40 px-3 py-2",
+            "@container flex shrink-0 items-center gap-1 border-b border-hairline/40 px-3 py-2",
             "lg:max-[1440px]:w-[68px] lg:max-[1440px]:flex-col lg:max-[1440px]:items-stretch lg:max-[1440px]:gap-1 lg:max-[1440px]:border-r lg:max-[1440px]:border-b-0 lg:max-[1440px]:px-1.5 lg:max-[1440px]:py-2",
             // ml-2 keeps the drag region clear of the resize handle.
             "lg:ml-2",
@@ -217,7 +217,10 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
                   )}
                 >
                   <Icon size={15} aria-hidden className={active ? "text-accent-text" : undefined} />
-                  <span>{t(label)}</span>
+                  {/* A row of tabs across the top of a narrow panel has no room for
+                      every word: the open tab keeps its own, the others show
+                      their icon, and each keeps its name for a screen reader. */}
+                  <span className={active ? undefined : "md:max-lg:@max-[600px]:sr-only min-[1440px]:@max-[600px]:sr-only"}>{t(label)}</span>
                 </button>
               );
             })}
