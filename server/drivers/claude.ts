@@ -63,7 +63,7 @@ import { askInputSummary, commandSummary, toolDetailPreview, toolInputPaths } fr
 import { claudeToolFacts, createCommandCalls } from "./tool-facts.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS, USAGE_LIMIT } from "./retry.ts";
 import { sessionIdlePolicy } from "./session-idle.ts";
-import { changedPartsText, LaunchPrompts, toldParts, type LaunchPrompt } from "./prompt-split.ts";
+import { changedPartsText, FRESH_INSTRUCTIONS_NOTE, LaunchPrompts, toldParts, type LaunchPrompt } from "./prompt-split.ts";
 import { chatLimitSetting } from "../context-budget.ts";
 import { parseVersionTriple, versionAtLeast } from "./acp/core.ts";
 import {
@@ -1441,6 +1441,10 @@ function withVolatileNote(text: string, volatile: string, changed: string | null
   const body = changed ?? (volatile.trim()
     ? `This part of your instructions changed since this session started. It replaces the earlier copy:\n\n${volatile.trim()}`
     : "The notes that were in your instructions when this session started have been cleared.");
+  return reminded(body, text);
+}
+
+function reminded(body: string, text: string): string {
   const note = `<system-reminder>\n${body}\n</system-reminder>`;
   return text ? `${note}\n\n${text}` : note;
 }
@@ -1994,7 +1998,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const ownConfigDir = resolveClaudeConfigDir(config.configDir, turnEnvironment);
       const worksIn = turn.cwd ?? homedir();
       const helpersOff = replaces && hasHatteraHelpers(turn.integrations?.agents)
-        && !claudeHasOwnHelpers(inheritsUserConfig(turnEnvironment) ? ownConfigDir : null, worksIn);
+        && !claudeHasOwnHelpers(ownConfigDir, worksIn, inheritsUserConfig(turnEnvironment));
       const asksHere = replaces && allowsTool(turn.toolScope, { kind: "mcp", server: "ogb", name: ASK_USER_TOOL });
       const skillOverrides = replaces ? claudeSkillOverrides(ownConfigDir, worksIn, helpersOff) : {};
       const disallowed = [...new Set([...(config.disallowedTools ?? []), ...(replaces ? REPLACED_CLAUDE_TOOLS : []), ...(asksHere ? CLAUDE_QUESTION_TOOLS : []), ...(helpersOff ? CLAUDE_HELPER_TOOLS : [])])];
@@ -2315,8 +2319,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         id: (sessionId ?? newSessionId)!, resumed: sessionId !== null,
         sameFor: JSON.stringify([injected.model ?? null, env.ANTHROPIC_BASE_URL ?? null, env.CLAUDE_CONFIG_DIR ?? null, authKey, binaryIdentity(config.cli), cwd, Object.keys(mcpServers)]),
       });
-      // Instructions made for this turn already hold its notes.
-      const firstMessage = again ? messageAfter(launch) : promptMsg;
+      // Instructions made for this turn already hold its notes; what the
+      // conversation was told before must not outlive them.
+      const renewed = !again && sessionId !== null && turn.systemVolatile !== undefined && !turn.text.trimStart().startsWith("/");
+      const firstMessage = again ? messageAfter(launch) : renewed ? claudeUserMessage(reminded(FRESH_INSTRUCTIONS_NOTE, turn.text), turn.images) : promptMsg;
 
       // Until sessions.set() below, this turn owns every launch resource.
       // Any bind, private-config or synchronous spawn failure must release

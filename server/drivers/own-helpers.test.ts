@@ -36,18 +36,23 @@ describe("an engine's own helpers beside Hattera's", () => {
 
   it("sees the agents a person made for Claude Code: their own, a project's, a plugin's that is on", () => {
     const config = join(home, ".claude");
-    expect(claudeHasOwnHelpers(config, project)).toBe(false);
+    expect(claudeHasOwnHelpers(config, project, true)).toBe(false);
     const plugin = join(home, "plugins", "review");
     put(join(plugin, "agents", "reviewer.md"), "x");
     put(join(config, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "review@shop": [{ installPath: plugin }] } }));
     put(join(config, "settings.json"), JSON.stringify({ enabledPlugins: { "review@shop": false } }));
-    expect(claudeHasOwnHelpers(config, project)).toBe(false);
+    expect(claudeHasOwnHelpers(config, project, true)).toBe(false);
     put(join(config, "settings.json"), JSON.stringify({ enabledPlugins: { "review@shop": true } }));
-    expect(claudeHasOwnHelpers(config, project)).toBe(true);
+    expect(claudeHasOwnHelpers(config, project, true)).toBe(true);
     // A turn that does not read the person's own folder has only the project's.
-    expect(claudeHasOwnHelpers(null, project)).toBe(false);
+    expect(claudeHasOwnHelpers(config, project, false)).toBe(false);
+    // A plugin that the project switches on is there either way.
+    put(join(home, "work", ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { "review@shop": true } }));
+    expect(claudeHasOwnHelpers(config, project, false)).toBe(true);
+    put(join(home, "work", ".claude", "settings.json"), "{}");
+    expect(claudeHasOwnHelpers(config, project, false)).toBe(false);
     put(join(home, "work", "app", ".claude", "agents", "tester.md"), "x");
-    expect(claudeHasOwnHelpers(null, project)).toBe(true);
+    expect(claudeHasOwnHelpers(config, project, false)).toBe(true);
   });
 
   it("sees the roles a person made for Codex, and not its plain settings", () => {
@@ -81,8 +86,9 @@ describe("an engine's own helpers beside Hattera's", () => {
     put(join(config, "skills", "loop", "SKILL.md"), "x");
     put(join(home, "work", "app", ".claude", "commands", "simplify.md"), "x");
     put(join(config, "settings.json"), JSON.stringify({ skillOverrides: { "code-review": "on" } }));
+    put(join(home, "work", ".claude", "settings.json"), JSON.stringify({ skillOverrides: { "security-review": "on" } }));
     const left = claudeSkillOverrides(config, project, true);
-    for (const name of ["loop", "simplify", "code-review"]) expect(left).not.toHaveProperty(name);
+    for (const name of ["loop", "simplify", "code-review", "security-review"]) expect(left).not.toHaveProperty(name);
     expect(Object.keys(left)).not.toEqual(expect.arrayContaining(["dataviz"]));
   });
 });

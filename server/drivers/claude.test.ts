@@ -6,6 +6,7 @@
 // These used to be POSIX-only: the fake CLI is a shebang script Windows
 // cannot exec, and the broker is a unix socket. Both now go through
 // resolveCliSpawn / permissionSocketPath, so they run everywhere.
+import { FRESH_INSTRUCTIONS_NOTE } from "./prompt-split.ts";
 import { THIS_ACTION } from "../../shared/lasting-allow.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { reviewModel } from "./review-call.ts";
@@ -1498,13 +1499,16 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
     it("gets fresh instructions when the lasting ones changed, or the provider's cache is gone", async () => {
       const send = await conversation();
-      await send("one", "Busy: Ana");
+      // Notes told earlier stand later in the conversation than the
+      // instructions, so it hears that these are the newer word.
+      const renewed = (text: string) => `<system-reminder>\n${FRESH_INSTRUCTIONS_NOTE}\n</system-reminder>\n\n${text}`;
+      expect((await send("one", "Busy: Ana")).sent).toBe("one");
       const grumpy = await send("two", "Busy: Ben", { stable: "You are Grumpy." });
-      expect(grumpy).toMatchObject({ system: "You are Grumpy.\n\nBusy: Ben\n\nBe brief.", sent: "two" });
+      expect(grumpy).toMatchObject({ system: "You are Grumpy.\n\nBusy: Ben\n\nBe brief.", sent: renewed("two") });
       const later = Date.now() + 56 * 60_000;
       const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
       try {
-        expect(await send("three", "Busy: Cy", { stable: "You are Grumpy." })).toMatchObject({ system: "You are Grumpy.\n\nBusy: Cy\n\nBe brief.", sent: "three", resumed: true });
+        expect(await send("three", "Busy: Cy", { stable: "You are Grumpy." })).toMatchObject({ system: "You are Grumpy.\n\nBusy: Cy\n\nBe brief.", sent: renewed("three"), resumed: true });
       } finally {
         clock.mockRestore();
       }

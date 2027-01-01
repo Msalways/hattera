@@ -31,15 +31,25 @@ function upwards(cwd: string): string[] {
   return folders;
 }
 
+/** A project's Claude Code folders. The person's own may lie above it too
+ * (`~/.claude`), and is no project's. */
+const claudeProjectFolders = (configDir: string, cwd: string): string[] =>
+  upwards(cwd).map((folder) => join(folder, ".claude")).filter((folder) => folder !== resolve(configDir));
+
+/** The Claude Code settings a turn reads: a project's, and the person's own
+ * where the turn has those. */
+const claudeSettings = (configDir: string, cwd: string, own: boolean): Record<string, unknown>[] =>
+  [...(own ? [configDir] : []), ...claudeProjectFolders(configDir, cwd)]
+    .flatMap((folder) => [json(join(folder, "settings.json")), ...(own ? [json(join(folder, "settings.local.json"))] : [])]);
+
 /** Claude Code: agents in its folder, in a project's, or of a plugin that is
- * on. `configDir` null: the turn does not read the person's own. */
-export function claudeHasOwnHelpers(configDir: string | null, cwd: string): boolean {
-  if (upwards(cwd).some((folder) => holds(join(folder, ".claude", "agents"), ".md"))) return true;
-  if (configDir === null) return false;
-  if (holds(join(configDir, "agents"), ".md")) return true;
-  const on = object(json(join(configDir, "settings.json")).enabledPlugins);
+ * on in either. `own`: the turn reads the person's own folder. */
+export function claudeHasOwnHelpers(configDir: string, cwd: string, own: boolean): boolean {
+  if (claudeProjectFolders(configDir, cwd).some((folder) => holds(join(folder, "agents"), ".md"))) return true;
+  if (own && holds(join(configDir, "agents"), ".md")) return true;
+  const on = new Set(claudeSettings(configDir, cwd, own).flatMap((settings) => Object.entries(object(settings.enabledPlugins)).filter(([, value]) => value === true).map(([name]) => name)));
   return Object.entries(object(json(join(configDir, "plugins", "installed_plugins.json")).plugins)).some(([name, installs]) =>
-    on[name] === true && (Array.isArray(installs) ? installs : [installs]).some((one) => {
+    on.has(name) && (Array.isArray(installs) ? installs : [installs]).some((one) => {
       const path = object(one).installPath;
       return typeof path === "string" && holds(join(path, "agents"), ".md");
     }));
@@ -75,7 +85,7 @@ const CLAUDE_HELPER_SKILLS = ["code-review", "simplify", "security-review"] as c
  * at every start, and still there when the person types the name. One the
  * person has made, or has set in Claude Code, stays as they have it. */
 export function claudeSkillOverrides(configDir: string, cwd: string, helpersOff: boolean): Record<string, "user-invocable-only"> {
-  const set = object(json(join(configDir, "settings.json")).skillOverrides);
+  const set = Object.assign({}, ...claudeSettings(configDir, cwd, true).map((settings) => object(settings.skillOverrides)));
   const folders = [configDir, ...upwards(cwd).map((folder) => join(folder, ".claude"))];
   const own = (name: string) => name in set || folders.some((folder) => text(join(folder, "skills", name, "SKILL.md")) !== "" || text(join(folder, "commands", `${name}.md`)) !== "");
   return Object.fromEntries([...CLAUDE_PROGRAM_SKILLS, ...(helpersOff ? CLAUDE_HELPER_SKILLS : [])].filter((name) => !own(name)).map((name) => [name, "user-invocable-only" as const]));

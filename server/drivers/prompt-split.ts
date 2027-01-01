@@ -42,17 +42,22 @@ export const VOLATILE_CONTEXT_NOTE_PREFIX =
 export const VOLATILE_CONTEXT_CLEARED_NOTE =
   "The Hattera context notes from earlier in this conversation have been cleared; the standing instructions still apply.";
 
-/** What a conversation was told of each section: a short hash by section id. */
+/** What a conversation was told of each section, by section id: a short hash,
+ * and the words it began with. The sections stand in the instructions without
+ * a name, so a section that is gone or replaced is pointed at by those. */
 export type ToldParts = Readonly<Record<string, string>>;
+const OPENING_CHARS = 60;
+const openingOf = (told: string): string => told.slice(HASH_CHARS + 1);
+const HASH_CHARS = 16;
 
 /** Describes the message it rides with, so it is told on every such turn. */
 const MENTIONS = "mentions";
 
 export const toldParts = (parts: readonly VolatilePart[]): ToldParts =>
-  Object.fromEntries(parts.filter((part) => part.text.trim()).map((part) => [part.id, digest(part.text.trim()).slice(0, 16)]));
+  Object.fromEntries(parts.filter((part) => part.text.trim()).map((part) => [part.id, `${digest(part.text.trim()).slice(0, HASH_CHARS)} ${part.text.trim().split("\n", 1)[0]!.slice(0, OPENING_CHARS).trim()}`]));
 
 /** What to tell a conversation that holds `told` already: the sections that
- * are new or changed, and the names of those that are gone. Everything else
+ * are new or changed, and the ids of those that are gone. Everything else
  * still stands where it was said, and saying it again costs the same as new
  * text. Null when the sections, or what was told of them, are not known: then
  * the half goes whole. `mentionTurn`: SendTurnInput.mentionTurn. */
@@ -74,8 +79,13 @@ export function changedPartsText(parts: readonly VolatilePart[] | undefined, tol
   if (!found || Object.keys(told!).length === 0) return null;
   const { changed, gone } = found;
   const held = parts!.filter((part) => part.text.trim()).length - changed.length;
-  if (held <= 0 || (!changed.length && !gone.length)) return null;
-  return [CHANGED_PARTS_NOTE, ...changed.map((part) => `[${part.label}]\n${part.text.trim()}`), ...(gone.length ? [`No longer there: ${gone.join(", ")}.`] : [])].join("\n\n");
+  if (held <= 0 || (!changed.length && !gone.length) || gone.some((id) => !openingOf(told![id]!))) return null;
+  const now = toldParts(parts!);
+  const began = (id: string) => openingOf(told![id] ?? "");
+  // Known by its opening words where those are still the same.
+  const replaces = (id: string) => (began(id) && began(id) !== openingOf(now[id]!) ? ` (in place of what began "${began(id)}")` : "");
+  return [CHANGED_PARTS_NOTE, ...changed.map((part) => `[${part.label}]${replaces(part.id)}\n${part.text.trim()}`),
+    ...(gone.length ? [`No longer true, and nothing takes its place: ${gone.map((id) => `what began "${began(id)}"`).join("; ")}.`] : [])].join("\n\n");
 }
 
 /** The labelled block that carries a changed volatile half inside a user
@@ -86,6 +96,11 @@ export function volatileContextNote(volatile: string, hadVolatile: boolean): str
   if (text) return VOLATILE_CONTEXT_NOTE_PREFIX + "\n\n" + text;
   return hadVolatile ? VOLATILE_CONTEXT_CLEARED_NOTE : "";
 }
+
+/** A conversation goes on with instructions made afresh (LaunchPrompts): notes
+ * told in it earlier stand later in it than those, and would be taken for the
+ * newer word. */
+export const FRESH_INSTRUCTIONS_NOTE = "The instructions at the start of this conversation were renewed just now. They hold over every earlier note about changes to them.";
 
 /** Prepend a delivered note to the turn text: the one composition shape
  * every split-aware driver uses. */

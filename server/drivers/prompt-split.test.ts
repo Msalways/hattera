@@ -214,7 +214,17 @@ describe("only what changed is told again", () => {
 
   it("names the changed and the gone sections, and leaves out what stands", () => {
     const note = changedPartsText([before[0]!, part("jobs", " one job")], toldParts(before))!;
-    expect(note).toBe(`${CHANGED_PARTS_NOTE}\n\n[JOBS]\none job\n\nNo longer there: mentions.`);
+    expect(note).toBe(`${CHANGED_PARTS_NOTE}\n\n[JOBS] (in place of what began "none")\none job\n\nNo longer true, and nothing takes its place: what began "Bea".`);
+  });
+
+  it("points at a section by the words it began with, which is all the conversation has of it", () => {
+    const long = part("outstanding", ` You wait for Bea, who does the ${"long ".repeat(20)}report.\nSince noon.`);
+    const text = changedPartsText([before[0]!], toldParts([before[0]!, long]))!;
+    const quoted = /what began "([^"]+)"/.exec(text)![1]!;
+    expect(long.text.trim().startsWith(quoted)).toBe(true);
+    expect(text).not.toContain("outstanding");
+    // Told before the words were kept: the half goes whole.
+    expect(changedPartsText([before[0]!], { ...toldParts([before[0]!]), outstanding: "0123456789abcdef" })).toBeNull();
   });
 
   it("tells a mention on every turn that has one", () => {
