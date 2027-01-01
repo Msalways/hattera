@@ -127,6 +127,17 @@ describe("skills prompt index budget", () => {
     } finally { warn.mockRestore(); }
   });
 
+  it("names every skill that does not fit, and says in full where each is", () => {
+    manifestSkills(Object.fromEntries(Array.from({ length: 55 }, (_, i) => [`skill-${String(i).padStart(2, "0")}`, `What number ${i} is for. ${"It helps with that kind of work. ".repeat(14)}`])));
+    const prompt = skillsSystemPrompt(bot);
+    expect(Buffer.byteLength(prompt, "utf8")).toBeLessThanOrEqual(INDEX_MAX_BYTES);
+    for (let i = 0; i < 55; i += 1) expect(prompt).toContain(`skill-${String(i).padStart(2, "0")}`);
+    const overview = /read ("(?:[^"\\]|\\.)+OVERVIEW\.md")/.exec(prompt)!;
+    const full = readFileSync(JSON.parse(overview[1]!) as string, "utf8");
+    expect(full).toContain("- skill-54: What number 54 is for.");
+    expect(full).toMatch(/- skill-54: .* Read ".+SKILL\.md"\./);
+  });
+
   it("reports the applicable entry or byte limit and excludes disabled skills", () => {
     const descriptions = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`skill-${String(i).padStart(2, "0")}`, "x"]));
     manifestSkills(descriptions, ["skill-31"]);
