@@ -12,9 +12,9 @@ flowchart TB
     server --> ctx["<b>What this turn needs</b><br/>role, memory, tools"]
     ctx --> driver["Engine driver<br/>server/drivers/"]
     driver --> engine["Claude Code, Codex,<br/>ACP agents, API models"]
-    engine -->|"app and Hattera tools"| gate["Gate for this turn<br/>server/mcp-gate.ts"]
+    engine -->|"app calls"| gate["App gateway<br/>server/connections/"]
     gate --> apps["Connected apps"]
-    gate --> deleg["Routing and<br/>team work (opt-in)"]
+    engine -->|"Hattera's own tools"| deleg["Routing and<br/>team work (opt-in)"]
     deleg --> server
     engine -->|"events"| server
     server --> disk[("Your data folder")]
@@ -41,6 +41,7 @@ flowchart TB
 | [`server/`](../../server) | The server. [`server/runtime.ts`](../../server/runtime.ts) holds the HTTP routes and ties the parts together |
 | [`server/drivers/`](../../server/drivers) | One driver for each kind of engine, behind the contract in [`server/contracts.ts`](../../server/contracts.ts) |
 | [`server/routing/`](../../server/routing) | Levels, model choice, checks and rework |
+| [`server/connections/`](../../server/connections) | The gateway that passes app calls on |
 | [`server/helpers/`](../../server/helpers) | Helpers and their shared notes |
 | [`server/knowledge/`](../../server/knowledge) | Facts with their sources |
 | [`shared/`](../../shared) | Types and rules that the server and the page both use |
