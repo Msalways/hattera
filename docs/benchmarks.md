@@ -16,6 +16,15 @@ records. On a subscription you pay with your plan's limit instead.
 Text stored in the cache costs more than new input: 1.25 times as much for five
 minutes, twice as much for an hour.
 
+| Job | Single agent | Hattera team | Found only by the team |
+| --- | --- | --- | --- |
+| Rename a function everywhere | $0.06 | $0.26 | nothing |
+| Add a search that ignores accents | $0.12 | $0.59 | nothing |
+| Find the cheapest way to use vouchers | $0.32 | $1.51 | nothing |
+| Build a larger app, then change it | $1.00 | $6.57, and $8.61 and $11.49 in newer runs | two bugs, in the first of these runs |
+
+Each row is explained below, with the models and the limits of the test.
+
 ## 1. Small jobs, one agent against a team
 
 1 January 2027, Claude models only, in a closed Linux container. Each result was

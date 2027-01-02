@@ -9,6 +9,7 @@ What the [README](../README.md) says in a line, in full. How each part is built,
 - [Changes a bot makes by itself](#changes-a-bot-makes-by-itself)
 - [When something is interrupted](#when-something-is-interrupted)
 - [Delegate, check, review and merge](#delegate-check-review-and-merge)
+- [When to use a team](#when-to-use-a-team)
 - [How Hattera picks a model](#how-hattera-picks-a-model)
 - [Memory compared with other tools](#memory-compared-with-other-tools)
 - [Limits and fine print](#limits-and-fine-print)
@@ -113,6 +114,16 @@ With it on, a lead can:
 - **Request a risk-based review** that can send blocking findings back for rework. A bot never reviews its own work. The check goes to a model at least as strong as the work needs, and lower only when nothing there can run: another maker's first, then another model, and the same model on another bot only when no other can. The result says when that happened.
 - **Merge** its finished pieces: Hattera itself merges the slice worktrees and runs the project's checks after each merge.
 - **Go on at a limit.** When an account reaches its limit, the next model in the level takes over, also from another provider. The model that did the work fixes what a check finds; when that fails a check too, the work can move up a level.
+
+## When to use a team
+
+Hattera runs a single bot just as well, and you choose for each job.
+
+| A single bot | A team |
+| --- | --- |
+| The job is small, and you will look at the result yourself | A mistake could go unseen and cost you later |
+| Speed and price matter most | You want to hand the work over completely |
+| | You want a model from another maker to review it |
 
 ## How Hattera picks a model
 

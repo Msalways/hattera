@@ -4,55 +4,41 @@
 
 <h1>Hattera</h1>
 
-<h3>AI agents that review each other's work</h3>
+<h3>One home for all your AI agents</h3>
 
-**Run the coding agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team: one builds, another one checks, and each keeps its memory when you switch models.**
+**Run the coding agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team that shares your apps, reviews each other's work, and keeps its memory when you switch models.**
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![Node.js 24 or later](https://img.shields.io/badge/node-24%2B-3c873a)](#get-started) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[Get started](#get-started) | [Features](#features) | [Benchmarks](#benchmarks) | [Architecture](#architecture) | [Documentation](#documentation)
+[Get started](#get-started) | [Features](#features) | [Independent review](#independent-review) | [Architecture](#architecture) | [Documentation](#documentation)
 
 <img src="docs/screenshots/readme-checked-answer.jpg" width="900" alt="The lead's answer in Hattera: Bea built a product search, Cas found a bug in the first version, Bea fixed it, and Cas approved the second version. It asks whether to merge.">
 
-<sub>A real job from our tests, shown again in the current app with the bots' own words. It took 3 minutes and cost $0.58 at list price.</sub>
+<sub>A real job from our tests, shown again in the current app with the bots' own words: built, reviewed, fixed and reviewed again in 3 minutes.</sub>
 
 </div>
 
-## Why independent review
+## Why Hattera
 
-In one of our tests, a change to a shared notebook app was finished and all 63 of its tests passed. It still had two bugs. A second agent found them:
+| | AI tools used separately | In Hattera |
+| --- | --- | --- |
+| **Memory** | Each tool keeps its own | Belongs to your bot, and stays when you change its model |
+| **Apps** | Connected again in every tool | Connected once, for every engine |
+| **Working together** | You copy messages from one to the other | Bots hand work to each other and report back |
+| **Review** | You ask another tool yourself | A second bot reviews the work and sends faults back to be fixed |
+| **Plan limits** | You move the work over yourself | Another provider can take over |
 
-1. **Build.** One bot made the change. All 63 tests passed.
-2. **First review.** Another bot found two bugs. A line added by two people could be saved twice, and `ROUND(1.1*3, 15)` did not give 3.3.
-3. **Second review.** After the fix, the first bug could still happen on a page with repeated lines. The work went back again.
-4. **Third review.** Passed.
-
-```mermaid
-flowchart LR
-    b1["Build<br/>63 tests pass"] --> c1["<b>Review</b><br/>two bugs"]
-    c1 --> b2["Fix"]
-    b2 --> c2["<b>Review</b><br/>one remains"]
-    c2 --> b3["Fix"]
-    b3 --> c3(["Review passed"])
-    classDef accent stroke:#c2453b,stroke-width:2px
-    class c1,c2 accent
-```
-
-A single agent given the same job also passed every hidden check. **Its app contained both bugs.**
-
-An agent that reviews its own work already knows its reasons, so it tends to defend them. In Hattera, the reviewer is never the bot that did the work.
-
-Review has a price: $6.57 for the team against $1.00 for the single agent, one run of each. The [benchmarks](#benchmarks) include the cases where the team did worse.
+Review and switching at a limit are [opt-in](docs/guide.md#delegate-check-review-and-merge). The rest works right away.
 
 ## Features
 
-- **Delegation with review.** A lead hands out the work, has it checked according to its risk, and returns one answer that says what was checked. ([opt-in](docs/guide.md#delegate-check-review-and-merge))
-- **Memory that outlives the model.** Notes belong to the bot. Move it from Claude Code to Codex and it keeps them.
-- **Routing across providers.** Work goes to a model that fits its difficulty. When one plan reaches its limit, another provider can take over. ([opt-in](docs/guide.md#how-hattera-picks-a-model))
-- **Shared app connections.** Connect an app once and use it from every engine, in chats, rooms and routines.
+- **20 engines.** Your own CLIs, subscriptions and API keys, side by side. Each bot has its own engine, model, instructions and folder.
 - **Import of your existing setup.** Hattera finds the rules, skills and notes in your other AI tools and takes over what you select. You can undo it.
+- **Delegation.** Give a job to a lead. It hands out the pieces and returns one answer that says what was checked.
+- **Routing.** Work goes to a model that fits its difficulty, from any of your providers. ([opt-in](docs/guide.md#how-hattera-picks-a-model))
 - **Routines.** Start work on a schedule, from a webhook, or when something changes in GitHub or Todoist.
-- **Runs on your computer.** Your bots, chats and notes stay with you, and there are no usage statistics. It uses your own subscriptions and API keys, across 20 engines.
+- **Undo for file changes.** In a project folder, Hattera takes a snapshot before each turn, so you can take back what that turn changed.
+- **Runs on your computer.** Your bots, chats and notes stay with you, and there are no usage statistics.
 
 [All features](docs/guide.md#what-you-can-do)
 
@@ -156,41 +142,42 @@ More in the [setup guide](docs/cli-onboarding.md). For a server that is always o
 
 </details>
 
-## Benchmarks
+## Independent review
 
-Our own tests, at list prices. On a subscription you pay with your plan's limit instead.
+In one of our tests, a change to a shared notebook app was finished and all 63 of its tests passed. It still had two bugs. A second agent found them:
 
-| Job | Single agent | Hattera team | Found only by the team |
-| --- | --- | --- | --- |
-| Rename a function everywhere | **$0.06** | $0.26 | nothing |
-| Add a search that ignores accents | **$0.12** | $0.59 | nothing |
-| Find the cheapest way to use vouchers | **$0.32** | $1.51 | nothing |
-| Build a larger app, then change it | **$1.00** | $6.57 | **two bugs** |
+1. **Build.** One bot made the change. All 63 tests passed.
+2. **First review.** Another bot found two bugs. A line added by two people could be saved twice, and `ROUND(1.1*3, 15)` did not give 3.3.
+3. **Second review.** After the fix, the first bug could still happen on a page with repeated lines. The work went back again.
+4. **Third review.** Passed.
 
-<sub>Single agent: Opus 5.6 for the three small jobs, Sonnet 5.6 for the larger app. In the team, Hattera picked the model by how hard the work was. Every finished run passed all its hidden checks.</sub>
+```mermaid
+flowchart LR
+    b1["Build<br/>63 tests pass"] --> c1["<b>Review</b><br/>two bugs"]
+    c1 --> b2["Fix"]
+    b2 --> c2["<b>Review</b><br/>one remains"]
+    c2 --> b3["Fix"]
+    b3 --> c3(["Review passed"])
+    classDef accent stroke:#c2453b,stroke-width:2px
+    class c1,c2 accent
+```
 
-### When to use a team
+A single agent given the same job also passed every hidden check. **Its app contained both bugs.**
 
-Hattera runs a single bot just as well, and you choose for each job.
+An agent that reviews its own work already knows its reasons, so it tends to defend them. In Hattera, the reviewer is never the bot that did the work.
 
-| A single bot | A team |
-| --- | --- |
-| The job is small, and you will look at the result yourself | A mistake could go unseen and cost you later |
-| Speed and price matter most | You want to hand the work over completely |
-| | You want a model from another maker to review it |
-
-### Limits of these results
-
-- In a later, harder test of merging, the team's larger app got 45 of 124,096 merges wrong, and the single agent's app none. Two newer team runs got none wrong either. They cost $8.61 and $11.49, because the strongest model did every check.
-- A check can miss things. In 3 of 15 team runs of the search, the same slip with Greek words got past it.
-- One more team run of the vouchers did not finish: it reached the test's limit of $2.
-- All paid runs used Claude models, with one or two runs for each job. That shows a direction, not proof. Teams with models from several makers have not been measured yet.
-
-[Full results and method](docs/benchmarks.md)
+**Use it where a mistake is expensive.** It is off by default, and you choose it for each job. Every review is more work for a model, so a team costs several times as much as a single bot: four to five times on our small jobs, and more on the larger app. This example is one run of each. A review can miss things too: in a later test of merging, this team's app made errors that the single agent's did not. [Results, costs and limits](docs/benchmarks.md) | [When to use a team](docs/guide.md#when-to-use-a-team)
 
 ## Token efficiency
 
-A team wastes most when every bot reads everything again. So a bot is shown only what its role needs, the one that did the work fixes it in the same chat, helpers do the looking up and bring back a short answer, and the lead reads one report. For a simple question, what is sent before your words is now 39 to 58% smaller than before. That is an estimate of size, not of the bill. [How each of these works](docs/guide.md#how-hattera-keeps-the-work-small)
+| Sent along with a simple question | Tokens, estimated |
+| --- | --- |
+| Claude Code on its own | 12,850 |
+| **Claude Code in Hattera** | **11,600** |
+
+So everyday use with one bot starts about as light as the tool itself. A bot is shown only what its role needs, and the rest waits in a menu it can open. This counts size, not the bill. [Other engines, and how it works](docs/guide.md#how-hattera-keeps-the-work-small)
+
+In a team, the bot that did the work fixes it in the same chat, helpers look things up and bring back a short answer, and the lead reads one report.
 
 ### Research behind it
 
