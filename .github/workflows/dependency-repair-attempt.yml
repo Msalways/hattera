@@ -1,0 +1,253 @@
+name: Dependency repair attempt (internal)
+
+on:
+  workflow_call:
+    inputs:
+      attempt:
+        required: true
+        type: string
+      previous:
+        required: true
+        type: string
+      pr:
+        required: true
+        type: string
+      base:
+        required: true
+        type: string
+      head:
+        required: true
+        type: string
+      merge:
+        required: true
+        type: string
+      check:
+        required: true
+        type: string
+      failed:
+        required: true
+        type: string
+      model:
+        required: true
+        type: string
+    outputs:
+      accepted:
+        value: ${{ jobs.finish.outputs.accepted }}
+      kind:
+        value: ${{ jobs.finish.outputs.kind }}
+      tree:
+        value: ${{ jobs.finish.outputs.tree }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  propose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      kind: ${{ steps.collect.outputs.kind }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          sparse-checkout: .github/dependency-repair
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.merge }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact merge parents and manifest-only changes
+        working-directory: source
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
+          MERGE: ${{ inputs.merge }}
+        run: bash "$GITHUB_WORKSPACE/control/.github/dependency-repair/assert-merge.sh"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dependency-diagnostics
+          path: ${{ runner.temp }}/diagnostics
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: inputs.previous != '0'
+        continue-on-error: true
+        with:
+          name: dependency-verification-${{ inputs.previous }}
+          path: ${{ runner.temp }}/previous-verification
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: inputs.previous != '0'
+        continue-on-error: true
+        with:
+          name: dependency-candidate-${{ inputs.previous }}
+          path: ${{ runner.temp }}/previous-candidate
+      - name: Install pinned OpenCode CLI (no application dependencies)
+        run: npm install --global @opencode/cli@2.7.0
+      - name: Prepare isolated read/edit-only workspace
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
+          CHECK: ${{ inputs.check }}
+          FAILED: ${{ inputs.failed }}
+          MODEL: ${{ inputs.model }}
+        run: bash "$GITHUB_WORKSPACE/control/.github/dependency-repair/prepare-agent.sh"
+      - name: Propose or review using selected free model
+        id: agent
+        continue-on-error: true
+        working-directory: source
+        env:
+          MODEL: ${{ inputs.model }}
+        run: |
+          # A clean signed-out profile: no model account or paid fallback.
+          unset OPENCODE_API_KEY
+          export HOME="$(mktemp -d "$RUNNER_TEMP/opencode-home.XXXXXX")"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache" XDG_STATE_HOME="$HOME/state"
+          # Pricing/availability can change between attempts. Fail closed.
+          export OPENCODE_AVAILABLE_MODELS_FILE="$RUNNER_TEMP/opencode-models.txt"
+          (cd "$(mktemp -d "$RUNNER_TEMP/opencode-discovery.XXXXXX")" && timeout 60s opencode models --standalone) > "$OPENCODE_AVAILABLE_MODELS_FILE"
+          node "$GITHUB_WORKSPACE/control/.github/dependency-repair/models.mjs" --assert-eligible "$MODEL"
+          timeout 12m opencode run --standalone --model "$MODEL" "$(cat "$GITHUB_WORKSPACE/control/.github/dependency-repair/prompt.md")" > "$RUNNER_TEMP/agent.log" 2>&1 || {
+            echo "Headless model attempt failed (rate limit, timeout, or provider error). Trying the next eligible model if available."
+            exit 1
+          }
+      - name: Export strictly validated candidate or no-change review
+        id: collect
+        if: steps.agent.outcome == 'success'
+        continue-on-error: true
+        working-directory: source
+        env:
+          MERGE: ${{ inputs.merge }}
+          FAILED: ${{ inputs.failed }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/candidate"
+          test -f .repair-input/review.md && test ! -L .repair-input/review.md
+          head -c 6000 .repair-input/review.md > "$RUNNER_TEMP/candidate/review.md"
+          test -s "$RUNNER_TEMP/candidate/review.md"
+          rm -rf -- .repair-input opencode.jsonc
+          test "$(git rev-parse HEAD)" = "$MERGE"
+          git add -A
+          if git diff --cached --quiet; then
+            if [[ "$FAILED" == false ]]; then
+              echo "kind=review" >> "$GITHUB_OUTPUT"
+            else
+              echo "kind=none" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            node "$GITHUB_WORKSPACE/control/.github/dependency-repair/validate-patch.mjs" > "$RUNNER_TEMP/candidate/migration.patch"
+            echo "kind=patch" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.collect.outcome == 'success'
+        with:
+          name: dependency-candidate-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/candidate
+          retention-days: 7
+          if-no-files-found: error
+
+  verify:
+    needs: propose
+    if: needs.propose.outputs.kind == 'patch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      passed: ${{ steps.check.outcome == 'success' }}
+      tree: ${{ steps.stage.outputs.tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          sparse-checkout: .github/dependency-repair
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.merge }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact merge parents and manifest-only changes
+        working-directory: source
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
+          MERGE: ${{ inputs.merge }}
+        run: bash "$GITHUB_WORKSPACE/control/.github/dependency-repair/assert-merge.sh"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dependency-candidate-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/candidate
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Independently reapply and validate patch
+        id: stage
+        working-directory: source
+        run: |
+          git apply --check --index "$RUNNER_TEMP/candidate/migration.patch"
+          git apply --index "$RUNNER_TEMP/candidate/migration.patch"
+          node "$GITHUB_WORKSPACE/control/.github/dependency-repair/validate-patch.mjs" >/dev/null
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+        with:
+          package_json_file: source/package.json
+      - name: Run the exact same selected checks against candidate
+        id: check
+        working-directory: source
+        continue-on-error: true
+        env:
+          CHECK: ${{ inputs.check }}
+        run: bash "$GITHUB_WORKSPACE/control/.github/dependency-repair/check.sh" "$CHECK" > "$RUNNER_TEMP/verified.log" 2>&1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
+        with:
+          name: dependency-verification-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/verified.log
+          retention-days: 7
+          if-no-files-found: error
+
+  finish:
+    needs: [propose, verify]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      accepted: ${{ steps.result.outputs.accepted }}
+      kind: ${{ steps.result.outputs.kind }}
+      tree: ${{ steps.result.outputs.tree }}
+    steps:
+      - name: Accept only a completed review or independently passing candidate
+        id: result
+        env:
+          KIND: ${{ needs.propose.outputs.kind }}
+          PROPOSE_RESULT: ${{ needs.propose.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          PASSED: ${{ needs.verify.outputs.passed }}
+          TREE: ${{ needs.verify.outputs.tree }}
+        run: |
+          if [[ "$PROPOSE_RESULT" == success && "$KIND" == review ]]; then
+            echo "accepted=true" >> "$GITHUB_OUTPUT"
+            echo "kind=review" >> "$GITHUB_OUTPUT"
+          elif [[ "$PROPOSE_RESULT" == success && "$KIND" == patch && "$VERIFY_RESULT" == success && "$PASSED" == true && "$TREE" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "accepted=true" >> "$GITHUB_OUTPUT"
+            echo "kind=patch" >> "$GITHUB_OUTPUT"
+            echo "tree=$TREE" >> "$GITHUB_OUTPUT"
+          else
+            echo "accepted=false" >> "$GITHUB_OUTPUT"
+          fi

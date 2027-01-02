@@ -1,0 +1,371 @@
+name: Dependency repair
+
+# Let the existing required CI run finish, then review the original Dependabot PR.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: ['dependabot/**']
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open Dependabot PR number
+        required: true
+        type: number
+      check:
+        description: Linux check to reproduce
+        required: true
+        type: choice
+        default: preflight
+        options:
+          - preflight
+          - vitest-1
+          - vitest-2
+          - vitest-3
+          - vitest-4
+          - vitest-5
+          - vitest-6
+          - vitest-7
+          - vitest-8
+      routing:
+        description: Model selection strategy (free models only)
+        type: choice
+        default: auto
+        options: [auto, fast, reasoning, manual]
+      model:
+        description: Exact opencode/model ID (manual strategy only)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: dependency-repair-${{ github.event.workflow_run.head_branch || format('manual-pr-{0}', inputs.pr) }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && startsWith(github.event.workflow_run.head_branch, 'dependabot/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      eligible: ${{ steps.pr.outputs.eligible }}
+      pr: ${{ steps.pr.outputs.pr }}
+      base: ${{ steps.pr.outputs.base }}
+      head: ${{ steps.pr.outputs.head }}
+      merge: ${{ steps.pr.outputs.merge }}
+      branch: ${{ steps.pr.outputs.branch }}
+      check: ${{ steps.pr.outputs.check }}
+      risk: ${{ steps.pr.outputs.risk }}
+      route: ${{ steps.pr.outputs.route }}
+      manual_model: ${{ steps.pr.outputs.manual_model }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          sparse-checkout: .github/dependency-repair
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Test deterministic routing and patch policy
+        run: node --test control/.github/dependency-repair/*.test.mjs
+      - name: Resolve current Dependabot PR and selected checks
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL_PR: ${{ inputs.pr }}
+          MANUAL_CHECK: ${{ inputs.check }}
+          MANUAL_ROUTE: ${{ inputs.routing }}
+          MANUAL_MODEL: ${{ inputs.model }}
+        run: node control/.github/dependency-repair/resolve.mjs
+
+  baseline:
+    needs: resolve
+    if: needs.resolve.outputs.eligible == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          sparse-checkout: .github/dependency-repair
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.base }}
+          path: source
+          persist-credentials: false
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+        with:
+          package_json_file: source/package.json
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run selected checks on frozen base
+        id: check
+        working-directory: source
+        env:
+          CHECK: ${{ needs.resolve.outputs.check }}
+        run: bash "$GITHUB_WORKSPACE/control/.github/dependency-repair/check.sh" "$CHECK" > "$RUNNER_TEMP/baseline.log" 2>&1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
+        with:
+          name: dependency-baseline
+          path: ${{ runner.temp }}/baseline.log
+          retention-days: 7
+          if-no-files-found: error
+      - name: Report baseline failure
+        if: failure()
+        run: echo "Baseline failed or could not be prepared; no dependency repair or model call." >> "$GITHUB_STEP_SUMMARY"
+
+  diagnose:
+    needs: [resolve, baseline]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      failed: ${{ steps.check.outcome == 'failure' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          sparse-checkout: .github/dependency-repair
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.merge }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact merge parents and manifest-only changes
+        working-directory: source
+        env:
+          BASE: ${{ needs.resolve.outputs.base }}
+          HEAD: ${{ needs.resolve.outputs.head }}
+          MERGE: ${{ needs.resolve.outputs.merge }}
+        run: bash "$GITHUB_WORKSPACE/control/.github/dependency-repair/assert-merge.sh"
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+        with:
+          package_json_file: source/package.json
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run selected checks on exact merge candidate
+        id: check
+        working-directory: source
+        continue-on-error: true
+        env:
+          CHECK: ${{ needs.resolve.outputs.check }}
+        run: bash "$GITHUB_WORKSPACE/control/.github/dependency-repair/check.sh" "$CHECK" > "$RUNNER_TEMP/upgrade.log" 2>&1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dependency-diagnostics
+          path: ${{ runner.temp }}/upgrade.log
+          retention-days: 7
+          if-no-files-found: error
+
+  discover:
+    needs: [resolve, diagnose]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      model1: ${{ steps.models.outputs.model1 }}
+      model2: ${{ steps.models.outputs.model2 }}
+      model3: ${{ steps.models.outputs.model3 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          sparse-checkout: .github/dependency-repair
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install pinned OpenCode CLI
+        run: npm install --global @opencode/cli@2.7.0
+      - name: Discover and rank public free models without credentials
+        id: models
+        env:
+          MODEL_PRIORITY: ${{ vars.OPENCODE_MODEL_PRIORITY }}
+          ROUTE: ${{ needs.resolve.outputs.route }}
+          RISK: ${{ needs.resolve.outputs.risk }}
+          MANUAL_MODEL: ${{ needs.resolve.outputs.manual_model }}
+        run: |
+          unset OPENCODE_API_KEY
+          export HOME="$(mktemp -d "$RUNNER_TEMP/opencode-home.XXXXXX")"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache" XDG_STATE_HOME="$HOME/state"
+          export OPENCODE_AVAILABLE_MODELS_FILE="$RUNNER_TEMP/opencode-models.txt"
+          # Discovery runs outside the repository, without account or project config.
+          cd "$(mktemp -d "$RUNNER_TEMP/opencode-discovery.XXXXXX")"
+          timeout 60s opencode models --standalone > "$OPENCODE_AVAILABLE_MODELS_FILE"
+          node "$GITHUB_WORKSPACE/control/.github/dependency-repair/models.mjs"
+
+  attempt1:
+    needs: [resolve, diagnose, discover]
+    if: ${{ always() && !cancelled() && needs.discover.result == 'success' && needs.discover.outputs.model1 != '' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/dependency-repair-attempt.yml
+    with:
+      attempt: "1"
+      previous: "0"
+      pr: ${{ needs.resolve.outputs.pr }}
+      base: ${{ needs.resolve.outputs.base }}
+      head: ${{ needs.resolve.outputs.head }}
+      merge: ${{ needs.resolve.outputs.merge }}
+      check: ${{ needs.resolve.outputs.check }}
+      failed: ${{ needs.diagnose.outputs.failed }}
+      model: ${{ needs.discover.outputs.model1 }}
+
+  attempt2:
+    needs: [resolve, diagnose, discover, attempt1]
+    if: ${{ always() && !cancelled() && needs.discover.result == 'success' && needs.discover.outputs.model2 != '' && needs.attempt1.outputs.accepted != 'true' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/dependency-repair-attempt.yml
+    with:
+      attempt: "2"
+      previous: "1"
+      pr: ${{ needs.resolve.outputs.pr }}
+      base: ${{ needs.resolve.outputs.base }}
+      head: ${{ needs.resolve.outputs.head }}
+      merge: ${{ needs.resolve.outputs.merge }}
+      check: ${{ needs.resolve.outputs.check }}
+      failed: ${{ needs.diagnose.outputs.failed }}
+      model: ${{ needs.discover.outputs.model2 }}
+
+  attempt3:
+    needs: [resolve, diagnose, discover, attempt1, attempt2]
+    if: ${{ always() && !cancelled() && needs.discover.result == 'success' && needs.discover.outputs.model3 != '' && needs.attempt1.outputs.accepted != 'true' && needs.attempt2.outputs.accepted != 'true' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/dependency-repair-attempt.yml
+    with:
+      attempt: "3"
+      previous: "2"
+      pr: ${{ needs.resolve.outputs.pr }}
+      base: ${{ needs.resolve.outputs.base }}
+      head: ${{ needs.resolve.outputs.head }}
+      merge: ${{ needs.resolve.outputs.merge }}
+      check: ${{ needs.resolve.outputs.check }}
+      failed: ${{ needs.diagnose.outputs.failed }}
+      model: ${{ needs.discover.outputs.model3 }}
+
+  select:
+    needs: [discover, attempt1, attempt2, attempt3]
+    if: ${{ always() && !cancelled() && needs.discover.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      winner: ${{ steps.select.outputs.winner }}
+      kind: ${{ steps.select.outputs.kind }}
+      tree: ${{ steps.select.outputs.tree }}
+      model: ${{ steps.select.outputs.model }}
+    steps:
+      - name: Select the first accepted result
+        id: select
+        env:
+          ACCEPTED1: ${{ needs.attempt1.outputs.accepted }}
+          KIND1: ${{ needs.attempt1.outputs.kind }}
+          TREE1: ${{ needs.attempt1.outputs.tree }}
+          MODEL1: ${{ needs.discover.outputs.model1 }}
+          ACCEPTED2: ${{ needs.attempt2.outputs.accepted }}
+          KIND2: ${{ needs.attempt2.outputs.kind }}
+          TREE2: ${{ needs.attempt2.outputs.tree }}
+          MODEL2: ${{ needs.discover.outputs.model2 }}
+          ACCEPTED3: ${{ needs.attempt3.outputs.accepted }}
+          KIND3: ${{ needs.attempt3.outputs.kind }}
+          TREE3: ${{ needs.attempt3.outputs.tree }}
+          MODEL3: ${{ needs.discover.outputs.model3 }}
+        run: |
+          for n in 1 2 3; do
+            a="ACCEPTED$n"; k="KIND$n"; t="TREE$n"; m="MODEL$n"
+            if [[ "${!a}" == true ]]; then
+              printf 'winner=%s\nkind=%s\ntree=%s\nmodel=%s\n' "$n" "${!k}" "${!t}" "${!m}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          if [[ -z "$MODEL1" ]]; then
+            echo "No eligible free models; no repair attempted." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "No accepted result after at most three distinct free-model attempts. Check the artifacts; maintainer action required." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+  publish:
+    needs: [resolve, select]
+    if: ${{ always() && !cancelled() && needs.resolve.result == 'success' && needs.select.result == 'success' && needs.select.outputs.winner != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          sparse-checkout: .github/dependency-repair
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.merge }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact merge parents and manifest-only changes
+        working-directory: source
+        env:
+          BASE: ${{ needs.resolve.outputs.base }}
+          HEAD: ${{ needs.resolve.outputs.head }}
+          MERGE: ${{ needs.resolve.outputs.merge }}
+        run: bash "$GITHUB_WORKSPACE/control/.github/dependency-repair/assert-merge.sh"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dependency-candidate-${{ needs.select.outputs.winner }}
+          path: ${{ runner.temp }}/result
+      - name: Reapply accepted patch without publishing credentials
+        if: needs.select.outputs.kind == 'patch'
+        working-directory: source
+        env:
+          VERIFIED_TREE: ${{ needs.select.outputs.tree }}
+        run: |
+          git apply --check --index "$RUNNER_TEMP/result/migration.patch"
+          git apply --index "$RUNNER_TEMP/result/migration.patch"
+          node "$GITHUB_WORKSPACE/control/.github/dependency-repair/validate-patch.mjs" >/dev/null
+          test "$(git write-tree)" = "$VERIFIED_TREE"
+      - name: Publish to original Dependabot branch (never merge)
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ secrets.DEPENDENCY_REPAIR_TOKEN }}
+          PR: ${{ needs.resolve.outputs.pr }}
+          BRANCH: ${{ needs.resolve.outputs.branch }}
+          BASE: ${{ needs.resolve.outputs.base }}
+          HEAD: ${{ needs.resolve.outputs.head }}
+          MERGE: ${{ needs.resolve.outputs.merge }}
+          KIND: ${{ needs.select.outputs.kind }}
+          VERIFIED_TREE: ${{ needs.select.outputs.tree }}
+          MODEL: ${{ needs.select.outputs.model }}
+          CHECK: ${{ needs.resolve.outputs.check }}
+        run: bash "$GITHUB_WORKSPACE/control/.github/dependency-repair/publish.sh"
