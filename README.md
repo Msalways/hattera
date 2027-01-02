@@ -34,7 +34,7 @@ Review and switching at a limit are [opt-in](docs/guide.md#delegate-check-review
 
 - **20 engines.** Your own CLIs, subscriptions and API keys, side by side. Each bot has its own engine, model, instructions and folder.
 - **Import of your existing setup.** Hattera finds the rules, skills and notes in your other AI tools and takes over what you select. You can undo it.
-- **Delegation.** Give a job to a lead. It hands out the pieces and returns one answer that says what was checked.
+- **Delegation.** Give a job to a lead. It hands out the pieces to bots on different engines and brings back one answer.
 - **Routing.** Work goes to a model that fits its difficulty, from any of your providers. ([opt-in](docs/guide.md#how-hattera-picks-a-model))
 - **Routines.** Start work on a schedule, from a webhook, or when something changes in GitHub or Todoist.
 - **Undo for file changes.** In a project folder, Hattera takes a snapshot before each turn, so you can take back what that turn changed.
