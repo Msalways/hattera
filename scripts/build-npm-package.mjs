@@ -92,7 +92,10 @@ writeFileSync(
       })),
       repository: app.repository,
       homepage: app.homepage,
-      keywords: ["hattera", "agents", "self-hosted", "server"],
+      keywords: [
+        "hattera", "ai-agents", "multi-agent", "agent-orchestration", "ai-assistant", "model-routing", "llm", "mcp",
+        "claude-code", "codex", "gemini-cli", "opencode", "local-first", "self-hosted",
+      ],
     },
     null,
     2,

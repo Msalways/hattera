@@ -39,6 +39,8 @@ flowchart TB
 
 7. **The lead may pick another model, within limits.** The pick must stand in the work's level or below it and needs a one-line reason. A pick above the level is refused. Each decision is kept with its candidates, what was ruled out and why this model took the work. [`server/routing/route-decisions.ts`](../../server/routing/route-decisions.ts)
 
+8. **The result is checked.** A project test or another bot judges it. A review runs on the level of the work it checks, at least normal, and a model from another maker goes first. A weaker model reviews only when nothing stronger can run, and the result says so. Work that fails twice can move up a level.
+
 ## At a limit
 
 An account is one engine set up in Hattera. What is known of its limits comes from the vendor's own readings and from limit errors. Where a vendor says nothing, the account reads as unknown, and unknown rules nothing out. [`server/routing/quota.ts`](../../server/routing/quota.ts)
