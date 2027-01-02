@@ -56,11 +56,14 @@ export interface EnvelopeInput {
   /** The run's engine has the knowledge tools (knowledge_get): what the
    * note on rules left out for the cap points the worker to. */
   knowledgeTools: boolean;
+  /** The bot's Memory is off: its run gets the owner's standing rules and no
+   * facts, the ones the brief names included. */
+  rulesOnly?: boolean;
 }
 
 export interface Envelope extends RunRules {
   /** The rules section and the knowledge section; empty when the run has
-   * no rules and the role no envelope budget. */
+   * no rules and the role no envelope budget, or the bot's Memory is off. */
   text: string;
   served: string[];
   overflow: string[];
@@ -136,7 +139,7 @@ export function buildEnvelope(db: DatabaseSync, input: EnvelopeInput, options: {
   };
   const rules = buildRunRules(db, run, input.knowledgeTools, options);
   const budget = ENVELOPE_BUDGETS[input.role];
-  if (!budget) return { ...rules, served: [], overflow: [], dropped: 0, receiptId: null };
+  if (!budget || input.rulesOnly) return { ...rules, served: [], overflow: [], dropped: 0, receiptId: null };
   const resolved = factIdsOf(input.brief.facts ?? [], input.shortId);
   const include = [...new Set(resolved.filter((id): id is number => id !== null))];
   const query = [input.brief.goal, input.brief.scopeIn ?? "", ...(input.brief.files ?? [])].filter(Boolean).join("\n");

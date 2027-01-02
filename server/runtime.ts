@@ -3174,7 +3174,7 @@ function toolListEnv(botId: string, threadId: string, turn: { outsideText: boole
     // The lead's room thread tools (1b-02), only while task threads are on.
     ...(roomThreadToolsMounted(botId) ? { OMB_TASK_THREADS: "1" } : {}),
     // After the owner's switch: the knowledge tools in place of v1's memory tools (K-13).
-    ...(knowledgeToolsOn() ? { OMB_KNOWLEDGE_TOOLS: "1" } : {}),
+    ...(knowledgeToolsOn(botId) ? { OMB_KNOWLEDGE_TOOLS: "1" } : {}),
     ...(turn.outsideText ? { OMB_OUTSIDE_TEXT: "1" } : {}),
     // What this bot is shown from the start (packs.ts); the rest waits in the
     // menu, less what its owner did not choose. Text from outside has its own
@@ -8779,10 +8779,12 @@ const knowledgeIntake = knowledgeJobs && knowledgeSpine?.knowledge
 // the three prompts that carried them (server/knowledge/pinned.ts). A
 // session is a bot in a thread on one engine; a rewind or a compaction
 // starts the next one. Before the switch this returns null and every prompt
-// is v1's, byte for byte.
+// is v1's, byte for byte. A bot whose Memory is off gets none of it: it works
+// as a bot with Memory off does before the switch.
+const readsKnowledge = (botId: string) => knowledgeMemorySwitched(cfg) && store.bot(botId)?.memoryEnabled !== false;
 const pinnedMemory = knowledgeSpine?.knowledge ? createPinnedMemory(knowledgeSpine.hdb.db) : null;
 function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: string, options: { fresh: boolean; peek?: boolean }): PinnedCore | null {
-  if (!pinnedMemory || !knowledgeSpine || !knowledgeMemorySwitched(cfg)) return null;
+  if (!pinnedMemory || !knowledgeSpine || !readsKnowledge(botId)) return null;
   // People's lines only, as for a delegation's audience (K-09). A bot with
   // no conversation yet (the inspector's preview) is the owner's.
   const threadAudience = turnAudience(threadId === undefined ? [] : store.messagesFor(threadId).filter((message) => message.role === "user" && !message.peerAsk)
@@ -8812,7 +8814,7 @@ function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: 
 }
 // K-13: the three knowledge tools, in the conversation's session.
 const knowledgeTools = knowledgeSpine?.knowledge ? createKnowledgeTools(knowledgeSpine.hdb.db, knowledgeSpine.knowledge) : null;
-const knowledgeToolsOn = () => Boolean(knowledgeTools) && knowledgeMemorySwitched(cfg);
+const knowledgeToolsOn = (botId: string) => Boolean(knowledgeTools) && readsKnowledge(botId);
 /** The `memory_changed` line a session is owed, if any (KS8). It counts as
  * reported only once the turn carrying it was sent (announcePinnedChange). */
 const pendingPinnedChange = (core: PinnedCore | null): PinnedChange | null => (core && pinnedMemory ? pinnedMemory.pendingChange(core.sessionId) : null);
@@ -21642,7 +21644,7 @@ ROUTES.push(createDeciderRoutes({ decider }));
 ROUTES.push(createBotCapabilitiesRoutes({ previewBot: computerPreviewBot, capabilities: botCapabilities }));
 INTERNAL_ROUTES.push(connections.route);
 // Knowledge K-13: the bot's knowledge tools (server/routes/knowledge-tools.ts).
-INTERNAL_ROUTES.push(createKnowledgeToolsRoutes({ tools: () => (knowledgeTools && knowledgeToolsOn() ? knowledgeTools : null),
+INTERNAL_ROUTES.push(createKnowledgeToolsRoutes({ tools: () => (knowledgeMemorySwitched(cfg) ? knowledgeTools : null),
   queryVector: (query) => queryVector(query) }));
 INTERNAL_ROUTES.push(createChiefThreadControlRoutes({
   store, roomHandoffs, threadBusy,
@@ -22242,11 +22244,12 @@ function roomAskRules(runId: string, askNodeId: string, botId: string, threadId:
   const audience = turnAudience(store.messagesFor(threadId).filter((message) => message.role === "user" && !message.peerAsk)
     .map((message) => (message.sender ? message.sender.id ?? "" : null)));
   const run = roomAskRulesRun(spine, { runId, askNodeId, botId, audience, asOf: Date.now() });
-  return buildRunRules(knowledgeSpine.hdb.db, run, agentsTools && knowledgeToolsOn()).text;
+  return buildRunRules(knowledgeSpine.hdb.db, run, agentsTools && knowledgeToolsOn(botId)).text;
 }
 /** K-12 and benchmark fix F2c: after the owner's switch, the one place a
  * delegated run's first message gets its knowledge envelope (the owner's
- * standing rules and its knowledge section), built under the run's own
+ * standing rules and its knowledge section; the rules alone for a bot whose
+ * Memory is off), built under the run's own
  * audience and role: delegate and routed hand-offs, queued runs, reviews
  * and reworks (delegate-internal.ts), and recovery reroutes. */
 function runKnowledgeEnvelope({ runId, botId, roleId, audience, request, fromBotId, fromThreadId, agentsTools }: KnowledgeEnvelopeInput): string {
@@ -22259,7 +22262,8 @@ function runKnowledgeEnvelope({ runId, botId, roleId, audience, request, fromBot
     brief: { goal: request.brief.goal, ...(request.brief.scopeIn ? { scopeIn: request.brief.scopeIn } : {}), ...(request.brief.files ? { files: request.brief.files } : {}),
       ...(request.brief.facts ? { facts: request.brief.facts } : {}) },
     shortId: sessionShortIds(db, fromBotId, fromThreadId),
-    knowledgeTools: agentsTools && knowledgeToolsOn(),
+    knowledgeTools: agentsTools && knowledgeToolsOn(botId),
+    rulesOnly: !readsKnowledge(botId),
   }).text;
 }
 const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, discussions: discussionHost, leadBots: roomLeadBots,

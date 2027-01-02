@@ -13,7 +13,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from "node:path";
 
 import { writeFileAtomic } from "./atomic.ts";
-import { alwaysCore, isExpired, isMemoryDate, parseMemoryEntries, untilMark, withoutExpired, type MemoryEntryLine } from "./memory-entries.ts";
+import { alwaysCore, entryFact, isExpired, isMemoryDate, parseMemoryEntries, strikeBelow, untilMark, wholeEntry, withoutEntries, withoutExpired, type MemoryEntryLine } from "./memory-entries.ts";
 import { parseTopicHeader, readTopicHead, renderTopicIndex } from "./memory-topics.ts";
 import { indexMemoryFile, indexedMemoryFiles, recallMemory, removeMemoryFile, type MemoryHit, type SearchMode } from "./message-db.ts";
 import { redactSecretsInText } from "./redact.ts";
@@ -472,9 +472,12 @@ export function updateMemory(botId: string, update: MemoryUpdate, opts: MemoryUp
       if (body.startsWith("~~")) {
         return { ok: false, code: "conflict", error: "That entry is already struck through. Replace or remove it, or append the new fact on its own." };
       }
-      const struck = `${parsed ? parsed.prefix : line === body ? "" : "- "}~~${body}~~${SEP}superseded ${today}`;
+      // The lines under the entry are struck with it.
+      const old = parsed ? parseMemoryEntries(current.slice(span.start))[0] : undefined;
+      const said = old?.below.length ? body.replace(/```/g, "").trim() : body;
+      const struck = [`${parsed ? parsed.prefix : line === body ? "" : "- "}~~${said}~~${SEP}superseded ${today}`, ...strikeBelow(old?.below ?? [])].join("\n");
       entry = memoryEntry(text!, entryOpts);
-      next = appendEntry(replaceLine(struck), entry);
+      next = appendEntry(`${current.slice(0, span.start)}${struck}${current.slice(old?.below.length ? span.start + wholeEntry(old).length : span.end)}`, entry);
     } else if (!parsed) {
       // A hand-written passage keeps the person's own shape: plain
       // substitution, nothing dated onto it.
@@ -507,13 +510,12 @@ export function updateMemory(botId: string, update: MemoryUpdate, opts: MemoryUp
  * rule. */
 function makeRoom(text: string, today: string, keep: string | undefined): { text: string; moved: string[] } {
   if (!memoryOverBudget(text)) return { text, moved: [] };
-  const all = text.split("\n");
   const kept = keep?.split("\n")[0];
   const group = (e: MemoryEntryLine) => (e.struck ? 0 : isExpired(e, today) ? 1 : 2);
   const order = parseMemoryEntries(text)
-    .filter((e) => e.raw !== kept && (group(e) < 2 || !alwaysCore(e.body)))
+    .filter((e) => e.raw !== kept && (group(e) < 2 || !alwaysCore(entryFact(e))))
     .sort((a, b) => group(a) - group(b) || a.date.localeCompare(b.date) || a.line - b.line)
-    .map((e) => ({ line: e.line, end: e.end, text: all.slice(e.line, e.end).join("\n") }));
+    .map((e) => ({ line: e.line, end: e.end, text: wholeEntry(e) }));
   const size = (e: { text: string }) => Buffer.byteLength(e.text, "utf8") + 1;
   let lines = memoryLineCount(text);
   let bytes = Buffer.byteLength(text, "utf8");
@@ -525,9 +527,7 @@ function makeRoom(text: string, today: string, keep: string | undefined): { text
     lines -= e.end - e.line;
     bytes -= size(e);
   }
-  const gone = new Set<number>();
-  for (const e of out) for (let index = e.line; index < e.end; index += 1) gone.add(index);
-  return { text: all.filter((_, index) => !gone.has(index)).join("\n"), moved: out.sort((a, b) => a.line - b.line).map((e) => e.text) };
+  return { text: withoutEntries(text, out), moved: out.sort((a, b) => a.line - b.line).map((e) => e.text) };
 }
 
 /** Add lines to memory/archive.md. The size rule above and the tidy-up

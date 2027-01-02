@@ -411,6 +411,21 @@ describe("workspace", () => {
     expect(withinBudget(readMemoryFile(BOT).text)).toBe(true);
   });
 
+  it("never moves an entry with a health fact in the lines under it", () => {
+    const now = new Date(2026, 9, 3, 12);
+    const kit = "- 2026-01-01 · Trip kit:\n  - allergic to peanuts";
+    writeMemoryFile(BOT, `${kit}\n${Array.from({ length: MEMORY_MAX_LINES - 2 }, (_, i) => `- 2026-09-02 · fact ${i}`).join("\n")}\n`);
+    expect(updateMemory(BOT, { action: "append", text: "one more" }, { now })).toMatchObject({ ok: true, moved: ["- 2026-09-02 · fact 0"] });
+    expect(readMemoryFile(BOT).text.startsWith(`${kit}\n`)).toBe(true);
+  });
+
+  it("supersede strikes an entry with the lines under it", () => {
+    const now = new Date(2026, 9, 3, 12);
+    writeMemoryFile(BOT, "- 2026-09-02 · Office address:\n  Main street 1\n  ```\n  gate 12\n  ```\n- 2026-09-02 · Likes tea\n");
+    expect(updateMemory(BOT, { action: "supersede", oldText: "Office address:", text: "Office address: Harbour road 9" }, { now })).toMatchObject({ ok: true });
+    expect(readMemoryFile(BOT).text).toBe("- 2026-09-02 · ~~Office address:~~ · superseded 2026-10-03\n  ~~Main street 1~~\n  ~~gate 12~~\n- 2026-09-02 · Likes tea\n- 2026-10-03 · Office address: Harbour road 9\n");
+  });
+
   it("saves the entry even when hand-written lines alone fill what loads, and says so", () => {
     const now = new Date(2026, 9, 3, 12);
     const hand = Array.from({ length: MEMORY_MAX_LINES }, (_, i) => `- note ${i}`);

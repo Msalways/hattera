@@ -8,9 +8,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { CaptureBuffer, capturePrompt, newCandidates, parseCandidates, topicFileName, type CaptureTurn } from "./memory-capture.ts";
 import { mergeTopicText, parseTopicHeader } from "./memory-topics.ts";
-import { applyMoves, MAX_MOVES, organizeCandidates, ORGANIZE_MARKER, parseMoves } from "./memory-organize.ts";
-import { flushMemoryJournal, readMemoryJournal } from "./memory-journal.ts";
-import { applyTidy, contradictionBudget, contradictionCandidates, parseContradictions, planTidy } from "./memory-tidy.ts";
+import { applyMoves, MAX_MOVES, organizeCandidates, ORGANIZE_MARKER, organizePrompt, parseMoves } from "./memory-organize.ts";
+import { flushMemoryJournal, readMemoryJournal, revertMemoryChange } from "./memory-journal.ts";
+import { parseMemoryEntries } from "./memory-entries.ts";
+import { applyTidy, contradictionBudget, contradictionCandidates, contradictionPrompt, parseContradictions, planTidy } from "./memory-tidy.ts";
 import { createMemoryUpkeep, KNOWLEDGE_SWITCHED, MAX_PENDING_THREADS, NO_TEXT_ENGINE, type UpkeepBot, type UpkeepEngine } from "./memory-upkeep.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { aboutMeLine, appendAboutMe, commitLearned, listLearnedFacts, planLearned, removeLearned } from "./profile-learned.ts";
@@ -97,6 +98,31 @@ describe("tidy plan", () => {
     expect(archived).toEqual(["- 2026-09-01 · Exams this weekend · until 2026-09-07 · expired 2026-09-25"]);
   });
 
+  it("archives an expired entry with the lines under it", () => {
+    const text = ["- 2026-09-01 · Staging login: · until 2026-09-07", "  ```", "  ssh old-box", "  ```", "- 2026-09-02 · Likes tea", ""].join("\n");
+    const next = applyTidy(text, planTidy(text, TODAY), TODAY);
+    expect(next.text).toBe("- 2026-09-02 · Likes tea\n");
+    expect(next.archived).toEqual(["- 2026-09-01 · Staging login: · until 2026-09-07 · expired 2026-09-25\n  ```\n  ssh old-box\n  ```"]);
+  });
+
+  it("merges duplicates only when every line is the same, and removes the older one whole", () => {
+    const block = (date: string, command: string) => [`- ${date} · Deploy command:`, "  ```", `  ${command}`, "  ```"];
+    const text = [...block("2026-09-01", "pnpm deploy"), ...block("2026-09-02", "railway up"), "- 2026-09-03 · Deploy command:", ...block("2026-09-04", "pnpm deploy"), "hand-written"].join("\n");
+    const plan = planTidy(text, TODAY);
+    expect(plan.duplicates.map((e) => e.date)).toEqual(["2026-09-01"]);
+    expect(applyTidy(text, plan, TODAY).text).toBe([...block("2026-09-02", "railway up"), "- 2026-09-03 · Deploy command:", ...block("2026-09-04", "pnpm deploy"), "hand-written"].join("\n"));
+  });
+
+  it("shows the contradiction check whole entries, and strikes every line of the one that loses", () => {
+    const text = ["- 2026-09-01 · Office address:", "  Main street 1", "  ```", "  gate 12", "  ```", "- 2026-09-02 · Likes tea", "- 2026-09-03 · Has a dog", "- 2026-09-04 · Drives a Honda", "- 2026-09-10 · Office address: Harbour road 9"].join("\n");
+    const candidates = contradictionCandidates(text, TODAY);
+    expect(contradictionPrompt(candidates)).toContain("[0] (2026-09-01) Office address:\n  Main street 1\n  ```\n  gate 12\n  ```\n[1]");
+    const pairs = parseContradictions('{"pairs":[{"a":0,"b":4,"keep":"b","remainder":"The gate code is 12"}]}', candidates.length);
+    const next = applyTidy(text, planTidy(text, TODAY, pairs), TODAY).text;
+    expect(next).toBe(["- 2026-09-01 · ~~Office address:~~ · superseded 2026-09-25", "  ~~Main street 1~~", "  ~~gate 12~~", "- 2026-09-25 · from tidy-up · The gate code is 12", "- 2026-09-02 · Likes tea", "- 2026-09-03 · Has a dog", "- 2026-09-04 · Drives a Honda", "- 2026-09-10 · Office address: Harbour road 9"].join("\n"));
+    expect(parseMemoryEntries(next)[0]).toMatchObject({ struck: true, line: 0, end: 3 });
+  });
+
   it("changes no contradiction at all below five entries, and at most a fifth above", () => {
     expect(contradictionBudget(1)).toBe(0);
     expect(contradictionBudget(4)).toBe(0);
@@ -176,6 +202,23 @@ describe("organizing MEMORY.md", () => {
     const { text: left, byTopic } = applyMoves(text, parseMoves('{"moves":[{"i":0,"topic":"x","aliases":["q"]}]}', candidates)!);
     expect(left).toBe("- 2026-09-26 · A\n- 2026-09-20 · Trip · until 2026-09-21\n");
     expect(byTopic.get("x.md")).toEqual({ lines: ["- 2026-09-26 · B"], aliases: ["q"] });
+  });
+});
+
+describe("organizing entries with several lines", () => {
+  const text = ["- 2026-09-01 · Asha:", "  - likes tea", "- 2026-09-02 · Trip kit:", "  - allergic to peanuts", "- 2026-09-03 · Likes jazz", ""].join("\n");
+
+  it("asks about the whole entry, and never offers one with a health fact under it", () => {
+    const candidates = organizeCandidates(text, TODAY, new Set());
+    expect(candidates.map((e) => e.body)).toEqual(["Asha:", "Likes jazz"]);
+    expect(organizePrompt(candidates, "")).toContain("[0] Asha:\n  - likes tea\n[1] Likes jazz");
+  });
+
+  it("moves an entry with the lines under it", () => {
+    const moves = parseMoves('{"moves":[{"i":0,"topic":"asha"}]}', organizeCandidates(text, TODAY, new Set()))!;
+    const { text: left, byTopic } = applyMoves(text, moves);
+    expect(left).toBe(["- 2026-09-02 · Trip kit:", "  - allergic to peanuts", "- 2026-09-03 · Likes jazz", ""].join("\n"));
+    expect(byTopic.get("asha.md")!.lines).toEqual(["- 2026-09-01 · Asha:\n  - likes tea"]);
   });
 });
 
@@ -448,6 +491,34 @@ describe("the upkeep loop", () => {
     const rows = readMemoryJournal(BOT.id, 10).filter((row) => row.via === "organize");
     expect(rows[0]!.path).toBe("MEMORY.md");
     expect(rows.map((row) => row.path).sort()).toEqual(["MEMORY.md", "memory/Dining.md", "memory/asha.md"]);
+  });
+
+  it("keeps an entry with several lines whole through expiry, merging and organizing, and undo brings it back whole", async () => {
+    ensureWorkspace(BOT.id);
+    const login = ["- 2026-09-01 · Staging login: · until 2026-09-07", "  ```", "  ssh old-box", "  ```"];
+    const build = (date: string) => [`- ${date} · Build steps:`, "  ```", "  pnpm build", "  ```"];
+    const asha = ["- 2026-09-04 · Asha:", "  - likes green tea"];
+    // the topic already has an entry that starts the same and says something else
+    const topic = "---\ntitle: asha\n---\n\n- 2026-08-01 · Asha:\n  - has a dog\n";
+    writeMemoryTopic(BOT.id, "asha.md", topic);
+    const start = `${[...login, ...build("2026-09-02"), ...build("2026-09-03"), ...asha].join("\n")}\n`;
+    writeMemoryFile(BOT.id, start);
+    // offered: both build entries, then Asha
+    organizeAnswer = '{"moves":[{"i":2,"topic":"asha"}]}';
+    const report = await upkeep().tidy(BOT.id);
+    expect(report).toMatchObject({ expired: 1, duplicates: 1, organized: 1 });
+    expect(memory()).toBe(`${build("2026-09-03").join("\n")}\n`);
+    expect(readMemoryTopic(BOT.id, "asha.md")).toBe(`${topic}${asha.join("\n")}\n`);
+    expect(readMemoryTopic(BOT.id, "archive.md")).toBe("- 2026-09-01 · Staging login: · until 2026-09-07 · expired 2026-09-25\n  ```\n  ssh old-box\n  ```\n");
+    await flushMemoryJournal(BOT.id);
+    const undo = (via: string) => {
+      const row = readMemoryJournal(BOT.id, 20).find((entry) => entry.path === "MEMORY.md" && entry.via === via)!;
+      expect(revertMemoryChange(BOT.id, row.id)).toMatchObject({ ok: true });
+    };
+    undo("tidy");
+    expect(memory()).toBe(`${[...login, ...build("2026-09-02"), ...build("2026-09-03")].join("\n")}\n`);
+    undo("organize");
+    expect(memory()).toBe(start);
   });
 
   it("organizes right after a capture, whoever wrote the line", async () => {

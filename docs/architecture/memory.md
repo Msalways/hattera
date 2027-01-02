@@ -16,6 +16,8 @@ This page is about the code. For what you see and can change, read the [memory g
 
 The checks are `knowledgeEnabled` and `knowledgeMemorySwitched` in [`server/config.ts`](../../server/config.ts). The first needs model routing, switched on for everyone or for at least one team. The store is set up when the server starts, so turning it on needs a restart.
 
+Each bot also has its own **Memory** switch. With it off, a bot gets no notes, and after the switch to the store no pinned index, no knowledge tools and no matching facts in a brief, not even ones the lead names. It works as a bot with Memory off does without the store. Your standing rules still come with delegated work.
+
 ## The whole path
 
 ```mermaid
@@ -105,7 +107,7 @@ Your edit becomes a fact of its own that replaces the old one. A privacy delete 
 
 - **Recall matches words, not meaning.** A note is found when it shares a word with the message, or when its topic lists that word as another name.
 - **Capture is a model's judgement.** It can miss a fact. A crash or a forced stop also loses the turns that were still waiting.
-- **Entries with several lines are not always kept together.** Only the size rule moves an entry with the lines under it. Expiry, duplicate merging and organizing act on the dated line alone and leave the rest in `MEMORY.md`.
+- **An entry owns only the lines that are indented under it, and a code block it opens.** Those move, expire, merge and are struck through together with it. Other lines without a date count as written by hand, and nothing moves them.
 - **Contradictions are checked in `MEMORY.md` only.** Topic files get the expiry and duplicate steps.
 - **Undo can be refused.** A journal row whose earlier text held a credential, or was over 512 KB, cannot be put back.
 - **The store learns from one-to-one chats only,** as capture does. It needs model routing and a model that can answer one plain text call.

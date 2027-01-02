@@ -7,9 +7,10 @@
 //      pairs that cannot both be true; the loser is struck through with a
 //      date, never deleted, and at most floor(live × 0.2) of them change in
 //      one pass — none at all below five entries.
-// Hand-written lines without a date are never touched. Pure here: the
+// An entry goes, stays or is struck with the lines under it. Hand-written
+// lines without a date are never touched. Pure here: the
 // caller reads, calls the model, writes and journals.
-import { factIdentity, isExpired, parseMemoryEntries, type MemoryEntryLine } from "./memory-entries.ts";
+import { entryFact, entryIdentity, isExpired, parseMemoryEntries, strikeBelow, wholeEntry, type MemoryEntryLine } from "./memory-entries.ts";
 
 export const CONTRADICTION_SHARE = 0.2;
 export const TIDY_MARKER = "You are the TIDY step of a memory system";
@@ -37,7 +38,7 @@ export interface TidyPlan {
 function duplicatesOf(live: readonly MemoryEntryLine[]): MemoryEntryLine[] {
   const byKey = new Map<string, MemoryEntryLine[]>();
   for (const entry of live) {
-    const key = factIdentity(entry.body);
+    const key = entryIdentity(entry);
     if (!key) continue;
     byKey.set(key, [...(byKey.get(key) ?? []), entry]);
   }
@@ -98,20 +99,22 @@ export function planChanges(plan: TidyPlan): number {
 /** MEMORY.md after the plan, and the lines the archive gains. */
 export function applyTidy(text: string, plan: TidyPlan, today: string): { text: string; archived: string[] } {
   const lines = text.split("\n");
-  const drop = new Set<number>([...plan.expired, ...plan.duplicates].map((e) => e.line));
+  const drop = new Set<number>();
+  for (const { line, end } of [...plan.expired, ...plan.duplicates]) for (let index = line; index < end; index += 1) drop.add(index);
   for (const { loser, remainder } of plan.superseded) {
-    const struck = `${loser.prefix}~~${loser.body}~~ · superseded ${today}`;
+    const struck = [`${loser.prefix}~~${loser.below.length ? loser.body.replace(/```/g, "").trim() : loser.body}~~ · superseded ${today}`, ...strikeBelow(loser.below)].join("\n");
     // the still-true part of a mixed line lives on as its own dated entry
     lines[loser.line] = remainder ? `${struck}\n- ${today} · from tidy-up · ${remainder}` : struck;
+    for (let index = loser.line + 1; index < loser.end; index += 1) drop.add(index);
   }
-  const archived = plan.expired.map((e) => `${e.raw} · expired ${today}`);
+  const archived = plan.expired.map((e) => wholeEntry(e, ` · expired ${today}`));
   return { text: lines.filter((_, index) => !drop.has(index)).join("\n"), archived };
 }
 
 export function contradictionPrompt(candidates: readonly MemoryEntryLine[]): string {
-  const listed = candidates.slice(0, PROMPT_ENTRIES).map((e, index) => `[${index}] (${e.date}) ${e.body}`).join("\n");
+  const listed = candidates.slice(0, PROMPT_ENTRIES).map((e, index) => `[${index}] (${e.date}) ${entryFact(e)}`).join("\n");
   return [
-    `${TIDY_MARKER}. You have no tools. Read only the numbered notebook lines below, each with the date it was written.`,
+    `${TIDY_MARKER}. You have no tools. Read only the numbered notebook lines below, each with the date it was written; lines under a numbered one belong to it.`,
     "",
     listed || "(nothing)",
     "",

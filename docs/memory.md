@@ -163,7 +163,9 @@ off. It keeps the notes in shape without the bot having to decide to:
 
 "Exactly the same fact" is narrow on purpose: spacing, a bullet and a final
 full stop are ignored, nothing else — `Balance is -10` and `Balance is 10`,
-`C++` and `C`, `1.5` and `15` are different facts.
+`C++` and `C`, `1.5` and `15` are different facts. An entry with lines
+under it is one fact: every line must be the same, and it expires, moves and is
+struck through with all of them.
 
 Every upkeep change is a journal row by **Memory upkeep** and can be undone.
 Upkeep pauses while a backup runs. The model steps need an engine with a

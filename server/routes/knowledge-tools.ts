@@ -23,6 +23,7 @@ const PREFIX = "/api/internal/knowledge/";
 export function createKnowledgeToolsRoutes(deps: KnowledgeToolsRouteDeps): InternalRouteHandler {
   return async ({ path, method, res, json, sender, threadId, readBody }) => {
     if (method !== "POST" || !path.startsWith(PREFIX)) return PASS;
+    if (sender.memoryEnabled === false) return json(res, 403, { error: "Memory is disabled for this bot." });
     const tools = deps.tools();
     if (!tools) return json(res, 409, { error: "Knowledge is off; use the memory tools you were given." });
     const body = await readBody();
