@@ -58,15 +58,16 @@ try {
   if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("Hattera E2E requires Node.js 24 or newer.");
   for (const dependency of ["typescript/bin/tsc", "vitest/vitest.mjs", "vite/bin/vite.js"]) if (!existsSync(join(root, "node_modules", dependency))) throw new Error("Install repository dependencies before running npm run test:e2e.");
   await stage("go-prerequisite", "go", ["version"], { timeout: 15_000 });
-  await node("frontend-types", ["node_modules/typescript/bin/tsc", "-b"]);
-  // The server program needs a heap of 2.2 to 2.3 GB (measured 2026-12-17 with
-  // --max-old-space-size: 2176 MB aborts, 2304 MB passes; fix/ci-main needed
-  // 1.8 to 1.9 GB). Node sizes its default heap at about a quarter of the
-  // machine's memory, capped at 4 GB: 4 GB on the 16 GB Ubuntu and Windows
-  // runners, under 2 GB on the 7 GB macOS runner, where tsc aborted with
-  // SIGABRT. Give every runner the 4 GB the larger ones already get.
-  await node("server-types", ["--max-old-space-size=4096", "node_modules/typescript/bin/tsc", "-p", "tsconfig.server.json"]);
-  await node("e2e-types", ["node_modules/typescript/bin/tsc", "-p", "tsconfig.e2e.json"]);
+  // Node sizes its default heap at about a quarter of the machine's memory,
+  // capped at 4 GB: 4 GB on the 16 GB Ubuntu and Windows runners, under 2 GB on
+  // the 7 GB macOS runner. Both programs outgrew that, and tsc aborted there
+  // with SIGABRT: the server's needs 2.2 to 2.3 GB (measured 2026-12-17), the
+  // frontend's aborts at 1792 MB (measured 2027-01-02). Give every runner the
+  // 4 GB the larger ones already get.
+  const typeCheck = (name: string, argv: string[]) => node(name, ["--max-old-space-size=4096", "node_modules/typescript/bin/tsc", ...argv]);
+  await typeCheck("frontend-types", ["-b"]);
+  await typeCheck("server-types", ["-p", "tsconfig.server.json"]);
+  await typeCheck("e2e-types", ["-p", "tsconfig.e2e.json"]);
   await node("locales", ["scripts/generate-locale.mjs", "--check"]);
   await node("brand", ["scripts/check-hattera-brand.mjs"]);
   await node("brand-compatibility", ["--test", "shared/product-compat.node-test.mjs"]);

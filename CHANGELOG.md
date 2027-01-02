@@ -23,6 +23,17 @@ This file says in plain words what each one changed, newest first.
 - A model can say your rules clearer. A second check compares old and new, and
   you see both before anything changes.
 
+### More ways to connect
+
+- Claude: a long-lived token, Amazon Bedrock, Google Vertex AI or Microsoft
+  Foundry. Gemini CLI: a key or Vertex AI. Kimi: a key. All from **Settings**,
+  without a terminal.
+- Codex with an OpenAI key is an entry of its own, so a ChatGPT plan is never
+  billed per use by surprise.
+- Amazon Bedrock can use the AWS sign-in of the computer Hattera runs on.
+- The usage page shows only the accounts that are connected or have reported
+  usage, and names the others in one line.
+
 ### Apps and routines
 
 - A card with a sign-in for more apps, and a sign-in by code.
