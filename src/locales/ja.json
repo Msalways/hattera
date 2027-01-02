@@ -1949,7 +1949,6 @@
   "keys.anthropic.link": "Anthropic コンソール",
   "keys.openai.label": "OpenAI API キー",
   "keys.openai.desc": "モデル選択に OpenAI のモデルを追加します。OpenAI アカウントにトークン単位で請求されます。",
-  "keys.openai.note": "Codex はこのキーを使わず、ChatGPT でサインインします。",
   "keys.openai.link": "OpenAI API キー",
   "keys.openrouter.label": "OpenRouter API キー",
   "keys.openrouter.desc": "モデル選択に OpenRouter のモデルカタログを追加します。OpenRouter のクレジットから課金されます。",

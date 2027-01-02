@@ -1825,7 +1825,6 @@
   "keys.anthropic.link": "Anthropic 主控台",
   "keys.openai.label": "OpenAI API 金鑰",
   "keys.openai.desc": "在模型選擇器中加入 OpenAI 的模型，依 token 計費至你的 OpenAI 帳戶。",
-  "keys.openai.note": "Codex 不使用這把金鑰——它是透過 ChatGPT 登入。",
   "keys.openai.link": "OpenAI API 金鑰",
   "keys.openrouter.label": "OpenRouter API 金鑰",
   "keys.openrouter.desc": "在模型選擇器中加入 OpenRouter 的模型目錄，費用從你的 OpenRouter 點數扣除。",

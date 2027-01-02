@@ -19,8 +19,7 @@ import { ProviderProfiles } from "./ProviderProfiles";
 import { AddProvider, CustomProviderManage } from "./AddProvider";
 import { DEVICE_SIGN_IN_COPY, deviceSignInProvider } from "./DeviceSignIn";
 import { AntigravityFreeSpace } from "./AntigravityFreeSpace";
-import { providerAccountForm } from "../../shared/provider-account-setup";
-import { ProviderAccountSetup } from "./ProviderAccountSetup";
+import { hasAccountSetup, ProviderAccountSetup } from "./ProviderAccountSetup";
 import { EngineRuntimeRemoval } from "./EngineRuntimeRemoval";
 import { ApiKeyRow, OpenCodeProviderKeys } from "./ApiKeys";
 import type { DetectionPlace, DetectionReport } from "../../shared/routing";
@@ -357,7 +356,7 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
         <p role="status" className="text-[12px] leading-relaxed text-ink-secondary">{instance.snapshot.reason}</p>
       )}
       {!instance.customProvider && !engineReady(instance) && <EngineSetup instance={instance} intent={needsConfiguredRoute(instance) ? "cloud" : instance.access === "custom" ? "inject" : "cloud"} unframed />}
-      {!instance.customProvider && engineReady(instance) && (providerAccountForm(instance.driverKind, instance.instanceId, instance.accountSetup)
+      {!instance.customProvider && engineReady(instance) && (hasAccountSetup(instance)
         ? <details className="mt-3"><summary className="cursor-pointer text-[12px] text-ink-secondary">{t("engineSetup.account.change")}</summary><ProviderAccountSetup instance={instance} /></details>
         : <ApiKeyEngineManage instance={instance} className="mt-3" />)}
       {instance.snapshot.state === "available" && instance.catalog?.models === 0 && (

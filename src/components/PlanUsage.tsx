@@ -6,9 +6,12 @@ import { Card } from "./SettingsPrimitives";
 import { AccountReportingView } from "./AccountReporting";
 import { LegacyProviderWindows } from "./PlanUsageWindows";
 import { usePlanUsageReport } from "./usePlanUsageReport";
+import { splitByConnection } from "./planUsageReport";
+import type { InstanceInfo } from "@/state/store";
 
-export function PlanUsage() {
+export function PlanUsage({ instances = [] }: { instances?: readonly InstanceInfo[] }) {
   const { report, loading, error, now, load } = usePlanUsageReport();
+  const { shown, unconnected } = splitByConnection(report?.providers ?? [], instances);
 
   return (
     <Card title={t("planUsage.title")} subtitle={t("accountUsage.subtitle")}>
@@ -30,9 +33,9 @@ export function PlanUsage() {
       {report && report.providers.length === 0 && (
         <p className="text-[13px] text-ink-secondary">{t("accountUsage.empty")}</p>
       )}
-      {report && report.providers.length > 0 && (
+      {report && shown.length > 0 && (
         <div className="flex flex-col gap-4">
-          {report.providers.map((provider) => (
+          {shown.map((provider) => (
             <div key={provider.id} data-account-usage={provider.id} className="border-t border-hairline/30 pt-3 first:border-t-0 first:pt-0">
               <div className="mb-2 flex min-w-0 items-baseline gap-2">
                 <span className="truncate text-[14px] font-medium text-ink">{provider.name}</span>
@@ -46,6 +49,11 @@ export function PlanUsage() {
             </div>
           ))}
         </div>
+      )}
+      {unconnected.length > 0 && (
+        <p data-account-usage-unconnected className="mt-4 border-t border-hairline/30 pt-3 text-[12px] leading-relaxed text-ink-secondary">
+          {t("accountUsage.unconnected", { names: unconnected.map((provider) => provider.name).join(", ") })}
+        </p>
       )}
     </Card>
   );

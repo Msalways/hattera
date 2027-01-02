@@ -32,7 +32,7 @@ export function UsageSection() {
 
   return (
     <>
-    <PlanUsage />
+    <PlanUsage instances={state.instances} />
     <Card title={t("usage.title")} subtitle={t("usage.subtitle")}>
       {rows.length === 0 ? (
         <div className="text-[13px] text-ink-secondary">{t("usage.empty")}</div>

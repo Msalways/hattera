@@ -10,8 +10,7 @@ import { copyText } from "@/lib/copy-text";
 import { DEVICE_SIGN_IN_COPY, DeviceSignIn, deviceSignInProvider } from "./DeviceSignIn";
 import { ClaudeSignIn } from "./ClaudeSignIn";
 import { RefreshEngines } from "./EngineLibrary";
-import { providerAccountForm } from "../../shared/provider-account-setup";
-import { ProviderAccountSetup } from "./ProviderAccountSetup";
+import { hasAccountSetup, ProviderAccountSetup } from "./ProviderAccountSetup";
 import { ApiKeyRow, OpenCodeProviderKeys } from "./ApiKeys";
 import { useStoreActions } from "@/state/app-store";
 
@@ -438,11 +437,11 @@ function ManagedEngineSetup({ instance, signInOnly }: { instance: InstanceInfo; 
 }
 
 /** Engines that run on a pasted API key. Their setup is the key row in
- * Settings → API keys, never a terminal command or a sign-in. Claude on the
- * workspace key still needs its CLI first, which the install card covers. */
+ * Settings → API keys, never a terminal command or a sign-in. Claude and Codex
+ * on the workspace key still need their CLI first, which the install card covers. */
 export function isApiKeyEngine(instance: InstanceInfo | undefined): boolean {
   if (!instance || instance.access !== "api" || instance.managed) return false;
-  return instance.driverKind !== "claudeAgent" || Boolean(instance.snapshot.version);
+  return (instance.driverKind !== "claudeAgent" && instance.driverKind !== "codex") || Boolean(instance.snapshot.version);
 }
 
 /** A key engine whose key is saved. A mistyped key counts too: it is only
@@ -579,7 +578,7 @@ export function EngineSetup({
         ? t("engineSetup.installDescSignIn")
         : t("engineSetup.installDesc"));
 
-  if (!instance.snapshot.authenticationUnavailableReason && !deviceSignIn && !browserSignIn && providerAccountForm(instance.driverKind, instance.instanceId, instance.accountSetup) && (instance.snapshot.state === "available" || !install?.command)) {
+  if (!instance.snapshot.authenticationUnavailableReason && !deviceSignIn && !browserSignIn && !pasteSignIn && hasAccountSetup(instance) && (instance.snapshot.state === "available" || !install?.command)) {
     return <ProviderAccountSetup instance={instance} />;
   }
 
@@ -629,7 +628,7 @@ export function EngineSetup({
       {deviceSignIn || browserSignIn ? (
         <>
           <DeviceSignIn key={instance.instanceId} instanceId={instance.instanceId} browserPkce={browserSignIn} provider={provider} availableMethods={instance.authentication?.methods} />
-          {providerAccountForm(instance.driverKind, instance.instanceId, instance.accountSetup) && <details className="mt-3"><summary className="cursor-pointer text-[12px] text-ink-secondary">{t("engineSetup.account.useKey")}</summary><ProviderAccountSetup instance={instance} /></details>}
+          {hasAccountSetup(instance) && <details className="mt-3"><summary className="cursor-pointer text-[12px] text-ink-secondary">{t(instance.accountSetup?.access ? "engineAccess.other" : "engineSetup.account.useKey")}</summary><ProviderAccountSetup instance={instance} /></details>}
           {/* Grok keeps its terminal sign-in for people who prefer one, where
               a terminal runs on this server; the code above needs none. */}
           {deviceSignIn && provider === "grok" && signInCommand && serverTerminal(cloudHome) && (
@@ -640,7 +639,10 @@ export function EngineSetup({
           )}
         </>
       ) : pasteSignIn ? (
-        <ClaudeSignIn key={instance.instanceId} instanceId={instance.instanceId} />
+        <>
+          <ClaudeSignIn key={instance.instanceId} instanceId={instance.instanceId} />
+          {hasAccountSetup(instance) && <details className="mt-3"><summary className="cursor-pointer text-[12px] text-ink-secondary">{t("engineAccess.other")}</summary><ProviderAccountSetup instance={instance} /></details>}
+        </>
       ) : install.server && !signInOnly ? (
         <ServerEngineInstall instance={instance} mode="install" />
       ) : install.managed ? (
