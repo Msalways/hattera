@@ -316,6 +316,7 @@ export type AppSettingsSection =
   | "activity"
   | "backups"
   | "workspaces"
+  | "bringSetup"
   | "skills"
   | "newBots"
   | "permissions"

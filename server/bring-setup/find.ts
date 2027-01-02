@@ -245,7 +245,8 @@ async function namesUnder(run: Run, path: string, key: readonly string[]): Promi
 }
 
 /** The folder a tool named by turning every other character into "-". The
- * name alone does not say which; the folders that exist do. */
+ * name alone does not say which; the folders that exist do. On Windows the
+ * name starts with the drive: `C:\Users` is `C--Users`. */
 export async function folderOfName(name: string, root = resolve(sep), listed = new Map<string, Promise<string[]>>()): Promise<string | null> {
   const dashed = (value: string) => value.replace(/[^A-Za-z0-9]/g, "-");
   const list = (dir: string) => {
@@ -268,7 +269,8 @@ export async function folderOfName(name: string, root = resolve(sep), listed = n
     }
     return null;
   };
-  return walk(root, name);
+  const drive = sep === "\\" ? /^([A-Za-z])-(?=-)/.exec(name) : null;
+  return drive ? walk(`${drive[1]!.toUpperCase()}:${sep}`, name.slice(drive[0].length)) : walk(root, name);
 }
 
 async function readProjectNotes(run: Run, place: Place, dir: string, home: string, wanted: ReadonlySet<string> | null): Promise<string[]> {

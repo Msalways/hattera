@@ -11,7 +11,8 @@ import { parseSkillMd } from "../../shared/skill-md.ts";
 import { findSetup } from "./find.ts";
 import { keepSetup, readImports, seenBefore, undoSetup, type KeepDeps } from "./keep.ts";
 import { planSetup } from "./plan.ts";
-import { aboutMeRuleHome, memoryRuleHome } from "./rule-homes.ts";
+import { memoryRuleHome } from "../knowledge/setup-rules.ts";
+import { aboutMeRuleHome } from "./rule-homes.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => { for (const hdb of opened.splice(0)) hdb.close(); });

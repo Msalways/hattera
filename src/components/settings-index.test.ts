@@ -83,6 +83,7 @@ const NEW_SETTINGS: Array<{ name: string; row: SettingRowId; home: AppSettingsSe
   { name: "Keep awake while runs are active", row: "keepAwake", home: "advanced" },
   { name: "Always allowed", row: "alwaysAllowed", home: "permissions" },
   { name: "allowed commands", row: "alwaysAllowed", home: "permissions" },
+  { name: "Bring your setup", row: "bringSetup", home: "bringSetup" },
 ];
 
 describe("settings in six groups (UI-50)", () => {

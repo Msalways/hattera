@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -69,7 +69,8 @@ describe("finding what a person has in their agent tools", () => {
   });
 
   it("gives the notes a tool kept to the folder they are about", async () => {
-    const root = computer({ "my-trips/rome/plan.txt": "x" });
+    // The full path: Windows may hand out a short one (RUNNER~1), which no folder is listed under.
+    const root = realpathSync.native(computer({ "my-trips/rome/plan.txt": "x" }));
     const name = join(root, "my-trips/rome").replace(/[^A-Za-z0-9]/g, "-");
     for (const [path, text] of Object.entries({ [`${name}/memory/hotel.md`]: "---\nname: hotel\ndescription: Where to stay\n---\nNear the station.", [`${name}/memory/MEMORY.md`]: "- [Hotel](hotel.md)", "-nowhere-at-all/memory/old.md": "Old." })) {
       mkdirSync(dirname(join(root, ".claude/projects", path)), { recursive: true });

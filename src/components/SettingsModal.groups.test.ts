@@ -110,7 +110,7 @@ describe("Settings rail groups", () => {
     expect(SETTINGS_GROUPS.map((group) => group.id)).toEqual(["you", "bots", "safety", "connect", "appearance", "advanced"]);
     const ids = SECTIONS.map((entry) => entry.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toHaveLength(22); // the 18 old pages + New bots, Permissions, Apps, Limits and upkeep
+    expect(ids).toHaveLength(23); // the 18 old pages + New bots, Permissions, Apps, Limits and upkeep, Bring your setup
     for (const entry of SECTIONS) expect(SETTINGS_GROUPS.map((group) => group.id)).toContain(entry.group);
   });
 
@@ -121,7 +121,7 @@ describe("Settings rail groups", () => {
     expect(html).toContain("glass-surface");
     expect(rail(html)).toEqual({
       you: ["general", "usage", "backups", "cloudAccount", "organization"],
-      bots: ["engines", "connections", "newBots"],
+      bots: ["engines", "connections", "newBots", "bringSetup"],
       safety: ["permissions"],
       connect: ["companion", "desktopWorkspaces", "computer", "apps"],
       appearance: ["appearance"],

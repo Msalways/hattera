@@ -10,7 +10,8 @@ import { findSetup } from "./find.ts";
 import { keepSetup, readImports, undoSetup, writeImport, type KeepDeps } from "./keep.ts";
 import { planSetup } from "./plan.ts";
 import { keptPieces, rewordSetup } from "./reword.ts";
-import { aboutMeRuleHome, memoryRuleHome, type RuleHome } from "./rule-homes.ts";
+import { memoryRuleHome } from "../knowledge/setup-rules.ts";
+import { aboutMeRuleHome, type RuleHome } from "./rule-homes.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => { for (const hdb of opened.splice(0)) hdb.close(); });
