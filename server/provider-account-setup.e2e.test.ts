@@ -80,3 +80,38 @@ it("creates, configures, renames and removes independent native and API accounts
     }
   } finally { await fixture.close(); }
 }, 180_000);
+
+it("saves, shows and removes another way in through real HTTP, without ever returning its secret", async () => {
+  const fixture = await launchVerificationServer(undefined, undefined, undefined, undefined, undefined, undefined, ["gemini", "kimi"]);
+  const api = fixtureApi(fixture.info.url);
+  const raw = () => readFileSync(join(fixture.info.dataDir, "config.json"), "utf8");
+  const post = (id: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${fixture.info.url}/api/instances/${id}/access`, {
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  const shown = (answer: { instances: Array<{ instanceId: string; accountSetup?: { access?: unknown } }> }, id: string) =>
+    answer.instances.find((item) => item.instanceId === id)?.accountSetup?.access;
+  try {
+    const ways = [
+      ["claude", { route: "token", values: { token: "access-fixture-private" } }, { CLAUDE_CODE_OAUTH_TOKEN: "access-fixture-private" }],
+      ["claude", { route: "bedrock", values: { key: "access-fixture-private", region: "eu-west-1" } }, { CLAUDE_CODE_USE_BEDROCK: "1", AWS_BEARER_TOKEN_BEDROCK: "access-fixture-private", AWS_REGION: "eu-west-1" }],
+      ["gemini", { route: "key", values: { key: "access-fixture-private" } }, { GEMINI_API_KEY: "access-fixture-private" }],
+      ["kimi", { route: "key", values: { key: "access-fixture-private", model: "fixture-model" } }, { KIMI_MODEL_API_KEY: "access-fixture-private", KIMI_MODEL_NAME: "fixture-model" }],
+    ] as const;
+    for (const [id, body, environment] of ways) {
+      const saved = await api("POST", `/api/instances/${id}/access`, body);
+      expect(shown(saved, id)).toMatchObject({ route: body.route });
+      expect(JSON.parse(raw()).instances[id].environment).toMatchObject(environment);
+      expect(JSON.stringify([saved, await api("GET", "/api/instances"), await api("GET", "/api/config")])).not.toContain("access-fixture-private");
+    }
+    expect(JSON.parse(raw()).instances.claude.environment).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(shown(await api("POST", "/api/instances/claude/access", { route: null }), "claude")).toMatchObject({ route: null });
+    for (const name of ["CLAUDE_CODE_USE_BEDROCK", "AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION"]) expect(JSON.parse(raw()).instances.claude?.environment ?? {}).not.toHaveProperty(name);
+
+    expect((await post("claude", { route: "token", values: { token: "must-not-save" }, environment: { PATH: "x" } })).status).toBe(400);
+    expect((await post("gemini", { route: "bedrock", values: { key: "must-not-save" } })).status).toBe(400);
+    expect([401, 403]).toContain((await post("claude", { route: "token", values: { token: "must-not-save" } }, { "x-forwarded-for": "203.0.113.9" })).status);
+    expect(raw()).not.toContain("must-not-save");
+
+    await api("POST", "/api/instances/bedrock/account", { key: "", awsSignIn: true, awsProfile: "work", region: "eu-west-1", model: "fixture-model" });
+    expect(JSON.parse(raw()).instances.bedrock.config).toMatchObject({ awsSignIn: true, awsProfile: "work" });
+  } finally { await fixture.close(); }
+}, 120_000);
