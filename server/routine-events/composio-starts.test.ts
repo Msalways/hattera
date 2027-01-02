@@ -129,7 +129,7 @@ function source(by?: CatchUpBy) {
   /** As after a new start of Hattera. */
   const make = () => {
     h.made = new ComposioStarts({ project: () => h.project, base: () => "https://composio.invented/api/v3.1", fetch: service.fetch as typeof fetch, open: service.open, ...(by ? { catchUpBy: () => by } : {}) });
-    h.made.listen({ arrived: (watch, events) => arrived.push({ watch: watch.routineId, events }), interrupted: () => { h.back++; } });
+    h.made.listen({ arrived: (watch, events) => arrived.push({ watch: watch.routineId, events }), interrupted: () => { h.back++; }, changed: () => {} });
   };
   make();
   undo.push(() => h.made.close());
