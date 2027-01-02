@@ -174,18 +174,27 @@ Instructions and tools go along with every step. We cut them for one simple ques
 
 Claude Code without Hattera sends about 12,850. These are estimates of size (characters divided by four), not a bill. A bill falls by much less, because most of this text is read from a cheap cache.
 
-### A larger app: fewer tokens, not a lower price
+### A larger app: the team caught and fixed what one agent left in
 
-A notebook app of seven modules and a server, built from a spec and then changed.
+A notebook app of seven modules and a server, built from a spec and then changed. One agent alone and the team both passed all the hidden checks. In the team, this happened on the way:
 
-| | Claude Code alone, Sonnet 5.6 | Team, routing off, Sonnet 5.6 | Team, routing on, two runs |
-| --- | --- | --- | --- |
-| Hidden checks | all passed | all passed | all passed |
-| Tokens | 0.87M | 10.75M | **3.51M** and **6.55M** |
-| List price | **$1.00** | $5.67 | $8.61 and $11.49 |
+1. The change was done, and all 63 of its own tests passed.
+2. **The checker sent it back with two faults.** One of them wrote a line twice when two people had edited the same page.
+3. It was fixed. **The second check found that the line could still come twice,** and sent it back again.
+4. It was fixed again, and the third check passed it.
 
-- **Routing used 39 and 67% fewer tokens than the same team without it.** It cost more, because the strongest model did the hard part and every check. The run without routing is of an older version.
-- **What the extra money bought:** the team's reviews found three faults that the hidden checks missed and that were still in the app one agent had built alone. The cases come from the team's own reviews, so they favour the team. In a separate test of merging, the newest team runs and the single agent did equally well.
+Afterwards we tried those cases on both finished apps:
+
+| | Claude Code alone, Sonnet 5.6 | Hattera team, model picked by difficulty |
+| --- | --- | --- |
+| Two people add the same line | **written twice, without a warning** | right |
+| The same, with a repeated line in the page | **wrong** | right |
+| `ROUND(1.1*3, 15)` gives 3.3 | **wrong** | right |
+| List price | **$1.00** | $6.57 |
+
+**What you pay for is the checking.** One agent had no one to tell it about these. Two newer team runs, where the strongest model did every check, cost $8.61 and $11.49.
+
+**What it does not prove.** It is one run of each, and the cases come from the team's own reviews, so they favour the team. In a later, harder test of merging, this team app got 45 of 124,096 merges wrong, and the single agent's app none. The newer team runs got none wrong either. [How routing changed tokens and price](docs/benchmarks.md#2-a-larger-app-built-and-then-changed)
 
 ### Small jobs: one agent is cheaper
 
