@@ -135,7 +135,7 @@ Claude Code on its own sends about 12,850, so in Hattera it starts lighter than 
 
 ## Features
 
-| | |
+| Feature | What it does |
 | --- | --- |
 | **20 engines** | Your CLIs, subscriptions and API keys, side by side |
 | **Import** | Takes over the rules, skills and notes from your other AI tools. You select, and you can undo |
@@ -316,7 +316,7 @@ Use one, or put several in the same team. Each bot can run on a different one.
 
 ## Examples
 
-| | What happens |
+| Example | What happens |
 | --- | --- |
 | **Morning summary** | A routine reads what came in overnight and has the short version ready |
 | **Second opinion** | Two bots on different providers look at the same plan, text or decision |
