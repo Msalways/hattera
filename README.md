@@ -64,7 +64,7 @@ We gave Sonnet 5.6 the same job twice: build a shared notebook app, then change 
 | `ROUND(1.1*3, 15)` gives 3.3 | wrong | **right** |
 | **Harder cases** | **0 of 3** | **3 of 3** |
 
-One run of each. [Tokens, prices and method](docs/benchmarks.md) | [Turn it on](docs/guide.md#delegate-check-review-and-merge) | [When to use a team](docs/guide.md#when-to-use-a-team) | [How it works, with the code](docs/architecture/team-work.md)
+One run of each. The harder cases were found by the reviewer of another Hattera team on the same job. [Tokens, prices and method](docs/benchmarks.md) | [Turn it on](docs/guide.md#delegate-check-review-and-merge) | [When to use a team](docs/guide.md#when-to-use-a-team) | [How it works, with the code](docs/architecture/team-work.md)
 
 ## Model routing
 
