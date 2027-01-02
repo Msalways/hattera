@@ -3,12 +3,12 @@
 // person is, their standing preferences and decisions. The bot writes there
 // with memory_update, the person by hand and capture for what it notices, so
 // detail piles up whoever wrote it. One strict-JSON call names the entries
-// that belong to a subject; each moves, line unchanged (date, source, until
+// that belong to a subject; each moves whole and unchanged (date, source, until
 // kept), to that subject's topic file, which is created with a header whose
 // aliases recall matches. An entry judged core is remembered and not asked
 // about again. Pure here: the caller reads, calls the model, writes and
 // journals.
-import { alwaysCore, factIdentity, isExpired, parseMemoryEntries, type MemoryEntryLine } from "./memory-entries.ts";
+import { alwaysCore, entryFact, entryIdentity, isExpired, parseMemoryEntries, wholeEntry, withoutEntries, type MemoryEntryLine } from "./memory-entries.ts";
 import { topicFileName } from "./memory-capture.ts";
 
 export const ORGANIZE_MARKER = "You are the ORGANIZE step of a memory system";
@@ -26,7 +26,7 @@ export interface TopicMove {
 /** Live, unexpired entries not already judged core: what the call is asked about. */
 export function organizeCandidates(text: string, today: string, core: ReadonlySet<string>): MemoryEntryLine[] {
   return parseMemoryEntries(text)
-    .filter((e) => !e.struck && !isExpired(e, today) && !core.has(factIdentity(e.body)) && !alwaysCore(e.body))
+    .filter((e) => !e.struck && !isExpired(e, today) && !core.has(entryIdentity(e)) && !alwaysCore(entryFact(e)))
     .slice(0, PROMPT_ENTRIES);
 }
 
@@ -34,8 +34,8 @@ export function organizePrompt(candidates: readonly MemoryEntryLine[], topics: s
   return [
     `${ORGANIZE_MARKER}. You have no tools. Read only what is below.`,
     "",
-    "An assistant's core notebook, loaded into every conversation, holds these numbered lines:",
-    candidates.map((e, index) => `[${index}] ${e.body}`).join("\n") || "(nothing)",
+    "An assistant's core notebook, loaded into every conversation, holds these numbered lines (lines under a numbered one belong to it):",
+    candidates.map((e, index) => `[${index}] ${entryFact(e)}`).join("\n") || "(nothing)",
     "",
     `Topic files it already keeps:\n${topics.trim() || "(none yet)"}`,
     "",
@@ -84,15 +84,14 @@ export function parseMoves(text: string, candidates: readonly MemoryEntryLine[])
   return out;
 }
 
-/** MEMORY.md without the moved lines, and each topic's lines (unchanged). */
+/** MEMORY.md without the moved entries, and each topic's entries, whole. */
 export function applyMoves(text: string, moves: readonly TopicMove[]): { text: string; byTopic: Map<string, { lines: string[]; aliases: string[] }> } {
-  const drop = new Set(moves.map((move) => move.entry.line));
   const byTopic = new Map<string, { lines: string[]; aliases: string[] }>();
   for (const move of moves) {
     const group = byTopic.get(move.topic) ?? { lines: [], aliases: [] };
-    group.lines.push(move.entry.raw);
+    group.lines.push(wholeEntry(move.entry));
     for (const alias of move.aliases) if (!group.aliases.includes(alias)) group.aliases.push(alias);
     byTopic.set(move.topic, group);
   }
-  return { text: text.split("\n").filter((_, index) => !drop.has(index)).join("\n"), byTopic };
+  return { text: withoutEntries(text, moves.map((move) => move.entry)), byTopic };
 }

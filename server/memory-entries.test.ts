@@ -53,6 +53,16 @@ describe("memory entry grammar", () => {
     expect(hidden).toEqual({ text: "- 2026-09-10 · Likes tea\n", hidden: 1 });
   });
 
+  it("hides an expired entry with the lines under it, and nothing else", () => {
+    const text = [
+      "- 2026-09-01 · Staging login: · until 2026-09-07", "  ```", "  ssh old-box", "  ```",
+      "- 2026-09-02 · Deploy command:", "  ```", "  pnpm deploy", "  ```", "hand-written",
+    ].join("\n");
+    expect(withoutExpired(text, "2026-09-25")).toEqual({
+      text: ["- 2026-09-02 · Deploy command:", "  ```", "  pnpm deploy", "  ```", "hand-written"].join("\n"), hidden: 1,
+    });
+  });
+
   it("accepts only real calendar dates", () => {
     expect(isMemoryDate("2026-09-30")).toBe(true);
     expect(isMemoryDate("2026-02-30")).toBe(false);
@@ -84,6 +94,28 @@ describe("fact identity keeps meaning", () => {
     expect(ids.has("Likes tea")).toBe(true);
     expect(ids.has("Lives in Pune")).toBe(false);
     expect(lineFactIdentity("- 2026-09-10 · Balance is -10")).toBe("Balance is -10");
+  });
+});
+
+describe("an entry with several lines is one fact", () => {
+  const entry = (...lines: string[]) => lines.join("\n");
+  const prod = entry("- 2026-09-01 · Deploy command:", "  ```", "  pnpm deploy --prod", "  ```");
+
+  it("compares every line, the code's own spacing included", () => {
+    const same = entry("- 2026-09-20 · from chat \"Ops\" · Deploy command:", "  ```", "  pnpm deploy --prod", "  ```");
+    expect(lineFactIdentity(prod)).toBe(lineFactIdentity(same));
+    for (const other of [
+      entry("- 2026-09-01 · Deploy command:"),
+      entry("- 2026-09-01 · Deploy command:", "  ```", "  pnpm deploy --test", "  ```"),
+      entry("- 2026-09-01 · Deploy command:", "  ```", "    pnpm deploy --prod", "  ```"),
+    ]) expect(lineFactIdentity(other)).not.toBe(lineFactIdentity(prod));
+  });
+
+  it("knows the whole entry and each of its lines as written down, none of a struck one", () => {
+    const known = notebookIdentities(entry("- 2026-09-01 · Asha:", "  - likes tea", "- 2026-09-02 · ~~Ravi:~~ · superseded 2026-09-03", "  - likes coffee"));
+    expect(known.has(lineFactIdentity(entry("- 2026-09-09 · Asha:", "  - likes tea")))).toBe(true);
+    expect(known.has("likes tea")).toBe(true);
+    expect(known.has("likes coffee")).toBe(false);
   });
 });
 

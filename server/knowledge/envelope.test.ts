@@ -129,6 +129,14 @@ describe("a delegated run's knowledge section (K-12)", () => {
     expect(Math.ceil(body.length / 4)).toBeLessThanOrEqual(1_500);
   });
 
+  it("gives a bot whose Memory is off the owner's standing rules and no facts, named ones included", () => {
+    const { hdb, fact, harbor, owner } = open();
+    const named = fact(harbor, "Harbor deploys run from the deploy pipeline on main only.");
+    const rule = fact(owner, "Never force push.", { predicate: STANDING_RULE, object: { literal: "Never force push." }, scope: "work_prefs:owner" });
+    const envelope = buildEnvelope(hdb.db, { ...BUILDER, brief: { ...BUILDER.brief, facts: [`f:${named}`] }, rulesOnly: true }, { now: () => NOW });
+    expect(envelope).toMatchObject({ text: `${OWNER_RULES_HEADER}\n- Never force push.`, rules: [`f:${rule}`], served: [], receiptId: null });
+  });
+
   it("gives no section to a role without an envelope budget", () => {
     const { hdb, fact, harbor } = open();
     fact(harbor, "Harbor deploys run from the deploy pipeline on main only.");

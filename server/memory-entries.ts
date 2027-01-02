@@ -25,8 +25,11 @@ export interface MemoryEntryLine {
   line: number;
   /** One past the entry's last line: the lines under it belong to it. */
   end: number;
-  /** The dated line alone. */
+  /** The dated line alone. What moves, hides or compares an entry takes
+   * `below` with it: wholeEntry, entryFact, entryIdentity. */
   raw: string;
+  /** The lines under it, as they are in the file. */
+  below: string[];
   /** `- 2026-09-25 · from chat "X" · ` */
   prefix: string;
   /** The fact alone: no prefix, no trailing date marks, no strike-through. */
@@ -77,10 +80,38 @@ export function parseMemoryEntries(text: string): MemoryEntryLine[] {
     const struck = rest.startsWith("~~");
     const until = UNTIL_MARK.exec(rest)?.[1] ?? null;
     const body = rest.replace(TRAILING_MARKS, "").replace(/^~~/, "").replace(/~~$/, "").trim();
-    out.push({ line, end, raw, prefix: m[1], body, date: m[2], until, struck });
+    out.push({ line, end, raw, below: lines.slice(line + 1, end), prefix: m[1], body, date: m[2], until, struck });
     line = end;
   }
   return out;
+}
+
+/** The entry as the file holds it, with `mark` after its dated line. */
+export function wholeEntry(entry: Pick<MemoryEntryLine, "raw" | "below">, mark = ""): string {
+  return [`${entry.raw}${mark}`, ...entry.below].join("\n");
+}
+
+/** What the entry says: its body and the lines under it. */
+export function entryFact(entry: Pick<MemoryEntryLine, "body" | "below">): string {
+  return [entry.body, ...entry.below].join("\n");
+}
+
+/** The text without these entries, each dropped with the lines under it. */
+export function withoutEntries(text: string, entries: readonly Pick<MemoryEntryLine, "line" | "end">[]): string {
+  const gone = new Set<number>();
+  for (const { line, end } of entries) for (let index = line; index < end; index += 1) gone.add(index);
+  return text.split("\n").filter((_, index) => !gone.has(index)).join("\n");
+}
+
+/** The lines under a struck entry, struck too. Strike-through means nothing
+ * inside a code block, so its fences go; every line stays indented, so it
+ * still belongs to the entry. */
+export function strikeBelow(below: readonly string[]): string[] {
+  return below.filter((line) => !/^\s*```/.test(line)).flatMap((line) => {
+    const [, indent, bullet, rest] = /^(\s*)((?:(?:[-*•]|\d+[.)])\s+)?)(.*)$/.exec(line)!;
+    const said = rest.replace(/```|~~/g, "").trim();
+    return said ? [`${indent || "  "}${bullet}~~${said}~~`] : [];
+  });
 }
 
 /** A live entry whose `until` day has passed. The until day itself still counts. */
@@ -91,9 +122,9 @@ export function isExpired(entry: Pick<MemoryEntryLine, "until" | "struck">, toda
 /** MEMORY.md with expired live entries left out: what a turn should see.
  * The file is untouched; the tidy-up moves them to the archive. */
 export function withoutExpired(text: string, today: string): { text: string; hidden: number } {
-  const expired = new Set(parseMemoryEntries(text).filter((e) => isExpired(e, today)).map((e) => e.line));
-  if (!expired.size) return { text, hidden: 0 };
-  return { text: text.split("\n").filter((_, index) => !expired.has(index)).join("\n"), hidden: expired.size };
+  const expired = parseMemoryEntries(text).filter((e) => isExpired(e, today));
+  if (!expired.length) return { text, hidden: 0 };
+  return { text: withoutEntries(text, expired), hidden: expired.length };
 }
 
 /** The identity of a fact, for "is this already written down". Deliberately
@@ -113,15 +144,25 @@ export function factIdentity(text: string): string {
     .trim();
 }
 
-/** The body of a line as it would be compared: the grammar's prefix and
- * marks stripped when it is an entry, the bullet stripped otherwise. */
-export function lineFactIdentity(line: string): string {
-  const entry = parseMemoryEntries(line)[0];
-  if (entry) return entry.struck ? "" : factIdentity(entry.body);
-  return factIdentity(line.replace(/~~/g, ""));
+/** The identity of a whole entry. The lines under it count as written:
+ * two code blocks that differ only in their indentation are not the same. */
+export function entryIdentity(entry: Pick<MemoryEntryLine, "body" | "below">): string {
+  return [factIdentity(entry.body), ...entry.below.map((line) => line.trimEnd())].join("\n").trim();
 }
 
-/** Every live fact identity in a notebook, for dedupe against it. */
+/** An entry, or a line written by hand, as it would be compared: the
+ * grammar's prefix and marks stripped when it is an entry, the bullet
+ * stripped otherwise. */
+export function lineFactIdentity(text: string): string {
+  const entry = parseMemoryEntries(text)[0];
+  if (entry) return entry.struck ? "" : entryIdentity(entry);
+  return factIdentity(text.replace(/~~/g, ""));
+}
+
+/** Every live fact identity in a notebook, for dedupe against it: each
+ * entry whole, and each line by itself. */
 export function notebookIdentities(text: string): Set<string> {
-  return new Set(text.split("\n").map(lineFactIdentity).filter(Boolean));
+  const entries = parseMemoryEntries(text);
+  const live = withoutEntries(text, entries.filter((entry) => entry.struck));
+  return new Set([...entries.filter((entry) => !entry.struck).map(entryIdentity), ...live.split("\n").map(lineFactIdentity)].filter(Boolean));
 }

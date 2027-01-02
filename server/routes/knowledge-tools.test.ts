@@ -8,10 +8,10 @@ import type { BotRecord } from "../store.ts";
 import { createKnowledgeToolsRoutes } from "./knowledge-tools.ts";
 import { PASS, type InternalRouteContext } from "./table.ts";
 
-function call(tools: KnowledgeTools | null, path: string, body: unknown = {}, method = "POST", queryVector?: (query: string) => Promise<QueryVector | null>) {
+function call(tools: KnowledgeTools | null, path: string, body: unknown = {}, method = "POST", queryVector?: (query: string) => Promise<QueryVector | null>, bot: Partial<BotRecord> = {}) {
   const answer: { status?: number; body?: unknown } = {};
   const ctx = {
-    path, method, req: {} as InternalRouteContext["req"], res: {} as InternalRouteContext["res"], sender: { id: "bot-a" } as BotRecord, threadId: "t-1",
+    path, method, req: {} as InternalRouteContext["req"], res: {} as InternalRouteContext["res"], sender: { id: "bot-a", ...bot } as BotRecord, threadId: "t-1",
     json: ((_res: unknown, status: number, value: unknown) => { answer.status = status; answer.body = value; }) as InternalRouteContext["json"],
     readBody: async () => body, readText: async () => JSON.stringify(body), requireActive: () => undefined,
   } satisfies InternalRouteContext;
@@ -35,6 +35,15 @@ describe("knowledge tool routes (K-13)", () => {
     expect(await call(null, "/api/internal/knowledge/search")).toMatchObject({ status: 409 });
     expect((await call(tools, "/api/internal/memory")).result).toBe(PASS);
     expect((await call(tools, "/api/internal/knowledge/search", {}, "GET")).result).toBe(PASS);
+  });
+
+  it("answers a bot only while its Memory is on", async () => {
+    calls.length = 0;
+    for (const tool of ["search", "get", "note"]) {
+      expect(await call(tools, `/api/internal/knowledge/${tool}`, {}, "POST", undefined, { memoryEnabled: false })).toMatchObject({ status: 403, body: { error: "Memory is disabled for this bot." } });
+    }
+    expect(calls).toEqual([]);
+    expect(await call(tools, "/api/internal/knowledge/search", { query: "taxes" }, "POST", undefined, { memoryEnabled: true })).toMatchObject({ status: 200 });
   });
 
   it("passes the query's vector to search while the vector search add-on gives one (K-19)", async () => {

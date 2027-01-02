@@ -28,7 +28,7 @@ import { join } from "node:path";
 import { removeStructuredDocument, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { CaptureBuffer, capturePrompt, newCandidates, parseCandidates, type Candidate, type CaptureBatch, type CaptureTurn } from "./memory-capture.ts";
-import { factIdentity, lineFactIdentity, notebookIdentities } from "./memory-entries.ts";
+import { entryIdentity, factIdentity, lineFactIdentity, notebookIdentities } from "./memory-entries.ts";
 import { mergeTopicText } from "./memory-topics.ts";
 import { applyMoves, MAX_MOVES, organizeCandidates, organizePrompt, parseMoves } from "./memory-organize.ts";
 import { recordMemoryChange } from "./memory-journal.ts";
@@ -407,7 +407,7 @@ export function createMemoryUpkeep(deps: UpkeepDeps): MemoryUpkeep {
     // Deferred moves are not core: let the next pass reconsider them.
     const moved = new Set(proposed.map((move) => move.entry.line));
     const moves = proposed.slice(0, MAX_MOVES);
-    const judgedCore = candidates.filter((entry) => !moved.has(entry.line)).map((entry) => factIdentity(entry.body));
+    const judgedCore = candidates.filter((entry) => !moved.has(entry.line)).map(entryIdentity);
     const saved = loadState();
     saved.bots[botId] = { ...saved.bots[botId], core: [...new Set([...(saved.bots[botId]?.core ?? []), ...judgedCore])].slice(-MAX_CORE) };
     saveState(saved);

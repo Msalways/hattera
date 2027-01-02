@@ -32,6 +32,10 @@ This file says in plain words what each one changed, newest first.
 
 - The old usage statistics key is gone. Hattera sends no usage statistics.
 - The phone app is marked as in development.
+- A note with several lines stays in one piece: it expires, moves, merges and
+  is crossed out with all its lines.
+- A bot's Memory switch also covers Hattera's knowledge, in chats, rooms and
+  delegated work. Your standing rules still go with delegated work.
 
 ## 3.2.0
 
