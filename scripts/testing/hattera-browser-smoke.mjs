@@ -205,14 +205,17 @@ try {
   const codexCodeShot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(codexCodeScreenshot, Buffer.from(codexCodeShot.data, 'base64'));
   await evaluate('document.querySelector("[data-settings-page=you]").click()');
-  await until(() => evaluate('!!document.querySelector("[data-account-usage=opencodeGo]") && !!document.querySelector("[data-account-usage=codex]")'), 25_000, 'all configured accounts in usage');
-  const report = await (await fetch(new URL('/api/plan-usage', base))).json();
-  const visibleAccountIds = await evaluate('Array.from(document.querySelectorAll("[data-account-usage]")).map(row => row.dataset.accountUsage)');
-  if (report.providers.some(provider => !visibleAccountIds.includes(provider.id))) throw new Error('Usage omitted a configured account');
   // This journey deliberately leaves Codex signed out to exercise its setup UI.
+  // A signed-out account has no usage to show: it is named in one line, not given a row.
   // Native successful snapshots are checked by verify-account-network.ts.
-  await until(() => evaluate('document.querySelector("[data-account-usage=codex]")?.innerText.includes("Account reporting could not refresh")'), 40_000, 'signed-out account reporting state');
-  if (await evaluate('!!document.querySelector("[data-account-usage=codex] [role=meter]")')) throw new Error('Signed-out account displayed a fabricated allowance');
+  const report = await (await fetch(new URL('/api/plan-usage', base))).json();
+  const signedOut = report.providers.find(provider => provider.id === 'codex');
+  if (!signedOut) throw new Error('The usage report omitted the signed-out account');
+  await until(() => evaluate(`!!document.querySelector("[data-account-usage=opencodeGo]") && !!document.querySelector("[data-account-usage-unconnected]")?.innerText.includes(${JSON.stringify(signedOut.name)})`), 25_000, 'all configured accounts in usage');
+  const usage = await evaluate('({ rows: Array.from(document.querySelectorAll("[data-account-usage]")).map(row => row.dataset.accountUsage), line: document.querySelector("[data-account-usage-unconnected]").innerText })');
+  const omitted = report.providers.filter(provider => !usage.rows.includes(provider.id) && !usage.line.includes(provider.name));
+  if (omitted.length) throw new Error(`Usage omitted a configured account: ${omitted.map(provider => provider.id).join(', ')}`);
+  if (usage.rows.includes('codex')) throw new Error('Signed-out account was shown as if it had usage');
   await evaluate('document.querySelector("[data-settings-block=usage]").scrollIntoView({block:"start"})');
   const accountScreenshot = join(screenshotRoot, 'hattera-account-usage.png');
   await writeFile(accountScreenshot, Buffer.from((await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })).data, 'base64'));
