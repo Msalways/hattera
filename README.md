@@ -10,7 +10,7 @@
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![Node.js 24 or later](https://img.shields.io/badge/node-24%2B-3c873a)](#get-started) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[Get started](#get-started) | [Software factory](#software-factory) | [Model routing](#model-routing) | [Architecture](#architecture) | [Documentation](#documentation)
+[Get started](#get-started) | [Software factory](#software-factory) | [Model routing](#model-routing) | [Providers](#supported-engines) | [Architecture](#architecture) | [Documentation](#documentation)
 
 <img src="docs/screenshots/readme-checked-answer.jpg" width="900" alt="The lead's answer in Hattera: Bea built a product search, Cas found a bug in the first version, Bea fixed it, and Cas approved the second version. It asks whether to merge.">
 
@@ -97,6 +97,23 @@ flowchart LR
 **Built for several providers, developed in the open.** Which mix of makers works best is an open question, and [your setup can help answer it](#contributing).
 
 [How routing works, with the code](docs/architecture/routing.md) | [Set it up](docs/guide.md#how-hattera-picks-a-model)
+
+## Token efficiency
+
+Hattera sends less, and not only to Claude Code. This goes along with a simple question, before your own words:
+
+| Provider | Before | Now | |
+| --- | --- | --- | --- |
+| Claude Code | 27,800 tokens | **11,600** | **58% less** |
+| API providers, such as Mistral, Groq or OpenRouter | 15,800 | **7,100** | **55% less** |
+| OpenCode | 27,600 | **16,200** | **41% less** |
+| Codex | 25,200 | **15,500** | **39% less** |
+
+"Before" is Hattera before this work. Claude Code on its own sends about 12,850, so in Hattera it starts lighter than without it.
+
+A bot is shown only what its role needs, and the rest waits in a menu it can open. In a team, helpers look things up and bring back a short answer, and the lead reads one report.
+
+<sub>Estimated from the size of the text, with a stand-in model. It counts tokens, not the bill. The API providers share one engine, which is the one measured. [Method](docs/benchmarks.md#3-the-size-of-what-is-sent) | [How it works](docs/guide.md#how-hattera-keeps-the-work-small)</sub>
 
 ## Features
 
@@ -209,18 +226,7 @@ More in the [setup guide](docs/cli-onboarding.md). For a server that is always o
 
 </details>
 
-## Token efficiency
-
-| Sent along with a simple question | Tokens, estimated |
-| --- | --- |
-| Claude Code on its own | 12,850 |
-| **Claude Code in Hattera** | **11,600** |
-
-So everyday use with one bot starts about as light as the tool itself. A bot is shown only what its role needs, and the rest waits in a menu it can open. This counts size, not the bill. [Other engines, and how it works](docs/guide.md#how-hattera-keeps-the-work-small)
-
-In a team, the bot that did the work fixes it in the same chat, helpers look things up and bring back a short answer, and the lead reads one report.
-
-### Research behind it
+## Research
 
 [SMAT](https://delicatenorman.github.io/SMAT/) (Self-Managing Agent Teams, [paper](https://arxiv.org/abs/2612.34628), December 2026) is research on teams of agents that organize themselves. Hattera is not an implementation of it. We took three ideas:
 
@@ -274,18 +280,15 @@ How each part behaves when you use it, in full: [Hattera in depth](docs/guide.md
 
 ## Supported engines
 
-<details>
-<summary>Engine families and providers</summary>
+Use one, or put several in the same team. Each bot can run on a different one.
 
-| Engine family | Registered engines |
+| | Engines |
 | --- | --- |
-| Native CLI agents | Claude Code, Codex, pi |
-| ACP agents | Grok CLI, Gemini CLI, Kimi CLI, Droid, Cursor, OpenCode, Qwen, Hermes, Cline, custom ACP, Antigravity |
-| API providers | Grok API, OpenAI-compatible, MiniMax, Mistral, Cerebras, Groq |
+| **Command line agents,** with the sign-in or key they already have | Claude Code, Codex, Gemini CLI, Cursor, OpenCode, Grok CLI, Kimi CLI, Qwen, Droid, Cline, Hermes, Antigravity, pi |
+| **API providers,** with your key | Grok API, Mistral, Groq, Cerebras, MiniMax, Amazon Bedrock, and any OpenAI-compatible or Anthropic-compatible API, such as OpenRouter |
+| **Your own** | Any agent that speaks ACP, and local models, for example through Ollama |
 
-Amazon Bedrock and Anthropic-compatible APIs are routes within the OpenAI-compatible driver. See [provider coverage](docs/verification/provider-coverage.md).
-
-</details>
+[What each provider supports](docs/verification/provider-coverage.md)
 
 **Know before you rely on it:** approvals are the provider's own, a check can be wrong, undo is best effort, and memory capture is selective. [Limits and fine print](docs/guide.md#limits-and-fine-print)
 
