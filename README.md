@@ -57,19 +57,9 @@ flowchart LR
 
 **Steps 2 to 4 are fixed rules in code, with no AI in them.** The same rating, lists and account limits give the same model every time. The lead can ask for another model, but not above that level, and only with a reason.
 
-### Results
+**38% fewer tokens.** In our test with Claude models, a team with routing used 6.64 million tokens for the same app that took it 10.75 million without. Each piece of work starts in a short chat of its own, so far less is read again. This counts tokens, not the bill. [Figures, prices and method](docs/benchmarks.md)
 
-The same app, built from a spec and then changed. All of them passed the same 64 hidden checks:
-
-| | All tokens | Reviewed by another bot |
-| --- | --- | --- |
-| Claude Code alone | 0.87 million | no |
-| Hattera team without routing | 10.75 million | yes |
-| **Hattera team with routing** | **3.51 and 6.55 million, 67% and 39% fewer** | yes, always by the strongest model |
-
-With routing, each piece of work starts in a short chat of its own, so far less is read again. The price went up, because the strongest model did the hard work and every review: $8.61 and $11.49, against $5.67 without routing and $1.00 for Claude Code alone. So a single bot is the right choice for most small jobs, and a team is for work where a missed fault costs more. These are one or two runs of each, and the run without routing is of an older version. [All figures](docs/benchmarks.md)
-
-**We want to develop this in the open.** Routing is built for several providers, but these runs used only Claude models. Which mix of makers works best is an open question, and [your setup can help answer it](#contributing).
+**Built for several providers, developed in the open.** Which mix of makers works best is an open question, and [your setup can help answer it](#contributing).
 
 [How routing works, with the code](docs/architecture/routing.md) | [Set it up](docs/guide.md#how-hattera-picks-a-model)
 
@@ -186,7 +176,7 @@ More in the [setup guide](docs/cli-onboarding.md). For a server that is always o
 
 ## Independent review
 
-In an earlier run of that app, a change was finished and all 63 of the team's own tests passed. It still had two bugs: a line added by two people could be saved twice, and `ROUND(1.1*3, 15)` did not give 3.3. A second agent found both. After the fix, the next review found that the first one could still happen on a page with repeated lines.
+**63 tests passed, and a second agent still found two bugs.** This is from one of our own tests, a change to a shared notebook app. A line added by two people could be saved twice, and `ROUND(1.1*3, 15)` did not give 3.3. After the fix, the next review found that the first bug could still happen on a page with repeated lines. So it went back once more, and then passed.
 
 ```mermaid
 flowchart LR
@@ -199,13 +189,9 @@ flowchart LR
     class c1,c2 accent
 ```
 
-Claude Code alone got the same job and passed every hidden check too. **Its app contained both bugs.**
-
 An agent that reviews its own work already knows its reasons, so it tends to defend them. In Hattera, the reviewer is never the bot that did the work.
 
-**What that run taught us:** its last reviews ran on the smallest model. A harder test later found 45 wrong merges in the finished app, out of 124,096. Now a review runs on the level of the work it checks. In the two runs since then, and in the app of Claude Code alone, none were wrong.
-
-**Use it where a mistake is expensive.** It is off by default, and you choose it for each job. Every review is more work for a model, so a team costs several times as much as a single bot: four to five times on our small jobs, and more on the larger app. This example is one run of each. [Results, costs and limits](docs/benchmarks.md) | [When to use a team](docs/guide.md#when-to-use-a-team)
+You choose it for each job, and it pays off most where a mistake is expensive. [When to use a team](docs/guide.md#when-to-use-a-team) | [Results, costs and limits](docs/benchmarks.md)
 
 ## Token efficiency
 
@@ -297,7 +283,7 @@ What changed in each version, newest first: [changelog](CHANGELOG.md).
 Hattera gets better with setups and ideas that are not ours. Good places to start:
 
 - **Share your mix.** Which models do you put in which level, and where did routing choose badly? [Open an issue](https://github.com/Msalways/hattera/issues).
-- **Test several providers.** The [token benchmark](evals/live/token-bench/README.md) has a setup with Claude, Codex and OpenCode in one team. It uses your own plans. We have not published results for it yet, good or bad ones are welcome.
+- **Test several providers.** The [token benchmark](evals/live/token-bench/README.md) has a setup with Claude, Codex and OpenCode in one team. It uses your own plans, and nobody has published results for it yet. Yours can be the first.
 - **Add a provider.** A driver is [one file and a test](CONTRIBUTING.md#adding-a-provider-driver).
 
 [Contribution guide](CONTRIBUTING.md) | [Security policy](SECURITY.md)
