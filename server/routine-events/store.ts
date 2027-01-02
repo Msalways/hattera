@@ -13,13 +13,18 @@ import { inTransaction } from "../routing/transaction.ts";
 import type { FoundEvent, Look, Watch } from "./source.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
+/** Why an event from before the routine went on is listed all the same. */
+const CAME_LATE = "came late";
 export const TOO_OLD = "What started this run was too old by the time it could start";
 /** What an event said is kept this long, and that it was seen as long as the
  * app may still list it, and then this long. */
 const FIELDS_KEPT_MS = 30 * DAY_MS;
 const SEEN_KEPT_MS = 90 * DAY_MS;
 /** The app's clock and this one are not the same. */
-const CLOCK_SLACK_MS = 2 * 60_000;
+export const CLOCK_SLACK_MS = 2 * 60_000;
+/** Its name stands among what the event said, so that both go together. */
+const NAME = "@name", MAX_NAME = 80;
+const KEPT_NAME = `CASE WHEN json_valid(fields) THEN json_extract(fields, '$."${NAME}"') END`;
 const MAX_TEXT = 20_000, MAX_ITEMS = 200, MAX_FIELDS = 100;
 
 export interface WatchRow extends Watch {
@@ -86,9 +91,17 @@ export function clipped(fields: EventFields): { fields: EventFields; cut: string
   return { fields: kept, cut: [...cut] };
 }
 /** What an event said, or null when it cannot be read. */
+/** One line without anything that cannot be seen. */
+function nameField(name: string | undefined): EventFields {
+  const line = [...(name ?? "").slice(0, MAX_TEXT).replace(/\s+/gu, " ").replace(/\p{C}/gu, "").trim()];
+  return line.length ? { [NAME]: line.length > MAX_NAME ? `${line.slice(0, MAX_NAME - 1).join("").trimEnd()}…` : line.join("") } : {};
+}
+
 function saidIn(row: Row): { fields: EventFields; cut: string[] } | null {
-  const fields = readKept<EventFields>((row.fields as string | null) ?? "{}"), cut = row.cut ? readKept<string[]>(row.cut as string) : [];
-  return fields && cut && { fields, cut };
+  const kept = readKept<EventFields>((row.fields as string | null) ?? "{}"), cut = row.cut ? readKept<string[]>(row.cut as string) : [];
+  if (!kept || !cut) return null;
+  const { [NAME]: _name, ...fields } = kept;
+  return { fields, cut };
 }
 const NOT_READ: AppStart = { kind: "app", id: "", app: "", start: "" };
 
@@ -136,7 +149,7 @@ export class RoutineEventStore {
     this.together(() => {
       this.settleWaiting(watch, "stopped", now);
       this.db.prepare(`INSERT OR REPLACE INTO routine_watches (routine_id, start_key, since, counts_from, state, start, bookmark, looked_at, next_look_at, missed_at)
-        VALUES (?, ?, ?, ?, 'on', ?, ?, ?, ?, ?)`).run(watch.routineId, watch.key, since, Math.min(since, now), JSON.stringify(watch.start), present.bookmark ?? null, now, nextLookAt ?? null, null);
+        VALUES (?, ?, ?, ?, 'on', ?, ?, ?, ?, ?)`).run(watch.routineId, watch.key, since, Math.min(since, now), JSON.stringify(watch.start), present.bookmark ?? null, now, nextLookAt ?? null, present.more ? now : null);
       for (const event of present.events) {
         const counts = event.dueAt !== undefined ? event.dueAt > now : event.at > since + CLOCK_SLACK_MS && event.at <= now;
         this.write(watch, event, !counts ? "before" : event.own && event.dueAt === undefined ? "own" : "waiting", now);
@@ -172,15 +185,20 @@ export class RoutineEventStore {
   }
 
   /** What came to light, with the bookmark that says so: both or neither.
-   * False when this start is not watched since then any more. */
+   * False when this start is not watched since then any more. After a look that
+   * did not get to its end (`trouble`) what is wrong there stays as it was. */
   save(watch: Watch, since: number, look: Look, now: number, looked?: { nextLookAt: number | undefined }): boolean {
     return this.together(() => {
       const row = this.watch(watch);
       if (!row || row.since !== since) return false;
       for (const event of look.events) {
-        this.write(watch, event, event.dueAt !== undefined ? "waiting" : event.own ? "own" : event.at < row.countsFrom - CLOCK_SLACK_MS ? "before" : "waiting", now);
+        const before = event.dueAt === undefined && !event.own && event.at < row.countsFrom - CLOCK_SLACK_MS;
+        this.write(watch, event, before ? "before" : event.own && event.dueAt === undefined ? "own" : "waiting", now, before ? CAME_LATE : null);
       }
-      if (looked) {
+      if (look.trouble) {
+        this.db.prepare("UPDATE routine_watches SET bookmark = COALESCE(?, bookmark), missed_at = COALESCE(?, missed_at) WHERE routine_id = ? AND start_key = ?")
+          .run(look.bookmark ?? null, look.more ? now : null, watch.routineId, watch.key);
+      } else if (looked) {
         this.db.prepare(`UPDATE routine_watches SET bookmark = COALESCE(?, bookmark), looked_at = ?, next_look_at = ?, missed_at = COALESCE(?, missed_at),
           failing_since = NULL, failures = 0, failure = NULL, told = '[]' WHERE routine_id = ? AND start_key = ?`)
           .run(look.bookmark ?? null, now, looked.nextLookAt ?? null, look.more ? now : null, watch.routineId, watch.key);
@@ -190,15 +208,18 @@ export class RoutineEventStore {
   }
 
   /** An event known already stays what it became. Only what is still ahead is
-   * read anew, and waits again after its routine was off or it was called off. */
-  private write(watch: Watch, event: FoundEvent, outcome: RoutineEventOutcome, now: number): void {
+   * read anew, and waits again after its routine was off or it was called off.
+   * That it was seen is noted once a day: many apps list the same at each look. */
+  private write(watch: Watch, event: FoundEvent, outcome: RoutineEventOutcome, now: number, reason: string | null = null): void {
     const waits = outcome === "waiting";
     const kept = waits ? clipped(event.fields) : null;
-    const fields = kept && JSON.stringify(kept.fields), cut = kept?.cut.length ? JSON.stringify(kept.cut) : null;
-    this.db.prepare(`INSERT INTO routine_events (id, routine_id, start_key, event_key, what, happened_at, due_at, saved_at, seen_at, fields, cut, outcome, settled_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at`)
+    // What was there already when the routine went on is not listed.
+    const said = { ...kept?.fields, ...(outcome === "before" && !reason ? {} : nameField(event.name)) };
+    const fields = kept || Object.keys(said).length ? JSON.stringify(said) : null, cut = kept?.cut.length ? JSON.stringify(kept.cut) : null;
+    this.db.prepare(`INSERT INTO routine_events (id, routine_id, start_key, event_key, what, happened_at, due_at, saved_at, seen_at, fields, cut, outcome, settled_at, reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at WHERE seen_at < excluded.seen_at - ${DAY_MS}`)
       .run(eventId(watch, event.key), watch.routineId, watch.key, event.key, `${watch.start.app}: ${watch.start.start}`, event.at, event.dueAt ?? null, now, now,
-        fields, cut, outcome, waits ? null : now);
+        fields, cut, outcome, waits ? null : now, reason);
     if (waits && event.dueAt !== undefined && event.at > now) {
       this.db.prepare(`UPDATE routine_events SET outcome = 'waiting', settled_at = NULL, fields = ?, cut = ?, due_at = ?
         WHERE id = ? AND outcome IN ('waiting', 'stopped', 'gone', 'unreadable')`).run(fields, cut, event.dueAt, eventId(watch, event.key));
@@ -225,7 +246,7 @@ export class RoutineEventStore {
     });
   }
   private settleWaiting(watch: Pick<Watch, "routineId" | "key">, outcome: RoutineEventOutcome, now: number): void {
-    this.db.prepare("UPDATE routine_events SET outcome = ?, settled_at = ?, fields = NULL WHERE routine_id = ? AND start_key = ? AND outcome = 'waiting'").run(outcome, now, watch.routineId, watch.key);
+    this.db.prepare(`UPDATE routine_events SET outcome = ?, settled_at = ?, fields = CASE WHEN ${KEPT_NAME} IS NOT NULL THEN json_object('${NAME}', ${KEPT_NAME}) END WHERE routine_id = ? AND start_key = ? AND outcome = 'waiting'`).run(outcome, now, watch.routineId, watch.key);
   }
 
   /** Oldest first. One about something ahead waits for its time. */
@@ -240,11 +261,13 @@ export class RoutineEventStore {
     });
   }
   /** What it said is kept in full only for the run it started. Of any other
-   * only `shown` is kept: what the person needs to see why it started nothing. */
+   * only its name and `shown` are kept: what the person needs to see which one
+   * it was, and why it started nothing. */
   settle(id: string, outcome: Exclude<RoutineEventOutcome, "waiting">, now: number, more: { runId?: string; reason?: string; shown?: EventFields } = {}): void {
-    this.db.prepare(`UPDATE routine_events SET outcome = ?, settled_at = ?, run_id = ?, reason = ?, fields = CASE WHEN ? = 'started' THEN fields ELSE ? END
-      WHERE id = ? AND outcome = 'waiting'`)
-      .run(outcome, now, more.runId ?? null, more.reason ?? null, outcome, more.shown ? JSON.stringify(clipped(more.shown).fields) : null, id);
+    this.db.prepare(`UPDATE routine_events SET outcome = ?1, settled_at = ?2, run_id = ?3, reason = ?4,
+      fields = CASE WHEN ?1 = 'started' THEN fields WHEN ${KEPT_NAME} IS NULL THEN ?5 ELSE json_set(COALESCE(?5, '{}'), '$."${NAME}"', ${KEPT_NAME}) END
+      WHERE id = ?6 AND outcome = 'waiting'`)
+      .run(outcome, now, more.runId ?? null, more.reason ?? null, more.shown ? JSON.stringify(clipped(more.shown).fields) : null, id);
   }
   /** Every event that waits, of all routines, whatever its time. */
   unsettled(): string[] {
@@ -275,13 +298,14 @@ export class RoutineEventStore {
     return (this.db.prepare("SELECT MAX(missed_at) AS at FROM routine_watches WHERE routine_id = ?").get(routineId) as { at: number | null }).at ?? undefined;
   }
 
-  /** The latest events of a routine, without what they said. What was there
-   * before it went on is not one of them. */
+  /** The latest events of a routine, by name, without what else they said. What was there
+   * already when it went on is not one of them, only what came in late from
+   * before that. */
   list(routineId: string, most: number): RoutineEventRow[] {
-    return (this.db.prepare(`SELECT id, happened_at, saved_at, outcome, reason, run_id FROM routine_events
-      WHERE routine_id = ? AND outcome <> 'before' ORDER BY saved_at DESC, happened_at DESC, id LIMIT ?`).all(routineId, most) as Row[]).map((row) => defined({
+    return (this.db.prepare(`SELECT id, happened_at, saved_at, outcome, reason, run_id, ${KEPT_NAME} AS name FROM routine_events
+      WHERE routine_id = ? AND (outcome <> 'before' OR reason IS NOT NULL) ORDER BY saved_at DESC, happened_at DESC, id LIMIT ?`).all(routineId, most) as Row[]).map((row) => defined({
       id: row.id as string, at: row.happened_at as number, savedAt: row.saved_at as number, outcome: row.outcome as RoutineEventOutcome,
-      reason: row.reason as string, runId: row.run_id as string,
+      name: row.name as string, reason: row.reason as string, runId: row.run_id as string,
     }));
   }
 

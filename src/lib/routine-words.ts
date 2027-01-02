@@ -36,7 +36,7 @@ export const STATE_NAMES: Record<RoutineState, LocaleKey> = {
 };
 
 const WATCH_WORDS: Record<WatchTrouble, LocaleKey> = {
-  "signed-out": "routines.watch.signedOut", refused: "routines.watch.refused", busy: "routines.watch.busy", unreachable: "routines.watch.unreachable",
+  "signed-out": "routines.watch.signedOut", refused: "routines.watch.refused", busy: "routines.watch.busy", unreachable: "routines.watch.unreachable", error: "routines.watch.error",
   changed: "routines.watch.changed", gone: "routines.watch.gone", unavailable: "routines.watch.unavailable", "no-store": "routines.watch.noStore",
 };
 

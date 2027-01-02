@@ -28,7 +28,30 @@ it.skipIf(!process.env.CI)("keeps a routine that starts from an app off without 
     const home = (await wire()).threadId as string;
     await api("PATCH", "/api/config", { features: { routinesInConversation: true } });
 
-    // No app here can start a routine or be read for one yet, so none is offered.
+    // An app Hattera can look into is offered while its connection is on.
+    // Offering asks the app nothing, and no bot has this connection.
+    const offered = async () => (await api("GET", "/api/routines/starts")).starts.map((one: any) => `${one.connection} ${one.start}`);
+    await api("POST", "/api/mcp/servers", { name: "lists", type: "http", url: "https://ai.todoist.net/mcp", headers: {}, bots: [] }, 201);
+    expect(await offered()).toEqual([]);
+    await api("PATCH", "/api/mcp/servers/lists", { enabled: true });
+    expect(await offered()).toEqual(["connection:lists task-added", "connection:lists task-completed", "connection:lists task-commented"]);
+    // The app cannot be reached here. The routine stays on for its own time,
+    // and looks again at once when its connection is there again.
+    const watching = (await api("POST", "/api/routines", { name: "Watch", prompt: "x", botId: bot.id, enabled: true, schedule: { type: "daily", time: "09:00", weekdays: [1] },
+      starts: [{ kind: "app", app: "todoist", start: "task-added", connection: "connection:lists" }] }, 201)).routine.id as string;
+    const failures = () => {
+      const db = new DatabaseSync(join(dataDir, "hattera.db"), { readOnly: true });
+      try { return (db.prepare("SELECT failures FROM routine_watches WHERE routine_id = ?").get(watching) as { failures: number } | undefined)?.failures ?? 0; }
+      finally { db.close(); }
+    };
+    await expect.poll(failures, { timeout: 60_000 }).toBe(1);
+    await api("PATCH", "/api/mcp/servers/lists", { enabled: false });
+    await api("PATCH", "/api/mcp/servers/lists", { enabled: true });
+    await expect.poll(failures, { timeout: 60_000 }).toBe(2);
+    await api("POST", "/api/mcp/servers/lists/sign-out");
+    await expect.poll(failures, { timeout: 60_000 }).toBe(3);
+    await api("DELETE", `/api/routines/${watching}`);
+    await api("DELETE", "/api/mcp/servers/lists");
     expect(await api("GET", "/api/routines/starts")).toEqual({ starts: [] });
     expect(await api("GET", "/api/routines/reads")).toEqual({ reads: [] });
     const starts = [{ kind: "app", app: "postbox", start: "mail-arrived", connection: "invented:mine" }];

@@ -19,6 +19,8 @@ export interface ConnectionCallEntry {
   act: ConnectionAct;
   method: string;
   sentBytes: number;
+  /** When it went out, for one that is logged after it ended. */
+  at?: number;
 }
 
 export interface ConnectionCallLog {
@@ -131,7 +133,7 @@ export function createConnectionCallLog(deps: ConnectionCallLogDeps): Connection
     begin(entry) {
       const what = described(entry);
       if (!what) return () => {};
-      const at = now();
+      const at = entry.at ?? now();
       const row = write(deps.db, (db) => {
         // No call was logged here since it was opened, so a row without an
         // outcome was cut off by a stop or a crash.

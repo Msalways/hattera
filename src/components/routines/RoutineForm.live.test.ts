@@ -459,6 +459,7 @@ describe("a routine that starts from an app", () => {
     expect(host.querySelector('[role="alert"]')!.textContent).toBe("Choose an app and what has to happen there.");
     await pick("App", "code:team");
     await pick("What has to happen", "request-opened");
+    expect(line("When").parentElement!.textContent).toContain(`@${atlas.name} gets what is new in Code Host (web team).`);
     await settle();
     expect(asked).toEqual([]);
     await press("Turn on");

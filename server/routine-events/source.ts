@@ -14,6 +14,8 @@ export interface Watch {
   /** What is watched, as a short name (watchKey in server/routines.ts). */
   key: string;
   start: AppStart;
+  /** When the routine went on. */
+  since?: number;
 }
 
 export interface FoundEvent {
@@ -25,6 +27,8 @@ export interface FoundEvent {
   /** When it happened, or when what it is about begins. */
   at: number;
   fields: EventFields;
+  /** What the person knows it by, for the list of what came in: at most a line. */
+  name?: string;
   /** The account that is connected did it itself. It starts nothing. Not for
    * what is ahead: one's own meeting counts. */
   own?: true;
@@ -38,6 +42,9 @@ export interface Look {
   bookmark?: string;
   /** There was more than it could read, so some may be missing. */
   more?: true;
+  /** What went wrong after this much was read. It is kept all the same, and the
+   * bookmark goes with it. */
+  trouble?: WatchProblem;
 }
 
 /** Why a source cannot do what it was asked, in a form the screen has words for. */
@@ -56,6 +63,9 @@ export interface SourceListener {
   arrived(watch: Pick<Watch, "routineId" | "key">, events: FoundEvent[]): void;
   /** The line was broken, or may have been: catch up on every watch. */
   interrupted(): void;
+  /** Somebody changed this connection, or it cannot be said which: what is in
+   * trouble there may be right again. */
+  changed(connection?: string): void;
 }
 
 export interface EventSource {
@@ -73,7 +83,8 @@ export interface EventSource {
   stop(watch: Watch, signal: AbortSignal): Promise<void>;
   /** What is new since the bookmark. It may tell again what it told before. */
   catchUp(watch: Watch, bookmark: string | undefined, signal: AbortSignal): Promise<Look>;
-  /** What is wrong with a watch whose events arrive by themselves, or null. */
+  /** What is wrong with a watch whose events arrive by themselves, or null. For
+   * every source: "gone" when it can tell that without asking. */
   health(watch: Watch): WatchTrouble | null;
   /** What this start would have seen lately, for a person who is choosing it.
    * It only reads: nothing is watched or remembered from it. Left out where

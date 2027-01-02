@@ -821,6 +821,7 @@ import type { SetupFacts } from "./needs-you/setup-notices.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { outsideRunPrompt } from "./routine-events/prompt.ts";
+import { LookingSource } from "./routine-events/looking/source.ts";
 import { routineEventStore } from "./routine-events/store.ts";
 import { watchTroubleWords } from "./routine-events/trouble.ts";
 import { RoutineWatcher } from "./routine-events/watcher.ts";
@@ -2479,6 +2480,7 @@ const mcpOAuth = new McpOAuthManager({
   onChange: (name) => {
     shareProvenSecret(name);
     connections.signInChanged(name);
+    lookedInto.changed(name);
   },
 });
 /** The sign-in stands whether or not the others could be changed. */
@@ -2509,6 +2511,9 @@ const connections = createConnectionGateway({
   working: ({ threadId }) => activeInternalGenerationByThread.has(threadId),
   log: { db: () => currentStore()?.hdb.db ?? null, keepDays: () => boundRetentionDays() },
 });
+/** The apps Hattera looks into itself for the routines that start from them,
+ * over the connections that are on and that the company allows. */
+const lookedInto = new LookingSource({ look: connections.look, servers: () => managedPolicy.filterMcp(customMcpServers(cfg, Object.keys(cfg.mcpServers ?? {}))) });
 // OpenCode reads provider keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, …) from
 // its environment, as it does in a terminal, but only where that environment
 // is the person's own shell (openCodeProviderKeysAllowed). Wired before the
@@ -2691,6 +2696,7 @@ const companyRuntimeStarted = new Promise<void>(resolve => { companyRuntimeReady
  * inert (null) unless Electron's enrolled parent sends one. */
 const managedPolicy = new ManagedDesktopPolicy({ onChange: () => {
   connections.recheck();
+  lookedInto.changed();
   broadcast({ kind: "config", ...configStatus() });
   resyncOpenCodeProviderKeys();
 } });
@@ -16037,10 +16043,9 @@ function tellRoutineTrouble(routine: Routine, words: string): void {
   const bot = store.bot(routine.botId);
   if (bot) notify(buildNotification("routine-failed", bot, routine.resultsThreadId ?? bot.threadId, `${redactSecretsInText(routine.name)}: ${words}`));
 }
-/** Watches apps for the routines that start from one. What tells it what is
- * new there is a source, and there is none yet. */
+/** Watches apps for the routines that start from one. */
 const routineWatcher = new RoutineWatcher({
-  sources: [],
+  sources: [lookedInto],
   store: routineEventStore,
   storeFailure: () => storeFailure()?.error,
   onStoreUse: (error) => void recordStoreUse("events of apps", error === null ? null : isDamage(error) ? DAMAGED : error instanceof Error ? error.message : String(error), Date.now()),
@@ -21185,6 +21190,7 @@ function persistMcpServers(next: Record<string, unknown>, { botIds = [], newBots
   // when an empty section is omitted by an older config file.
   cfg.mcpServers = next;
   connections.recheck();
+  for (const name of new Set([...Object.keys(before), ...Object.keys(next)])) if (JSON.stringify(before[name]) !== JSON.stringify(next[name])) lookedInto.changed(name);
   store.assignMcpServers(removed, []);
   store.assignMcpServers(added, botIds);
 }

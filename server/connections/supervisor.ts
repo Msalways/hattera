@@ -31,7 +31,7 @@ import { recordStartedElsewhere } from "../procs.ts";
 import { folderHolds } from "../workspaces/real-path.ts";
 import { forkConnectionChild } from "./fork.ts";
 import type { ConnectionCall, FromConnectionChild, ToConnectionChild } from "./protocol.ts";
-import { ConnectionCallError, type ConnectionCaller, type ConnectionFailure, type ConnectionHelpers, type ConnectionSession } from "./types.ts";
+import { type AppRefusal, ConnectionCallError, type ConnectionCaller, type ConnectionFailure, type ConnectionHelpers, type ConnectionSession } from "./types.ts";
 
 /** How often a running helper is looked at: is it answering, is it idle. */
 const LOOK_MS = 30_000;
@@ -86,7 +86,7 @@ export interface ConnectionSupervisor extends ConnectionHelpers {
   isProgram(pid: number): boolean;
 }
 
-const failure = (kind: ConnectionFailure, message: string, code = -32603) => new ConnectionCallError(kind, code, message);
+const failure = (kind: ConnectionFailure, message: string, code = -32603, refusal?: AppRefusal) => new ConnectionCallError(kind, code, message, refusal);
 const cancelled = () => failure("cancelled", "MCP request cancelled. It was never sent to the app.", -32800);
 const cancelledAfterSending = () => failure("cancelled-after-sending", `MCP request cancelled after it had been sent to the app. ${OUTCOME_UNKNOWN}`, -32800);
 const interrupted = () => failure("outcome-unknown", `The connection to this app stopped before the app answered. ${OUTCOME_UNKNOWN}`);
@@ -421,7 +421,7 @@ class Helper {
     } else if (message.type === "pong") this.pings.shift()?.();
     else if (message.type === "leaving") this.leaving(message.id);
     else if (message.type === "result") this.calls.get(message.id)?.resolve(message.result);
-    else if (message.type === "failed") this.calls.get(message.id)?.reject(failure(message.kind, message.message, message.code));
+    else if (message.type === "failed") this.calls.get(message.id)?.reject(failure(message.kind, message.message, message.code, message.refusal));
     else if (message.type === "notification") this.options.onNotification(message.session, message.line);
   }
 

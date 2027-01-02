@@ -7,18 +7,21 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { McpServerSpec, RemoteMcpSpec } from "../contracts.ts";
 import { answerFailure, json, readBody, readText } from "../harness/http.ts";
+import { openHdb } from "../hdb/open.ts";
 import { RemoteMcpClient } from "../mcp-http.ts";
 import { McpOAuthManager } from "../mcp-oauth.ts";
 import { setCliWorkspaceEnv } from "../procs.ts";
+import { LookingSource } from "../routine-events/looking/source.ts";
 import type { BotRecord } from "../store.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { startFakeHttpMcp, type FakeHttpMcp, type FakeHttpMcpOptions } from "../testing/fake-http-mcp-server.ts";
 import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "../testing/fake-oauth-server.ts";
-import { betweenTurns, createConnectionGateway, type ConnectionGateway } from "./gateway.ts";
+import { betweenTurns, createConnectionGateway, onlyReads, type ConnectionGateway } from "./gateway.ts";
 import type { MissingApp } from "./missing.ts";
 import { forkConnectionChild } from "./supervisor.ts";
 import { BUDGET_HEADER, connectionIdentity, EDITION_HEADER, SEARCHED_HEADER } from "./types.ts";
@@ -45,6 +48,8 @@ let told: string[];
 let working: Set<string>;
 /** How far the gateway's clock is ahead. */
 let ahead: number;
+/** Where calls are logged, in the test that looks at it. */
+let logged: DatabaseSync | null = null;
 const clients: RemoteMcpClient[] = [];
 
 const soon = () => AbortSignal.timeout(10_000);
@@ -93,7 +98,7 @@ beforeEach(async () => {
     origin, signIn, serversOf: (botId) => (botId === "ada" ? serversOf() : configured), server: (name) => configured[name], onChange: (name) => told.push(name),
     working: ({ threadId }) => working.has(threadId),
     openingMs: { first: 1_500, again: 400, noted: 200 },
-    log: { db: () => null, keepDays: () => 180 },
+    log: { db: () => logged, keepDays: () => 180 },
     helpers: { lookMs: 500, now: () => Date.now() + ahead, spawn: (url) => { const child = forkConnectionChild(url); children.push(child); return child; } },
   });
 });
@@ -494,6 +499,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
   const say = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
   if (method === "initialize") say({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "notes", version: "1" } });
+  if (method === "tools/list") say({ tools: [{ name: "list_notes" }, { name: "add" }] });
   if (method !== "tools/call") return;
   note({ called: params.name });
   if (params.name !== "wait") say({ content: [{ type: "text", text: params.name === "large" ? "row ".repeat(10000) : "count " + ++count }] });
@@ -555,6 +561,21 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       // The first was started by the engine's handshake, before any turn.
       expect(starts().map((entry) => entry.email)).toEqual([undefined, "owner@example.test", undefined]);
     } finally { setCliWorkspaceEnv(null); }
+  });
+
+  it("runs for a look of Hattera's own only as long as that takes, and a bot's own goes on", async () => {
+    const client = await engine("notes");
+    await use(client, "add");
+    const look = () => gateway.look("notes", "list_notes", soon(), async (ask) => { await ask({}); return ask({}); });
+    expect(await look()).toContain("count 2");
+    await expect.poll(running).toBe(1);
+    // Two at once share one, which ends after the later of them.
+    await Promise.all([look(), look()]);
+    await expect.poll(running).toBe(1);
+    expect(starts()).toHaveLength(3);
+    expect(JSON.stringify(await use(client, "add"))).toContain("count 2");
+    expect((await gateway.toolsOf("notes", soon())).map(({ name }) => name)).toEqual(["list_notes"]);
+    await expect.poll(running).toBe(1);
   });
 
   it("is ended before the folder it works in is deleted", async () => {
@@ -622,6 +643,179 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await expect.poll(running).toBe(0);
     expect(JSON.stringify(await goesOn)).toContain("recorded");
     expect(JSON.stringify(await use(notes, "add"))).toContain("count 1");
+  });
+});
+
+describe("a look of Hattera's own", () => {
+  const READS = { name: "list_notes", annotations: { readOnlyHint: true, destructiveHint: false } };
+  const look = (name: string, tool = "list_notes", times = 1) => gateway.look(name, tool, soon(), async (ask) => {
+    const answers: string[] = [];
+    for (let at = 0; at < times; at += 1) answers.push(await ask({ page: at + 1 }));
+    return answers;
+  });
+  const wiki = async (tools = [READS] as { name: string; [key: string]: unknown }[], options: FakeHttpMcpOptions = {}) => {
+    const fake = await app({ tools, ...options });
+    configured = { docs: { type: "http", url: fake.url, headers: { "X-Key": KEY } } };
+    return fake;
+  };
+
+  it("calls a tool that only reads, page by page, and gives the answer as it came", async () => {
+    const docs = await wiki([READS], { callResult: (params) => ({ content: [], structuredContent: params }) });
+    expect((await look("docs", "list_notes", 2)).map((answer) => JSON.parse(answer).structuredContent.arguments)).toEqual([{ page: 1 }, { page: 2 }]);
+    expect(docs.calls).toHaveLength(2);
+    expect(docs.toolsLists).toBe(1);
+  });
+
+  it("lists only the tools it may call", async () => {
+    await wiki([READS, { name: "delete_note" }, { name: "send_note", annotations: { readOnlyHint: true } }, { name: "list_drafts", annotations: { readOnlyHint: false } }, { name: "frobnicate" }]);
+    expect((await gateway.toolsOf("docs", soon())).map(({ name }) => name)).toEqual(["list_notes"]);
+  });
+
+  it.each([
+    ["one that writes", "delete_note"],
+    ["one that nobody can tell anything of", "frobnicate"],
+    ["one that says itself that it writes", "list_drafts"],
+    ["one that also deletes by its own words", "list_and_purge"],
+    ["one that is not there", "list_other"],
+  ])("does not call %s", async (_, tool) => {
+    const docs = await wiki([READS, { name: "delete_note", annotations: { readOnlyHint: true } }, { name: "frobnicate", annotations: { readOnlyHint: true } },
+      { name: "list_drafts", annotations: { readOnlyHint: false } }, { name: "list_and_purge", annotations: { readOnlyHint: true, destructiveHint: true } }]);
+    await expect(look("docs", tool)).rejects.toMatchObject({ name: "NotLooked", why: "gone" });
+    expect(docs.calls).toEqual([]);
+  });
+
+  it("goes by what the tool says now, not by what it said at the last look", async () => {
+    const docs = await wiki();
+    await look("docs");
+    docs.setTools([{ ...READS, annotations: { readOnlyHint: false } }]);
+    await expect(look("docs")).rejects.toMatchObject({ why: "gone" });
+    expect(docs.calls).toHaveLength(1);
+  });
+
+  it("does not call an app that is switched off or removed, before the look or in the middle of it", async () => {
+    const docs = await wiki();
+    const { docs: on } = configured;
+    configured = {};
+    await expect(look("docs")).rejects.toMatchObject({ why: "gone" });
+    await expect(gateway.toolsOf("docs", soon())).rejects.toMatchObject({ why: "gone" });
+    expect(docs.initializes).toEqual([]);
+    configured = { docs: on! };
+    await expect(gateway.look("docs", "list_notes", soon(), async (ask) => {
+      await ask({});
+      configured = {};
+      return ask({});
+    })).rejects.toMatchObject({ why: "gone" });
+    expect(docs.calls).toHaveLength(1);
+  });
+
+  it("is logged when it brought something or failed, and as no bot's", async () => {
+    const hdb = openHdb({ dataDir: dir, appVersion: "9.9.9" });
+    closing.push(async () => hdb.close());
+    logged = hdb.db;
+    closing.push(async () => { logged = null; });
+    let fails = false;
+    const docs = await wiki([READS], { callError: () => (fails ? { code: -32000, message: "no" } : undefined), callResult: (params) => ((params as { arguments: { page?: number } }).arguments.page === 2 ? failed : { content: [] }) });
+    const failed = { isError: true, content: [{ type: "text", text: "no" }] };
+    const rows = () => hdb.db.prepare("SELECT bot_id, thread_id, connection, name, outcome FROM connection_calls ORDER BY id").all();
+    await look("docs");
+    expect(rows()).toEqual([]);
+    await gateway.look("docs", "list_notes", soon(), async (ask, brought) => { await ask({}); brought(); });
+    fails = true;
+    await expect(look("docs")).rejects.toThrow();
+    fails = false;
+    await look("docs", "list_notes", 2);
+    expect(docs.calls).toHaveLength(5);
+    const row = { bot_id: "hattera", thread_id: "routines", connection: "docs", name: "list_notes" };
+    expect(rows()).toEqual([{ ...row, outcome: "ok" }, { ...row, outcome: "rpc" }, { ...row, outcome: "tool-error" }]);
+  });
+
+  it("does not take a tool for one that only reads when it runs others by their name", () => {
+    const at = (url: string) => ({ type: "http" as const, url, headers: {} });
+    const marked = { annotations: { readOnlyHint: true } };
+    expect(onlyReads("wiki", at("https://mcp.atlassian.com/v2/mcp"), { name: "executeRead", ...marked })).toBe(false);
+    expect(onlyReads("code", at("https://api.githubcopilot.com/mcp"), { name: "list_pull_requests", ...marked })).toBe(true);
+    // On a reviewed list the list decides, not the name.
+    expect(onlyReads("code", at("https://api.githubcopilot.com/mcp"), { name: "list_everything", ...marked })).toBe(false);
+  });
+
+  it("feeds the routines that start from an app: one listing and one call for all of them, and the reason when it fails", async () => {
+    const time = Date.now() - 60_000, item = (id: string, minutes: number) => ({ id, made: new Date(time - minutes * 60_000).toISOString() });
+    let notes: unknown = [item("b", 1), item("a", 2)], refusal: { code: number; message: string } | undefined;
+    const docs = await wiki([READS], { callResult: () => ({ content: [], structuredContent: { notes } }), callError: () => refusal });
+    const source = new LookingSource({ look: gateway.look, servers: () => configured, rows: [{
+      host: new URL(docs.url).host, app: "wiki", appName: "Wiki", start: "written", words: "a note is written", settings: [], tool: "list_notes", fixed: { sort: "made" },
+      kind: "newest", next: { page: "page" }, size: 100, items: ["notes"], name: [["id"]], called: "{id}", time: ["made"], fields: [],
+    }] });
+    const [offer] = await source.starts();
+    expect([offer?.connection, docs.initializes]).toEqual(["connection:docs", []]);
+    const watch = { routineId: "r", key: "k", start: { kind: "app" as const, id: "s", app: "wiki", connection: "connection:docs", start: "written" } };
+    const { events, bookmark } = await source.begin(watch, soon());
+    expect(events.map(({ key }) => key)).toEqual(["b", "a"]);
+    notes = [item("c", 0), item("b", 1), item("a", 2)];
+    const before = { calls: docs.calls.length, lists: docs.toolsLists };
+    const looks = await Promise.all([1, 2, 3].map(() => source.catchUp(watch, bookmark, soon())));
+    expect(looks.map(({ events: found }) => found.map(({ key }) => key))).toEqual(Array(3).fill(["c", "b", "a"]));
+    expect([docs.calls.length - before.calls, docs.toolsLists - before.lists]).toEqual([1, 1]);
+    refusal = { code: -32000, message: "no" };
+    await expect(source.begin(watch, soon())).rejects.toMatchObject({ why: "error" });
+    configured = {};
+    await expect(source.begin(watch, soon())).rejects.toMatchObject({ why: "gone" });
+  });
+
+  it("does not go on with another app that got the name in the middle of it", async () => {
+    const docs = await wiki(), other = await app({ tools: [READS] });
+    await expect(gateway.look("docs", "list_notes", soon(), async (ask) => {
+      await ask({});
+      configured = { docs: { type: "http", url: other.url, headers: {} } };
+      return ask({});
+    })).rejects.toMatchObject({ name: "ConnectionCallError" });
+    expect([docs.calls.length, other.calls.length]).toEqual([1, 0]);
+  });
+
+  it("uses no bot's session, and needs no bot that has the app", async () => {
+    const docs = await wiki();
+    await engine("docs");
+    own.clear();
+    await look("docs");
+    expect(docs.initializes).toHaveLength(2);
+    gateway.recheckBot("ada");
+    await look("docs");
+    expect(docs.initializes).toHaveLength(2);
+  });
+
+  it("says that the sign-in has ended, whoever finds it out", async () => {
+    const oauth = await startFakeOAuth({ rejectRefresh: true });
+    closing.push(() => oauth.close());
+    let refused: string | undefined;
+    const docs = await wiki([READS], { acceptBearer: (header) => header !== refused && oauth.isValid(header), wwwAuthenticate: oauth.challenge });
+    const started = await signIn.start("docs", docs.url);
+    await fetch(started.authorizationUrl!, { redirect: "follow" });
+    await expect.poll(() => signIn.status("docs", started.flowId)?.phase).toBe("succeeded");
+    await look("docs");
+    refused = `Bearer ${await signIn.accessToken("docs", docs.url)}`;
+    await expect(look("docs")).rejects.toMatchObject({ why: "signed-out" });
+    await expect(look("docs")).rejects.toMatchObject({ why: "signed-out" });
+    expect(docs.calls).toHaveLength(1);
+  });
+
+  it("says so too when a key that was typed in is refused", async () => {
+    await wiki([READS], { requireHeader: { name: "x-key", value: "another" } });
+    await expect(look("docs")).rejects.toMatchObject({ why: "signed-out" });
+  });
+
+  it("passes on what an app says of too many requests", async () => {
+    const busy = createServer((req, res) => {
+      void readBody(req).then((body) => {
+        const { id, method } = body as { id?: number; method?: string };
+        if (method === "tools/call") return res.writeHead(429, { "retry-after": "90" }).end();
+        if (id === undefined) return res.writeHead(202).end();
+        json(res, 200, { jsonrpc: "2.0", id, result: method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "busy", version: "1" } } : { tools: [READS] } });
+      });
+    });
+    await new Promise<void>((ready) => busy.listen(0, "127.0.0.1", ready));
+    closing.push(() => new Promise((done) => { busy.closeAllConnections(); busy.close(done); }));
+    configured = { docs: { type: "http", url: `http://127.0.0.1:${(busy.address() as AddressInfo).port}/mcp`, headers: {} } };
+    await expect(look("docs")).rejects.toMatchObject({ name: "ConnectionCallError", kind: "unavailable", status: 429, retryAfterMs: 90_000 });
   });
 });
 
