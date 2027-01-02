@@ -137,9 +137,9 @@ describe("saying a setup clearer", () => {
     const { least, most } = callsFor(pieces);
     const made = await run(pieces, ai);
     expect(made.rewordings).toHaveLength(60);
-    expect(least).toBe(4);
-    expect(made.calls).toBeGreaterThanOrEqual(least);
-    expect(made.calls).toBeLessThanOrEqual(most);
+    expect(least.calls).toBe(4);
+    expect(made.calls).toBeGreaterThanOrEqual(least.calls);
+    expect(made.calls).toBeLessThanOrEqual(most.calls);
   });
 });
 

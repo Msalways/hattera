@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { redactNeverSave } from "../knowledge/never-save.ts";
 import { STANDING_RULE_MAX } from "../knowledge/store.ts";
-import type { LeftOutReason, SetupLeftOut, SetupMark, SetupNote, SetupPlan, SetupQuestion, SetupRule, SetupScope, SetupSkill, SetupSource } from "../../shared/bring-setup.ts";
+import type { LeftOutReason, SetupAnswer, SetupLeftOut, SetupMark, SetupNote, SetupPlan, SetupQuestion, SetupRule, SetupScope, SetupSkill, SetupSource } from "../../shared/bring-setup.ts";
 import { DESCRIPTION_MAX, scanSkillText, SKILL_NAME_MAX } from "../../shared/skill-md.ts";
 import { comparable, mayContradict, same, type Compared } from "./compare.ts";
 import type { FoundItem, FoundSetup } from "./found.ts";
@@ -31,6 +31,11 @@ export interface PlanOptions {
   held?: readonly HeldRule[];
   /** Skill names Hattera has already, with a hash of their words (skillHash). */
   heldSkills?: ReadonlyMap<string, string>;
+  /** Ids of entries kept before: a skill may be held without a file of its
+   * own that was left out, and so have another hash. */
+  heldIds?: ReadonlySet<string>;
+  /** Notes Hattera has already. */
+  heldNotes?: readonly string[];
   /** Words that only mean something in one tool, by tool. */
   own?: ReadonlyMap<string, RegExp>;
 }
@@ -159,6 +164,7 @@ export function planSetup(found: FoundSetup, options: PlanOptions = {}): SetupPl
   };
 
   // ── skills, and what is kept as one ──
+  const heldWords = new Set(options.heldSkills?.values());
   const skillsByWords = new Map<string, SetupSkill>();
   for (const item of ordered.filter((candidate) => ["skill", "command", "agent"].includes(candidate.kind))) {
     const sources = sourcesOf(item);
@@ -174,13 +180,15 @@ export function planSetup(found: FoundSetup, options: PlanOptions = {}): SetupPl
       leaveOut("skill", "repeat", { title: item.name, text: "", scope: item.scope, sources, keptAs: twin.id });
       continue;
     }
-    if (options.heldSkills?.get(wanted) === words) {
+    const id = idOf("skill", item.scope, item.path, text);
+    // Under whatever name it was kept.
+    if (heldWords.has(words) || options.heldIds?.has(id)) {
       leaveOut("skill", "already-here", { title: item.name, text: "", scope: item.scope, sources });
       continue;
     }
     const files = item.files.map(({ path, bytes, executable }) => ({ path, bytes, executable }));
     const name = takeName(wanted, slug(item.tool), ...(item.scope.kind === "project" ? [slug(basename(item.scope.path))] : []));
-    const skill = asSkill({ id: idOf("skill", item.scope, item.path, text), name, was: item.kind as SetupSkill["was"], scope: item.scope, sources, marks, files,
+    const skill = asSkill({ id, name, was: item.kind as SetupSkill["was"], scope: item.scope, sources, marks, files,
       text, description: redactNeverSave(item.description).text || whenToRead(item, text), appliesTo: item.appliesTo });
     skillsByWords.set(`${scopeKey(item.scope)}\0${words}`, skill);
     plan.skills.push(skill);
@@ -231,10 +239,15 @@ export function planSetup(found: FoundSetup, options: PlanOptions = {}): SetupPl
 
   // ── notes and connections ──
   const noteWords = new Map<string, SetupNote>();
+  const heldNotes = new Set((options.heldNotes ?? []).map((text) => comparable(text).plain));
   for (const item of ordered.filter((candidate) => candidate.kind === "note")) {
     const { text, marks } = cleaned(item.text, item, place);
     const words = `${scopeKey(item.scope)}\0${comparable(text).plain}`;
     const sources = sourcesOf(item);
+    if (heldNotes.has(comparable(text).plain)) {
+      leaveOut("note", "already-here", { title: item.name, text, scope: item.scope, sources, marks });
+      continue;
+    }
     const twin = noteWords.get(words);
     if (twin) {
       addSources(twin.sources, sources);
@@ -248,6 +261,26 @@ export function planSetup(found: FoundSetup, options: PlanOptions = {}): SetupPl
   }
   for (const item of ordered.filter((candidate) => candidate.kind === "connection")) leaveOut("connection", "connection", { title: item.name, text: "", scope: item.scope, sources: sourcesOf(item) });
   return plan;
+}
+
+/** The plan as the person answered its questions: the side that does not hold
+ * is left out, also where it is one line of a skill. */
+export function answered(plan: SetupPlan, answers: Readonly<Record<string, SetupAnswer>>): SetupPlan {
+  const out = { ...plan, rules: [...plan.rules], skills: [...plan.skills] };
+  for (const question of plan.questions) {
+    const answer = answers[question.id];
+    if (answer !== "first" && answer !== "second") continue;
+    const drop = answer === "first" ? 1 : 0;
+    const [id, text] = [question.between[drop], question.texts[drop]];
+    out.rules = out.rules.filter((rule) => rule.id !== id);
+    out.skills = out.skills.flatMap((skill) => {
+      if (skill.id !== id) return [skill];
+      const line = [`- ${text}`, text].find((one) => skill.text.includes(one));
+      const left = line === undefined ? skill.text : skill.text.replace(line, () => "").replace(/\n{3,}/g, "\n\n").trim();
+      return pointsOf(left).length ? [{ ...skill, text: left }] : [];
+    });
+  }
+  return out;
 }
 
 /** A description is one line of at most DESCRIPTION_MAX: a longer one is kept

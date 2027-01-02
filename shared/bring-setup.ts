@@ -147,3 +147,73 @@ export interface SetupRewrite {
   kept: { id: string; why: KeptAsWritten }[];
   calls: number;
 }
+
+// ── what the screen asks for ──
+
+/** What was found, and what Hattera would do with it. Nothing is kept yet. */
+export interface SetupFoundView {
+  tools: { id: string; label: string; problems: { path: string; why: string }[] }[];
+  /** Folders worked in with these tools, or known to Hattera, and whether
+   * their rules, skills and notes are in the plan. */
+  projects: { path: string; name: string; included: boolean }[];
+  /** The text of a skill or a note is its beginning here. */
+  plan: SetupPlan;
+  /** Entries that were offered before, in the same words, and not taken. */
+  offeredBefore: string[];
+}
+
+/** Which of the two sides of a question holds. */
+export type SetupAnswer = "first" | "second" | "both";
+
+export interface SetupImportView {
+  id: string;
+  at: number;
+  /** `keeping`: it was stopped half way, and can only be taken back. */
+  state: "keeping" | "kept";
+  rules: number;
+  skills: number;
+  /** Pieces that now have other words than the person's. */
+  reworded: number;
+}
+
+export interface SetupKeepResult { importId: string; rules: number; skills: number; notes: number; failed: { title: string; why: string }[];
+  /** Entries that were ticked and changed in their tool before they were kept. */
+  changed: number }
+export interface SetupUndoResult { removed: number; stayed: { title: string; why: string }[] }
+export interface SetupWordsResult { changed: number; failed: { entry: string; title: string; why: string }[] }
+
+/** A piece as it is kept now: `now` null when the person took it out. */
+export interface SetupKeptPiece extends SetupPiece { now: string | null }
+
+export interface RewriteChoice { instanceId: string; model: string }
+/** Calls, and tokens in and out. */
+export interface RewriteAmount { calls: number; input: number; output: number }
+export interface RewriteModel extends RewriteChoice {
+  engine: string;
+  label: string;
+  /** Paid by a plan, by use, or unknown. */
+  paid: "plan" | "use" | "unknown";
+  /** Dollars for a million tokens, when Hattera knows them. */
+  price: { input: number; output: number } | null;
+}
+export interface RewriteOffer {
+  models: RewriteModel[];
+  /** What a run may take on a model, for the rules alone and with the lines
+   * that say when a skill is used: from nothing to repair, to everything. */
+  rules: { pieces: number; least: RewriteAmount; most: RewriteAmount };
+  all: { pieces: number; least: RewriteAmount; most: RewriteAmount };
+}
+
+export interface RewriteRun {
+  importId: string;
+  state: "running" | "done" | "failed" | "stopped";
+  startedAt: number;
+  calls: number;
+  most: number;
+  write: RewriteChoice;
+  check: RewriteChoice;
+  why?: string;
+  result?: SetupRewrite;
+}
+
+export interface SetupState { imports: SetupImportView[]; run: RewriteRun | null }
