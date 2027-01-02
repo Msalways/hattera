@@ -23,7 +23,7 @@
 We asked a team in Hattera for a change to a notebook app that two people can edit. In short, this is what happened:
 
 1. **The builder:** done. All 63 tests pass.
-2. **The checker, another bot:** no. When two people add the same line, it is saved twice. And `ROUND(1.1*3, 15)` is not 3.3.
+2. **The checker, another bot:** no. When two people add the same line, it can be saved twice. And `ROUND(1.1*3, 15)` is not 3.3.
 3. **The builder:** fixed.
 4. **The checker:** not yet. It still happens when the page has a repeated line.
 5. **The builder:** fixed. **The checker:** passed.
