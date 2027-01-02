@@ -11,10 +11,10 @@ openmausbot
 Or, without a global install:
 
 ```sh
-npx openmausbot
+npx hattera@latest
 ```
 
-Use the same command next time. The first launch guides you through setup; later launches reuse your saved AI connection and phone-access choice. `hattera start` is the same as the bare command. If that workspace is already running, Hattera opens it instead of starting a second server.
+Use the same command next time. The first launch guides you through setup; later launches reuse your saved AI connection. `hattera start` is the same as the bare command. If that workspace is already running, Hattera opens it instead of starting a second server.
 
 ## First launch
 

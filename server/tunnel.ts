@@ -222,7 +222,7 @@ export function fleetCredential(env: NodeJS.ProcessEnv = process.env): string | 
 export async function fleetAccess(options: { credential: string; version?: string; env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch }): Promise<ManagedTunnelAccess> {
   const env = options.env ?? process.env;
   const controlPlane = resolveCompanionControlPlaneURL({ isPackaged: true, environment: env });
-  if (!controlPlane) throw new Error("OMB_CONTROL_PLANE_URL is set but is not an https address");
+  if (!controlPlane) throw new Error("no Hattera account service is set up (neither HATTERA_CONTROL_PLANE_URL nor OMB_CONTROL_PLANE_URL holds an https address); use --tailscale, --domain or --public-url");
   const client = createControlPlaneClient({ baseURL: controlPlane, fetchImpl: options.fetchImpl });
   try {
     const { endpoint, connectorToken } = await client.ensureEndpoint(options.credential, { appVersion: options.version });

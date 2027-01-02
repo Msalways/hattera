@@ -16,6 +16,7 @@ import type { LocaleKey } from "@/locales";
 import type { AppSettingsSection } from "@/state/store";
 import { analyticsProject } from "@/lib/analytics-project";
 import { t } from "@/lib/i18n";
+import { PHONE_READY } from "../../shared/phone-ready";
 import { providerKeyLabels } from "./ApiKeys";
 
 export type SettingsGroup = "you" | "bots" | "safety" | "connect" | "appearance" | "advanced";
@@ -127,7 +128,7 @@ export const SETTING_ROWS: SettingRowEntry[] = [
   { id: "remoteClient", section: "companion", labelKey: "settings.row.remoteClient", keywords: ["client", "another computer", "remote"] },
   { id: "privateNetwork", section: "companion", labelKey: "privateNetwork.title", keywords: ["tailscale", "private network", "tailnet"] },
   { id: "customDomain", section: "companion", labelKey: "settings.domain.title", keywords: ["domain", "dns", "caddy", "https"] },
-  { id: "serverPairing", section: "companion", labelKey: "remote.serverPairing.title", keywords: ["pair", "pairing", "code", "other computers"] },
+  { id: "serverPairing", section: "companion", labelKey: PHONE_READY ? "remote.serverPairing.title" : "remote.serverPairing.browserTitle", keywords: ["pair", "pairing", "code", "other computers"] },
   { id: "phone", section: "companion", labelKey: "settings.row.phone", keywords: ["phone", "mobile", "companion", "iphone", "android"] },
   { id: "desktopWorkspaces", section: "desktopWorkspaces", labelKey: "settings.section.desktopWorkspaces", keywords: [] },
   { id: "builtInBrowser", section: "computer", labelKey: "settings.experimental.browser", keywords: ["browser", "built-in browser", "browser engine"] },

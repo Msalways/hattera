@@ -20,6 +20,8 @@ vi.mock("@/state/store", async (importOriginal) => ({
   api: vi.fn(),
   useStore: () => ({ state: { appSettingsSection: fixture.section, config: fixture.config, appSettingsPhonePairing: fixture.phonePairing, bots: [], instances: [] }, dispatch: vi.fn() }),
 }));
+const phone = vi.hoisted(() => ({ ready: true }));
+vi.mock("../../shared/phone-ready", () => ({ get PHONE_READY() { return phone.ready; } }));
 vi.mock("./RemoteComputerSection", () => ({ RemoteComputerSection: () => null }));
 vi.mock("./CustomDomainSettings", () => ({ CustomDomainSettings: () => null }));
 vi.mock("./CompanionSection", () => ({ CompanionSection: ({ focusRequest }: { focusRequest?: number }) => `COMPANION_SECTION focus=${focusRequest ?? 0}` }));
@@ -30,6 +32,7 @@ beforeEach(() => {
   fixture.section = "companion";
   fixture.config = undefined;
   fixture.phonePairing = 0;
+  phone.ready = true;
   vi.stubGlobal("document", { documentElement: { dataset: {} } });
 });
 
@@ -99,6 +102,19 @@ describe("Settings → Remote access opened by Connect your phone", () => {
     expect(html).toContain("SERVER_PAIRING_CARD_MARKER focus=1");
     // this computer's phone flow is not offered to a remote client at all
     expect(html).not.toContain("COMPANION_SECTION");
+  });
+
+  it("while no phone can be connected, lands on the phone card everywhere and never on a pairing code", () => {
+    phone.ready = false;
+    fixture.phonePairing = 4;
+    for (const ogb of [undefined, { companion: {} }]) {
+      vi.stubGlobal("window", ogb ? { ogb } : {});
+      const html = render();
+      expect(html).toContain("COMPANION_SECTION focus=4");
+      expect(html).toContain("SERVER_PAIRING_CARD_MARKER focus=0");
+    }
+    vi.stubGlobal("window", { ogb: { companion: {}, remoteClient: { active: true } } });
+    expect(render()).toContain("data-phone-in-development");
   });
 
   it("a plain visit reveals nothing", () => {
