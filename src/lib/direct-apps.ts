@@ -134,7 +134,7 @@ const X_SETUP: AppSetup = {
 /** Google's quick setup makes the project, switches its services on and makes
  * the registration on one page. It is the same one for all five apps. */
 const googleSetup = (...scopes: string[]): AppSetup => ({
-  provider: "Google",
+  provider: "Google Cloud",
   page: "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true",
   fields: [],
   returnField: "Authorized redirect URIs",

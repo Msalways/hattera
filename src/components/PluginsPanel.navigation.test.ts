@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, InstanceInfo } from "@/state/store";
 import { api } from "@/state/store";
+import * as stubbedStore from "@/state/store";
 
 // PluginsPanel's own state, seeded by call order: effects never run under
 // server rendering, so the catalog is put in place the way a finished fetch
@@ -40,6 +41,10 @@ vi.mock("@/state/store", () => ({
     state: { pluginsSurface: fixture.surface, bots: fixture.bots, instances: fixture.instances },
     dispatch: fixture.dispatch,
   }),
+}));
+vi.mock("@/state/app-store", async (original) => ({
+  ...(await original<typeof import("@/state/app-store")>()),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("./McpServersPanel", () => ({
   McpServersPanel: ({ embedded, hidden }: { embedded?: boolean; hidden?: ReadonlySet<string> }) =>

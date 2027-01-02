@@ -6,7 +6,7 @@ import { Check, Info, Loader2 } from "lucide-react";
 import { directServerOf, isDirectConnected, needsSetup, savedClientIds, type DirectApp } from "@/lib/direct-apps";
 import { t } from "@/lib/i18n";
 import { isRemoteMcpListing, type McpConnections } from "@/lib/use-mcp-connections";
-import { useStore } from "@/state/store";
+import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store";
 
 import { AppSetupSteps } from "./AppSetupSteps";
 import { McpServerBots } from "./McpServerBots";
@@ -21,10 +21,11 @@ export function DirectAppCard({ app, icon, connections, checking = false, otherW
   /** another way to connect this app, where one is set up */
   otherWay?: { label: string; onClick: () => void };
 }) {
-  const { state: store, dispatch } = useStore();
+  const store = useAppSelector((state) => ({ policy: state.config?.managedPolicy, bots: state.bots }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const { servers, busy, signingIn, probe, appError } = connections;
   // While enrolled with custom servers off, only approved servers can be added.
-  const policy = store.config?.managedPolicy;
+  const { policy } = store;
   const restricted = Boolean(policy && !policy.mcp.allowCustom);
   const server = directServerOf(servers?.filter(isRemoteMcpListing) ?? null, app);
   const clientIds = savedClientIds(servers?.filter(isRemoteMcpListing) ?? null, app);

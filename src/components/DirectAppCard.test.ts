@@ -19,6 +19,10 @@ vi.mock("@/state/store", () => ({
   api: fixture.api,
   useStore: () => ({ state: { config: fixture.config, bots: [] }, dispatch: vi.fn() }),
 }));
+vi.mock("@/state/app-store", async (original) => ({
+  ...(await original<typeof import("@/state/app-store")>()),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/lib/mcp-sign-in", async (original) => ({
   ...(await original<typeof import("@/lib/mcp-sign-in")>()),
   runMcpSignIn: fixture.runMcpSignIn,
@@ -28,13 +32,17 @@ vi.mock("@/lib/app-links", () => ({ openExternalLink: vi.fn(async () => {}) }));
 vi.mock("@/lib/mcp-servers", async (original) => ({ ...(await original<typeof import("@/lib/mcp-servers")>()), updateMcpServers: vi.fn() }));
 
 import { openExternalLink } from "@/lib/app-links";
+import * as stubbedStore from "@/state/store";
+import { serveFromApi } from "@/testing/fake-api";
 import { copyText } from "@/lib/copy-text";
 import { useMcpConnections } from "@/lib/use-mcp-connections";
 import { DirectAppCard } from "./DirectAppCard";
 import { McpServersPanel } from "./McpServersPanel";
 
-type Saved = { name: string; type: string; url: string; headerKeys: string[]; enabled: boolean; auth?: string; oauth?: { clientId: string; clientSecretConfigured?: boolean; scopes?: string[] } };
-const saved = (app: DirectApp, extra: Partial<Saved> = {}): Saved => ({ name: app.slug, type: "http", url: app.url, headerKeys: [], enabled: false, ...extra });
+const RETURN = "http://127.0.0.1:20000/mcp-oauth/callback";
+type Saved = { name: string; type: string; url: string; headerKeys: string[]; enabled: boolean; auth?: string; oauth?: { clientId: string; clientSecretConfigured?: boolean; scopes?: string[]; redirectUri?: string } };
+const saved = (app: DirectApp, extra: Partial<Saved> = {}): Saved => ({ name: app.slug, type: "http", url: app.url, headerKeys: [], enabled: false, ...extra,
+  ...(extra.oauth ? { oauth: { clientSecretConfigured: false, scopes: [], redirectUri: RETURN, ...extra.oauth } } : {}) });
 const SIGNED_IN = { phase: "succeeded", flowId: "00000000-0000-4000-8000-000000000000", authorizationUrl: null };
 const CLIENT_ID = "registered-by-me";
 const CLIENT_SECRET = "only-for-the-app";
@@ -47,7 +55,7 @@ let list: Saved[];
 let addRefusal: string | null;
 let testRequest: { resolve: (value: unknown) => void; signal?: AbortSignal } | null;
 
-const settle = () => act(async () => { for (let turn = 0; turn < 8; turn += 1) await Promise.resolve(); });
+const settle = () => act(async () => { for (let turn = 0; turn < 4; turn += 1) await new Promise((done) => setTimeout(done, 0)); });
 const cards = (app: DirectApp) => [...host.querySelectorAll<HTMLElement>(`[data-app-tile="${app.slug}"]`)];
 const button = (app: DirectApp, label: string) => [...cards(app)[0]!.querySelectorAll("button")].find((element) => element.textContent?.trim() === label)!;
 const alerts = (app: DirectApp) => [...cards(app)[0]!.querySelectorAll('[role="alert"]')].map((element) => element.textContent);
@@ -82,7 +90,7 @@ const connect = async (app: DirectApp) => {
 };
 /** A saved secret is never listed, only that there is one. */
 const listed = ({ oauth, ...rest }: { oauth?: { clientId: string; clientSecret?: string | true; scopes?: string[] } }) => ({
-  ...rest, ...(oauth ? { oauth: { clientId: oauth.clientId, clientSecretConfigured: oauth.clientSecret !== undefined, scopes: oauth.scopes } } : {}),
+  ...rest, ...(oauth ? { oauth: { clientId: oauth.clientId, clientSecretConfigured: oauth.clientSecret !== undefined, scopes: oauth.scopes ?? [], redirectUri: RETURN } } : {}),
 });
 const answer = async (value: unknown) => { await act(async () => testRequest!.resolve(value)); await settle(); };
 
@@ -93,6 +101,7 @@ beforeEach(() => {
   addRefusal = null;
   testRequest = null;
   fixture.config = null;
+  serveFromApi(fixture.api);
   fixture.runMcpSignIn.mockImplementation(async (name: string) => {
     list = list.map((server) => (server.name === name ? { ...server, auth: "signed-in" } : server));
     return SIGNED_IN;
@@ -270,7 +279,7 @@ describe("An app that gives a client secret", () => {
   it("needs both, hides the secret, and signs in with a return to Hattera", async () => {
     await open(slack, gmail);
     await press(gmail, "Connect");
-    expect(button(gmail, "Open the registration page at Google")).toBeTruthy();
+    expect(button(gmail, "Open the registration page at Google Cloud")).toBeTruthy();
     await press(slack, "Connect");
     expect(secretField(slack)!.autocomplete).toBe("off");
     await type(field(slack)!, CLIENT_ID);
@@ -327,7 +336,7 @@ describe("An app that gives no secret and returns to Hattera", () => {
 describe("A registration that went wrong", () => {
   const bySlug = (slug: string) => DIRECT_APPS.find((app) => app.slug === slug)!;
   const [slack, gmail, drive] = [bySlug("slack"), bySlug("gmail"), bySlug("googledrive")];
-  const registered = (clientId: string, scopes?: string[]) => ({ clientId, clientSecretConfigured: true, ...(scopes ? { scopes } : {}) });
+  const registered = (clientId: string, scopes?: string[]) => ({ clientId, clientSecretConfigured: true, scopes: scopes ?? [], redirectUri: RETURN });
   const showSteps = async (app: DirectApp) => {
     const info = cards(app)[0]!.querySelector<HTMLButtonElement>('button[aria-label^="How to connect"]')!;
     if (!field(app)) { await act(async () => info.click()); await settle(); }

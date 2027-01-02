@@ -7,6 +7,18 @@
 // when it has one, else 500.
 import { vi } from "vitest";
 
+/** The same for a test whose stub stands in for api() itself: it gets the path
+ * and, unless it is a plain read, the request's init. */
+export function serveFromApi(api: (path: string, init?: RequestInit) => Promise<unknown>): void {
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    try {
+      return Response.json((await api(input, (init?.method ?? "GET") === "GET" ? undefined : init)) ?? {});
+    } catch (error) {
+      return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    }
+  });
+}
+
 export type FakeApiHandler = (path: string, method: string, body: any) => unknown;
 
 export function serveFakeApi(handle: FakeApiHandler): void {

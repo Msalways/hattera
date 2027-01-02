@@ -11,11 +11,17 @@ vi.mock("@/state/store", () => ({
   api: fixture.api,
   useStore: () => ({ state: { config: null, bots: [], instances: [], pluginsSurface: "apps" }, dispatch: vi.fn() }),
 }));
+vi.mock("@/state/app-store", async (original) => ({
+  ...(await original<typeof import("@/state/app-store")>()),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/lib/mcp-sign-in", async (original) => ({ ...(await original<typeof import("@/lib/mcp-sign-in")>()), runMcpSignIn: fixture.runMcpSignIn }));
 vi.mock("./Avatar", () => ({ BotAvatar: () => null }));
 
 import { DIRECT_APPS } from "@/lib/direct-apps";
 import { setLocale } from "@/lib/i18n";
+import * as stubbedStore from "@/state/store";
+import { serveFromApi } from "@/testing/fake-api";
 
 const notion = DIRECT_APPS.find((app) => app.slug === "notion")!;
 const server = (extra = {}) => ({ name: "notion", type: "http", url: notion.url, headerKeys: [] as string[], enabled: true, auth: "signed-in", ...extra });
@@ -29,7 +35,7 @@ let services: Record<string, unknown>;
 let inventory: Promise<void> | null;
 let broken: string | null;
 
-const settle = () => act(async () => { for (let turn = 0; turn < 15; turn += 1) await Promise.resolve(); });
+const settle = () => act(async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise((done) => setTimeout(done, 0)); });
 const open = async () => {
   // what is connected through Composio is remembered by the module: start afresh
   vi.resetModules();
@@ -51,6 +57,7 @@ beforeEach(() => {
   services = {};
   inventory = null;
   broken = null;
+  serveFromApi(fixture.api);
   fixture.api.mockImplementation(async (path: string, init?: RequestInit) => {
     if (broken && path.endsWith(broken)) throw new Error("Synthetic failure");
     if (path === "/api/connectors/catalog") return { cards: catalog, source: "api", configured: true, mode: "self-hosted", setup: "ready" };

@@ -6,28 +6,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "@/state/store";
 import type { LocaleKey } from "@/locales";
+import { request } from "./api";
 import { openExternalLink } from "./app-links";
 import { directAppOf, directServerOf, freeServerName, hasOwnKey, type DirectApp } from "./direct-apps";
 import { t } from "./i18n";
 import { completeMcpSignIn, runMcpSignIn, type McpSignInStatus } from "./mcp-sign-in";
 import { updateMcpServers } from "./mcp-servers";
 
-import type { McpServerListing, RemoteMcpListing } from "../../shared/api/mcp";
+import { mcpRoutes, type McpServerListing, type McpTestResponse, type RemoteMcpListing } from "../../shared/api/mcp";
 
 export function isRemoteMcpListing(server: McpServerListing): server is McpServerListing & RemoteMcpListing {
   return "url" in server;
 }
 
-export interface ProbeResult {
+export interface ProbeResult extends McpTestResponse {
   /** the app refused the sign-in */
   refused?: true;
-  ok: boolean;
-  tools?: Array<{ name: string; description?: string }>;
-  /** how many tools the server advertised, when `tools` shows only the first */
-  total?: number;
-  error?: string;
-  /** the server answered 401 and offers an OAuth sign-in */
-  auth?: "required";
 }
 
 export interface McpMessage {
@@ -43,12 +37,12 @@ export const causeText = (cause: unknown): string => (cause instanceof Error ? c
 export async function signedInToolsCheck(
   name: string,
   app: string,
-  request: (path: string, init?: RequestInit) => Promise<ProbeResult>,
+  send: (path: string, init?: RequestInit) => Promise<ProbeResult>,
   signal: AbortSignal,
 ): Promise<ProbeResult> {
   let tested: ProbeResult;
   try {
-    tested = await request(`/api/mcp/servers/${name}/test`, { method: "POST", signal });
+    tested = await send(`/api/mcp/servers/${name}/test`, { method: "POST", signal });
   } catch (cause) {
     if (signal.aborted) throw cause;
     tested = { ok: false, error: causeText(cause) };
@@ -100,7 +94,7 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
     setBusy("load");
     setError(null);
     setAppError(null);
-    return api("/api/mcp/servers")
+    return request(mcpRoutes.list)
       .then((result) => { if (generation === loadGeneration.current) accept(result); })
       .catch((cause) => { if (generation === loadGeneration.current) setError(causeText(cause)); })
       .finally(() => { if (generation === loadGeneration.current) setBusy(null); });
@@ -115,7 +109,7 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
 
   /** One connection's tools are there: switch it on. */
   const switchOn = async (server: McpServerListing, message: McpMessage) => {
-    const enabled = await api(`/api/mcp/servers/${server.name}`, { method: "PATCH", body: JSON.stringify({ enabled: true }) });
+    const enabled = await request(mcpRoutes.setEnabled, { params: { name: server.name }, body: { enabled: true } });
     if (!mounted.current) return;
     accept(enabled);
     setNotice(message);
@@ -150,7 +144,7 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
           setProbe((current) => ({ ...current, [server.name]: tested }));
           if (!tested.ok) {
             // On means its tools are there. An app whose sign-in was renewed was on before.
-            if (server.enabled) accept(await api(`/api/mcp/servers/${server.name}`, { method: "PATCH", body: JSON.stringify({ enabled: false }) }));
+            if (server.enabled) accept(await request(mcpRoutes.setEnabled, { params: { name: server.name }, body: { enabled: false } }));
             return;
           }
           await switchOn(server, result.startedOver ? { key: "mcp.auth.startedOver", params: { name: server.name } } : { key: "directApp.connected", params: { app: app.label } });
@@ -198,9 +192,9 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
     clearProbe(server.name);
     try {
       if (isRemoteMcpListing(server) && directAppOf(server)) {
-        accept(await api(`/api/mcp/servers/${server.name}`, { method: "PATCH", body: JSON.stringify({ enabled: false }) }));
+        accept(await request(mcpRoutes.setEnabled, { params: { name: server.name }, body: { enabled: false } }));
       }
-      accept(await api(`/api/mcp/servers/${server.name}/sign-out`, { method: "POST" }));
+      accept(await request(mcpRoutes.signOut, { params: { name: server.name } }));
     } catch (cause) {
       report(causeText(cause));
     } finally {
@@ -213,7 +207,7 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
     outdateReads();
     setError(null);
     try {
-      const result = await api(`/api/mcp/servers/${server}`, { method: "PATCH", body: JSON.stringify({ newBots }) });
+      const result = await request(mcpRoutes.setNewBots, { params: { name: server }, body: { newBots } });
       if (mounted.current) accept(result);
     } catch (cause) {
       if (mounted.current) report(causeText(cause));
@@ -242,25 +236,25 @@ export function useMcpConnections({ refreshKey = 0, idle = false }: { refreshKey
     try {
       if (existing && oauth) {
         // Everything else about the server stays; `true` keeps a saved header.
-        const headers = Object.fromEntries(existing.headerKeys.map((key) => [key, true]));
-        const result = await api(`/api/mcp/servers/${existing.name}`, { method: "PUT", body: JSON.stringify({ type: existing.type, url: existing.url, headers, oauth, enabled: existing.enabled }) });
+        const headers = Object.fromEntries(existing.headerKeys.map((key) => [key, true as const]));
+        const result = await request(mcpRoutes.change, { params: { name: existing.name }, body: { type: existing.type, url: existing.url, headers, oauth, enabled: existing.enabled } });
         if (!mounted.current) return;
         accept(result);
-        next = result.servers?.find((server: McpServerListing) => server.name === existing.name);
+        next = result.servers.find((server) => server.name === existing.name);
       } else if (existing) {
         // A key of the person's own: nothing to sign in to, unless the app says so.
         clearProbe(existing.name);
-        const tested: ProbeResult = await api(`/api/mcp/servers/${existing.name}/test`, { method: "POST" });
+        const tested = await request(mcpRoutes.test, { params: { name: existing.name } });
         if (!mounted.current) return;
         if (tested.ok) await switchOn(existing, { key: "directApp.connected", params: { app: app.label } });
         else if (tested.auth === "required") next = existing;
         else setAppError({ slug: app.slug, text: tested.error || t("mcp.auth.failed") });
       } else {
         const name = freeServerName(servers, app.slug);
-        const result = await api("/api/mcp/servers", { method: "POST", body: JSON.stringify({ name, type: "http", url: app.url, enabled: false, bots: "all", ...(oauth ? { oauth } : {}) }) });
+        const result = await request(mcpRoutes.add, { body: { name, type: "http", url: app.url, enabled: false, bots: "all", ...(oauth ? { oauth } : {}) } });
         if (!mounted.current) return;
         accept(result);
-        next = result.servers?.find((server: McpServerListing) => server.name === name && isRemoteMcpListing(server) && directAppOf(server)?.slug === app.slug);
+        next = result.servers.find((server) => server.name === name && isRemoteMcpListing(server) && directAppOf(server)?.slug === app.slug);
         if (!next) throw new Error(t("directApp.setupFailed", { app: app.label }));
       }
     } catch (cause) {
