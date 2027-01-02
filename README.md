@@ -39,16 +39,14 @@ The strongest model is more than a rename needs, a small one is a risk where a m
 
 ```mermaid
 flowchart LR
-    job["Job"] --> lead["Lead<br/>how hard,<br/>how risky"]
-    lead --> level["<b>Level</b><br/>fixed rules"]
-    level --> out["<b>Who can run</b><br/>limits, sign-in,<br/>your yes to pay"]
-    out --> pick["<b>Pick</b><br/>first in<br/>your order"]
-    pick --> run["Work"]
-    run --> check["Check<br/>tests, another bot"]
-    check --> done(["Result"])
-    check -.->|"failed twice:<br/>a level up"| level
+    rate["<b>1. Rate</b><br/>how hard,<br/>how risky"] --> level["<b>2. Level</b><br/>your list<br/>of models"]
+    level --> filter["<b>3. Filter</b><br/>who can<br/>run now"]
+    filter --> pick["<b>4. Pick</b><br/>first in<br/>your order"]
+    pick --> work["Work"] --> check["<b>5. Check</b><br/>tests or<br/>another bot"]
+    check --> done(["Done"])
+    check -.->|"failed twice: a level up"| level
     classDef accent stroke:#c2453b,stroke-width:2px
-    class level,out,pick accent
+    class level,filter,pick accent
 ```
 
 1. **Rate.** The lead says how hard the job is, from very easy to extra hard, and how risky.
