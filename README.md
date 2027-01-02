@@ -4,13 +4,13 @@
 
 <h1>Hattera</h1>
 
-**Run the coding agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team of bots that keep their memory when you switch models.**
+<h3>Your coding agent says it is done. Who checked?</h3>
 
-One bot does the work. Another one checks it. You get one answer that says what was checked.
+**Run the coding agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team: one builds, another one checks, and each keeps its memory when you switch models.**
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![Node.js 24 or later](https://img.shields.io/badge/node-24%2B-3c873a)](#get-started) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[Get started](#get-started) | [Why a team](#why-a-team) | [What it costs](#what-it-costs-measured) | [What you can do](#what-you-can-do) | [How it works](#how-it-works) | [Docs](#docs)
+[Get started](#get-started) | [What changes for you](#what-changes-for-you) | [What it costs](#what-it-costs-measured) | [How it works](#how-it-works) | [Docs](#docs)
 
 <img src="docs/screenshots/readme-checked-answer.jpg" width="900" alt="The lead's answer in Hattera: Bea built a product search, Cas found a bug in the first version, Bea fixed it, and Cas approved the second version. It asks whether to merge.">
 
@@ -18,11 +18,44 @@ One bot does the work. Another one checks it. You get one answer that says what 
 
 </div>
 
-- **It uses what you have.** Your own CLIs, subscriptions and API keys, across 20 engines.
-- **It runs on your computer.** Your bots, chats and notes stay in a folder of your own.
-- **Every bot has its own job.** Its own engine, model, instructions, folder and memory, so the builder can be Claude Code and the checker Codex.
-- **Memory belongs to the bot, not the model.** Switch the model and it still knows what it knew.
-- **We publish what it costs,** also where one agent alone is the better choice. [See the figures](#what-it-costs-measured)
+## 63 tests passed. It was still broken.
+
+We asked a team in Hattera for a change to a notebook app that two people can edit. In short, this is what happened:
+
+1. **The builder:** done. All 63 tests pass.
+2. **The checker, another bot:** no. When two people add the same line, it is saved twice. And `ROUND(1.1*3, 15)` is not 3.3.
+3. **The builder:** fixed.
+4. **The checker:** not yet. It still happens when the page has a repeated line.
+5. **The builder:** fixed. **The checker:** passed.
+
+```mermaid
+flowchart LR
+    b1["Builder<br/>63 tests pass"] --> c1["<b>Checker</b><br/>two bugs"]
+    c1 --> b2["Builder<br/>fixed"]
+    b2 --> c2["<b>Checker</b><br/>one is still there"]
+    c2 --> b3["Builder<br/>fixed again"]
+    b3 --> c3(["Passed"])
+    classDef accent stroke:#c2453b,stroke-width:2px
+    class c1,c2 accent
+```
+
+One agent alone got the same job. It passed every hidden check we had, just like the team. **Both bugs were in its app.**
+
+An agent that checks its own work knows all its reasons for doing it that way, so it tends to defend it. In Hattera, the bot that checks is never the one that made it.
+
+**It is not free:** $6.57 for the team, $1.00 for the agent alone. That is one run of each, in our own test. [All figures, also where the team did worse](#what-it-costs-measured)
+
+## What changes for you
+
+- **You stop carrying messages between agents.** Give the job to a lead. It hands out the pieces, has the work checked where a mistake would hurt, and comes back with one answer that says what was checked.
+- **You switch models, and the bot keeps its memory.** Its notes belong to the bot, not to the model. Move it from Claude Code to Codex and it still has them.
+- **A plan at its limit does not have to stop the work.** With routing on, the next model takes over, also from another provider. ([opt-in](docs/guide.md#how-hattera-picks-a-model))
+- **You connect an app once.** Every engine uses that one connection, in chats, rooms and routines.
+- **You do not start from zero.** Hattera finds the rules, skills and notes in the AI tools you already use, and takes over what you tick. You can take it all out again.
+- **You do not have to be there.** A routine starts in the morning, when a pull request opens in GitHub, when a task changes in Todoist, or from a webhook.
+- **Your bots, chats and notes stay on your computer.** No usage statistics. It works with your own subscriptions and API keys, across 20 engines.
+
+[Everything you can do with it](docs/guide.md#what-you-can-do)
 
 ## Get started
 
@@ -63,7 +96,8 @@ This part is off until you want it, because it costs more.
 
 [How delegating, checking and merging work](docs/guide.md#delegate-check-review-and-merge)
 
-### Everyday commands
+<details>
+<summary><b>Everyday commands</b>: open, stop, update, remove</summary>
 
 | Command | What it does |
 | --- | --- |
@@ -73,6 +107,8 @@ This part is off until you want it, because it costs more.
 | `npm install -g hattera@latest` | Updates it. Then run `hattera stop` and `hattera web`. |
 | `npm uninstall -g hattera` | Removes the program. Your data stays until you delete it yourself. |
 | `hattera --help` | Lists the rest, such as running it as a server of your own. |
+
+</details>
 
 <details>
 <summary><b>Or run it in Docker</b></summary>
@@ -121,31 +157,20 @@ More in the [setup guide](docs/cli-onboarding.md). For a server that is always o
 
 </details>
 
-## Why a team
+## What it costs, measured
 
-An agent that checks its own work knows all its reasons for doing it that way. So it tends to defend the work, and to miss what a fresh pair of eyes sees. In Hattera, the bot that checks is never the one that made the work.
+Our own tests, at list prices. On a subscription you pay with your plan's limit instead.
 
-```mermaid
-flowchart LR
-    you(["You"]) --> lead["<b>Lead</b><br/>hands the work out"]
-    lead --> build["<b>Builder</b><br/>does it"]
-    build --> check["<b>Checker</b><br/>another bot,<br/>in its own chat"]
-    check -->|"a fault"| build
-    check -->|"passed"| lead
-    lead --> back(["The result, and<br/>what was checked"])
-    classDef accent stroke:#c2453b,stroke-width:2px
-    class check accent
-```
+| Job | One agent alone | Hattera team | What the team found on top |
+| --- | --- | --- | --- |
+| Rename a function everywhere | **$0.06** | $0.26 | nothing |
+| Add a search that ignores accents | **$0.12** | $0.59 | nothing |
+| Find the cheapest way to use vouchers | **$0.32** | $1.51 | nothing |
+| Build a larger app, then change it | **$1.00** | $6.57 | **two bugs** |
 
-**What happened in the picture above.** The job was a product search that ignores capitals and accents.
+<sub>Alone: Opus 5.6 for the three small jobs, Sonnet 5.6 for the larger app. In the team, Hattera picked the model by how hard the work was. Every finished run passed all its hidden checks.</sub>
 
-1. Bea, on Haiku 5.5, built it. All 20 tests passed.
-2. Cas, on Sonnet 5.6, sent it back. Greek words could be missed, because one letter is written differently at the end of a word. None of the tests looked for that.
-3. Bea fixed it, Cas approved the second version, and the lead, on Opus 5.6, reported it together with what you might not expect.
-
-**And what it does not prove.** Opus 5.6 alone got this letter right both times, for $0.12. In 3 of our 15 team runs of this job, the same slip got past the check. A second pair of eyes finds more. It does not find everything.
-
-### One bot or a team?
+**So do not use a team for everything.** Hattera runs one bot just as well, and you choose for each job:
 
 | Use one bot when | Use a team when |
 | --- | --- |
@@ -153,73 +178,17 @@ flowchart LR
 | you want it fast and cheap | you want to hand it over and walk away |
 | | you want a model from another maker to look at it |
 
-Both work in Hattera, next to each other. Once the team is on, risk decides what gets checked: high-risk work always, normal work when it changed files in a project, low-risk work only as a sample. You set how large that sample is.
+**Where the team did worse, or could not help:**
 
-## What it costs, measured
+- In a later, harder test of merging, the team's larger app got 45 of 124,096 merges wrong, and the single agent's app none. Two newer team runs got none wrong either. They cost $8.61 and $11.49, because the strongest model did every check.
+- A check can miss things. In 3 of 15 team runs of the search, the same slip with Greek words got past it.
+- One more team run of the vouchers did not finish: it reached the test's limit of $2.
 
-**In short:** a team is worth it when a mistake could go unseen and cost you later, and when you want to hand the work over and walk away. For a small job you look at yourself, one bot is enough, and cheaper. Hattera does both.
-
-These are our own tests, also where Hattera does worse. Prices are list prices. On a subscription you pay with your plan's limit instead.
-
-### What a bot is sent before it reads your question
-
-Instructions and tools go along with every step. We cut them for one simple question:
-
-| | Before | Now | |
-| --- | --- | --- | --- |
-| Claude Code | 27,800 | 11,600 | **58% smaller** |
-| Codex | 25,200 | 15,500 | **39% smaller** |
-| OpenCode | 27,600 | 16,200 | **41% smaller** |
-| API engine | 15,800 | 7,100 | **55% smaller** |
-
-Claude Code without Hattera sends about 12,850. These are estimates of size (characters divided by four), not a bill. A bill falls by much less, because most of this text is read from a cheap cache.
-
-### A larger app: the team caught and fixed what one agent left in
-
-A notebook app of seven modules and a server, built from a spec and then changed. One agent alone and the team both passed all the hidden checks. In the team, this happened on the way:
-
-1. The change was done, and all 63 of its own tests passed.
-2. **The checker sent it back with two faults.** One of them wrote a line twice when two people had edited the same page.
-3. It was fixed. **The second check found that the line could still come twice,** and sent it back again.
-4. It was fixed again, and the third check passed it.
-
-Afterwards we tried those cases on both finished apps:
-
-| | Claude Code alone, Sonnet 5.6 | Hattera team, model picked by difficulty |
-| --- | --- | --- |
-| Two people add the same line | **written twice, without a warning** | right |
-| The same, with a repeated line in the page | **wrong** | right |
-| `ROUND(1.1*3, 15)` gives 3.3 | **wrong** | right |
-| List price | **$1.00** | $6.57 |
-
-**What you pay for is the checking.** One agent had no one to tell it about these. Two newer team runs, where the strongest model did every check, cost $8.61 and $11.49.
-
-**What it does not prove.** It is one run of each, and the cases come from the team's own reviews, so they favour the team. In a later, harder test of merging, this team app got 45 of 124,096 merges wrong, and the single agent's app none. The newer team runs got none wrong either. [How routing changed tokens and price](docs/benchmarks.md#2-a-larger-app-built-and-then-changed)
-
-### Small jobs: one agent is cheaper
-
-| Job | Claude Code alone, Opus 5.6 | Hattera team, Opus 5.6 as lead |
-| --- | --- | --- |
-| Rename a function everywhere | $0.06 | $0.26 |
-| Add a search that ignores accents | $0.12 | $0.59 |
-| Find the cheapest way to use vouchers | $0.32 | $1.51 |
-
-A team costs **four to five times as much** here, and takes longer. Every finished run passed our hidden checks, on both sides, so on jobs this small the second pair of eyes bought nothing those checks could see. One more team run of the voucher job did not finish: it reached the test's limit of $2.
-
-**What we have not shown:** all paid runs used Claude models, with one or two runs for each job. That is a direction, not proof. Teams of several makers have not been measured yet. [All figures, and what each test leaves out](docs/benchmarks.md)
+**What we have not shown:** all paid runs used Claude models, with one or two runs for each job. That is a direction, not proof. Teams of several makers have not been measured yet. [Every figure, and what each test leaves out](docs/benchmarks.md)
 
 ## How Hattera keeps the work small
 
-Each of these removes work that added nothing to the result.
-
-- **A bot is shown what its role needs.** The rest waits in a menu it can open. Your own skills and connected apps stay.
-- **The bot that did the work fixes it first,** in the same chat, so nothing has to be read again. When it fails a second check, the work can move to a stronger model.
-- **Finished work is read once.** The lead gets one full report for each job. When the change is small, it is in the report.
-- **Helpers do the looking up.** They search many files and bring back a short answer, so the files stay out of the bot's own chat. They only read.
-- **"Small" does not mean "easy".** The lead rates work by what can go wrong unseen. When such work keeps coming back wrong from a model, Hattera starts it a level higher, and lowers it again when it goes well. You can undo that.
-- **The check fits the risk.** For easy work whose tests passed, the lead can be the second reader. About 1 in 10 of those still goes to another bot, to find out whether that is enough. The lead never settles high-risk work this way.
-
-All but the first need the [opt-in features](docs/guide.md#delegate-check-review-and-merge). [How they are built](docs/architecture/team-work.md)
+A team wastes most when every bot reads everything again. So a bot is shown only what its role needs, the one that did the work fixes it in the same chat, helpers do the looking up and bring back a short answer, and the lead reads one report. For a simple question, what is sent before your words is now 39 to 58% smaller than before. That is an estimate of size, not of the bill. [How each of these works](docs/guide.md#how-hattera-keeps-the-work-small)
 
 ### What we took from SMAT, and what we did not
 
@@ -236,20 +205,6 @@ All but the first need the [opt-in features](docs/guide.md#delegate-check-review
 The single record for each job follows another paper, [Handoff Debt](https://arxiv.org/abs/2606.02875): an agent that takes over work needs far fewer tokens when it is told what came before.
 
 The results in those papers are theirs. We have not repeated them, and the figures above are only our own. **[Idea by idea, with the code for each](docs/architecture/helpers-and-smat.md)**
-
-## What you can do
-
-- **Bring your setup.** Hattera finds the rules, skills and notes you already have in your other AI tools on this computer, and takes over what you tick. Those tools keep their files, and you can take it all out again.
-- **Hand a task to a lead.** A Chief of Staff assigns pieces to teammate bots on different engines and brings back what they report.
-- **Get a second engine's opinion.** Put two bots on different engines in one room, point the room at your repo, and have both review the same change.
-- **Switch models without starting over.** Move a bot from Claude Code to Codex and it keeps its notes. Open them in any editor.
-- **Work in a project folder.** A chat in a folder gets Changes and Terminal tabs, and Hattera snapshots the folder before each turn so you can undo that turn's file changes.
-- **Set how much each bot may do.** Approval levels are the provider's own permission modes, passed through. A Chief's level carries down to the work it delegates, and only ever raises it.
-- **Connect an app once, for every engine.** Connect it, and your bots can use it, in chats, rooms and routines. You can limit it to some bots. It works the same for a bot on Claude Code, Codex or any other engine.
-- **Set up a routine.** Run a bot every morning, for example to summarize overnight commits. Or start it when a pull request opens in GitHub, a task changes in Todoist, or a webhook comes in. Hattera has to be running.
-- **Walk away.** After a dropped connection the bot tries again, as long as the work had not begun. After a restart, Hattera tells you what was cut off.
-- **Share one bot over Tailscale.** Let a colleague use a bot you select. The work runs on your installation, and you can approve each request.
-- **Beyond code,** attach files and work with documents, SQL, tables and charts, add skills, and set up voice replies. The built-in browser is experimental and stays off until you enable it.
 
 ## How it works
 
@@ -283,13 +238,9 @@ The engine does the thinking. Hattera keeps what has to outlive one engine or on
 | [Connected apps](docs/architecture/connected-apps.md) | One connection for every engine |
 | [Routines](docs/architecture/routines.md) | What starts them, and what puts them on hold |
 
+**How it remembers:** each bot keeps its memory as Markdown files in its own folder, which you can open in any editor. Hattera loads the core notes before every reply, notices what is worth keeping after a chat goes quiet, tidies at night, and lets you undo each change. [Compared with Claude Code, Codex, Gemini CLI and Cursor](docs/guide.md#memory-compared-with-other-tools)
+
 How each part behaves when you use it, in full: [Hattera in depth](docs/guide.md).
-
-## How Hattera remembers
-
-Each bot keeps its memory as Markdown files in its own folder. Hattera loads the core notes before every reply, notices durable facts after a chat goes quiet, tidies nightly, and records changes in a journal you can undo from. Because the notes belong to the bot and not to the engine, switching its model or engine does not reset what it knows.
-
-[How that compares with Claude Code, Codex, Gemini CLI and Cursor](docs/guide.md#memory-compared-with-other-tools)
 
 ## Engines Hattera can run
 

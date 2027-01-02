@@ -2,6 +2,8 @@
 
 What the [README](../README.md) says in a line, in full. How each part is built, with diagrams and the files that do it: [architecture](architecture/README.md).
 
+- [What you can do](#what-you-can-do)
+- [How Hattera keeps the work small](#how-hattera-keeps-the-work-small)
 - [Connected apps](#connected-apps)
 - [Routines](#routines)
 - [Changes a bot makes by itself](#changes-a-bot-makes-by-itself)
@@ -10,6 +12,46 @@ What the [README](../README.md) says in a line, in full. How each part is built,
 - [How Hattera picks a model](#how-hattera-picks-a-model)
 - [Memory compared with other tools](#memory-compared-with-other-tools)
 - [Limits and fine print](#limits-and-fine-print)
+
+## What you can do
+
+- **Bring your setup.** Hattera finds the rules, skills and notes you already have in your other AI tools on this computer, and takes over what you tick. Those tools keep their files, and you can take it all out again.
+- **Hand a task to a lead.** A Chief of Staff assigns pieces to teammate bots on different engines and brings back what they report.
+- **Get a second engine's opinion.** Put two bots on different engines in one room, point the room at your repo, and have both review the same change.
+- **Switch models without starting over.** Move a bot from Claude Code to Codex and it keeps its notes. Open them in any editor.
+- **Work in a project folder.** A chat in a folder gets Changes and Terminal tabs, and Hattera snapshots the folder before each turn so you can undo that turn's file changes.
+- **Set how much each bot may do.** Approval levels are the provider's own permission modes, passed through. A Chief's level carries down to the work it delegates, and only ever raises it.
+- **Connect an app once, for every engine.** Connect it, and your bots can use it, in chats, rooms and routines. You can limit it to some bots. It works the same for a bot on Claude Code, Codex or any other engine.
+- **Set up a routine.** Run a bot every morning, for example to summarize overnight commits. Or start it when a pull request opens in GitHub, a task changes in Todoist, or a webhook comes in. Hattera has to be running.
+- **Walk away.** After a dropped connection the bot tries again, as long as the work had not begun. After a restart, Hattera tells you what was cut off.
+- **Share one bot over Tailscale.** Let a colleague use a bot you select. The work runs on your installation, and you can approve each request.
+- **Beyond code,** attach files and work with documents, SQL, tables and charts, add skills, and set up voice replies. The built-in browser is experimental and stays off until you enable it.
+
+## How Hattera keeps the work small
+
+Each of these removes work that added nothing to the result.
+
+- **A bot is shown what its role needs.** The rest waits in a menu it can open. Your own skills and connected apps stay.
+- **The bot that did the work fixes it first,** in the same chat, so nothing has to be read again. When it fails a second check, the work can move to a stronger model.
+- **Finished work is read once.** The lead gets one full report for each job. When the change is small, it is in the report.
+- **Helpers do the looking up.** They search many files and bring back a short answer, so the files stay out of the bot's own chat. They only read.
+- **"Small" does not mean "easy".** The lead rates work by what can go wrong unseen. When such work keeps coming back wrong from a model, Hattera starts it a level higher, and lowers it again when it goes well. You can undo that.
+- **The check fits the risk.** For easy work whose tests passed, the lead can be the second reader. About 1 in 10 of those still goes to another bot, to find out whether that is enough. The lead never settles high-risk work this way.
+
+All but the first need the [opt-in features](#delegate-check-review-and-merge). [How they are built](architecture/team-work.md)
+
+Once the team is on, risk decides what gets checked: high-risk work always, normal work when it changed files in a project, low-risk work only as a sample. You set how large that sample is.
+
+What a bot is sent before it reads a simple question, in estimated tokens:
+
+| | Before | Now | |
+| --- | --- | --- | --- |
+| Claude Code | 27,800 | 11,600 | **58% smaller** |
+| Codex | 25,200 | 15,500 | **39% smaller** |
+| OpenCode | 27,600 | 16,200 | **41% smaller** |
+| API engine | 15,800 | 7,100 | **55% smaller** |
+
+A bill falls by much less, because most of this text is read from a cheap cache. [All figures](benchmarks.md)
 
 ## Connected apps
 
