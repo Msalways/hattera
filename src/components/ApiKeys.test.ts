@@ -66,7 +66,7 @@ describe("provider key rows", () => {
     const anthropic = render(createElement(ApiKeyRow, { section: "anthropic", testProvider: "anthropic" }));
     expect(anthropic).not.toContain(">Save<");
     const openai = render(createElement(ApiKeyRow, { section: "openai", testProvider: "openai" }));
-    expect(openai).toContain("Codex doesn&#x27;t use this key");
+    expect(openai).toContain("Signed-in Codex bots stay on their ChatGPT plan.");
   });
 
   it("shows Cloud Pro's included computers as included, not as a saved key the person could clear", () => {
