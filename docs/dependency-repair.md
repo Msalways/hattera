@@ -1,76 +1,126 @@
-# Manually repair a Dependabot upgrade
+# Automatic Dependabot migration repair
 
-This pilot complements Dependabot and the existing CI gate. It does not write to
-any branch, open/merge a PR, change required checks, automate releases or run on
-arbitrary pull requests. Keep it manual until an end-to-end run proves it works.
+This workflow complements Dependabot and the existing required CI. It runs
+after CI completes for a same-repository Dependabot PR, reviews the dependency
+update even when CI passes, and can commit an independently verified migration
+to **that same PR**. It never merges a PR, edits main, weakens the required CI
+gate or grants the model repository write access.
 
-## Setup
+## Setup (once, after PR review and merge)
 
-1. After this workflow is reviewed and merged to the default branch, go to
-   Settings → Secrets and variables → Actions → Variables and configure
-   `OPENCODE_MODEL` as an exact OpenCode V2 provider/model ID you have verified
-   to be free and available to the runner. Use `opencode models` to check your
-   available models. The pilot pins CLI 2.7.0.
-2. If your selected OpenCode Console model requires authentication, add
-   `OPENCODE_API_KEY` as an Actions secret. Use a dedicated, revocable credential.
-   Only the propose step receives it; baseline, diagnosis and verification do
-   not. Free model availability, auth requirements and quotas can change. The
-   workflow cannot enforce the provider's pricing, so verify the selected model,
-   configure a zero spending limit if supported, and avoid paid fallback.
-3. Go to Actions → Dependency repair (manual) → Run workflow. Choose the default
-   branch, the number of an open, mergeable Dependabot PR targeting that branch,
-   and the matching failed Linux check (`preflight` or `vitest-1`…`vitest-8`).
+In Settings → Secrets and variables → Actions, add:
 
-The workflow freezes the base, PR head, and merge-candidate commit. It rejects
-non-Dependabot, fork, conflicting, already repaired (source-changing), and
-non-manifest/lockfile PRs. It independently runs the selected checks on the base
-and exact merge candidate. Any baseline failure or setup failure stops the
-pilot before a model call. If the upgrade check passes, the workflow stops
-without proposing code. This is deliberate: a passing major upgrade still
-needs human review of its breaking changes.
+| Secret / variable | Purpose |
+| --- | --- |
+| `OPENCODE_API_KEY` (secret) | Dedicated OpenCode Console credential with Models Read and inference permission. Needed to discover the models available to that workspace. |
+| `DEPENDENCY_REPAIR_TOKEN` (secret) | Fine-grained GitHub PAT scoped only to this repository, Contents read/write and Pull requests read/write. Used only by the isolated publisher. |
+| `OPENCODE_MODEL_PRIORITY` (optional variable) | JSON array of preferred model IDs, e.g. `["opencode/example-model"]`. Use real IDs from your catalog; unavailable or non-free models are ignored. |
 
-If the failure reproduces only on the upgrade, OpenCode receives the manifest
-diff and the last 100 KB of the failing log. It has read/edit tools and limited
-web research, not shell, external directory access, or a GitHub write token.
-Application dependencies are not installed or executed in its job. It may edit
-application source and tests, but the independently enforced patch policy
-rejects changes outside approved source directories, deletions, symlinks,
-binary files, test configuration, fixture/harness directories, manifests, and
-CI files. A separate verifier re-applies the candidate and runs the same check
-on a fresh runner with no model key. The policy is a guardrail, not a substitute
-for human review; it cannot prove that test assertions remain strong.
+Use a dedicated, revocable model key, confirm zero-price availability and set
+a zero spending limit where the provider supports it. The catalog can change;
+a zero-price catalog entry is not a guarantee about future charges or quotas.
+The router rejects unknown prices, paid models, OpenCode Go subscriptions,
+other connected providers, models without tool calling and undersized context.
+It uses the authenticated OpenCode model-list endpoint, not guessed model
+names. No paid fallback, separate paid web search, or default model selection.
 
-## Review the result
+The publisher needs its own credential because a push by the default
+`GITHUB_TOKEN` may not trigger ordinary CI automatically. A repository-scoped
+installation token from a GitHub App can be used instead if its lifecycle is
+managed separately. Never paste credentials in issues, PRs or model prompts.
+If the publication secret is absent, the verified artifact is retained and no
+branch or PR is changed. Do not widen the token's permissions if a push is
+blocked by repository rules.
 
-- `dependency-baseline` and `dependency-diagnostics`: logs of the selected checks.
-- `dependency-candidate`: unverified patch and exact commit IDs (never merge it
-  blindly).
-- `dependency-verification-log`: independent validation log.
-- `dependency-verified-patch`: patch and commit IDs, published only when the
-  selected check passes.
+## Automatic and manual modes
 
-On a successful run, inspect the patch and `commits.txt`. Fetch the Dependabot
-PR's merge ref and verify its SHA matches the recorded MERGE. If it moved,
-rerun the pilot rather than applying a stale patch. From that exact commit,
-create a **new** branch, apply the reviewed patch with `git apply --check` and
-`git apply`, commit, push, and open a PR against main. The original Dependabot
-branch remains untouched. Full CI must pass on the resulting PR before merge.
+- Automatic: `workflow_run` after the existing **CI** workflow completes for a
+  Dependabot PR. The controller validates the source workflow/event, same
+  repository, current head/base, mergeability, author, and manifest/lockfile-only
+  diff. It ignores its own repaired PR's next CI completion (source files
+  changed), so it cannot recursively repair its own commits.
+- Manual: Actions → **Dependency repair** → Run workflow on the default
+  branch. Select a PR number, Linux check, and routing strategy:
+  `auto`, `fast`, `reasoning`, or `manual`. In manual mode enter an exact
+  `opencode/provider-model-id` from your authenticated catalog. GitHub's
+  dropdown is static; the actual model list is discovered when the run starts.
+- Automatic always uses `auto`. A known major upgrade or unknown/grouped
+  upgrade prefers reasoning-capable models; fast prefers non-reasoning models;
+  all strategies use configured priorities, available context/output capacity,
+  release date, and stable ID tie-breaking. These are capability heuristics,
+  not measured speed, coding quality, or historical success rates.
 
-The pilot makes one bounded repair attempt per manual run. Linux preflight
-reproduces the static commands except GitHub-specific scope selection; a
-selected Linux Vitest shard reproduces its full test run, including broker and
-Electron unit tests for shard 1. It does not emulate the Windows/macOS matrix,
-smokes, evals, or deployment checks. It cannot resolve merge conflicts,
-install-only migrations requiring lockfile changes, or major changes to
-configuration/harnesses. Those require a maintainer. Follow Hattera's
-verification guidance for any runtime behavior change.
+## Repair cycle
 
-Local patch-policy tests:
+The baseline and merge-candidate diagnostic jobs run on distinct Linux
+runners, with no model or publisher credentials. The workflow freezes all
+three base/head/merge commit IDs. If the base fails the selected check or cannot
+be prepared, stop without charging model usage. A passing upgrade still gets
+a migration review; a failing one needs a patch that passes independent tests.
+
+For automatic CI failures, the controller selects the failed static preflight
+and/or failed Ubuntu Vitest shards. Windows/macOS-only, packaging, eval or
+deployment failures that have no reproducible Linux check require maintainer
+review. Green CI uses preflight for baseline and candidate verification.
+
+The router selects at most three **distinct** verified free models (one for
+manual override). Each attempt gets a fresh agent checkout of the exact merge
+candidate, bounded manifest/lockfile diff and PR release notes, diagnostic
+logs, plus the prior candidate and verification log when available. The model
+can read/edit only allowed source/test areas, cannot use shell or a write
+token, and never installs application dependencies. Artifacts are from this
+workflow only, not from the initiating workflow.
+
+A fresh verifier reapplies each candidate under a trusted patch policy,
+records the tree before executing code, and runs the same selected checks
+without model or publishing credentials. A failed attempt advances to the next
+available ranked model. No eligible models, no accepted result, or a red
+baseline means no publication. A review-only result is accepted only when
+the original diagnostic passed and a review report exists.
+
+## Publishing and safety
+
+The publisher re-applies the accepted patch using trusted control scripts,
+compares the tree with the independent verifier's recorded tree, and rechecks
+that the open Dependabot branch, base and head are still current. It constructs
+a commit descending from the original PR head (incorporating the frozen base
+if necessary), verifies ancestry and uses an exact expected-head lease for
+a fast-forward-only branch update. No repository code or project hooks run
+with the publishing credential. A stale branch or base aborts rather than
+overwriting concurrent work. The same PR receives a review comment and full
+CI runs normally. A review-only result receives a comment, no commit.
+
+Dependabot generally stops automatically rebasing a PR after additional
+commits are pushed. Do not opt into overwriting the migration with a
+Dependabot rebase command unless you intend to discard it. Keep normal
+branch protection, full CI and human approval in place.
+
+This is an initial production-shaped implementation; it is not a substitute
+for independent review. The patch policy rejects departures from allowed
+source-file paths, deletions, symlinks, unusual modes, binaries, changes to
+manifests/workflows/config/harnesses, and large changes. It cannot prove
+assertions remain strong. The full Windows/macOS, packaging, smoke and eval
+matrix must still pass on the updated PR. A repair on the original head is
+limited to three distinct models per invocation, not an unbounded retry loop.
+A manual rerun remains possible. Do not treat the review as approval to merge.
+
+## Run artifacts
+
+- `dependency-baseline`, `dependency-diagnostics`: check logs.
+- `dependency-candidate-1`…`-3`: review and candidate patch (if any).
+- `dependency-verification-1`…`-3`: independent check logs, including failures.
+
+Only the selected passing candidate is considered for publication; earlier
+candidate artifacts may be unverified or failed. The action summary and PR
+comment identify the accepted result. Artifacts are retained for seven days.
+
+## Test control scripts
 
 ```sh
-node --test .github/dependency-repair/validate-patch.test.mjs
+node --test .github/dependency-repair/*.test.mjs
 ```
 
-Once this manual pilot is proven, a follow-up can trigger from failed CI, cap
-repair attempts, deduplicate by PR/head SHA, and publish reviewed fixes using
-a separate restricted publisher. Do not grant the model branch write access.
+Tests exercise catalog filtering, routing, PR qualification, patch policy and
+publication against disposable local Git repositories: no real credentials,
+network, live app or user data. A GitHub-hosted end-to-end run with real free
+model availability and the publishing token is still required after merge.
