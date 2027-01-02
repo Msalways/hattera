@@ -45,13 +45,15 @@ flowchart LR
     class review accent
 ```
 
+- **Every bot is its own specialist.** It has its own personality, instructions, skills and memory. Give the same model another role and it looks at the work differently: one wants to finish it, the other wants to break it.
+- **A specialist travels light.** A bot carries its own skills, not the whole team's, and each one is a single line until the bot needs it.
 - **Nobody signs off their own work.** An agent that reviews itself already knows its reasons, so it tends to defend them. Here another bot looks, from another maker first when you have one.
 - **Faults go back to the bot that did the work,** in the same chat, where it still knows the details.
 - **Risk sets the effort.** High-risk work always gets a review. A small, safe job does not have to wait for one.
 
 ### The same model, alone and in a team
 
-Does a team really do better? We gave Sonnet 5.6 the same job twice: build a shared notebook app, then change it. Once in Claude Code alone, and once in a Hattera team of a lead, a builder and a checker.
+Does a team really do better? We gave Sonnet 5.6 the same job twice: build a shared notebook app, then change it. Once in Claude Code alone, and once in a Hattera team of a lead, a builder and a checker. Every bot ran that same model, only the roles were different.
 
 | | Claude Code alone | Hattera team |
 | --- | --- | --- |
