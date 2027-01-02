@@ -123,8 +123,11 @@ yourself with your own accounts.
   the finished apps, three such cases went wrong in the app one agent had built
   alone, and right in the two team apps of that day. The cases come from the team's
   own reviews, so they favour the team, and it is one run of each.
-- **The two bugs in the README come from a third run,** not in this table: the one with
-  routing on of 29 December, whose reviews found those cases. It used 6.64M tokens,
+- **The README compares the first two columns:** the same model, alone and in a team,
+  with those three cases. The team used about 12 times the tokens for it, and $5.67
+  against $1.00.
+- **The cases were found in a third run,** not in this table: the one with
+  routing on of 29 December. It used 6.64M tokens,
   $6.57 at the same prices. That is 38% fewer tokens than the team without routing of
   the same day, and a price 16% higher. 4.2M fewer tokens were read again. Whether
   the choice of models saved any is not known, since chats are shorter with routing on.

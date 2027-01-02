@@ -4,13 +4,13 @@
 
 <h1>Hattera</h1>
 
-<h3>One home for all your AI agents</h3>
+<h3>Your own software factory, run by the AI agents you already use</h3>
 
 **Run the coding agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team that gives each job to a model that fits, reviews each other's work, and keeps its memory when you switch.**
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![Node.js 24 or later](https://img.shields.io/badge/node-24%2B-3c873a)](#get-started) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[Get started](#get-started) | [Model routing](#model-routing) | [Independent review](#independent-review) | [Architecture](#architecture) | [Documentation](#documentation)
+[Get started](#get-started) | [Software factory](#software-factory) | [Model routing](#model-routing) | [Architecture](#architecture) | [Documentation](#documentation)
 
 <img src="docs/screenshots/readme-checked-answer.jpg" width="900" alt="The lead's answer in Hattera: Bea built a product search, Cas found a bug in the first version, Bea fixed it, and Cas approved the second version. It asks whether to merge.">
 
@@ -30,6 +30,41 @@
 | **Plan limits** | You move the work over yourself | Another provider can take over |
 
 Review, choosing a model and switching at a limit are [opt-in](docs/guide.md#delegate-check-review-and-merge). The rest works right away.
+
+## Software factory
+
+Give a job to a lead. The pieces are built, tested, reviewed and merged, and you get one report:
+
+```mermaid
+flowchart LR
+    job["Lead<br/>splits the job"] --> build["Builders<br/>each in its own<br/>copy of the repo"]
+    build --> test["Your tests<br/>on each commit"]
+    test --> review["<b>Review</b><br/>by another bot"]
+    review -.->|"fault found"| build
+    review --> merge["Merge,<br/>test again"]
+    merge --> report(["One report"])
+    classDef accent stroke:#c2453b,stroke-width:2px
+    class review accent
+```
+
+- **The builder never signs off its own work.** An agent that reviews itself already knows its reasons, so it tends to defend them. Here another bot looks, from another maker first when you have one.
+- **Faults go back to the bot that built it,** in the same chat, where it still knows the code.
+- **Hattera does the merge, not a model.** Only the commit that was checked goes in, and your tests run again after each merge. You decide what reaches your main branch.
+- **Risk sets the effort.** High-risk work always gets a review. A small, safe job does not have to wait for one.
+
+### The same model, alone and in a team
+
+We gave Sonnet 5.6 the same job twice: build a shared notebook app, then change it. Once in Claude Code alone, and once in a Hattera team of a lead, a builder and a checker.
+
+| | Claude Code alone | Hattera team |
+| --- | --- | --- |
+| Hidden checks passed | 64 of 64 | 64 of 64 |
+| Two people add the same line | saved twice, without a warning | **right** |
+| The same, on a page with repeated lines | wrong | **right** |
+| `ROUND(1.1*3, 15)` gives 3.3 | wrong | **right** |
+| **Harder cases** | **0 of 3** | **3 of 3** |
+
+One run of each. [Tokens, prices and method](docs/benchmarks.md) | [Turn it on](docs/guide.md#delegate-check-review-and-merge) | [When to use a team](docs/guide.md#when-to-use-a-team) | [How it works, with the code](docs/architecture/team-work.md)
 
 ## Model routing
 
@@ -57,7 +92,7 @@ flowchart LR
 
 **Steps 2 to 4 are fixed rules in code, with no AI in them.** The same rating, lists and account limits give the same model every time. The lead can ask for another model, but not above that level, and only with a reason.
 
-**38% fewer tokens.** In our test with Claude models, a team with routing built and changed an app with 6.64 million tokens. Without routing, it took 10.75 million. Each piece of work starts in a short chat of its own, so far less is read again. This counts tokens, not the bill. [Figures, prices and method](docs/benchmarks.md)
+**39 to 67% fewer tokens.** That is what our newest teams with routing used for that notebook app, compared with our earlier team without it. Each piece of work starts in a short chat of its own, so far less is read again. This counts tokens, not the bill. [Figures, prices and method](docs/benchmarks.md)
 
 **Built for several providers, developed in the open.** Which mix of makers works best is an open question, and [your setup can help answer it](#contributing).
 
@@ -173,25 +208,6 @@ Other ports, GitHub sign-in and Tailscale: [Docker on your computer](deploy/loca
 More in the [setup guide](docs/cli-onboarding.md). For a server that is always on, see [self-hosting](docs/self-hosting.md).
 
 </details>
-
-## Independent review
-
-**63 tests passed, and a second agent still found two bugs.** This is from one of our own tests, a change to a shared notebook app. A line added by two people could be saved twice, and `ROUND(1.1*3, 15)` did not give 3.3. After the fix, the next review found that the first bug could still happen on a page with repeated lines. So it went back once more, and then passed.
-
-```mermaid
-flowchart LR
-    b1["Build<br/>63 tests pass"] --> c1["<b>Review</b><br/>two bugs"]
-    c1 --> b2["Fix"]
-    b2 --> c2["<b>Review</b><br/>one remains"]
-    c2 --> b3["Fix"]
-    b3 --> c3(["Review passed"])
-    classDef accent stroke:#c2453b,stroke-width:2px
-    class c1,c2 accent
-```
-
-An agent that reviews its own work already knows its reasons, so it tends to defend them. In Hattera, the reviewer is never the bot that did the work.
-
-You choose it for each job, and it pays off most where a mistake is expensive. [When to use a team](docs/guide.md#when-to-use-a-team) | [Results, costs and limits](docs/benchmarks.md)
 
 ## Token efficiency
 
