@@ -437,11 +437,11 @@ function ManagedEngineSetup({ instance, signInOnly }: { instance: InstanceInfo; 
 }
 
 /** Engines that run on a pasted API key. Their setup is the key row in
- * Settings → API keys, never a terminal command or a sign-in. Claude and Codex
- * on the workspace key still need their CLI first, which the install card covers. */
+ * Settings → API keys, never a terminal command or a sign-in. An engine that is
+ * a program of its own needs that first, also on a key: the install card covers it. */
 export function isApiKeyEngine(instance: InstanceInfo | undefined): boolean {
   if (!instance || instance.access !== "api" || instance.managed) return false;
-  return (instance.driverKind !== "claudeAgent" && instance.driverKind !== "codex") || Boolean(instance.snapshot.version);
+  return !instance.install?.command || Boolean(instance.snapshot.version);
 }
 
 /** A key engine whose key is saved. A mistyped key counts too: it is only
