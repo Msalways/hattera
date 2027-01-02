@@ -3,6 +3,7 @@
 // client's own type in src/state/store.tsx; it lives here with its route now.
 import { z } from "zod";
 import type { ProviderAccountForm } from "../provider-account-setup.ts";
+import type { ProviderAccessState } from "../provider-access.ts";
 import type { CustomProviderInput, CustomProviderSettings, CustomProviderTestResult } from "../custom-provider.ts";
 import type { ProviderIcon } from "../provider-icon.ts";
 import type { CatalogState, DetectionReport } from "../routing.ts";
@@ -30,7 +31,7 @@ export interface EngineInstall {
 /** One row of GET /api/instances: the model picker's data. */
 export interface InstanceInfo {
   /** Public setup defaults only; credentials are write-only. */
-  accountSetup?: { region?: string; model?: string; url?: string; form?: ProviderAccountForm };
+  accountSetup?: { region?: string; model?: string; url?: string; form?: ProviderAccountForm; access?: ProviderAccessState; awsSignIn?: boolean; awsProfile?: string };
   accountProfile?: { canAdd: boolean; isolated: boolean; removable: boolean };
   /** A provider the owner added (Add provider): its settings for editing,
    * every secret shown only as stored or not. */

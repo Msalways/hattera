@@ -174,7 +174,6 @@
       "literals": {
         "grokAgent": 1,
         "opencodeGo": 3,
-        "claudeAgent": 1,
         "grok": 1
       },
       "why": "Engine setup steps that differ by engine (install, sign-in, key rows). Setup for that engine."

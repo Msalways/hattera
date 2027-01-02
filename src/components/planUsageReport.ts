@@ -1,4 +1,6 @@
 import type { AccountReporting } from "../../shared/account-usage";
+import type { InstanceInfo } from "@/state/store";
+import { engineReady } from "./EngineLibrary";
 
 export interface PlanWindow {
   available: boolean;
@@ -87,4 +89,18 @@ export function weeklyPlanUsed(report: PlanUsageReport | null): { percent: numbe
     if (!best || percent > best.percent) best = { percent, provider: provider.name };
   }
   return best;
+}
+
+/** The accounts that are connected, or that reported something before, apart
+ * from the engines Hattera merely knows: those have no usage to show. An
+ * account this page knows nothing about is shown, never hidden. */
+export function splitByConnection(providers: readonly PlanProvider[], instances: readonly InstanceInfo[]): { shown: PlanProvider[]; unconnected: PlanProvider[] } {
+  const known = new Map(instances.map((instance) => [instance.instanceId, instance]));
+  const shown: PlanProvider[] = [], unconnected: PlanProvider[] = [];
+  for (const provider of providers) {
+    const instance = known.get(provider.id);
+    const reported = Boolean(provider.reporting?.metrics.length) || provider.fiveHour?.available || provider.weekly?.available;
+    (!instance || reported || engineReady(instance) ? shown : unconnected).push(provider);
+  }
+  return { shown, unconnected };
 }

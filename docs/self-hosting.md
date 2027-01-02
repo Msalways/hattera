@@ -323,13 +323,30 @@ that makes one read-only request to the provider from the server.
   page, `config.json`, or `OMB_ANTHROPIC_API_KEY`.
 - **OpenAI-compatible API key and base URL**: OpenRouter by default, or Groq,
   Together, a gateway, or `https://api.openai.com/v1` for OpenAI itself. This
-  powers the OpenAI-compatible engine. Codex has no key path by design and
-  always uses a personal ChatGPT login.
+  powers the OpenAI-compatible engine.
+- **OpenAI API key**: besides OpenAI's own models, it adds **Codex (API key)**,
+  a separate engine billed per use. The ordinary Codex engine never uses the
+  key and stays on its ChatGPT login.
 - **xAI API key**: the Grok API engine and xAI image generation.
 
 A saved key goes only to its own engine and only to the workspace's endpoint:
 an engine instance in `config.json` with its own base URL or its own key (a
 router or proxy) never receives it.
+
+**Ways in without a browser sign-in.** Each account under Settings → Engines
+can also be connected with what its own CLI accepts, which suits a server or a
+company account:
+
+| Engine | Other ways in |
+|---|---|
+| Claude | Long-lived token from `claude setup-token`, Amazon Bedrock, Google Vertex AI, Microsoft Foundry |
+| Gemini CLI | Gemini API key, Google Vertex AI |
+| Kimi | Moonshot API key and a model ID |
+| Amazon Bedrock (chat models) | Bedrock API key, or the AWS sign-in of the computer Hattera runs on |
+
+One way is in use at a time: saving another replaces it, and **Remove this and
+use the sign-in** goes back. In Docker, a cloud sign-in that lives in files
+(`~/.aws`, a Google service account file) must be mounted into the container.
 
 **OpenCode is the exception to "the server's own environment is ignored".**
 Like `opencode` in a terminal, it reads provider keys from its environment

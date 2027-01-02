@@ -1,6 +1,7 @@
 // Config + data dirs. One file, ~/.openmausbot/config.json, env fallbacks:
 //   { "xai": {"key":"xai-…"}, "composio": {"apiKey":"ak_…"}, "box": {"token":"…"},
 //     "instances": { "<instanceId>": {"driver":"grok", …} } }
+import { CODEX_API_KEY_ENV } from "../shared/codex-api-key.ts";
 import productCompatibility from "../shared/product-compat.mjs";
 import { readFileSync, mkdirSync, existsSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -1383,6 +1384,7 @@ export const WORKSPACE_CREDENTIAL_ENV = [
   "OPENAI_COMPAT_API_KEY",
   "OPENAI_COMPAT_URL",
   "OMB_OPENAI_API_KEY",
+  CODEX_API_KEY_ENV,
   "OMB_OPENROUTER_API_KEY",
   "BOX_TOKEN",
   "OPENCODE_API_KEY",
@@ -1768,6 +1770,7 @@ const CLAUDE_ROUTING_ENV = [
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_CUSTOM_HEADERS",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CODE_USE_BEDROCK",
   "CLAUDE_CODE_USE_VERTEX",
   "CLAUDE_CODE_USE_FOUNDRY",
@@ -1853,6 +1856,7 @@ function injectedEnvironment(cfg: AppConfig, instanceId: string, driver: string)
   // openai-compat instance ("Other" in Settings). Bedrock's key arrives in
   // its own instance environment (OMB_BEDROCK_API_KEY), and its driver never
   // reads the compatible one, so a compatible-key save must not reach it.
+  if (driver === "codex" && instanceId === CODEX_API_INSTANCE && cfg.openai?.key) environment.set(CODEX_API_KEY_ENV, cfg.openai.key);
   if (driver === "openai-compat" && instanceId === OPENAI_API_INSTANCE) {
     if (cfg.openai?.key) environment.set("OMB_OPENAI_API_KEY", cfg.openai.key);
   } else if (driver === "openai-compat" && instanceId === OPENROUTER_API_INSTANCE) {
@@ -1879,6 +1883,7 @@ export const OPENROUTER_API_INSTANCE = "openrouter";
 export const BEDROCK_API_INSTANCE = "bedrock";
 export const XAI_API_INSTANCE = "xaiApi";
 export const CLAUDE_API_INSTANCE = "claudeApi";
+export const CODEX_API_INSTANCE = "codexApi";
 const API_KEY_FLEET: InstanceConfigMap = {
   [BEDROCK_API_INSTANCE]: {
     driver: "openai-compat", displayName: "Amazon Bedrock", access: "api", icon: { kind: "preset", preset: "aws" },
@@ -1887,6 +1892,11 @@ const API_KEY_FLEET: InstanceConfigMap = {
   [OPENAI_API_INSTANCE]: {
     driver: "openai-compat", displayName: "OpenAI", access: "api", icon: { kind: "preset", preset: "openai" },
     config: { url: "https://api.openai.com/v1", apiKeyEnv: "OMB_OPENAI_API_KEY", catalog: "openai" },
+  },
+  // The same OpenAI key, run by Codex with its own tools.
+  [CODEX_API_INSTANCE]: {
+    driver: "codex", displayName: "Codex (API key)", access: "api", icon: { kind: "preset", preset: "openai" },
+    config: { authMode: "api-key" },
   },
   [CLAUDE_API_INSTANCE]: {
     driver: "claudeAgent", displayName: "Claude (API key)", access: "api", icon: { kind: "preset", preset: "anthropic" },
@@ -1913,12 +1923,10 @@ export function instanceConfigs(cfg: AppConfig): InstanceConfigMap {
   // it back anytime.
   //
   // Google rides `antigravityAgent` (the official Google ACP server), not
-  // `geminiAgent`:
-  // Google retired Gemini CLI for the free/Pro/Ultra tiers on 2026-06-18
-  // (developers.googleblog.com, "transitioning Gemini CLI to Antigravity
-  // CLI"), so a default `gemini` instance could only ever show unavailable.
-  // The driver stays registered for enterprise licences, which keep Gemini
-  // CLI — `{"instances": {"gemini": {"driver": "geminiAgent"}}}` restores it.
+  // `geminiAgent`, for a personal Google account: Google retired Gemini CLI
+  // for the free/Pro/Ultra tiers on 2026-06-18 (developers.googleblog.com,
+  // "transitioning Gemini CLI to Antigravity CLI"). Gemini CLI itself stays
+  // listed for a Gemini key, Vertex AI and enterprise licences.
   const DEFAULT_FLEET: InstanceConfigMap = {
     grok: { driver: "grokAgent" },
     kimi: { driver: "kimiAgent" },
@@ -1928,6 +1936,7 @@ export function instanceConfigs(cfg: AppConfig): InstanceConfigMap {
     codex: { driver: "codex" },
     chatgpt: { driver: "codex", displayName: "ChatGPT plan", config: { authMode: "chatgpt-plan" } },
     antigravity: { driver: "antigravityAgent" },
+    gemini: { driver: "geminiAgent" },
     opencodeGo: { driver: "opencodeGo" },
     openaiCompat: { driver: "openai-compat" },
     mistral: { driver: "mistral" },
@@ -1952,6 +1961,7 @@ export function instanceConfigs(cfg: AppConfig): InstanceConfigMap {
   const PRODUCT_FLEET_ADDITIONS = {
     chatgpt: { driver: "codex", displayName: "ChatGPT plan", config: { authMode: "chatgpt-plan" } },
     cursor: { driver: "cursorAgent" },
+    gemini: { driver: "geminiAgent" },
     opencodeGo: { driver: "opencodeGo" },
     openaiCompat: { driver: "openai-compat" },
     mistral: { driver: "mistral" },
@@ -1987,6 +1997,12 @@ export function instanceConfigs(cfg: AppConfig): InstanceConfigMap {
   if (map.chatgpt?.driver === "codex" && !(map.chatgpt.config as { cli?: unknown } | undefined)?.cli) {
     const cli = (map.codex?.config as { cli?: unknown } | undefined)?.cli;
     if (typeof cli === "string" && cli) map.chatgpt = { ...map.chatgpt, config: { ...map.chatgpt.config as object, cli } };
+  }
+  // The key entry runs the same Codex the person chose, as ChatGPT plan does.
+  const keyedCodex = map[CODEX_API_INSTANCE];
+  if (keyedCodex?.driver === "codex" && !(keyedCodex.config as { cli?: unknown } | undefined)?.cli) {
+    const cli = (map.codex?.config as { cli?: unknown } | undefined)?.cli;
+    if (typeof cli === "string" && cli) map[CODEX_API_INSTANCE] = { ...keyedCodex, config: { ...keyedCodex.config as object, cli } };
   }
   for (const [id, sourceEntry] of Object.entries(map)) {
     // instanceConfigs() builds a transient runtime map. Never mutate the

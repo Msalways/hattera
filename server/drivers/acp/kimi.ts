@@ -428,6 +428,11 @@ const KIMI_MODEL_ENV = [
   "KIMI_MODEL_DISPLAY_NAME",
 ] as const;
 
+/** The model a key saved for this account runs, or null for the Kimi login.
+ * transformEnv admits these only from the account's own environment. */
+const kimiKeyModel = (env: Record<string, string | undefined>): string | null =>
+  env.KIMI_MODEL_API_KEY && env.KIMI_MODEL_NAME ? env.KIMI_MODEL_NAME : null;
+
 /** Overlay a local inject as Kimi's in-memory default. Does not write
  *  config.toml — Kimi strips these reserved entries on persist. */
 export function applyKimiLocalModelEnv(
@@ -532,7 +537,10 @@ const support: AcpSupport = {
   // Aliases from the CLI's own catalog (~/.kimi-code/config.toml
   // [models."kimi-code/…"] — `kimi provider list` reports the same four).
   models: STATIC_KIMI_MODELS,
-  resolveModels: (env) => mergeLocalInject(readKimiModelCatalog(env), env),
+  resolveModels: (env) => {
+    const model = kimiKeyModel(env);
+    return mergeLocalInject(model ? { default: model, options: [{ id: model, label: model }] } : readKimiModelCatalog(env), env);
+  },
   defaultCli: "kimi",
   nativeSource: "kimi.acp",
   loginNote: "Kimi Code CLI is not signed in. Choose Sign in to Kimi in model provider setup.",
@@ -559,7 +567,9 @@ const support: AcpSupport = {
 
   // -m is a global commander option and must precede the `acp` subcommand
   // (verified against 0.29.1).
-  resolveTurnModel: (model, env) => (model ? ensureKimiInjectAlias(model, env) : model),
+  // A key's model is the CLI's own default (KIMI_MODEL_NAME): `-m` takes only
+  // a name from config.toml, which that model has none in.
+  resolveTurnModel: (model, env) => (!model || model === kimiKeyModel(env) ? undefined : ensureKimiInjectAlias(model, env)),
   spawnArgs: (_config, turn) => {
     const model = turn.model;
     return [...(model ? ["-m", model] : []), "acp"];
@@ -567,12 +577,14 @@ const support: AcpSupport = {
 
   // Subscription CLI: a leaked Moonshot/Kimi API key must not flip billing
   // to pay-as-you-go inside the spawned agent (mirrors claude/grok).
-  transformEnv: (env) => {
+  transformEnv: (env, _config, _instanceId, own) => {
     delete env.MOONSHOT_API_KEY;
     delete env.KIMI_API_KEY;
     // A leftover shell overlay would steal every Kimi turn, including
     // subscription models. applyTurnEnv puts the inject back per turn.
     stripKimiModelEnv(env);
+    // A key saved for this account (provider-access.ts) is the exception.
+    if (kimiKeyModel(own)) for (const key of KIMI_MODEL_ENV) if (own[key]) env[key] = own[key];
   },
   applyTurnEnv: (env, { requestedModel }) => {
     applyKimiLocalModelEnv(env, requestedModel);
@@ -585,8 +597,9 @@ const support: AcpSupport = {
   authFailure: "continue",
   // Match the child CLI's own data-root precedence. A custom instance HOME or
   // KIMI_CODE_HOME must not be checked against the server user's home instead.
-  isAuthenticated: (env) => existsSync(credentialsPath(env)),
-  usesOwnSignIn: kimiUsesOwnSignIn,
+  isAuthenticated: (env) => kimiKeyModel(env) !== null || existsSync(credentialsPath(env)),
+  usesOwnSignIn: (model, env) => kimiKeyModel(env) === null && kimiUsesOwnSignIn(model, env),
+  billing: (env) => (kimiKeyModel(env) ? "metered" : undefined),
 
   buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
 };

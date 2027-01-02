@@ -37,9 +37,15 @@ export const ACCOUNT_REPORTING: Record<string, { dashboard: string; note: string
   customAcp: { dashboard: "", note: "This custom engine controls which usage metrics it reports. No account allowance has been reported." },
 };
 
+/** Codex entries that do not run on Codex's own sign-in speak for themselves. */
+const CODEX_ROUTES: Record<string, { dashboard: string; note: string }> = {
+  "chatgpt-plan": { dashboard: "", note: "ChatGPT does not report this connection's allowance. Hattera task usage appears below." },
+  "api-key": { dashboard: "https://platform.openai.com/usage", note: "Billed per use to your OpenAI account. Hattera task usage appears below." },
+};
+
 function emptyRow(id: string, entry: Config): AccountUsageRow {
   const closed = () => ({ available: false, remainingPercent: null, usedPercent: null, resetsAt: null });
-  const support = ACCOUNT_REPORTING[entry.driver];
+  const support = (entry.driver === "codex" ? CODEX_ROUTES[text(object(entry.config).authMode)] : undefined) ?? ACCOUNT_REPORTING[entry.driver];
   return { id, name: entry.displayName?.trim() || entry.driver, driver: entry.driver, enabled: entry.enabled !== false,
     plan: null, ok: true, error: null, fiveHour: closed(), weekly: closed(), extra: [], models: [],
     reporting: { status: "unavailable", source: "No account snapshot", collectedAt: null,
