@@ -190,7 +190,7 @@
   "zapier.notice": "Your bots can act in the apps connected to your Zapier account, and can turn on more actions there by themselves.",
   "stripe.notice": "Your bots can read and change data in the Stripe accounts you choose when you sign in, live ones included. Choose a sandbox to try it out.",
   "airtable.notice": "Your bots can read and change the Airtable bases you allow, with the rights you have there.",
-  "slack.notice": "Hattera asks to read and search the channels and direct messages you can see, private ones included, and to write messages in your name. Disconnect signs out here. To end the access at Slack too, remove the app there.",
+  "slack.notice": "Hattera asks to read and search the Slack channels and direct messages you can see, private ones included, and to write messages in your name. Disconnect signs out here. To end the access at Slack too, remove the app there.",
   "slack.setup.create": "Open Slack’s page. The form for the new app is already filled in. Choose your workspace, then “Next” and “Create”.",
   "slack.setup.enable": "In the new app, open “Agents” and check that “Slack Model Context Protocol (MCP) Server” is on. In some workspaces an admin has to approve the app.",
   "slack.setup.paste": "Open “Basic Information”. Copy the Client ID and the Client Secret under “App Credentials” and enter both below.",
