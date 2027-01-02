@@ -85,7 +85,7 @@ docker compose up -d --build
 docker compose logs omb | grep "setup code"
 ```
 
-Open [localhost:8080/pair](http://localhost:8080/pair) and enter the code from the last command. It works once, for an hour. The first build takes several minutes. If the last command shows nothing yet, run it again a few seconds later.
+Open `http://localhost:8080/pair` in your browser and enter the code from the last command. It works once, for an hour. The first build takes several minutes. If the last command shows nothing yet, run it again a few seconds later.
 
 - **Sign in to your providers inside Hattera,** under **Settings, Bots and models**. The sign-ins on your own computer are not visible in the container. Claude Code, Codex, OpenCode and Cline are already in it.
 - **Bots see only the container's files.** To let them work on a project, clone it there, or mount its folder in `compose.yaml`.
