@@ -125,7 +125,9 @@ yourself with your own accounts.
   own reviews, so they favour the team, and it is one run of each.
 - **The team app in the README is a third one,** not in this table: the run with
   routing on of 29 December, whose reviews found those cases. It used 6.64M tokens,
-  $6.57 at the same prices.
+  $6.57 at the same prices. That is 38% fewer tokens than the team without routing of
+  the same day, and a price 16% higher. 4.2M fewer tokens were read again. Whether
+  the choice of models saved any is not known, since chats are shorter with routing on.
 - **A harder test of merging found no difference** between the newest team runs and
   Claude Code alone: none of 124,096 generated merges was silently wrong in either.
   That run of 29 December had 45 wrong ones.
@@ -157,7 +159,10 @@ custom ACP engines. They save less.
 ## What none of this shows
 
 - **Other providers.** Every paid run used Claude models. Mixed teams are what Hattera
-  is for, and they have not been measured.
+  is for, and they have not been measured. Setup E of the
+  [token benchmark](../evals/live/token-bench/README.md) mixes Claude, Codex and
+  OpenCode. If you run it on your own plans, please
+  [share what you find](https://github.com/Msalways/hattera/issues).
 - **Certainty.** One or two runs of each job give a direction, no proof. Two runs of
   the same setup differed by nearly double.
 - **Long use.** Long chats, rooms and large code bases are not covered.

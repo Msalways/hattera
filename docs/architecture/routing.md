@@ -1,6 +1,6 @@
 # Routing: who picks the model
 
-When work is handed out, somebody says how hard it is and Hattera picks the model. The choice comes from lists the owner has accepted, one per level, with models from any provider side by side. The router reads no price, no model name and no model's opinion to make that choice.
+When work is handed out, somebody says how hard it is and Hattera picks the model. The choice comes from lists the owner has accepted, one per level, with models from any provider side by side. The router reads no price, no model name and no model's opinion to make that choice. It has no chance in it either: the same work, levels and account state give the same model. How hard the work is comes from the lead, which is a model, so that part can differ.
 
 **Off by default.** Switch it on under **Settings, Model routing**, for everyone or for one team. A team's own choice wins over the setting for everyone. The first time, Hattera has to be restarted; turning it off holds from the next turn. The rule is `routingSpineEnabled` and `teamRoutingOn` in [`server/config.ts`](../../server/config.ts).
 

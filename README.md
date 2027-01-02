@@ -6,11 +6,11 @@
 
 <h3>One home for all your AI agents</h3>
 
-**Run the coding agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team that shares your apps, reviews each other's work, and keeps its memory when you switch models.**
+**Run the coding agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team that gives each job to a model that fits, reviews each other's work, and keeps its memory when you switch.**
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![Node.js 24 or later](https://img.shields.io/badge/node-24%2B-3c873a)](#get-started) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[Get started](#get-started) | [Features](#features) | [Independent review](#independent-review) | [Architecture](#architecture) | [Documentation](#documentation)
+[Get started](#get-started) | [Model routing](#model-routing) | [Independent review](#independent-review) | [Architecture](#architecture) | [Documentation](#documentation)
 
 <img src="docs/screenshots/readme-checked-answer.jpg" width="900" alt="The lead's answer in Hattera: Bea built a product search, Cas found a bug in the first version, Bea fixed it, and Cas approved the second version. It asks whether to merge.">
 
@@ -26,16 +26,70 @@
 | **Apps** | Connected again in every tool | Connected once, for every engine |
 | **Working together** | You copy messages from one to the other | Bots hand work to each other and report back |
 | **Review** | You ask another tool yourself | A second bot reviews the work and sends faults back to be fixed |
+| **Choosing a model** | You decide every time | You set the levels once, and each job goes to a model that fits |
 | **Plan limits** | You move the work over yourself | Another provider can take over |
 
-Review and switching at a limit are [opt-in](docs/guide.md#delegate-check-review-and-merge). The rest works right away.
+Review, choosing a model and switching at a limit are [opt-in](docs/guide.md#delegate-check-review-and-merge). The rest works right away.
+
+## Model routing
+
+**Most tools ask which model you want. Hattera asks how hard the work is.**
+
+The strongest model is more than a rename needs, a small one is a risk where a mistake is expensive, and every plan has a limit. So Hattera puts the models of all your providers in one pipeline:
+
+```mermaid
+flowchart LR
+    job["Job"] --> lead["Lead<br/>how hard,<br/>how risky"]
+    lead --> level["<b>Level</b><br/>fixed rules"]
+    level --> out["<b>Who can run</b><br/>limits, sign-in,<br/>your yes to pay"]
+    out --> pick["<b>Pick</b><br/>first in<br/>your order"]
+    pick --> run["Work"]
+    run --> check["Check<br/>tests, another bot"]
+    check --> done(["Result"])
+    check -.->|"failed twice:<br/>a level up"| level
+    classDef accent stroke:#c2453b,stroke-width:2px
+    class level,out,pick accent
+```
+
+1. **Rate.** The lead says how hard the job is, from very easy to extra hard, and how risky.
+2. **Level.** Each level is your own ordered list, with models from every provider side by side. High-risk work never goes to the easy levels, and easy levels are used only when something will check the result.
+3. **Filter.** Models that are signed out, at a limit, or waiting for your yes to pay per use drop out. So a limit at one provider sends the job to the next.
+4. **Pick.** The first model left in your order gets the job, and the reason is kept.
+5. **Check.** Your tests or another bot judge the result. A review goes to another maker's model first, when a strong enough one can run. Work that fails twice moves up a level, and work of a kind that keeps failing starts higher next time.
+
+**Steps 2 to 4 are fixed rules in code, with no AI in them.** The same rating, lists and account limits give the same model every time. The lead can ask for another model, but not above that level, and only with a reason.
+
+### One job, step by step
+
+A change to a shared notebook app, from our own tests. The levels were set beforehand, and Hattera picked the model for each step:
+
+| Step | Level | Model | Result |
+| --- | --- | --- | --- |
+| Build the change | normal | Sonnet 5.6 | 63 tests pass |
+| Review | hard | Opus 5.6 | **two bugs found** |
+| Fix | hard | Opus 5.6 | 67 tests pass |
+| Review | easy | Haiku 5.5 | **one bug is still there** |
+| Fix | hard | Opus 5.6 | 70 tests pass |
+| Review | easy | Haiku 5.5 | passed |
+
+The whole app, built and changed by the same kind of team on the same day:
+
+| | All tokens |
+| --- | --- |
+| Team without routing | 10.75 million |
+| **Team with routing** | **6.64 million, 38% fewer** |
+
+With routing, each piece of work starts in a short chat of its own, so far less is read again. The price did not fall with it: $6.57 against $5.67, because the strongest model did the hard parts. It is one run of each, from 29 December, and a single agent uses fewer tokens than any team. Since then a review never runs below the normal level, which is stricter and costs more. [All figures](docs/benchmarks.md)
+
+**We want to develop this in the open.** Routing is built for several providers, but these runs used only Claude models. Which mix of makers works best is an open question, and [your setup can help answer it](#contributing).
+
+[How routing works, with the code](docs/architecture/routing.md) | [Set it up](docs/guide.md#how-hattera-picks-a-model)
 
 ## Features
 
 - **20 engines.** Your own CLIs, subscriptions and API keys, side by side. Each bot has its own engine, model, instructions and folder.
 - **Import of your existing setup.** Hattera finds the rules, skills and notes in your other AI tools and takes over what you select. You can undo it.
 - **Delegation.** Give a job to a lead. It hands out the pieces to bots on different engines and brings back one answer.
-- **Routing.** Work goes to a model that fits its difficulty, from any of your providers. ([opt-in](docs/guide.md#how-hattera-picks-a-model))
 - **Routines.** Start work on a schedule, from a webhook, or when something changes in GitHub or Todoist.
 - **Undo for file changes.** In a project folder, Hattera takes a snapshot before each turn, so you can take back what that turn changed.
 - **Runs on your computer.** Your bots, chats and notes stay with you, and there are no usage statistics.
@@ -144,12 +198,7 @@ More in the [setup guide](docs/cli-onboarding.md). For a server that is always o
 
 ## Independent review
 
-In one of our tests, a change to a shared notebook app was finished and all 63 of its tests passed. It still had two bugs. A second agent found them:
-
-1. **Build.** One bot made the change. All 63 tests passed.
-2. **First review.** Another bot found two bugs. A line added by two people could be saved twice, and `ROUND(1.1*3, 15)` did not give 3.3.
-3. **Second review.** After the fix, the first bug could still happen on a page with repeated lines. The work went back again.
-4. **Third review.** Passed.
+In [the job above](#one-job-step-by-step), the change was finished and all 63 tests passed. It still had two bugs: a line added by two people could be saved twice, and `ROUND(1.1*3, 15)` did not give 3.3. A second agent found both. After the fix, the next review found that the first one could still happen on a page with repeated lines.
 
 ```mermaid
 flowchart LR
@@ -253,13 +302,22 @@ Amazon Bedrock and Anthropic-compatible APIs are routes within the OpenAI-compat
 <!-- npm: version --><!-- The build writes the version here on npm. Write none by hand: the badge at the top follows npm. -->
 What changed in each version, newest first: [changelog](CHANGELOG.md).
 
+## Contributing
+
+Hattera gets better with setups and ideas that are not ours. Good places to start:
+
+- **Share your mix.** Which models do you put in which level, and where did routing choose badly? [Open an issue](https://github.com/Msalways/hattera/issues).
+- **Test several providers.** The [token benchmark](evals/live/token-bench/README.md) has a setup with Claude, Codex and OpenCode in one team. It uses your own plans. We have not published results for it yet, good or bad ones are welcome.
+- **Add a provider.** A driver is [one file and a test](CONTRIBUTING.md#adding-a-provider-driver).
+
+[Contribution guide](CONTRIBUTING.md) | [Security policy](SECURITY.md)
+
 ## Documentation
 
 - **Start:** [setup in the terminal](docs/cli-onboarding.md), [self-hosting](docs/self-hosting.md), [on a VPS](docs/deploy-vps.md)
 - **Use:** [memory](docs/memory.md), [approval levels](docs/approval-levels.md), [MCP servers](docs/custom-mcp-servers.md), [schedules](docs/routine-schedules.md)
 - **Look inside:** [architecture](docs/architecture/README.md), [Hattera in depth](docs/guide.md)
 - **Check us:** [benchmarks](docs/benchmarks.md), [providers](docs/verification/provider-coverage.md), [shared execution](docs/verification/shared-execution.md)
-- **Take part:** [contributing](CONTRIBUTING.md), [security policy](SECURITY.md)
 
 ## License
 

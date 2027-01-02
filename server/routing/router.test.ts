@@ -103,6 +103,18 @@ describe("router candidates (P1-13)", () => {
     expect(list.candidates.map((candidate) => candidate.rank)).toEqual([1, 2, 3, 4]);
   });
 
+  it("gives the same decision for the same work, levels and account state, whatever order the engines are read in", () => {
+    const ask = (profile: DecideRequest["profile"], turned = false) => {
+      const read = threeVendors();
+      return decide(turned ? { ...read, engines: [...read.engines].reverse() } : read, { ...lead({ profile }), role: role("builder") });
+    };
+    for (const profile of [{}, { level: "easy", judged: true }, { level: "hard" }, { highRisk: true }] as const) {
+      const first = ask(profile);
+      expect(first.ok).toBe(true);
+      for (let again = 0; again < 20; again += 1) expect(ask(profile, again % 2 === 1)).toEqual(first);
+    }
+  });
+
   it("starts work where it was said to be, whatever the role: easy work only when something will judge it, high-risk work at hard at least", () => {
     const first = (profile: Parameters<typeof candidates>[2], who = role("builder")) => candidates(threeVendors(), who, profile).candidates[0]!.level;
     expect(first({ level: "hard" })).toBe("hard");
