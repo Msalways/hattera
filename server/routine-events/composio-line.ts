@@ -11,6 +11,7 @@
 import { WebSocket } from "ws";
 import { z } from "zod";
 
+import { holdCallback } from "../../shared/request-listener.mjs";
 import type { WatchTrouble } from "../../shared/routine-starts.ts";
 import { troubleOf } from "./trouble.ts";
 import { WatchProblem } from "./source.ts";
@@ -159,7 +160,7 @@ export class ComposioLine {
       this.socket = socket;
       socket.on("error", () => this.fail(mine, new WatchProblem("unreachable")));
       socket.on("close", () => this.fail(mine, new WatchProblem("unreachable")));
-      socket.on("message", (data) => { this.message(mine, socket, channel, String(data)).catch((error) => this.fail(mine, troubleOf(error))); });
+      socket.on("message", holdCallback((data) => this.message(mine, socket, channel, String(data)), (error) => this.fail(mine, troubleOf(error))));
     } catch (error) { this.fail(mine, troubleOf(error)); }
   }
 
