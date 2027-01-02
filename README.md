@@ -294,7 +294,7 @@ Use one, or put several in the same team. Each bot can run on a different one.
 - **Morning summary.** A routine reads what came in overnight and has the short version ready when you start.
 - **Second opinion.** Two bots on different providers look at the same plan, text or decision, and you see where they disagree.
 - **Documents and data.** Attach files, ask questions about them, and work with tables, SQL and charts.
-- **Software factory.** A lead splits a feature, builders work in their own copies of the repository, your tests run, another bot reviews, and Hattera merges and tests again. You decide what reaches your main branch. [How it works](docs/architecture/team-work.md)
+- **Software factory.** A lead splits a feature, builders work in their own copies of the repository, your tests run, another bot reviews, and Hattera merges and tests again. You decide what reaches your main branch. The picture at the top is a run like this: built, a bug found, fixed and reviewed again in 3 minutes. [How it works](docs/architecture/team-work.md)
 
 ## Changelog
 
