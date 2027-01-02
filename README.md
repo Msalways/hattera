@@ -57,7 +57,7 @@ flowchart LR
 
 **Steps 2 to 4 are fixed rules in code, with no AI in them.** The same rating, lists and account limits give the same model every time. The lead can ask for another model, but not above that level, and only with a reason.
 
-**38% fewer tokens.** In our test with Claude models, a team with routing used 6.64 million tokens for the same app that took it 10.75 million without. Each piece of work starts in a short chat of its own, so far less is read again. This counts tokens, not the bill. [Figures, prices and method](docs/benchmarks.md)
+**38% fewer tokens.** In our test with Claude models, a team with routing built and changed an app with 6.64 million tokens. Without routing, it took 10.75 million. Each piece of work starts in a short chat of its own, so far less is read again. This counts tokens, not the bill. [Figures, prices and method](docs/benchmarks.md)
 
 **Built for several providers, developed in the open.** Which mix of makers works best is an open question, and [your setup can help answer it](#contributing).
 
