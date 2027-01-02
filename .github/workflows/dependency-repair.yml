@@ -198,15 +198,24 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Discover and rank authenticated free models headlessly
+      - name: Install pinned OpenCode CLI
+        run: npm install --global @opencode/cli@2.7.0
+      - name: Discover and rank public free models without credentials
         id: models
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MODEL_PRIORITY: ${{ vars.OPENCODE_MODEL_PRIORITY }}
           ROUTE: ${{ needs.resolve.outputs.route }}
           RISK: ${{ needs.resolve.outputs.risk }}
           MANUAL_MODEL: ${{ needs.resolve.outputs.manual_model }}
-        run: node control/.github/dependency-repair/models.mjs
+        run: |
+          unset OPENCODE_API_KEY
+          export HOME="$(mktemp -d "$RUNNER_TEMP/opencode-home.XXXXXX")"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache" XDG_STATE_HOME="$HOME/state"
+          export OPENCODE_AVAILABLE_MODELS_FILE="$RUNNER_TEMP/opencode-models.txt"
+          # Discovery runs outside the repository, without account or project config.
+          cd "$(mktemp -d "$RUNNER_TEMP/opencode-discovery.XXXXXX")"
+          timeout 60s opencode models --standalone > "$OPENCODE_AVAILABLE_MODELS_FILE"
+          node "$GITHUB_WORKSPACE/control/.github/dependency-repair/models.mjs"
 
   attempt1:
     needs: [resolve, diagnose, discover]
@@ -225,8 +234,6 @@ jobs:
       check: ${{ needs.resolve.outputs.check }}
       failed: ${{ needs.diagnose.outputs.failed }}
       model: ${{ needs.discover.outputs.model1 }}
-    secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
   attempt2:
     needs: [resolve, diagnose, discover, attempt1]
@@ -245,8 +252,6 @@ jobs:
       check: ${{ needs.resolve.outputs.check }}
       failed: ${{ needs.diagnose.outputs.failed }}
       model: ${{ needs.discover.outputs.model2 }}
-    secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
   attempt3:
     needs: [resolve, diagnose, discover, attempt1, attempt2]
@@ -265,8 +270,6 @@ jobs:
       check: ${{ needs.resolve.outputs.check }}
       failed: ${{ needs.diagnose.outputs.failed }}
       model: ${{ needs.discover.outputs.model3 }}
-    secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
   select:
     needs: [discover, attempt1, attempt2, attempt3]

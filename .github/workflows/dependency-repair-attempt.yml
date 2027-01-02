@@ -30,9 +30,6 @@ on:
       model:
         required: true
         type: string
-    secrets:
-      OPENCODE_API_KEY:
-        required: true
     outputs:
       accepted:
         value: ${{ jobs.finish.outputs.accepted }}
@@ -115,11 +112,17 @@ jobs:
         continue-on-error: true
         working-directory: source
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MODEL: ${{ inputs.model }}
         run: |
-          test -n "$OPENCODE_API_KEY"
-          timeout 12m opencode run --model "$MODEL" "$(cat "$GITHUB_WORKSPACE/control/.github/dependency-repair/prompt.md")" > "$RUNNER_TEMP/agent.log" 2>&1 || {
+          # A clean signed-out profile: no model account or paid fallback.
+          unset OPENCODE_API_KEY
+          export HOME="$(mktemp -d "$RUNNER_TEMP/opencode-home.XXXXXX")"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache" XDG_STATE_HOME="$HOME/state"
+          # Pricing/availability can change between attempts. Fail closed.
+          export OPENCODE_AVAILABLE_MODELS_FILE="$RUNNER_TEMP/opencode-models.txt"
+          (cd "$(mktemp -d "$RUNNER_TEMP/opencode-discovery.XXXXXX")" && timeout 60s opencode models --standalone) > "$OPENCODE_AVAILABLE_MODELS_FILE"
+          node "$GITHUB_WORKSPACE/control/.github/dependency-repair/models.mjs" --assert-eligible "$MODEL"
+          timeout 12m opencode run --standalone --model "$MODEL" "$(cat "$GITHUB_WORKSPACE/control/.github/dependency-repair/prompt.md")" > "$RUNNER_TEMP/agent.log" 2>&1 || {
             echo "Headless model attempt failed (rate limit, timeout, or provider error). Trying the next eligible model if available."
             exit 1
           }

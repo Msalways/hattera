@@ -12,17 +12,19 @@ In Settings → Secrets and variables → Actions, add:
 
 | Secret / variable | Purpose |
 | --- | --- |
-| `OPENCODE_API_KEY` (secret) | Dedicated OpenCode Console credential with Models Read and inference permission. Needed to discover the models available to that workspace. |
 | `DEPENDENCY_REPAIR_TOKEN` (secret) | Fine-grained GitHub PAT scoped only to this repository, Contents read/write and Pull requests read/write. Used only by the isolated publisher. |
 | `OPENCODE_MODEL_PRIORITY` (optional variable) | JSON array of preferred model IDs, e.g. `["opencode/example-model"]`. Use real IDs from your catalog; unavailable or non-free models are ignored. |
 
-Use a dedicated, revocable model key, confirm zero-price availability and set
-a zero spending limit where the provider supports it. The catalog can change;
-a zero-price catalog entry is not a guarantee about future charges or quotas.
+No OpenCode account or API key is required. The public catalog can change;
+free models can be region-limited, rate-limited or withdrawn.
 The router rejects unknown prices, paid models, OpenCode Go subscriptions,
 other connected providers, models without tool calling and undersized context.
-It uses the authenticated OpenCode model-list endpoint, not guessed model
-names. No paid fallback, separate paid web search, or default model selection.
+It uses the public OpenCode model-list endpoint
+(`https://opencode.ai/inference/v1/models`), not guessed model names. Candidates must also appear in the actual signed-out
+`opencode models --standalone` list. Each model is checked again before its
+attempt, then invoked via the official headless CLI using a fresh signed-out
+profile. No paid fallback, separate
+paid web search, or default model selection.
 
 The publisher needs its own credential because a push by the default
 `GITHUB_TOKEN` may not trigger ordinary CI automatically. A repository-scoped
@@ -42,7 +44,7 @@ blocked by repository rules.
 - Manual: Actions → **Dependency repair** → Run workflow on the default
   branch. Select a PR number, Linux check, and routing strategy:
   `auto`, `fast`, `reasoning`, or `manual`. In manual mode enter an exact
-  `opencode/provider-model-id` from your authenticated catalog. GitHub's
+  `opencode/provider-model-id` from the public free catalog. GitHub's
   dropdown is static; the actual model list is discovered when the run starts.
 - Automatic always uses `auto`. A known major upgrade or unknown/grouped
   upgrade prefers reasoning-capable models; fast prefers non-reasoning models;
@@ -55,7 +57,7 @@ blocked by repository rules.
 The baseline and merge-candidate diagnostic jobs run on distinct Linux
 runners, with no model or publisher credentials. The workflow freezes all
 three base/head/merge commit IDs. If the base fails the selected check or cannot
-be prepared, stop without charging model usage. A passing upgrade still gets
+be prepared, stop without model usage. A passing upgrade still gets
 a migration review; a failing one needs a patch that passes independent tests.
 
 For automatic CI failures, the controller selects the failed static preflight
@@ -124,3 +126,6 @@ Tests exercise catalog filtering, routing, PR qualification, patch policy and
 publication against disposable local Git repositories: no real credentials,
 network, live app or user data. A GitHub-hosted end-to-end run with real free
 model availability and the publishing token is still required after merge.
+The public catalog does not guarantee a particular model is available in
+all regions or has spare capacity. Free model providers may use submitted
+code for training; use this workflow only for code you are permitted to share.
