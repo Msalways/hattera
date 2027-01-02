@@ -139,7 +139,7 @@ describe("route_preview text (P1-14)", () => {
       `4 ${ids[3]} ctx? img? tools? think? quota? B`,
       // The entry above the work's level is no candidate at all.
       "Excluded: 1 not-ready.",
-      "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. Work goes above its level only when a run of it failed a check (previous_run), not for a reason, and below normal only when a check or a review will judge it.",
+      "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason. Work goes above its level only when it failed a check twice (previous_run), not for a reason, and below normal only when a check or a review will judge it.",
     ]);
     for (const name of ["work-account", "house-mid", "vendor-a", "no-login", "free", "sub", "$", "cost", "api-key"]) expect(text).not.toContain(name);
   });

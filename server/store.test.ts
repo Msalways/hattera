@@ -921,6 +921,19 @@ describe("Store", () => {
     expect(store.taskByThread(bot.id, bot.threadId)?.usage?.lastTurn?.tokensReported).toBeUndefined();
   });
 
+  it("counts a helper's call in the chat's tokens and cost, and not as a turn", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    store.addTaskUsage(bot.id, bot.threadId, { input: 9, output: 1, costUsd: 0.01, helper: true });
+    expect(store.taskByThread(bot.id, bot.threadId)?.usage).toEqual({ input: 9, output: 1, costUsd: 0.01, turns: 0, cachedInputReported: false });
+    store.addTaskUsage(bot.id, bot.threadId, { input: 100, output: 10, costUsd: 0.5, context: { tokens: 100, window: 1000 } });
+    const turn = store.taskByThread(bot.id, bot.threadId)!.usage!;
+    store.addTaskUsage(bot.id, bot.threadId, { input: 20, output: 2, costUsd: 0.25, helper: true });
+    expect(store.taskByThread(bot.id, bot.threadId)?.usage).toMatchObject({
+      input: 129, output: 13, costUsd: 0.76, turns: 1, lastTurn: turn.lastTurn, context: { tokens: 100, window: 1000 },
+    });
+  });
+
   it("addTaskUsage accumulates settled-turn totals per task and survives a restart", () => {
     const store = new Store(selection);
     const bot = store.createBot();

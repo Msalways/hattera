@@ -76,7 +76,11 @@ the lead that wrote the brief says which reading holds, at any risk.
 
 ## A follow-up starts at its own level
 
-Work that failed a check moves up a level, and its next try stays there. A
+The model that did the work fixes what a check found, once: the same bot, in the
+chat it did the work in (`ownChatOf` in `server/routing/delegate-internal.ts`).
+When its model cannot run, the next at the work's level does it; when that bot has
+no room or that chat cannot take it, it is a new chat. A second failure moves the work up a level, in a new chat,
+and its next try stays there. A
 follow-up starts at the level the lead gives it when the work it follows stands,
 or when the lead calls it easier than before (`asRatedNow` in
 `server/routing/work-so-far.ts`). It counts its own failures from then on. The

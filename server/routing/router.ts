@@ -10,10 +10,13 @@
 // Where work starts (saidStart): the level it was said to be, else its
 // role's, else normal. High-risk work starts at hard at least. A level below
 // normal is used only when something independent will judge the result
-// (RouteProfile.judged), whoever names the entry. A failed check
-// (afterFailures) moves the work once, to the nearest level above that holds
-// an entry which can run it now; with none, to another model beside it, else
-// it stays. The level it reached stays with the work, and a model whose
+// (RouteProfile.judged), whoever names the entry. Work that keeps coming back
+// wrong from the model that would take it starts at the next level above
+// (afterResults). What a
+// first failed check found, the model that did the work fixes (makerFixes). A
+// second one (afterFailures) moves the work once, to the nearest level above
+// that holds an entry which can run it now; with none, to another model beside
+// it, else it stays. The level it reached stays with the work, and a model whose
 // result failed does not get that work again while another can run. While
 // the levels are Hattera's own, a failed check moves nothing.
 //
@@ -49,7 +52,7 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { effectiveModelAuth, type ModelRef, type ObservedAuth } from "./model-auth.ts";
 import { DEFAULT_LEVEL, LEVELS, modelAuthOf, modelPriceOf, perLevel, type EngineCapability, type EngineState, type Level, type MatchCounts, type ModelAuth, type ModelIdentity, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
-import { HIGH_RISK_LEVEL, levelName, levelsFrom } from "./levels.ts";
+import { HIGH_RISK_LEVEL, levelName, levelsFrom, raiseReason, type LevelRaise } from "./levels.ts";
 import type { EntryCounts } from "./match-record.ts";
 import { notKnown, sameModel } from "./model-identity.ts";
 import { NEEDS_YES } from "./usable.ts";
@@ -156,6 +159,10 @@ export interface RouterWorld {
   outcomes?(key: PoolKey, roleId: string): EntryCounts | null;
   /** The same for a role's work at one level, whatever model did it. */
   levelRecord?(roleId: string, level: Level): MatchCounts | null;
+  /** Whether a role's work given at this level keeps coming back wrong from
+   * this model (learned-levels.ts), by what of its last results; null when it
+   * does not. Absent where results change nothing, as for a chat. */
+  learned?(roleId: string, level: Level, key: PoolKey): { misses: number; of: number } | null;
   quota: QuotaHeadroom;
   now: number;
 }
@@ -222,8 +229,13 @@ export interface RouteConstraints {
    * record (match-record.ts), never by the worker's word. `level`: the level
    * its work was at, for an entry that stands in none now. */
   evidence?: { runId: string; failed: PoolKey; identity?: ModelIdentity; level: Level };
-  /** Every model whose result for this same work failed a check. None of them
-   * takes it again while another can. */
+  /** The newest result that failed a check, while the model that made it has
+   * not had its one try at fixing it (work-so-far.ts): that model takes the
+   * fix, at the level it stands in, and the work does not move. Never given
+   * together with `evidence` for the same run. */
+  fix?: { runId: string; failed: PoolKey; identity?: ModelIdentity; level: Level };
+  /** Every other model whose result for this same work failed a check. None of
+   * them takes it again while another can. */
   failed?: readonly { key: PoolKey; identity?: ModelIdentity }[];
   /** The level earlier failed checks took this work to: it stays there until
    * another one. */
@@ -421,6 +433,8 @@ interface Start {
   moved: boolean;
   /** The level's order was changed to leave the model that failed. */
   reordered: boolean;
+  /** What Hattera raised by itself, in order. */
+  raised: LevelRaise[];
 }
 
 /** The level the work is at before any check of it failed. */
@@ -435,7 +449,30 @@ function saidStart(role: RolePolicy, profile: RouteProfile): Start {
     notes.push(profile.highRisk ? `it is high-risk, so it starts at ${levelName(level)}`
       : `no check of the project's and no review by another bot will judge the result, so it starts at ${levelName(level)}`);
   }
-  return { level, floor, notes, moved: false, reordered: false };
+  return { level, floor, notes, moved: false, reordered: false, raised: [] };
+}
+
+/** What checked results change: when such work keeps coming back wrong from the
+ * model that would take it now (the one picked, else the first), it starts at
+ * the nearest level above where that model stands that holds another model
+ * which can run. Work with failed checks of its own follows those, so its first
+ * fix stays with the model that did it.
+ * Nothing moves while the levels are Hattera's own, where the owner chose the
+ * level, nor for Hattera's own small text calls. */
+function afterResults(world: RouterWorld, role: RolePolicy, profile: RouteProfile, constraints: RouteConstraints, start: Start, levels: Record<Level, Found>, may: (level: Level) => boolean, pick: PoolKey | undefined): void {
+  const { evidence, fix, failed, reached } = constraints;
+  if (!world.learned || world.pool.groupsBy !== "owner" || profile.levelBy === "owner" || profile.only || profile.ownWork || evidence || fix || failed?.length || reached) return;
+  const stands = levelsFrom(start.level).filter((level) => !profile.highRisk || may(level)).find((level) => levels[level].ready.length > 0);
+  if (!stands) return;
+  const { entry } = (pick && levels[stands].ready.find((item) => sameKey(item.entry, pick))) ?? levels[stands].ready[0]!;
+  const found = world.learned(role.roleId, start.level, keyOf(entry));
+  const another = (item: Ready) => sameModel(item.entry.identity ?? notKnown("not-recorded"), entry.identity ?? notKnown("not-recorded")) !== "yes";
+  const next = found ? LEVELS.slice(0, at(stands)).reverse().find((level) => levels[level].ready.some(another)) : undefined;
+  if (!found || !next) return;
+  const raise: LevelRaise = { from: start.level, to: next, because: "results", key: keyOf(entry), ...found };
+  start.raised.push(raise);
+  start.notes.push(`${raiseReason(raise)}, so it starts at ${levelName(next)}`);
+  start.level = next;
 }
 
 /** Splits entries into those that can run the work now and those that
@@ -481,7 +518,7 @@ interface Built {
 
 type Found = { ready: Ready[]; excluded: Exclusion[] };
 
-function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, constraints: RouteConstraints): Built {
+function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, constraints: RouteConstraints, pick?: PoolKey): Built {
   const { pool } = world;
   const engines = new Map(world.engines.map((engine) => [engine.instanceId, engine]));
   const byKey = new Map(pool.entries.map((entry) => [keyText(entry), entry]));
@@ -502,9 +539,13 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
     return reviewOrder(world, role, constraints.review, constraints.related ?? [], profile.highRisk === true, levels, loose);
   }
   const start = saidStart(role, profile);
+  afterResults(world, role, profile, constraints, start, levels, highRiskMay(pool, levels), pick);
   afterFailures(pool, start, levels, constraints);
   // High-risk work goes to hard or above, else to normal, and never lower.
   const may = highRiskMay(pool, levels);
+  // Below its floor work goes only when nothing from there up can run it.
+  const floorHolds = LEVELS.slice(0, at(start.floor) + 1).some((level) => levels[level].ready.length > 0);
+  makerFixes(start, levels, constraints.fix, (level) => at(level) <= at(start.floor) || (!floorHolds && (!profile.highRisk || may(level))));
   const order = (profile.only ? [start.level] : levelsFrom(start.level)).filter((level) => !profile.highRisk || may(level));
   const used = order.find((level) => levels[level].ready.length > 0) ?? null;
   // Open to a pick: the work's level and those below it, never below what the
@@ -609,7 +650,7 @@ function reviewOrder(world: RouterWorld, role: RolePolicy, review: NonNullable<R
     notes.push(OPINION[opinion(first)]);
     if (first.entry.olderThan) notes.push("only an older version can run now");
   }
-  const start: Start = { level, floor: LEVELS.at(-1)!, notes, moved: false, reordered: true };
+  const start: Start = { level, floor: LEVELS.at(-1)!, notes, moved: false, reordered: true, raised: [] };
   return { list: listOf(world, role, ready, excluded), ready, start, used: first && first.level !== null ? level : null };
 }
 
@@ -621,7 +662,8 @@ export const checkOf = (related: RelatedRun | undefined, said: Level | undefined
 
 /** What failed checks of this same work change: the level it is at, and that
  * a model whose result failed does not get the work again while another can
- * run. One new failure moves the work to the nearest level above where that
+ * run. A first failure is fixed by the model that did it (makerFixes); a second
+ * one (`evidence`) moves the work to the nearest level above where that
  * model stands that holds an entry which can run it now. With none, the next
  * entry beside it that is known to be another model takes it, else it stays
  * on the model it has. Nothing moves while the levels are Hattera's own. */
@@ -682,6 +724,27 @@ function afterFailures(pool: PoolResponse, start: Start, levels: Record<Level, F
       start.notes.push(others.length ? "another model there takes it" : `none there is known to be another model, so it stays at ${levelName(level)}`);
     }
   }
+}
+
+/** The model that did the work fixes what the check found, once, before a
+ * stronger one is asked: it knows the work, and one finding does not say that
+ * the work is too hard for it. The work keeps its level, whichever level that
+ * model stands in. While it cannot run, or may not (`may`), the next at the
+ * work's level takes the fix. Work now said to be harder goes there. */
+function makerFixes(start: Start, levels: Record<Level, Found>, fix: RouteConstraints["fix"], may: (level: Level) => boolean): void {
+  if (!fix) return;
+  start.level = harder(fix.level, start.level);
+  if (start.level !== fix.level) return;
+  const stands = LEVELS.find((level) => levels[level].ready.some((item) => sameKey(item.entry, fix.failed)));
+  if (!stands || !may(stands)) {
+    start.notes.push(`run ${fix.runId} failed a check, and the model that did it cannot run now, so another fixes it`);
+    return;
+  }
+  const maker = levels[stands].ready.find((item) => sameKey(item.entry, fix.failed))!;
+  for (const level of [stands, fix.level]) levels[level].ready = levels[level].ready.filter((item) => item !== maker);
+  levels[fix.level].ready.unshift(maker);
+  start.reordered = true;
+  start.notes.push(`run ${fix.runId} failed a check, so the model that did it fixes it, once, before the work moves up`);
 }
 
 /** Which entries of each level can do the role's work now, for telling what a
@@ -751,6 +814,9 @@ export interface RouteDecisionDraft {
    * place, naming no model, engine or vendor. Null on a decision from before
    * levels. */
   why: string | null;
+  /** What Hattera raised the level for by itself, in order; absent when it
+   * raised nothing. */
+  raised?: LevelRaise[];
   concerns: RouteConcern[];
   decidedAt: number;
 }
@@ -824,7 +890,7 @@ function whyChosen(pool: PoolResponse, built: Built, chosen: Ready, constraints:
 export function decide(world: RouterWorld, request: DecideRequest): Decided {
   const profile = request.profile ?? {};
   const constraints: RouteConstraints = { ...request.constraints, requesterVendor: request.requesterVendor ?? null };
-  const built = build(world, request.role, profile, constraints);
+  const built = build(world, request.role, profile, constraints, request.pick);
   const { list, ready, start, used } = built;
   const refuse = (code: RouteRefusalCode, error: string): Decided => ({ ok: false, code, error, alternatives: list.candidates.slice(0, MAX_ALTERNATIVES), excluded: list.excluded });
   const { brandFree } = request;
@@ -836,7 +902,14 @@ export function decide(world: RouterWorld, request: DecideRequest): Decided {
     const out = [...list.excluded.filter((excluded) => excluded.code !== "not-placed").map((excluded) => `${name(excluded.key)} (${excluded.code})`), ...(loose ? [`${loose} in no level`] : [])];
     return refuse("no-candidates", `No model can do the ${request.role.roleId} role's work now${out.length ? `: ${out.join(", ")}` : ""}.${limitEnds(world, list.excluded)} The owner can ${(fixes.length ? fixes : [SIGN_IN]).join("; or ")} (Settings, AI, Model routing).`);
   }
-  const pickIndex = request.pick ? ready.findIndex((item) => sameKey(item.entry, request.pick!)) : 0;
+  const reason = request.reason?.trim() || null;
+  const picked = request.pick ? ready.findIndex((item) => sameKey(item.entry, request.pick!)) : 0;
+  // A pick that was right for the easier level the work was given at, and came
+  // with no reason: Hattera raised the level, so it takes the level's first
+  // candidate. Refusing would cost the requester a whole call more.
+  const outgrown = picked > 0 && !reason && start.raised.length > 0 && (ready[picked]!.level === null || at(ready[picked]!.level!) > at(start.level));
+  const pickIndex = outgrown ? 0 : picked;
+  if (outgrown) start.notes.push("the one picked for it stands below that and came with no reason, so the first choice takes it");
   if (pickIndex < 0) {
     const pick = request.pick!;
     const out = list.excluded.find((excluded) => sameKey(excluded.key, pick));
@@ -845,7 +918,7 @@ export function decide(world: RouterWorld, request: DecideRequest): Decided {
     if (level !== null && at(level) > at(start.floor)) {
       return refuse("not-a-candidate", `${name(pick)} is in ${levelName(level)}, below ${levelName(start.floor)}: ${profile.highRisk ? "high-risk work never runs there" : "work runs there only when a check of the project's or a review by another bot will judge the result, and nothing will judge this"}. Pick one of the candidates.`);
     }
-    if (level !== null) return refuse("evidence-required", `${name(pick)} is in ${levelName(level)}, above this work's level (${levelName(start.level)}). Work goes above its level only after a run of it failed a check (delegate again with previous_run), or when the owner changes its level. A reason alone is not enough.`);
+    if (level !== null) return refuse("evidence-required", `${name(pick)} is in ${levelName(level)}, above this work's level (${levelName(start.level)}). Work goes above its level only after it failed a check twice (delegate again with previous_run), or when the owner changes its level. A reason alone is not enough.`);
     return refuse("not-a-candidate", world.pool.entries.some((entry) => sameKey(entry, pick)) ? `${name(pick)} stands in no level, so no work is handed to it; the owner can place it. Pick one of the candidates.` : `${name(pick)} is not in the model pool. Pick one of the candidates.`);
   }
   const chosen = ready[pickIndex]!;
@@ -865,7 +938,6 @@ export function decide(world: RouterWorld, request: DecideRequest): Decided {
   }
   if (start.moved) concerns.push("moved-up");
   if (pickIndex === 0 && used !== start.level) concerns.push("fallback");
-  const reason = request.reason?.trim() || null;
   if (explain.length && !reason) return refuse("reason-required", `A pick other than the first candidate needs a reason: ${explain.join("; ")}.`);
   const { bots: _bots, botsSource: _botsSource, ...policy } = request.role;
   return {
@@ -874,7 +946,7 @@ export function decide(world: RouterWorld, request: DecideRequest): Decided {
       roleId: request.role.roleId, requestedBy: request.requestedBy, profile, constraints, policy, poolVersion: list.poolVersion, quotaSnapshotAt: list.quotaSnapshotAt,
       candidates: list.candidates, excluded: list.excluded, level: start.level,
       chosen: { ...keyOf(chosen.entry), vendor: chosen.entry.vendor, level: chosen.level },
-      chosenBy: pickIndex === 0 ? "router-top" : "lead-override", reason, why: whyChosen(world.pool, built, chosen, constraints, pickIndex > 0), concerns, decidedAt: world.now,
+      chosenBy: pickIndex === 0 ? "router-top" : "lead-override", reason, why: whyChosen(world.pool, built, chosen, constraints, pickIndex > 0), ...(start.raised.length ? { raised: start.raised } : {}), concerns, decidedAt: world.now,
     },
   };
 }

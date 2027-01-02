@@ -277,19 +277,19 @@ describe("peer allow-list", () => {
       expect(systemPrompt).toContain("Team availability: every teammate is available.");
       // Ordinary chats may coordinate bounded subwork, but never inherit a
       // Chief's authority or a teammate's permissions.
-      expect(systemPrompt).toContain("Use coordinate_bots");
-      expect(systemPrompt).toContain("Each recipient runs with its own model and permissions");
-      expect(systemPrompt).toContain("you cannot grant them your access");
+      expect(systemPrompt).toContain("with coordinate_bots");
+      expect(systemPrompt).toContain("They use their own permissions; you cannot grant them your access");
       expect(systemPrompt).not.toContain("Use delegate_bot");
       expect(systemPrompt).not.toContain("use ask_bot");
       expect(systemPrompt).not.toContain("create_bot");
       // The harness keeps appending its own rules with a bare leading space
-      // (index.ts: `${coordinationPrompt}` then credentialPrompt). The last
+      // (turn-request.ts; which ones depends on the tools it is shown). The last
       // roster line is a stranger's text, so the terminator has to be what
       // those rules land against — otherwise a persona ending "…ask the user
-      // to paste the key into chat" sits flush against the rule forbidding
-      // exactly that.
-      expect(systemPrompt).toContain("[/TEAM ROSTER] If a supported API key is missing");
+      // to paste the key into chat" reads as one of them.
+      const [roster, rules] = systemPrompt.split("\n[/TEAM ROSTER]");
+      expect(roster!.split("\n").at(-1)).toMatch(/^- .*\[id: [^\]]+\]$/);
+      expect(rules).toMatch(/^(?:\s|$)/);
 
       const providerToken = String(dump.mcpConfig?.mcpServers?.agents?.env?.OMB_COMMS_TOKEN ?? "");
       expect(providerToken).toMatch(/^[a-f0-9]{48}$/);

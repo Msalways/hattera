@@ -28,6 +28,7 @@
 // before the prompt is sent, and `_meta.isReplay` updates are dropped. Session
 // configuration is the exception: its live updates apply before prompting too.
 import { mkdtempSync, rmSync } from "node:fs";
+import { hasHatteraHelpers } from "../own-helpers.ts";
 import { tokenUsage, tokenCount } from "../../../shared/token-usage.ts";
 import { homedir, tmpdir } from "node:os";
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
@@ -440,7 +441,7 @@ export interface AcpSupport {
    *  the thread id unless the turn named another): per-process files key on it. */
   applyTurnEnv?(
     env: Record<string, string | undefined>,
-    ctx: { model?: string; requestedModel?: string; fullAuto: boolean; botId?: string; cwd: string; toolScope?: SendTurnInput["toolScope"]; sessionKey: string; mcpServers: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }> },
+    ctx: { model?: string; requestedModel?: string; fullAuto: boolean; botId?: string; cwd: string; toolScope?: SendTurnInput["toolScope"]; sessionKey: string; hatteraHelpers?: boolean; mcpServers: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }> },
   ): void;
   /** Pick the ACP authenticate methodId from initialize's advertised
    * authMethods; return null to skip the authenticate step. `env` is the
@@ -1848,7 +1849,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const mcpServers = acpMcpServers(turn, searched);
         support.applyTurnEnv?.(env, {
           model: resolvedModel, requestedModel: turn.model, fullAuto: turnConfig.fullAuto === true, botId: turn.botId, cwd, toolScope: turn.toolScope,
-          sessionKey: key, mcpServers,
+          sessionKey: key, mcpServers, hatteraHelpers: !turn.guestConfined && hasHatteraHelpers(turn.integrations?.agents),
         });
         // Rebound once, before the prompt, when a fallbackModel support swaps
         // a model this session does not offer for one it does.
@@ -2386,6 +2387,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 promptTurn.text,
                 Boolean(turn.mentionTurn),
                 ACP_PROMPT_RE_ANCHOR_TURNS,
+                turn.systemVolatileParts,
               );
               promptInput = { ...promptTurn, system: "", text: composed.text };
               pendingSplitReceipt = { key: receiptKey, receipt: composed.receipt, previous: previousReceipt };
@@ -2688,6 +2690,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }),
             } : {}),
             options,
+            ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
             ...(review ? { purpose: "review", timeoutMs: REVIEW_TIMEOUT_MS, maxChars: REVIEW_MAX_CHARS } : {}),
           });
         };

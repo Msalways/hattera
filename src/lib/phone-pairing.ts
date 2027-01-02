@@ -110,6 +110,12 @@ export function phoneDestinations(entry: ConnectPhoneEntry | null, cloud: CloudP
   return [{ id: "cloud", target: "cloud", subtitleKey: "sidebar.menu.connectPhone.cloudAlwaysOn" }, here];
 }
 
+/** While a phone cannot be connected yet (shared/phone-ready.ts): one line
+ * that says so, and opens the card in Settings that says the same. */
+export function phoneInDevelopment(entry: ConnectPhoneEntry | null): PhoneDestination[] {
+  return entry ? [{ ...entry, id: "here", subtitleKey: "sidebar.menu.connectPhone.inDevelopment" }] : [];
+}
+
 let pending: Promise<PhonePairingAccess> | null = null;
 
 /** Asked once per page load, as Settings → Remote access asks it: a config

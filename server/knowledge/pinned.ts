@@ -24,7 +24,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { inTransaction } from "../routing/transaction.ts";
-import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
+import type { PromptPart } from "../system-prompt.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
 import { entityRef, estimateTokens, factRef, renderFact } from "./pack.ts";
 import { STANDING_RULE } from "./predicates.ts";
@@ -414,7 +414,7 @@ export function withPinnedCore(parts: PromptPart[], core: PinnedCore | null): Pr
     // K-13: the v1 memory tools are hidden after the switch, so the prompt
     // stops naming them (session_search, propose_team_memory).
     if (part.id === "recall") return { ...part, text: "" };
-    if (part.id === "team-memory" && part.text.endsWith(TEAM_MEMORY_PROMPT)) return { ...part, text: part.text.slice(0, -TEAM_MEMORY_PROMPT.length) };
+    if (part.id === "team-memory-rule") return { ...part, text: "" };
     return part;
   });
 }

@@ -1,3 +1,4 @@
+import { codexHasOwnHelpers, hasHatteraHelpers } from "./own-helpers.ts";
 import { codexAllowance } from "./codex-allowance.ts";
 import { codexToolSurfaceArgs } from "./codex-tool-surface.ts";
 // Codex driver — upstream CodexDriver skeleton over agentcal's
@@ -39,11 +40,13 @@ import type {
   SendTurnInput,
   StdioMcpSpec,
   SteerOutcome,
+  TextGenerationOptions,
+  TextGenerationUsage,
 } from "../contracts.ts";
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
-import { inReviewFolder, REVIEW_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
+import { inReviewFolder, PLAIN_TEXT_MAX_CHARS, REVIEW_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
 import { augmentedPath, splitCliString } from "../env-path.ts";
 import { awakeLimit } from "../awake-limit.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
@@ -53,7 +56,7 @@ import { permissionCommand, permissionLaunchCwd } from "./permission-command.ts"
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { codexToolFacts, codexToolResult } from "./tool-facts.ts";
 import { codexDeveloperInstructions, forgetCodexVolatile, syncCodexInstructions } from "./codex-instructions.ts";
-import { volatileContextNote, withContextNote } from "./prompt-split.ts";
+import { changedPartsText, toldParts, volatileContextNote, withContextNote } from "./prompt-split.ts";
 import { chatLimitSetting } from "../context-budget.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { CodexBrowserAuthController, CodexDeviceAuthController } from "./codex-device-auth.ts";
@@ -417,6 +420,9 @@ function declinedFormNote(params: unknown): string {
     : `${what}: it asks for details that cannot be entered here. Nothing was sent.`;
 }
 
+/** Codex's own helpers off. */
+const CODEX_HELPERS_OFF_ARGS = ["-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false"] as const;
+
 /** What a guest-driven turn's app-server starts with: the shell, unified
  * exec and image reads off (codex-cli 0.159.0 `features`), web search too.
  * ChatGPT apps, Codex's own plugins and helper agents too: each can bring
@@ -426,7 +432,7 @@ function declinedFormNote(params: unknown): string {
 export const GUEST_CONFINED_CODEX_ARGS = [
   "-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", "features.view_image=false", "-c", 'web_search="disabled"',
   "-c", "features.apps=false", "-c", "features.plugins=false",
-  "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false",
+  ...CODEX_HELPERS_OFF_ARGS,
   "-c", "features.hooks=false",
 ] as const;
 
@@ -555,8 +561,17 @@ export interface CodexReviewLaunch {
   shellExclusions: readonly string[];
 }
 
-/** One isolated, tool-free review turn on a fresh app-server. */
-function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: AbortSignal): Promise<string> {
+/** What a question may have that a review does not: more time, a longer answer
+ * and its usage reported. */
+interface CodexTextLimits {
+  timeoutMs?: number;
+  maxChars?: number;
+  onUsage?: (usage: Omit<TextGenerationUsage, "model">) => void;
+}
+
+/** One isolated, tool-free turn on a fresh app-server: a review, or a question. */
+function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: AbortSignal, limits: CodexTextLimits = {}): Promise<string> {
+  const maxChars = limits.maxChars ?? REVIEW_MAX_CHARS;
   if (signal?.aborted) return Promise.reject(reviewAborted(CODEX_REVIEW_ENGINE));
   return inReviewFolder(CODEX_REVIEW_ENGINE, (cwd) => new Promise<string>((resolve, reject) => {
     const child = spawnCli(launch.cli, launch.args, { cwd, env: launch.env, stdio: ["pipe", "pipe", "pipe"] });
@@ -567,6 +582,7 @@ function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: Abor
     let finalText = "";
     let streamed = "";
     let lastError = "";
+    let used: Omit<TextGenerationUsage, "model"> | undefined;
     let stderr = "";
     let stdoutBytes = 0;
     let settled = false;
@@ -592,15 +608,16 @@ function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: Abor
       void grace.then(() => killCliTree(child)).then((stopped) => {
         for (const entry of pending.values()) entry.reject(new Error(`${CODEX_REVIEW_ENGINE} review ended`));
         pending.clear();
+        if (used) limits.onUsage?.(used);
         if (!stopped) return reject(new Error(`${CODEX_REVIEW_ENGINE} review process did not stop`));
         if (error) return reject(error);
-        try { resolve(reviewAnswer(finalText || streamed, CODEX_REVIEW_ENGINE)); } catch (refused) { reject(refused as Error); }
+        try { resolve(reviewAnswer(finalText || streamed, CODEX_REVIEW_ENGINE, maxChars)); } catch (refused) { reject(refused as Error); }
       });
     };
     const fail = (message: string, interruptFirst = false) => finish(new Error(`${CODEX_REVIEW_ENGINE} review ${message}`), interruptFirst);
     const onAbort = () => finish(reviewAborted(CODEX_REVIEW_ENGINE));
     signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => fail("timed out"), REVIEW_TIMEOUT_MS);
+    const timer = setTimeout(() => fail("timed out"), limits.timeoutMs ?? REVIEW_TIMEOUT_MS);
     if (typeof timer.unref === "function") timer.unref();
 
     const handle = (msg: any) => {
@@ -636,7 +653,13 @@ function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: Abor
       if (!threadId || p.threadId !== threadId) return;
       if (msg.method === "item/agentMessage/delta" && typeof p.delta === "string") {
         streamed += p.delta;
-        if (streamed.length > REVIEW_MAX_CHARS) fail("answer exceeded its limit");
+        if (streamed.length > maxChars) fail("answer exceeded its limit");
+      } else if (msg.method === "thread/tokenUsage/updated") {
+        // The thread is this one turn's, so its total is the turn's.
+        const total = p.tokenUsage?.total;
+        const counts = total && tokenUsage(total.inputTokens, total.outputTokens);
+        const cached = tokenCount(total?.cachedInputTokens);
+        if (counts) used = { input: counts.input, output: counts.output, ...(cached === undefined ? {} : { cachedInput: cached }) };
       } else if (msg.method === "error" && p.willRetry !== true) {
         const error = p.error && typeof p.error === "object" ? p.error : { message: p.message };
         if (typeof error.message === "string" && error.message) lastError = error.message;
@@ -1265,7 +1288,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // A guest-driven turn (SendTurnInput.guestConfined): no shell and
           // no file reads, whatever the person's own config says (-c wins
           // over config files). The turn also starts with no environment.
-          ...(turn.guestConfined ? GUEST_CONFINED_CODEX_ARGS : []),
+          ...(turn.guestConfined ? GUEST_CONFINED_CODEX_ARGS
+            : hasHatteraHelpers(turn.integrations?.agents) && !codexHasOwnHelpers(env, turn.cwd ?? homedir()) ? CODEX_HELPERS_OFF_ARGS : []),
           // Text from outside (SendTurnInput.outsideText): none of the
           // person's own Codex apps either, as for a review.
           ...(turn.outsideText ? [...CODEX_REVIEW_ARGS, ...CODEX_MEMORY_OFF_ARGS] : [])];
@@ -1291,11 +1315,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // 'schemaValidation'", Codex started the thread without its tools,
           // and every call came back "Tool not found" while Settings → Test
           // listed 100+ tools. The proxy also speaks SSE, which Codex does not.
-          // A plan turn has no tool_search (chatgptPlanCodexArgs): its URL
-          // servers are also searched through the proxy's tool directory.
-          // Own-login and Company turns keep Codex's hosted tool_search, so
-          // their catalog passes through whole.
-          const directory = plan && "url" in server;
+          // Only a turn on Codex's own sign-in, with a model of its own
+          // provider, has its hosted tool_search, so only there the catalog
+          // passes through whole. On a plan (chatgptPlanCodexArgs), another
+          // provider's model and a company's own address, where it
+          // was seen to list all of a server's tools, a URL server is
+          // searched through the proxy's tool directory.
+          const directory = !chatgptTurn && "url" in server;
           if (!gated && !("url" in server)) return server;
           // One Hattera cannot mount is left out, unless it was selected.
           if (turn.toolScope === undefined && !mcpStdioServer(server)) return null;
@@ -2478,7 +2504,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           startedModel = typeof started?.model === "string" && started.model ? started.model : null;
         }
         if (!codexThreadId) throw new Error("Codex did not return a native thread id");
-        const { deliverVolatile, hadVolatile, commitVolatile } = await syncCodexInstructions(
+        const { deliverVolatile, hadVolatile, told, commitVolatile } = await syncCodexInstructions(
           threadId,
           codexThreadId,
           developerInstructions,
@@ -2486,6 +2512,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           resumedNativeThread,
           request,
           Boolean(turn.mentionTurn),
+          promptSplit && turn.systemVolatileParts ? toldParts(turn.systemVolatileParts) : undefined,
         );
         // A changed volatile half rides the next user input as a labelled
         // context block. It never touches the developer slot, so an
@@ -2493,7 +2520,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // copy of the prompt to history nor re-uploads the conversation.
         if (deliverVolatile) {
           promptText = withContextNote(
-            volatileContextNote(promptSplit ? turn.systemVolatile ?? "" : "", hadVolatile),
+            (promptSplit ? changedPartsText(turn.systemVolatileParts, told, Boolean(turn.mentionTurn)) : null)
+              ?? volatileContextNote(promptSplit ? turn.systemVolatile ?? "" : "", hadVolatile),
             promptText,
           );
         }
@@ -2594,7 +2622,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   /** Reviews in flight; sign-out and dispose wait for their processes. */
   const reviews = new Set<{ stop: AbortController; done: Promise<unknown> }>();
   const stopReviews = () => Promise.all([...reviews].map((review) => { review.stop.abort(); return review.done; }));
-  const reviewPermission = async (prompt: string, signal?: AbortSignal): Promise<string> => {
+  const reviewPermission = (prompt: string, signal?: AbortSignal): Promise<string> => isolatedText(prompt, signal);
+  const plainText = (prompt: string, options: TextGenerationOptions = {}): Promise<string> => isolatedText(prompt, options.signal, options);
+  const isolatedText = async (prompt: string, signal?: AbortSignal, question?: TextGenerationOptions): Promise<string> => {
     if (signal?.aborted) throw reviewAborted(CODEX_REVIEW_ENGINE);
     if (startupModelRefresh) await startupModelRefresh;
     const generation = planGeneration;
@@ -2610,7 +2640,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       await refreshModels();
       assertCurrent();
     }
-    const model = reviewModel(models);
+    const model = question?.model ?? reviewModel(models);
     if (planAuth) {
       if (!model || !models.options.some((option) => option.id === model)) throw new Error(PLAN_MODEL_UNAVAILABLE);
       mkdirSync(join(planDirectory, "codex"), { recursive: true, mode: 0o700 });
@@ -2633,7 +2663,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       model: selection.model || null,
       modelProvider: selection.modelProvider,
       shellExclusions: plan ? ["OPENMAUSBOT_CHATGPT_TOKEN"] : [],
-    }, prompt, stop.signal);
+    }, prompt, stop.signal, question ? {
+      maxChars: PLAIN_TEXT_MAX_CHARS,
+      ...(question.timeoutMs ? { timeoutMs: question.timeoutMs } : {}),
+      ...(question.onUsage ? { onUsage: (usage) => question.onUsage!({ model, ...usage }) } : {}),
+    } : {});
     const review = { stop, done: done.catch(() => undefined) };
     reviews.add(review);
     try {
@@ -2758,6 +2792,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     snapshot,
     usesOwnSignIn: (model) => !ownLogin || onOfficialProvider(model),
     reviewPermission,
+    plainText,
     adapter: {
       provider: DRIVER_KIND,
       capabilities: {
@@ -2786,8 +2821,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         composioMcp: true,
         agentsMcp: true,
       customMcp: true,
-        // Its hosted tool_search, which a ChatGPT plan turn has not.
-        searchesTools: !plan,
+        // Its hosted tool_search, which only its own provider's models on its
+        // own sign-in are known to have.
+        searchesTools: (model) => ownLogin && onOfficialProvider(model),
         phoneMcp: true,
         browserMcp: true,
         dataMcp: true,

@@ -1,5 +1,6 @@
 import type { Assertion } from "../types.ts";
 import type { WorldSnapshot } from "./snapshot.ts";
+import { CHANGED_PARTS_NOTE } from "../../server/drivers/prompt-split.ts";
 import { TURN_CLOCK_LEAD } from "../../server/turn-clock.ts";
 
 /** Pure scorers: each assertion is evaluated against the world snapshot
@@ -33,9 +34,12 @@ function volatileInstructions(prompt: string, messages: WorldSnapshot["threads"]
     const content = envelope?.message?.content;
     if (envelope?.type !== "user" || envelope.message?.role !== "user" || typeof content !== "string") return "";
     if (messages.some(message => message.role === "user" && message.text === content)) return "";
-    const prefix = "<system-reminder>\nThis part of your instructions changed since this session started. It replaces the earlier copy:\n\n";
-    if (!content.startsWith(prefix)) return "";
     const closing = "\n</system-reminder>";
+    const prefix = [
+      "This part of your instructions changed since this session started. It replaces the earlier copy:",
+      CHANGED_PARTS_NOTE,
+    ].map(lead => `<system-reminder>\n${lead}\n\n`).find(lead => content.startsWith(lead));
+    if (!prefix) return "";
     const end = content.indexOf(closing, prefix.length);
     if (end === -1) return "";
     const suffix = withoutLeadingTurnClock(content.slice(end + closing.length));

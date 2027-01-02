@@ -197,6 +197,8 @@ describe("a bot's connections whose tools are too many together", () => {
     const given = await opened();
     expect(marked(await gateway.listed(ada, given))).toEqual(["notes"]);
     expect(marked(await gateway.listed(ada, given, (server, name) => server === "mail" || name === "notes_1"))).toEqual([]);
+    // What Hattera itself shows this bot takes from the same limit.
+    expect(marked(await gateway.listed(ada, given, () => true, { tools: 30, chars: 30_000 }))).toEqual(["mail", "notes"]);
   });
 
   it("do not hold the turn for one that does not say its tools", async () => {

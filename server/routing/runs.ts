@@ -21,10 +21,10 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
-import type { CheckState } from "../../shared/check-state.ts";
+import { unsettledOwnChecks, type CheckState } from "../../shared/check-state.ts";
 import type { AssurancePolicy, ModelIdentity } from "../../shared/routing.ts";
 import type { ActualModel } from "./actual-model.ts";
-import { parseAssurance } from "./assurance.ts";
+import { judgedTests, parseAssurance, seenInChange, type ChangedTests } from "./assurance.ts";
 import { reviewedByAnother } from "./makers.ts";
 import { readIdentity } from "./model-identity.ts";
 import type { DelegateBrief } from "./delegate.ts";
@@ -208,6 +208,9 @@ export interface Run {
   brief: RunBrief | null;
   /** The delivered run this run fixes (0084), or null. */
   fixesRunId: string | null;
+  /** The lead reads this work itself (0115): due, sent back by it, or approved
+   * where it had to say so (assurance.ts testsToRead). */
+  leadRead: LeadRead | null;
   /** The low-risk sampling decision (D6, 0084), taken once when the run
    * settled at low risk with a lasting result: the rate then in force and
    * whether it was drawn. Null when none was taken. */
@@ -215,6 +218,8 @@ export interface Run {
   /** The owner marked the delivered result wrong (0084), or null. */
   markedWrong: { reason: string; at: number } | null;
 }
+
+export type LeadRead = "due" | "sent_back" | "approved";
 
 /** A low-risk sampling decision as a run keeps it. */
 export interface RunSample {
@@ -357,9 +362,17 @@ export interface RunStore {
   /** Records the run's low-risk sampling decision (D6), once: a second
    * call leaves the first decision as it is and returns it. */
   recordSample(id: string, sample: RunSample): RunSample;
+  /** The lead is to read this work, or had it done again (0115). */
+  setLeadRead(id: string, state: LeadRead): void;
   /** Whether a review of the run's work passed that another bot than its
    * makers did (0110): the one answer for work that changed its own checks. */
-  reviewedByAnother(run: Pick<Run, "id" | "reviewState">): boolean;
+  reviewedByAnother(run: Run): boolean;
+  /** The changed checks the lead's word is about, whoever asks: the merge, the
+   * lead's own call, the reports and the owner's list. All that the result and
+   * its latest merge show. Null when its word settles nothing: it is not the
+   * reader, the work was marked wrong, nothing is open, or the change does not
+   * show all of it (assurance.ts seenInChange). */
+  leadJudges(run: Run): ChangedTests | null;
   /** Whether the run's work changed the checks it started with (risk.ts
    * changedChecks), as its result or a merge of it showed. */
   changedChecks(run: Pick<Run, "id" | "result" | "workspaceId">): ChangedChecks | null;
@@ -489,6 +502,7 @@ export interface RunRow {
   fixes_run_id?: string | null;
   sample_rate?: number | null;
   sampled?: number | null;
+  lead_read?: LeadRead | null;
   wrong_reason?: string | null;
   wrong_at?: number | null;
 }
@@ -546,6 +560,7 @@ export function toRun(row: RunRow): Run {
     brief: row.brief_json == null ? null : JSON.parse(row.brief_json) as RunBrief,
     // Absent before 0084: no fix, no sampling decision, not marked wrong.
     fixesRunId: row.fixes_run_id ?? null,
+    leadRead: row.lead_read ?? null,
     sample: row.sample_rate == null || row.sampled == null ? null : { rate: Number(row.sample_rate), sampled: Number(row.sampled) === 1 },
     markedWrong: row.wrong_reason == null || row.wrong_at == null ? null : { reason: row.wrong_reason, at: Number(row.wrong_at) },
   };
@@ -774,6 +789,23 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     return previous;
   }
 
+  /** The states that say the run changed the checks it started with: its
+   * result's, then its latest merge's. */
+  function unsettledStates(run: Pick<Run, "id" | "result" | "workspaceId">): CheckState[] {
+    const own = (run.result as { checkState?: CheckState } | null)?.checkState ?? null;
+    // A merge keeps a round for the run in the integration workspace.
+    const merge = db.prepare("SELECT state_json FROM check_rounds WHERE run_id = ? AND workspace_id IS NOT ? ORDER BY rowid DESC LIMIT 1").get(run.id, run.workspaceId) as { state_json: string } | undefined;
+    const merged = merge ? JSON.parse(merge.state_json) as CheckState : null;
+    return [own, merged].filter((state): state is CheckState => changedChecks(state) !== null);
+  }
+
+  /** The lead said that the tests it has to judge now are right: these, on
+   * this commit (review-chain.ts leadApproves). */
+  function leadSaid(run: Run): boolean {
+    const judged = run.leadRead === "approved" ? store.leadJudges(run) : null;
+    return judged !== null && db.prepare("SELECT 1 FROM review_answers WHERE finding_id IS NULL AND kind = 'accepted' AND run_id = ? AND evidence = ? LIMIT 1").get(run.id, judgedTests(run, judged)) !== undefined;
+  }
+
   const store: RunStore = {
     segments,
     checkRounds,
@@ -847,7 +879,8 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
           requested: next.requested,
           selectionSource: next.selectionSource,
           ...(previous.parentRunId ? { parentRunId: previous.parentRunId } : {}),
-          ...(previous.botId ? { botId: previous.botId } : {}),
+          // One that waits for a role's bot has none until it starts.
+          ...(previous.botId && !(next.unassigned && previous.roleId) ? { botId: previous.botId } : {}),
           ...(previous.roleId ? { roleId: previous.roleId } : {}),
           ...(threadId ? { threadId } : {}),
           ...(sessionKey ? { sessionKey } : {}),
@@ -902,6 +935,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       });
     },
     atomic: (work) => inTransaction(db, work),
+    setLeadRead(id, state) {
+      inTransaction(db, () => {
+        db.prepare("UPDATE runs SET lead_read = ?, updated_at = ? WHERE id = ?").run(state, now(), id);
+        announce(id);
+      });
+    },
     recordSample(id, sample) {
       if (!Number.isFinite(sample.rate) || sample.rate < 0 || sample.rate > 1) throw new Error("A sampling rate is a share from 0 to 1.");
       return inTransaction(db, () => {
@@ -920,14 +959,16 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         return announce(id);
       });
     },
-    reviewedByAnother: (run) => reviewedByAnother(db, store, run),
-    changedChecks(run) {
-      const own = changedChecks((run.result as { checkState?: CheckState } | null)?.checkState);
-      if (own !== null) return own;
-      // A merge keeps a round for the run in the integration workspace.
-      const merge = db.prepare("SELECT state_json FROM check_rounds WHERE run_id = ? AND workspace_id IS NOT ? ORDER BY rowid DESC LIMIT 1").get(run.id, run.workspaceId) as { state_json: string } | undefined;
-      return merge ? changedChecks(JSON.parse(merge.state_json) as CheckState) : null;
+    reviewedByAnother: (run) => reviewedByAnother(db, store, run) || leadSaid(run),
+    leadJudges(run) {
+      if ((run.leadRead !== "due" && run.leadRead !== "approved") || run.markedWrong !== null) return null;
+      const states = unsettledStates(run);
+      const own = states.map((state) => unsettledOwnChecks(state)!);
+      if (!own.length || !own.every(seenInChange)) return null;
+      const files = [...new Map(own.flatMap((one) => one.files).map((file) => [file.path, file])).values()];
+      return { failed: states.some((state) => state.kind === "start_checks_failed"), ownChecks: { count: files.length, files } };
     },
+    changedChecks: (run) => changedChecks(unsettledStates(run)[0]),
     noteMerged(id, into) {
       db.prepare("UPDATE runs SET merged_at = ?, merged_into = ? WHERE id = ?").run(into === null ? null : now(), into, id);
     },

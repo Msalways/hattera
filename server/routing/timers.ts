@@ -34,7 +34,8 @@ import { inTransaction } from "./transaction.ts";
 // table's CHECK by migration 0070. review_recheck: a review chain that waits
 // tries to start its review again (review-chain.ts, 0082).
 // review_wait_deadline: a sampled chain's wait for the owner reaches its
-// end (review-chain.ts SAMPLE_OWNER_WAIT_MS, 0086). old_records: the daily
+// end (review-chain.ts SAMPLE_OWNER_WAIT_MS, 0086), or the lead's time to
+// judge work it reads (LEAD_READS_MS; its ref starts with lead_read:). old_records: the daily
 // clearing of what is too old to keep; the ref says which (old-records.ts, 0108).
 const OF_THE_SPINE = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "workspace_janitor", "evidence_prune", "review_recheck", "review_wait_deadline"] as const;
 export const TIMER_KINDS = [...OF_THE_SPINE, "outbox_retry", "backup", "old_records"] as const;

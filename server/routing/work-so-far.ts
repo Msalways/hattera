@@ -9,6 +9,7 @@ import { DEFAULT_LEVEL, isLevel, LEVELS, type Level, type PoolKey } from "../../
 import { deliveredWork } from "./assurance.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { failedACheck, onlyUnclear, readMatchFacts } from "./match-record.ts";
+import { sameModel } from "./model-identity.ts";
 import type { RouteConstraints, RouteProfile } from "./router.ts";
 import type { Run, RunStore } from "./runs.ts";
 import type { RoutingSpine } from "./spine.ts";
@@ -22,8 +23,16 @@ const evidenceOf = (run: Pick<Run, "id" | "requested" | "modelIdentity">, level:
 const failedModelOf = (run: Pick<Run, "requested" | "modelIdentity">): NonNullable<RouteConstraints["failed"]>[number] =>
   ({ key: keyOfRun(run), ...(run.modelIdentity.known ? { identity: run.modelIdentity } : {}) });
 
-/** What the router is told of earlier runs of the same work. */
-export interface WorkSoFar extends Pick<RouteConstraints, "evidence" | "failed" | "reached"> {
+/** Whether two runs were chosen for one model, on whichever account. */
+const oneModel = (a: Run, b: Run): boolean => {
+  const [one, other] = [keyOfRun(a), keyOfRun(b)];
+  return (one.instanceId === other.instanceId && one.model === other.model && one.variant === other.variant) || sameModel(a.modelIdentity, b.modelIdentity) === "yes";
+};
+
+/** What the router is told of earlier runs of the same work. The model whose
+ * result failed gets one try at fixing it (`fix`); a second failure is
+ * `evidence` that the work needs a stronger one. */
+export interface WorkSoFar extends Pick<RouteConstraints, "evidence" | "fix" | "failed" | "reached"> {
   /** The owner's own word on how hard the work is. It replaces what the
    * requester says, and the level that failures before it led to. */
   ownerLevel?: Level;
@@ -98,10 +107,10 @@ export const asSaidBefore = (profile: RouteProfile, said: WorkSoFar["said"]): Ro
  * said to be as hard as before, takes over all of it. The owner's word stands
  * either way. */
 export function asRatedNow(soFar: WorkSoFar, level: Level | undefined): Omit<WorkSoFar, "stands"> & Pick<RouteConstraints, "anew"> {
-  const { stands, evidence, failed, reached, ...rest } = soFar;
+  const { stands, evidence, fix, failed, reached, ...rest } = soFar;
   const easier = level !== undefined && soFar.said?.level !== undefined && strength(level) > strength(soFar.said.level);
-  const own = level !== undefined && !soFar.ownerLevel && (easier || stands === true) && (evidence !== undefined || failed !== undefined || reached !== undefined);
-  return own ? { ...rest, anew: true } : { ...rest, ...(evidence ? { evidence } : {}), ...(failed ? { failed } : {}), ...(reached ? { reached } : {}) };
+  const own = level !== undefined && !soFar.ownerLevel && (easier || stands === true) && (evidence !== undefined || fix !== undefined || failed !== undefined || reached !== undefined);
+  return own ? { ...rest, anew: true } : { ...rest, ...(evidence ? { evidence } : {}), ...(fix ? { fix } : {}), ...(failed ? { failed } : {}), ...(reached ? { reached } : {}) };
 }
 
 /** What setting a level does to this run's work now (shared/routing.ts
@@ -142,16 +151,19 @@ export function setOwnerLevel(spine: Stores & Pick<RoutingSpine, "chains">, runI
 
 /** What the checks of this work say so far, by the outcome record and never
  * by a worker's word: the newest failure that has not moved the work yet, by
- * the run that failed it; every model that failed one; and the level earlier
+ * the run that failed it, and whether its model may still fix it; every model
+ * that failed one and is not to try again; and the level earlier
  * failures took the work to, which a run that ended for another reason does
- * not lose. */
-export function workSoFar(spine: Stores, run: Run): WorkSoFar {
+ * not lose. `sentBackNow`: its lead, who was its reader, asks for it again
+ * because it is not what was asked; that counts like any check it failed. */
+export function workSoFar(spine: Stores, asked: Run, sentBackNow = false): WorkSoFar {
+  const run = sentBackNow ? { ...asked, leadRead: "sent_back" as const } : asked;
   const facts = readMatchFacts(spine.hdb.db);
   // A check that says only that the brief can be read two ways is no failure of
   // the work: a stronger model reads the same line.
   const sentBack = spine.hdb.db.prepare(`SELECT 1 FROM review_runs v WHERE v.reviewed_run_id = ? AND v.step = 'review' AND v.outcome IN ('rework', 'blocked')
     AND NOT ${onlyUnclear("f.review_run_id = v.run_id")} LIMIT 1`);
-  const all = sameWork(spine, run).map((one) => ({ run: one, decision: one.routeDecisionId ? spine.routeDecisions.get(one.routeDecisionId) : null }));
+  const all = sameWork(spine, run).map((one) => (one.id === run.id ? run : one)).map((one) => ({ run: one, decision: one.routeDecisionId ? spine.routeDecisions.get(one.routeDecisionId) : null }));
   // From the newest follow-up the lead rated on its own.
   const own = all.findLast(({ decision }) => decision?.constraints.anew)?.run.routeDecisionId;
   const work = own ? all.slice(all.findIndex((item) => item.run.routeDecisionId === own)) : all;
@@ -162,14 +174,27 @@ export function workSoFar(spine: Stores, run: Run): WorkSoFar {
   const moved = work.filter(since).filter(({ decision }) => decision?.constraints.evidence?.failed || decision?.constraints.reached).map(levelOf);
   const reached = moved.sort((a, b) => strength(a) - strength(b))[0];
   const failures = work.filter((item) => failedACheck(item.run, facts, sentBack.get(item.run.id) !== undefined));
-  // One that failed below the level the work has reached has moved it already.
-  const newest = failures.filter(since).filter((item) => reached === undefined || strength(levelOf(item)) <= strength(reached)).at(-1);
+  const stood = (item: (typeof work)[number]) => item.run.status === "succeeded" && item.run.reviewState !== "pending" && item.run.reviewState !== "blocked"
+    && deliveredWork(item.run.result as DelegatedResult | null) && !failures.includes(item);
   const last = work.at(-1);
-  const stands = last !== undefined && last.run.status === "succeeded" && last.run.reviewState !== "pending" && last.run.reviewState !== "blocked" && deliveredWork(last.run.result as DelegatedResult | null) && !failures.includes(last);
+  const stands = last !== undefined && stood(last);
+  // What failed before work that stands is settled: what follows counts its own.
+  const open = work.slice(work.findLastIndex(stood) + 1);
+  // One that failed below the level the work has reached has moved it already.
+  const newest = failures.filter((item) => since(item) && open.includes(item) && (reached === undefined || strength(levelOf(item)) <= strength(reached))).at(-1);
+  // The first failure since the work last moved: the model that did it fixes
+  // it. The second, whoever made that fix, moves the work. A run that goes on
+  // from the one that moved it carries the same evidence.
+  const movedBy = work.findLast(({ decision }) => decision?.constraints.evidence?.failed)?.decision?.constraints.evidence?.runId;
+  const here = movedBy === undefined ? work : work.slice(work.findIndex(({ decision }) => decision?.constraints.evidence?.runId === movedBy));
+  const fixes = newest !== undefined && failures.filter((item) => since(item) && open.includes(item) && here.includes(item)).length === 1;
+  // A model may try again when it fixes its own work, or did so before.
+  const mayTry = (item: (typeof work)[number]) => (fixes && oneModel(item.run, newest.run)) || work.slice(work.indexOf(item) + 1).some((later) => stood(later) && oneModel(later.run, item.run));
+  const others = failures.filter((item) => !mayTry(item));
   const said = all.map(({ decision }) => decision?.profile).filter((profile) => profile?.level && profile.levelBy !== "owner").at(-1);
   return {
-    ...(newest ? { evidence: evidenceOf(newest.run, levelOf(newest)) } : {}),
-    ...(failures.length ? { failed: failures.map((item) => failedModelOf(item.run)) } : {}),
+    ...(newest ? { [fixes ? "fix" : "evidence"]: evidenceOf(newest.run, levelOf(newest)) } : {}),
+    ...(others.length ? { failed: others.map((item) => failedModelOf(item.run)) } : {}),
     ...(reached ? { reached } : {}),
     ...(owner ? { ownerLevel: owner.level } : {}),
     ...(said?.level ? { said: { level: said.level, ...(said.levelReason ? { levelReason: said.levelReason } : {}) } } : {}),

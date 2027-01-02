@@ -209,14 +209,15 @@ Requirements: Docker with Compose, a DNS name pointing at the machine, and
 ports 80/443 open.
 
 ```sh
-git clone https://github.com/milind-soni/OpenMausBot && cd OpenMausBot/deploy
+git clone https://github.com/Msalways/hattera && cd hattera/deploy
 cp .env.example .env            # set DOMAIN
-docker compose pull omb && docker compose up -d
+docker compose up -d --build
 ```
 
-That uses the image CI publishes on every `main` push
-(`ghcr.io/msalways/hattera`, tagged `latest`, `sha-…` and `v…`).
-To build from your checkout instead: `docker compose up -d --build`.
+That builds the image from your checkout. To use a published one instead
+(`ghcr.io/msalways/hattera`, tagged `latest`, `sha-…` and `v…`), run
+`docker compose pull omb && docker compose up -d`. It can be older than the
+newest release, so look at its date first.
 
 Sign in with the configured GitHub account. If GitHub is not configured, the
 server writes a one-time setup code to its log while no owner device is
@@ -266,7 +267,7 @@ Requirements: Node 24+, pnpm, and at least one agent CLI installed and
 signed in on the server.
 
 ```sh
-git clone https://github.com/milind-soni/OpenMausBot && cd OpenMausBot
+git clone https://github.com/Msalways/hattera && cd hattera
 pnpm install
 
 # choose where data lives and start the server
@@ -1052,7 +1053,7 @@ Verification: [external runtime fixture](verification/external-runtime.md).
 
 For the npm service, [install the chosen new version](deploy-vps.md#update)
 as the service user while the server is stopped, then start it again.
-For a foreground invocation, `npx --yes openmausbot@X.Y.Z serve --tunnel`
+For a foreground invocation, `npx --yes hattera@X.Y.Z serve --tunnel`
 selects a particular published release; replace `X.Y.Z` with that version.
 
 ```sh

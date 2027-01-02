@@ -233,6 +233,12 @@ beforeEach(async () => {
         findings: { reviews: 2, findings: 1, blocking: 1, minor: 0, breaksBrief: 0, breaksFixedByAnswer: 0, fates: { open: 0, fixed: 1, disputed: 0, acceptedOpen: 0 }, perReview: 0.5 },
         spend: { turns: 3, input: 2_000, output: 220, cachedInput: 0, costUsd: 0.875, unpricedTurns: 0 },
       },
+      leadRead: {
+        decided: 7, sampled: 2, sentBack: 1, byRate: [], skipped: 0,
+        ends: { chains: 2, pending: 0, passed: 2, blocked: 0, unreviewed: 0, acceptedByLead: 0, acceptedByOwner: 0 },
+        findings: { reviews: 2, findings: 1, blocking: 0, minor: 1, breaksBrief: 0, breaksFixedByAnswer: 0, fates: { open: 1, fixed: 0, disputed: 0, acceptedOpen: 0 }, perReview: 0.5 },
+        spend: { turns: 2, input: 0, output: 0, cachedInput: 0, costUsd: 0, unpricedTurns: 0 },
+      },
     },
   };
   health = { ...HEALTH_OK };
@@ -425,6 +431,7 @@ describe("Model routing settings", () => {
     expect(cells("assurance-escapes")).toEqual([["low", "4", "1", "0", "1", "25.0%"], ["normal", "3", "0", "0", "0", "0.0%"], ["high", "2", "2", "2", "1", "100.0%"]]);
     const sampling = q("[data-report-sampling]")!;
     expect(sampling.textContent).toContain("3 low-risk results decided in this window, 1 sampled.");
+    expect(q("[data-report-lead-read]")!.textContent).toContain("5 results, 1 sent back by the lead");
     expect(sampling.textContent).toContain("Sampled reviews: 1, 1 findings (1 blocking); fixed 1, disputed 0, accepted open 0, open 0.");
     expect(q("[data-report-sampling-skipped]")!.textContent).toBe("Skipped samples (no reviewer): 1, ended unreviewed after waiting 24 hours for you.");
     expect(q<HTMLSelectElement>("[data-report-sampling-rate]")!.value).toBe("0.1");

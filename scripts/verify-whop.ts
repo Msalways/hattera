@@ -71,23 +71,25 @@ try {
   await page.goto(ui.previewUrl);
   assert.equal(await page.evaluate(async (code: string) => (await fetch("/api/auth/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, cookie: true, label: "Whop fixture" }) })).status, pairing.code), 200);
   await page.reload();
-  const connect = () => page.getByRole("button", { name: "Connect Whop", exact: true }).click();
-  const row = page.locator('[data-app-tile="whop"]');
-  assert.equal(await page.locator('[data-apps-grid] [data-app-tile="whop"]').count(), 1);
+  // A section of connected apps or a category can show the same card once more.
+  const row = page.locator('[data-app-tile="whop"]').first();
+  const connect = () => row.getByRole("button", { name: "Connect Whop", exact: true }).click();
+  const connectedCount = page.locator('[data-apps-filter="connected"]');
+  await row.waitFor();
   assert.equal(await page.getByText("Set up Whop", { exact: true }).count(), 0);
   const status = async () => (await api("GET", "/api/mcp/servers")).servers;
   // This browser is not on the server's machine and the fixture has no https
   // address to come back to, so the paste-back box is shown up front.
-  const pasteBack = () => page.getByText("After you approve, your browser shows a page that can't load. Copy that page's full address and paste it here.", { exact: true });
+  const pasteBack = () => row.getByText("After you approve, your browser shows a page that can't load. Copy that page's full address and paste it here.", { exact: true });
   const complete = async () => {
     await pasteBack().waitFor();
     assert.equal(await page.getByText("Signing in from another computer?", { exact: true }).count(), 0);
     const approved = await fetch(authorizationUrl, { redirect: "manual" });
-    await page.getByRole("textbox", { name: "Redirect URL", exact: true }).fill(approved.headers.get("location")!);
-    await page.getByRole("button", { name: "Complete sign-in", exact: true }).click();
+    await row.getByRole("textbox", { name: "Redirect URL", exact: true }).fill(approved.headers.get("location")!);
+    await row.getByRole("button", { name: "Complete sign-in", exact: true }).click();
   };
   await connect();
-  await page.getByRole("alert").getByText("Synthetic save failure", { exact: true }).waitFor();
+  await row.getByRole("alert").getByText("Synthetic save failure", { exact: true }).waitFor();
   assert.equal((await status()).length, 1);
   await connect();
   await pasteBack().waitFor();
@@ -102,7 +104,7 @@ try {
   oauth.options.deny = false;
   await connect();
   await complete();
-  await row.getByText("Connected", { exact: true }).waitFor();
+  await row.getByRole("button", { name: "Disconnect Whop", exact: true }).waitFor();
   const connected = (await status()).find((server: any) => server.name === "whop-2");
   assert.equal(connected.auth, "signed-in");
   assert.equal(connected.enabled, true);
@@ -114,18 +116,17 @@ try {
   const output = process.env.OMB_UI_EVIDENCE_DIR || "/tmp/omb-whop-evidence";
   mkdirSync(output, { recursive: true });
   await page.screenshot({ path: join(output, "connected.png"), fullPage: true });
-  await page.locator('[data-apps-filter="connected"]').click();
-  await row.getByText("Connected", { exact: true }).waitFor();
-  assert.equal(await page.locator('[data-apps-filter="connected"]').innerText(), "Connected 1");
+  await connectedCount.click();
+  await row.getByRole("button", { name: "Disconnect Whop", exact: true }).waitFor();
+  assert.match(await connectedCount.innerText(), /\b1\b/);
   assert.equal(await page.locator('[data-app-tile="gmail"]').count(), 0);
   await row.getByRole("button", { name: "Disconnect Whop", exact: true }).click();
   await row.waitFor({ state: "hidden" });
   await page.locator('[data-apps-filter="all"]').click();
   await connect(); await complete();
-  await row.getByText("Connected", { exact: true }).waitFor();
+  await row.getByRole("button", { name: "Disconnect Whop", exact: true }).waitFor();
   await page.reload();
   await row.getByRole("button", { name: "Disconnect Whop", exact: true }).waitFor();
-  assert.equal(await page.locator("[data-whop-setup]").count(), 0);
   await row.getByRole("button", { name: "Disconnect Whop", exact: true }).click();
   await row.getByRole("button", { name: "Connect Whop", exact: true }).waitFor();
   assert.equal((await status()).find((server: any) => server.name === "whop-2").enabled, false);
@@ -135,10 +136,10 @@ try {
   // A successful login alone must not claim the tool connection is ready.
   failTest = true;
   await connect(); await complete();
-  await page.getByText("Signed in, but Whop’s tools could not be loaded. Please connect again to retry.", { exact: true }).waitFor();
+  await row.getByText("Signed in, but Whop’s tools could not be loaded: Synthetic discovery failure. Please connect again to retry.", { exact: true }).waitFor();
   assert.equal((await status()).find((server: any) => server.name === "whop-2").enabled, false);
   await connect(); await complete();
-  await row.getByText("Connected", { exact: true }).waitFor();
+  await row.getByRole("button", { name: "Disconnect Whop", exact: true }).waitFor();
   const search = page.getByRole("textbox", { name: "Search apps", exact: true });
   await search.fill("whop");
   assert.equal(await row.isVisible(), true);

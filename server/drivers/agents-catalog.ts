@@ -13,11 +13,16 @@
 import { CREDENTIAL_TARGETS } from "../../shared/credential-request.ts";
 import { OPTIONS_CARD_LIMITS, WATCHER_OPTIONS_CARD_BOT_ID } from "../../shared/options-card.ts";
 import { agentToolAnnotations } from "../agent-tool-policy.ts";
+import { isPackId, type PackId } from "../packs.ts";
+import { allowsTool, parseToolScope, type ToolScope } from "../../shared/tool-scope.ts";
+import type { Shown } from "./more-tools.ts";
 import { outsideToolAllowed } from "../outside-text.ts";
 import { roomThreadTools } from "./room-thread-tools.ts";
 import { QUOTE_RULE } from "../routing/brief-quote.ts";
 import { FOR_LEAD, MAX_DECISIONS } from "../routing/decisions.ts";
+import { MAX_MATTER_TEXT, MAX_MATTERS } from "../routing/matters.ts";
 import { levelInstruction, levelsFromEnv, LEVEL_TEXT, type OfferedLevels } from "../routing/levels.ts";
+import { HELPER_TASKS_MAX, HELPERS_AT_ONCE } from "../../shared/helpers.ts";
 import { LEVELS } from "../../shared/routing.ts";
 
 /** Which tools a turn is shown. The harness decides each of these when it
@@ -30,6 +35,7 @@ import { LEVELS } from "../../shared/routing.ts";
  * ask take the same levels and point here. */
 const difficultyProperty = (levels: OfferedLevels) => ({ type: "string", enum: LEVELS.filter((level) => levels[level] !== undefined), description: levelInstruction(levels) });
 const sameDifficulty = (levels: OfferedLevels) => ({ ...difficultyProperty(levels), description: "As delegate's difficulty." });
+const helperDifficulty = (levels: OfferedLevels) => ({ ...difficultyProperty(levels), description: "How hard the question is. Leave it out for finding and summing up, which is easy." });
 const DIFFICULTY_PROPERTY = difficultyProperty(LEVEL_TEXT);
 /** What every tool that hands out work asks for (server/routing/decisions.ts). */
 const decisionsProperty = (description: string) => ({
@@ -111,10 +117,12 @@ export interface CatalogProfile {
   /** The conversation holds text from outside (server/outside-text.ts): only
    * the few tools allowed there are shown. */
   outsideText?: boolean;
-  /** The tools that are hardly ever needed wait behind one short tool
-   * (more-tools.ts). Off for a bot whose tools its owner chose: that choice is
-   * made tool by tool, on the whole list. */
-  moreTools?: boolean;
+  /** The packs shown from the start (packs.ts); the others wait in the menu
+   * (more-tools.ts). Absent, everything is shown. */
+  shown?: ReadonlySet<PackId>;
+  /** The tools the bot's owner chose (Access settings). What they leave out is
+   * nowhere, in the menu neither; what they name is shown from the start. */
+  selection?: ToolScope;
 }
 
 /** The profile a spawned proxy was given. Everything is off unless the
@@ -140,8 +148,24 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     ...(env.OMB_DELEGATED_RUN === "1" && (env.OMB_CHAIN_STEP === "review" || env.OMB_CHAIN_STEP === "rework") ? { chainStep: env.OMB_CHAIN_STEP } : {}),
     knowledgeTools: env.OMB_KNOWLEDGE_TOOLS === "1",
     outsideText: env.OMB_OUTSIDE_TEXT === "1",
-    moreTools: env.OMB_MORE_TOOLS === "1",
+    ...(env.OMB_SHOWN_PACKS !== undefined ? { shown: new Set(env.OMB_SHOWN_PACKS.split(",").filter(isPackId)) } : {}),
+    ...(env.OMB_TOOL_SELECTION !== undefined ? { selection: selectionFromEnv(env.OMB_TOOL_SELECTION) } : {}),
   };
+}
+
+/** A selection that cannot be read allows nothing: it was made to narrow. */
+function selectionFromEnv(raw: string): ToolScope {
+  try {
+    const parsed = parseToolScope(JSON.parse(raw));
+    if (parsed.ok && parsed.scope) return parsed.scope;
+  } catch { /* as below */ }
+  return { allow: [] };
+}
+
+/** What a turn with this profile is shown from the start (more-tools.ts). */
+export function shownFrom({ shown, selection }: CatalogProfile): Shown {
+  const named = selection?.allow?.flatMap((selector) => selector.startsWith("mcp:agents:") ? [selector.slice("mcp:agents:".length)] : []);
+  return { ...(shown ? { packs: shown } : {}), ...(named ? { chosen: new Set(named) } : {}) };
 }
 
 export const WEEKDAYS = [
@@ -470,9 +494,40 @@ const toolDefinitions = (externalRuntime: boolean) => [
     },
   },
   {
+    name: "run_helpers",
+    description:
+      "Ask helpers to find things out for you while you work, and get their short answers back in this call. A helper starts with your question alone, looks through files in your folder (read, search, list) or at text you give it, and answers. It cannot change, run or send anything, open web pages or see this conversation. Worth it when the looking is large and the answer small: many files, several separate questions at once, steps that build on each other. For one or two files, look yourself. Start with what you need to know first, then add tasks to the same board from what the answers show; a task asked again under its name replaces its answer. An answer is a colleague's finding, not a check of anyone's work.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        board: { type: "string", description: "The board to add to or wait for, from an earlier answer. Leave out to start one." },
+        tasks: {
+          type: "array",
+          maxItems: HELPER_TASKS_MAX,
+          description: `At most ${HELPER_TASKS_MAX} on a board, ${HELPERS_AT_ONCE} at once. Leave out, with a board, to wait for what is still at work.`,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              name: { type: "string", description: "A short name of its own on the board." },
+              question: { type: "string", description: "One question that stands by itself, with every name, path and fact it needs." },
+              form: { type: "string", description: "The form of the answer, for example: a list of path and line." },
+              files: { type: "array", items: { type: "string" }, description: "Files it certainly needs, by path in your folder: it sees them from the start." },
+              given: { type: "string", description: "Text you have and it needs." },
+              after: { type: "array", items: { type: "string" }, description: "Names of tasks whose answers it gets; it starts when they are there. Without it, it starts at once, beside the others." },
+              difficulty: helperDifficulty(LEVEL_TEXT),
+            },
+            required: ["name", "question"],
+          },
+        },
+      },
+    },
+  },
+  {
     name: "route_preview",
     description:
-      "What each level of work has now for one slice, before you delegate it: how many models can run, on which accounts (letters), what they can do, quota headroom, and how this role's work there turned out (unchecked is not a pass). It helps you say the difficulty; Hattera picks the model. With candidates true it lists the models one by one instead, first choice first, each with a short id, its context window, image input, tool calls, reasoning, headroom, account and notes, so that you can name one: delegate with that id and a one-line reason. A named model stands in the work's level or below it, and below normal only when a check or a review will judge the work. Work goes above its level only when a run of it failed a check (previous_run); a reason alone is not enough. Pass the same difficulty and risk you will give delegate, and the role the slice serves, or a bot_id that serves exactly one role.",
+      "What each level of work has now for one slice, before you delegate it: how many models can run, on which accounts (letters), what they can do, quota headroom, and how this role's work there turned out (unchecked is not a pass). It helps you say the difficulty; Hattera picks the model. With candidates true it lists the models one by one instead, first choice first, each with a short id, its context window, image input, tool calls, reasoning, headroom, account and notes, so that you can name one: delegate with that id and a one-line reason. A named model stands in the work's level or below it, and below normal only when a check or a review will judge the work. Work goes above its level only when it failed a check twice (previous_run); a reason alone is not enough. Pass the same difficulty and risk you will give delegate, and the role the slice serves, or a bot_id that serves exactly one role.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -499,7 +554,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "delegate",
     description:
-      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Its check state says how Hattera checked the work and on which commit: when it is passed, do not run the tests again; not run or unchecked means nothing was proven, and says why. Write the brief so a model that never saw this conversation can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): by how hard you say the work is (difficulty, with difficulty_reason): with no selection it takes the first candidate of route_preview; selection with a candidate id picks that one, with a reason. Set difficulty and risk on every slice: risk changes how strongly the work is checked. Work goes above its level only on a redo of a run that failed a check (previous_run), or when nothing in it can run; sharpen the brief or split the work first. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn. Combine finished slices with integrate, never by merging or copying them in your own folder; a conflict or a failing check goes back as a delegated fix.",
+      "Hand one slice of work to a teammate as a run of its own, in a fresh thread on a model from the model pool (the first redo of a result a check found wrong goes on in that run's thread, with the teammate that did it). It starts when your turn ends, and its short result (status, summary, artifacts, open questions, models, tokens, duration) comes back here by itself: do not check or wait for it in this turn. Its check state says how Hattera checked the work and on which commit: when it is passed, do not run the tests again; not run or unchecked means nothing was proven, and says why. Write the brief so a model that never saw this conversation can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Set difficulty and risk on every slice: Hattera picks the model by the role and by how hard you say the work is, and risk changes how strongly the work is checked. Work goes above its level only on a redo of work that failed a check twice (previous_run), or when nothing in it can run; sharpen the brief or split the work first. Several calls in one turn run in parallel, up to the teammate's capacity. Combine several finished slices with integrate, never by merging or copying them in your own folder (one slice whose report says it held the newest default branch is finished as it is); a conflict or a failing check goes back as a delegated fix.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -518,6 +573,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
             scope_out: { type: "string", description: "What must not be touched." },
             files: { type: "array", items: { type: "string" }, description: "Files and interfaces involved." },
             done_check: { type: "string", description: "How to check it is done: the tests or command that must pass." },
+            matters: { type: "array", maxItems: MAX_MATTERS, items: { type: "string", maxLength: MAX_MATTER_TEXT }, description: "What would make this wrong for the person though the done check passes, from what they said: the checker holds the work to each line. Leave it out when the done check says it all." },
             decisions: DECISIONS_PROPERTY,
             facts: { type: "array", items: { type: "string" }, description: "Facts from your memory the run needs, by id only (f:12 or f3); the run gets their text under its own audience." },
           },
@@ -546,7 +602,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         workspace: {
           type: "object",
           additionalProperties: false,
-          description: "Where the run works, in one of the owner's registered projects. slice: a new worktree and branch of its own for every new slice (one writer at a time; to go on in an existing one, give workspace_id, or previous_run for a redo). review: a clone of its own at a commit (a verifier; the related run's head by default), thrown away when its run ends: tools and tests may write there and nothing reaches the reviewed work; HEAD stays detached at that commit, and an approve is refused while any tracked file differs from how the checkout left it or a new untracked file is there (files the repository's own .gitignore files or the owner's global excludes file ignore are not checked; Git LFS files stay pointers, so tests that need their contents cannot run there). integration: the component's integration branch, one merge at a time. Or workspace_id for an existing one. Left out, the run works in its bot's folder and its result says it was not isolated.",
+          description: "Where the run works, in one of the owner's registered projects. slice: a new worktree and branch of its own for every new slice, one writer at a time; to go on in an existing one, give workspace_id, or previous_run for a redo. review: a clone of its own at a commit (the related run's head by default), thrown away when its run ends; nothing written there reaches the reviewed work. integration: the component's integration branch, one merge at a time. Left out, the run works in its bot's folder and its result says it was not isolated.",
           properties: {
             workspace_id: { type: "string", description: "An existing workspace, from an earlier result." },
             project: { type: "string", description: "The project's id or name." },
@@ -557,7 +613,8 @@ const toolDefinitions = (externalRuntime: boolean) => [
             sha: { type: "string", description: "review: the commit to review." },
           },
         },
-        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When Hattera's tests or its review found that run's result wrong, the redo starts one level higher. A follow-up you rate easier than that work, or a change to work that stands, starts at the difficulty you give. The worker's own word (failed, too_big, blocked) moves nothing." },
+        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When Hattera's tests or its review found that run's result wrong, the model that did it fixes it first, in its own chat unless you name another teammate; when that fails a check too, the next redo starts one level higher. A follow-up you rate easier than that work, or a change to work that stands, starts at the difficulty you give. The worker's own word (failed, too_big, blocked) moves nothing." },
+        tell: { type: "string", description: "On the last hand-off of this turn, when nothing else is left to do in it: what the person is told, as your closing words (what you handed to whom, and what comes next). Your turn then ends with this call. Do not say the same before it." },
         on_parent_cancel: { type: "string", enum: ["cancel", "detach"], description: "What happens to the run when your request is stopped: cancel (the default) stops it too; detach keeps it running on its own. Use detach only for work that must finish either way." },
         wake: { type: "string", enum: ["all", "each"], description: "When this run's end wakes you: all (the default) holds a done result until your other runs from this conversation end, then wakes you once to read them all; each wakes you as soon as this run ends. A failure or a question wakes you at once either way." },
         review_group: { type: "string", description: "Optional, for split work: a short label of your own (letters, digits, . - _) for slices reviewed together. A grouped slice is not reviewed at its own end (unless it is high risk); integrate merges it without waiting; once the group's slices have ended and are integrated, call request_review for the group, once per component. Leave it out to have each slice reviewed at its own end." },
@@ -689,11 +746,11 @@ const toolDefinitions = (externalRuntime: boolean) => [
       additionalProperties: false,
       properties: {
         group: { type: "string", description: "The review_group label you gave the slices." },
+        run_id: { type: "string", description: "Alone, for no group: work whose report says you are its reader and that it changed tests. You read all of it, and it is right." },
         workspace_id: { type: "string", description: "The integration workspace whose head is reviewed, from your integrate result." },
         project: { type: "string", description: "Instead of workspace_id: the project's id or name; Hattera finds your integration workspace that holds the group's slices." },
         component: { type: "string", description: "With project, when it has more than one component." },
       },
-      required: ["group"],
     },
   },
   {
@@ -1332,10 +1389,12 @@ const CLOUD_HOME_SURFACE = {
   description: "auto = suitable configured computer, cloud = the bot's cloud computer, browser = built-in browser. Omit to list. This server runs in the cloud: the user's own computer and a Local VM are not places here.",
 };
 
-/** The tools one turn may use. What tools/list serializes is these, or with
- * `moreTools` those of them that do not wait (more-tools.ts). */
+/** The tools one turn may use. What tools/list serializes is these, those that
+ * wait among them behind the menu (more-tools.ts). */
 export function availableTools(profile: CatalogProfile) {
-  const offered = profile.outsideText ? catalogTools(profile).filter((tool) => outsideToolAllowed(tool.name)) : catalogTools(profile);
+  const { selection } = profile;
+  const offered = catalogTools(profile).filter((tool) => (!profile.outsideText || outsideToolAllowed(tool.name))
+    && (!selection || allowsTool(selection, { kind: "mcp", server: "agents", name: tool.name })));
   const tools = profile.levels ? withLevels(offered, profile.levels) : offered;
   return profile.cloudHome
     ? tools.filter(tool => !LOCAL_VM_TOOL_NAMES.has(tool.name)).map(tool => tool.name === "select_computer"
@@ -1353,6 +1412,9 @@ function withLevels<T extends { name: string }>(tools: readonly T[], levels: Off
   return tools.map((tool) => {
     if (tool.name === "delegate") return set(tool, () => ({ difficulty: difficultyProperty(levels) }));
     if (tool.name === "route_preview") return set(tool, ({ profile }) => ({ profile: { ...profile, properties: { ...profile.properties, difficulty: sameDifficulty(levels) } } }));
+    if (tool.name === "run_helpers") {
+      return set(tool, ({ tasks }) => ({ tasks: { ...tasks, items: { ...tasks.items, properties: { ...tasks.items.properties, difficulty: helperDifficulty(levels) } } } }));
+    }
     if (tool.name === "coordinate_bots") return set(tool, ({ difficulty }) => (difficulty ? { difficulty: sameDifficulty(levels) } : {}));
     return tool;
   });
@@ -1361,11 +1423,11 @@ function withLevels<T extends { name: string }>(tools: readonly T[], levels: Off
 // The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs`, `get_run` and `integrate` (C8) only while the
 // spine is on, and `submit_result` and `propose_checks` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
 /** Tools that read or start spine runs: only while the spine is on. */
-const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate", "request_review"]);
+const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate", "request_review", "run_helpers"]);
 /** Shown to a delegated run's worker only. */
 const WORKER_ONLY_TOOLS: ReadonlySet<string> = new Set(["submit_result", "propose_checks"]);
 /** A delegated run's worker's whole set. */
-const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([...WORKER_ONLY_TOOLS, "run_checks"]);
+const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([...WORKER_ONLY_TOOLS, "run_checks", "run_helpers"]);
 
 // A review chain's steps (server/routing/review-chain.ts): only the review's
 // submit_result takes a verdict and findings, only the rework's the answers
@@ -1459,7 +1521,8 @@ function catalogTools(profile: CatalogProfile) {
     : v1;
   const ALL_TOOLS = [...definitions.map((tool) => withAskFields(tool, profile)), ...roomThreadTools(profile)];
   if (profile.delegatedRun && !profile.externalRuntime) {
-    return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name)).map((tool) => (tool.name === "submit_result" && profile.chainStep ? withChainStep(tool, profile.chainStep) : tool));
+    // A reviewer looks for itself: what a helper says is no check.
+    return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name) && !(tool.name === "run_helpers" && profile.chainStep === "review")).map((tool) => (tool.name === "submit_result" && profile.chainStep ? withChainStep(tool, profile.chainStep) : tool));
   }
   const TOOLS = ALL_TOOLS.filter((tool) => !WORKER_ONLY_TOOLS.has(tool.name) && (!SPINE_TOOLS.has(tool.name) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>

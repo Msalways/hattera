@@ -621,9 +621,9 @@ describe("when no other bot can review the work", () => {
 });
 
 describe("a low-risk sample whose reviewer exists but is not to be had now waits a day (R5)", () => {
-  const sample = (spine: RoutingSpine): Run => {
+  const sample = (spine: RoutingSpine, risk: "low" | "normal" = "low"): Run => {
     const run = work(spine, { preferred: true });
-    spine.hdb.db.prepare("UPDATE review_chains SET sampled = 1 WHERE id = ?").run(run.id);
+    spine.hdb.db.prepare("UPDATE review_chains SET sampled = 1, risk = ? WHERE id = ?").run(risk, run.id);
     return run;
   };
 
@@ -640,6 +640,20 @@ describe("a low-risk sample whose reviewer exists but is not to be had now waits
     clock = NOW + SAMPLE_OWNER_WAIT_MS;
     expect(await ensureReview(spine, limited, run.id)).toMatchObject({ kind: "ended" });
     expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", skippedFor: "no_model" });
+  });
+
+  it("holds sampled easy work no longer than other work at its risk, and hands it to the lead to read", async () => {
+    let clock = NOW;
+    const spine = open(() => clock);
+    bind(spine, ["rev-bot"]);
+    const run = sample(spine, "normal");
+    const at: ReviewStartContext = { ...context([MAKER, OTHER]), world: () => ({ ...world([MAKER, OTHER]), now: clock,
+      quota: { headroom: (key) => ({ ...UNKNOWN_HEADROOM.headroom(key), refusal: { reason: "limited" as never, until: null } }), snapshotAt: () => null } }) };
+    expect(await ensureReview(spine, at, run.id)).toMatchObject({ kind: "waiting" });
+    clock = NOW + MODEL_WAIT_MS;
+    expect(await ensureReview(spine, at, run.id)).toMatchObject({ kind: "ended" });
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", unreviewedFor: "no_model", skippedFor: null });
+    expect(spine.runs.get(run.id)).toMatchObject({ leadRead: "due" });
   });
 
   it("does not wait where the pool has no model at all", async () => {

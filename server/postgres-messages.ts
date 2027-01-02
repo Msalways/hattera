@@ -229,6 +229,7 @@ export class PostgresMessages {
       .distinctOn("thread_id").whereIn("thread_id", [...new Set(threadIds)])
       .where({ kind: "text", role: "bot" }).whereNotNull("text").where("at", ">=", since)
       .whereRaw("(json->'from'->>'botId' IS NULL OR json->'from'->>'botId' = ?)", [botId])
+      .whereRaw("json->>'copyOf' IS NULL")
       .orderBy("thread_id").orderBy("at", "desc")
       .select("thread_id", "id", "at", "text") as Array<{ thread_id: string; id: string; at: string; text: string }>;
     return rows.sort((a, b) => Number(b.at) - Number(a.at)).slice(0, limit).map((row) => ({

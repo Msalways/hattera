@@ -21,6 +21,7 @@ import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
 import { placeEveryModel } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import { handoffArgs } from "../testing/handoff-args.ts";
+import { menuNames } from "../testing/menu-names.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
 import { candidateId, leadLabel } from "./lead-routing.ts";
 
@@ -101,6 +102,7 @@ const proxyCall = async (threadId: string, name: string, args: Record<string, un
     await waitForExit(proxy, { signal: "SIGTERM" });
   }
 };
+/** Every tool a bot can reach: listed from the start, or in the menu. */
 const toolNames = async (threadId: string): Promise<string[]> => {
   await liveToken(threadId);
   const server = dumpOf(threadId)!.mcpConfig.mcpServers.agents;
@@ -111,7 +113,7 @@ const toolNames = async (threadId: string): Promise<string[]> => {
       lines.on("line", (line) => {
         const response = JSON.parse(line);
         if (response.id === 1) proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
-        if (response.id === 2) resolve(response.result.tools.map((tool: { name: string }) => tool.name));
+        if (response.id === 2) resolve(response.result.tools.flatMap((tool: { name: string; description: string }) => (tool.name === "more_tools" ? menuNames(tool.description) : [tool.name])));
       });
       proxy.once("exit", (code) => reject(new Error(`proxy exited ${code}`)));
       proxy.stderr.resume();
@@ -256,10 +258,10 @@ beforeAll(async () => {
     threads: { maxConcurrentPerBot: 2 },
     features: { routingSpine: true, enforcementAutoCheck: false, authAutoCheck: false },
     instances: {
-      gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } },
+      gated: { driver: "claudeAgent", displayName: "Gated fixture", environment: { FAKE_CLAUDE_TEXT_ROUTES: join(home, "text-routes.json") }, config: { cli: gated } },
       opencode: { driver: "opencodeGo", displayName: "No-login fixture", environment: { FAKE_ACP_MODELS: OPENCODE_MODELS.join(","), FAKE_ACP_DUMP: acpDump }, config: { cli: FAKE_ACP } },
       // signed in until the test writes "out" to authFile
-      flaky: { driver: "claudeAgent", displayName: "Flaky fixture", environment: { FAKE_CLAUDE_AUTH_FILE: authFile }, config: { cli: FAKE_CLAUDE } },
+      flaky: { driver: "claudeAgent", displayName: "Flaky fixture", environment: { FAKE_CLAUDE_AUTH_FILE: authFile, FAKE_CLAUDE_TEXT_ROUTES: join(home, "text-routes.json") }, config: { cli: FAKE_CLAUDE } },
     },
   }));
   const port = await freePortBlock([0, 1]);
@@ -332,9 +334,9 @@ posixOnly("delegate (P1-08)", () => {
     const modelArg = (argv: string[] | undefined) => argv?.[argv.indexOf("--model") + 1];
     await expect.poll(() => [modelArg(dumpOf(a.threadId)?.argv), modelArg(dumpOf(b.threadId)?.argv)], { timeout: 15_000 }).toEqual([modelA, modelB]);
 
-    // A worker sees only its own tools (submit_result, propose_checks and
+    // A worker sees only its own tools (run_helpers, submit_result, propose_checks and
     // run_checks, P2-22): it cannot delegate further.
-    expect(await toolNames(a.threadId)).toEqual(["submit_result", "propose_checks", "run_checks"]);
+    expect(await toolNames(a.threadId)).toEqual(["run_helpers", "submit_result", "propose_checks", "run_checks"]);
     await expect(proxyCall(a.threadId, "delegate", { bot_id: lead.id, title: "Deeper", brief: brief("x"), selection: { instance_id: "gated", model: modelA } })).rejects.toThrow("Unknown tool: delegate");
     const deeper = await api("POST", "/api/internal/delegate", { toBotId: lead.id, title: "Deeper", brief: { goal: "x", doneCheck: "y" }, selection: { instanceId: "gated", model: modelA } }, await liveToken(a.threadId));
     expect(deeper.status).toBe(403);
@@ -421,6 +423,38 @@ posixOnly("delegate (P1-08)", () => {
 posixOnly("route_preview and routing by role or level (P1-14)", () => {
   const idOf = (instanceId: string, model: string) => candidateId({ instanceId, model, variant: "" });
   const [alpha, beta] = OPENCODE_MODELS as [string, string];
+
+  it("run_helpers: a helper reads in the bot's folder and answers in the same call, its cost is on the chat, and what still works stops with the turn", async () => {
+    const shop = join(home, "shop");
+    mkdirSync(shop, { recursive: true });
+    writeFileSync(join(shop, "price.ts"), "export const price = 4711;\n");
+    // The first marker in a prompt picks the reply: what it was shown, then its question.
+    writeFileSync(join(home, "text-routes.json"), JSON.stringify({
+      "const price = 4711": '{"answer":"4711, in price.ts:1"}',
+      "Where is the price set": '{"look":[{"search":"price"}]}',
+      "Never to be answered": "__HANG__",
+    }));
+    const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
+    const lead = await createBot("Helped lead", "gated", gatedDefault);
+    expect((await api("PATCH", `/api/bots/${lead.id}`, { cwd: shop })).status).toBe(200);
+    await holdLead(lead, "look around");
+    expect(await toolNames(lead.threadId)).toContain("run_helpers");
+    const said = await proxyCall(lead.threadId, "run_helpers", { tasks: [{ name: "price", question: "Where is the price set?", difficulty: "normal" }] });
+    expect(said.isError, said.text).toBe(false);
+    expect(said.text).toContain("4711, in price.ts:1");
+    const boards = async () => (await api("GET", `/api/threads/${lead.threadId}/helpers`)).body.boards as any[];
+    const [board] = await boards();
+    expect(board.tasks[0]).toMatchObject({ name: "price", state: "done", looked: ['searched "price"'], level: "normal" });
+    expect(board.tasks[0].tokens.input).toBeGreaterThan(0);
+    await expect.poll(async () => (await taskOf(lead.id, lead.threadId))?.usage?.costUsd ?? 0).toBeGreaterThan(0);
+
+    const waiting = proxyCall(lead.threadId, "run_helpers", { board: board.id, tasks: [{ name: "never", question: "Never to be answered", difficulty: "normal" }] }).catch(() => null);
+    await expect.poll(async () => (await boards())[0].tasks.find((task: any) => task.name === "never")?.state, { timeout: 10_000 }).toBe("working");
+    release(lead.threadId);
+    await expect.poll(async () => (await boards())[0].tasks.find((task: any) => task.name === "never")?.state, { timeout: 15_000 }).toBe("stopped");
+    await waiting;
+    expect((await api("GET", "/api/threads/no-such-thread/helpers")).status).toBe(404);
+  }, 60_000);
 
   it("offers in-pool models nobody uses: route_preview lists them, propose_model and the team-setup catalog accept them, a removed one is refused", async () => {
     const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;

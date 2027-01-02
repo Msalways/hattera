@@ -112,3 +112,43 @@ describe("the providers screen, nothing ready", () => {
     expect(props.onSkip).toHaveBeenCalledOnce();
   });
 });
+
+describe("the providers screen, with a setup in other tools", () => {
+  const source = { tool: "one", toolLabel: "Tool One", path: "x" };
+  const found = (rules: string[]) => ({ tools: [{ id: "one", label: "Tool One", problems: [] }], projects: [], offeredBefore: [], plan: { rules: rules.map((text) => ({ id: text, text, topic: "", scope: { kind: "everywhere" }, sources: [source], marks: [] })), skills: [], notes: [], questions: [], leftOut: [] } });
+  const answer = (imports: unknown[], rules: string[]) => store.request.mockImplementation(async (route: { path: string }) =>
+    route.path === "/api/bring-setup" ? { imports, run: null } : route.path.startsWith("/api/bring-setup") ? found(rules) : { instances: [ready("p1", "Provider Alpha")] });
+  const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+  const open = async (more: { hosted?: boolean } = {}) => {
+    const value = { state: { ...initialState, instances: [ready("p1", "Provider Alpha")] }, dispatch: store.dispatch } as never;
+    act(() => root.render(createElement(BotEditorStore, { value, children: createElement(ProvidersBeat, { ...props, ...more }) })));
+    await settle();
+  };
+  const offer = () => host.querySelector("[data-setup-offer]");
+
+  it("offers it on this screen, and comes back here", async () => {
+    answer([], ["Be kind."]);
+    await open();
+    expect(offer()!.textContent).toContain("rules and skills you already have, in Tool One.");
+    act(() => button("Bring them in")!.click());
+    expect(host.querySelector("h1")!.textContent).toBe("Bring your setup");
+    expect(host.textContent).toContain("Be kind.");
+    act(() => button("Back")!.click());
+    expect(host.querySelector("h1")!.textContent).toBe("You are ready");
+    act(() => button("Continue")!.click());
+    expect(props.onNext).toHaveBeenCalledOnce();
+  });
+
+  it("says nothing when there is nothing, when it was done before, or on a hosted server", async () => {
+    answer([], []);
+    await open();
+    expect(offer()).toBeNull();
+    for (const [imports, more] of [[[{ id: "i" }], {}], [[], { hosted: true }]] as const) {
+      act(() => root.unmount());
+      root = createRoot(host);
+      answer([...imports], ["Be kind."]);
+      await open(more);
+      expect(offer()).toBeNull();
+    }
+  });
+});

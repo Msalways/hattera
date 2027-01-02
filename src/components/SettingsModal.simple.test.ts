@@ -49,6 +49,7 @@ vi.mock("./SettingsPrimitives", async (importOriginal) => {
 const { marker } = vi.hoisted(() => ({
   marker: (name: string) => () => `MARKER:${name};`,
 }));
+vi.mock("./bring-setup/BringSetup", () => ({ BringSetup: marker("bringSetup") }));
 vi.mock("./EnginesSettings", () => ({ EnginesSettings: marker("engines") }));
 vi.mock("./DecisionModelSettings", () => ({ DecisionModelSettings: marker("decisionModel") }));
 vi.mock("./ModelRoutingSettings", () => ({ ModelRoutingSettings: ({ startFailed }: { startFailed?: boolean }) => `MARKER:routing;${startFailed ? "STARTFAILED;" : ""}` }));
@@ -147,21 +148,33 @@ describe("Settings in Simple mode", () => {
     fixture.section = "engines";
     const html = render();
     expect(currentPage(html)).toBe("bots");
-    expect(blocks(html)).toEqual(["engines", "connections", "newBots"]);
+    expect(blocks(html)).toEqual(["engines", "connections", "newBots", "bringSetup"]);
     const headings = [...html.matchAll(/<h3[^>]*>([^<]+)<\/h3>/g)].map((match) => match[1]);
-    expect(headings).toEqual(["Model providers", "API keys", "New bots"]);
+    expect(headings).toEqual(["Model providers", "API keys", "New bots", "Bring your setup"]);
     expect(markers(html).filter((name) => name === "engines")).toEqual(["engines"]);
     expect(html).toContain("More providers for OpenCode bots");
     // Box and Composio moved to Connections → Apps
     expect(html).not.toContain("Integrations");
   });
 
+  it("offers Bring your setup on the person's own computer only", () => {
+    fixture.section = "engines";
+    const own = fixture.config;
+    for (const config of [{ ...own, cloudHome: true }, { ...own, membership: { authority: "portal", pairingCodes: false } }]) {
+      fixture.config = config as typeof own;
+      expect(blocks(render())).not.toContain("bringSetup");
+    }
+    fixture.config = own;
+    fixture.ownerOrAdmin = false;
+    expect(blocks(render())).not.toContain("bringSetup");
+  });
+
   it("offers Model routing on Bots and models only while the routing spine runs (P1-20)", () => {
     fixture.section = "engines";
-    expect(blocks(render())).toEqual(["engines", "connections", "newBots"]);
+    expect(blocks(render())).toEqual(["engines", "connections", "newBots", "bringSetup"]);
     fixture.config = { ...fixture.config, features: { browser: false, routingSpine: true } };
     const html = render();
-    expect(blocks(html)).toEqual(["engines", "connections", "newBots", "routing"]);
+    expect(blocks(html)).toEqual(["engines", "connections", "newBots", "routing", "bringSetup"]);
     expect(markers(html)).toContain("routing");
     expect(html).toContain(">Model routing</h3>");
     expect(html).not.toContain("STARTFAILED");
@@ -171,7 +184,7 @@ describe("Settings in Simple mode", () => {
     fixture.section = "engines";
     fixture.config = { ...fixture.config, features: { browser: false, routingSpine: false, routingSpineFailed: true } };
     const html = render();
-    expect(blocks(html)).toEqual(["engines", "connections", "newBots", "routing"]);
+    expect(blocks(html)).toEqual(["engines", "connections", "newBots", "routing", "bringSetup"]);
     expect(markers(html)).toContain("routing");
     expect(html).toContain("MARKER:routing;STARTFAILED;");
   });

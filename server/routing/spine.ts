@@ -37,7 +37,7 @@ import { createPoolStore, type PoolStore, type PoolStoreOptions } from "./pool.t
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
 import { createInUse, type InUse } from "./in-use.ts";
 import { NEEDS_YES_CLASS, OWNER_LEVEL_CLASS } from "./failures.ts";
-import { levelName } from "./levels.ts";
+import { levelName, raisedText } from "./levels.ts";
 import { chosenForAnotherLevel, ownerLevelOf } from "./work-so-far.ts";
 import { createRoleStore, LEAD_ROLE, type RoleStore } from "./roles.ts";
 import { createRoomThreadRuns, type RoomThreadRuns } from "./room-thread-runs.ts";
@@ -323,7 +323,7 @@ export function startRoutingSpine(options: {
     // R5: a sampled chain's wait for the owner reached its deadline; the
     // chain store decides, so it needs nothing the runtime holds.
     const chainStore = chains;
-    timers.handle("review_wait_deadline", (timer) => void chainStore.ownerWaitExpired(timer.ref));
+    timers.handle("review_wait_deadline", (timer) => void (chainStore.leadTimeOver(timer) || chainStore.ownerWaitExpired(timer.ref)));
     options.store.hourlyCopiesWhile(() => Number((hdb.db.prepare("SELECT count(*) AS n FROM runs WHERE status IN ('queued', 'running', 'waiting')").get() as { n: number }).n) > 0);
     // Work in a folder an orphan may still write in waits until the orphan
     // was told to stop.
@@ -965,7 +965,8 @@ export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome, wak
       const ended = run ? spine.runs.get(run.id) : null;
       const awaits = ended ? spine.chains.groupAwaits(ended) : null;
       const lines = [...(start ? [start.line] : []), ...(awaits ? [awaits] : [])].join("\n");
-      const reply = lines && settled.ok ? `${settled.reply}\n${lines}` : settled.reply;
+      // What the lead is asked to do with the change stands before the change.
+      const reply = !lines || !settled.ok ? settled.reply : start?.kind === "lead_reads" ? `${lines}\n${settled.reply}` : `${settled.reply}\n${lines}`;
       const failure = lines && !settled.ok ? `${settled.failure}\n${lines}` : settled.failure;
       const told = lines ? { ...settled, reply, failure } : settled;
       if (!wake) return told;
@@ -1334,12 +1335,13 @@ export function chooseSessionModel(threadId: string, botId: string, route: Sessi
  * to be, frozen like any thread's. A thread that has its model keeps it.
  * Null while the spine is off and for the lead, as chooseSessionModel. Must:
  * when nothing can be picked, the job is not sent. */
-export function chooseJobModel(threadId: string, botId: string, job: JobProfile, route: SessionRoute): { selection: LeadSelection; picked: boolean } | null {
+export function chooseJobModel(threadId: string, botId: string, job: JobProfile, route: SessionRoute): { selection: LeadSelection; picked: boolean; raised?: string } | null {
   if (!routesBot(botId)) return null;
   return guarded("must", "job-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
     if (servesLead(spine, botId, route.chiefBotIds)) return null;
     const { thread, picked } = freezeSession(spine, threadId, botId, route, job);
-    return { selection: thread.selection, picked };
+    const raised = picked && thread.routeDecisionId ? raisedText(spine.routeDecisions.get(thread.routeDecisionId)?.raised) : "";
+    return { selection: thread.selection, picked, ...(raised ? { raised: raised.trim() } : {}) };
   });
 }
 

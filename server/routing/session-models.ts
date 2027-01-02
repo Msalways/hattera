@@ -99,8 +99,9 @@ export type JobProfile = Pick<RouteProfile, "level" | "levelReason" | "judged">;
 export function routeSession(world: RouterWorld, roles: readonly RolePolicy[], botId: string, job?: JobProfile): Extract<Decided, { ok: true }> | SessionRefusal {
   const role = sessionRoleFor(botId, roles);
   if (!role.ok) return { ok: false, error: role.error, code: "no-role", roleId: null, excluded: 0 };
-  // A chat is normal work, whatever the level of the bot's role.
-  const decided = decide(world, { role: { ...role.value, level: null }, ...(job ? { profile: job } : {}), requestedBy: { kind: "system", component: SESSION_MODEL_ACTOR }, requesterVendor: null });
+  // A chat is normal work, whatever the level of the bot's role, and how work
+  // that was handed out turned out says nothing of it.
+  const decided = decide(job ? world : { ...world, learned: undefined }, { role: { ...role.value, level: null }, ...(job ? { profile: job } : {}), requestedBy: { kind: "system", component: SESSION_MODEL_ACTOR }, requesterVendor: null });
   // An entry the owner removed is not in the pool: only the others count as
   // models the router had and could not use now.
   return decided.ok ? decided : { ok: false, error: decided.error, code: decided.code, roleId: role.value.roleId,

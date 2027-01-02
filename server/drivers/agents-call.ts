@@ -25,7 +25,7 @@ import { callRoomThreadTool } from "./room-thread-tools.ts";
 function routedReply(r: Json): string | null {
   const routed = r.routed as Json | undefined;
   return routed
-    ? `Routed to @${String(r.botName ?? "that bot")} as ${String(routed.role)} run ${String(routed.runId)}${r.state === "waiting" ? ", waiting for a free slot" : ""}. Hattera routes hand-offs to teammates with a routing role: the result wakes you here when the run ends. Finish your turn; do not check or wait for it in this turn.`
+    ? `Routed to @${String(r.botName ?? "that bot")} as ${String(routed.role)} run ${String(routed.runId)}${r.state === "waiting" ? ", waiting for a free slot" : ""}.${typeof r.levelNote === "string" ? ` ${r.levelNote}` : ""} Hattera routes hand-offs to teammates with a routing role: the result wakes you here when the run ends. Finish your turn; do not check or wait for it in this turn.`
     : null;
 }
 
@@ -814,6 +814,12 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (r.error) return { text: `Couldn't close that thread: ${String(r.error)}`, isError: true };
     return { text: `Closed #${String(r.title)}${r.botName ? ` on @${String(r.botName)}` : ""}. It stays in the person's sidebar, idle, with a note that you closed it.` };
   }
+  if (name === "run_helpers") {
+    const body = { ...(args.board !== undefined ? { board: args.board } : {}), ...(args.tasks !== undefined ? { tasks: args.tasks } : {}) };
+    const { ok, body: r } = await apiResponse("/api/internal/helpers", { method: "POST", body: JSON.stringify(body) });
+    if (!ok || r.error) return { text: `The helpers did not start: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
+  }
   if (name === "route_preview") {
     const profile = (args.profile && typeof args.profile === "object" && !Array.isArray(args.profile) ? args.profile : {}) as Record<string, unknown>;
     const body: Record<string, unknown> = {
@@ -846,7 +852,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const body: Record<string, unknown> = {
       fromBotId: BOT_ID, fromThreadId: THREAD_ID, depth: DEPTH,
       title: args.title,
-      brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check, decisions: settled.value, facts: brief.facts },
+      brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check, matters: brief.matters, decisions: settled.value, facts: brief.facts },
       ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
       ...(selection ? { selection: { id: selection.id, instanceId: selection.instance_id, model: selection.model, variant: selection.variant } } : {}),
       ...(args.risk !== undefined ? { risk: args.risk } : {}),
@@ -858,6 +864,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (typeof args.previous_run === "string") body.previousRun = args.previous_run;
     if (typeof args.related_run === "string") body.relatedRun = args.related_run;
     if (args.fixes_related !== undefined) body.fixesRelated = args.fixes_related;
+    if (args.tell !== undefined) body.tell = args.tell;
     if (args.workspace && typeof args.workspace === "object" && !Array.isArray(args.workspace)) {
       const workspace = args.workspace as Record<string, Json>;
       body.workspace = { workspaceId: workspace.workspace_id, project: workspace.project, component: workspace.component, purpose: workspace.purpose,
@@ -876,6 +883,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     // Hattera raised the risk you set (a declared area, or the run it redoes).
     const risk = (r.risk && typeof r.risk === "object" ? r.risk : null) as Record<string, Json> | null;
     const raised = risk && ["area", "checks"].includes(String(risk.source)) ? ` Its risk is ${String(risk.level)}: ${String(risk.reason ?? "a declared risk area")}.` : "";
+    // Hattera started it at a harder level than it was given at.
+    const counted = typeof r.levelNote === "string" ? ` ${r.levelNote}` : "";
     // D7: Hattera already reviews the work this manual check is about.
     // Reviewer lookup 4.4: no bot can review this work for the lead now.
     const reviewed = `${typeof r.reviewNote === "string" ? ` ${r.reviewNote}` : ""}${typeof r.reviewerNote === "string" ? ` ${r.reviewerNote}` : ""}`;
@@ -884,6 +893,10 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const result = r.resultCard === true
       ? " When it ends, its result card is posted in this thread, and you read it in your next turn here."
       : " Its short result is delivered here automatically.";
+    const told = r.told === true ? { endsTurn: true as const } : {};
+    const ending = r.told === true ? " The person is told, and your turn ends here."
+      : r.told === false ? " Your words were not passed on, and your turn goes on: tell the person yourself, then finish. Do not check or wait for it in this turn."
+      : " Acknowledge it and finish your turn; do not check or wait for it in this turn.";
     if (r.state === "waiting") {
       // P2-12: no slot was free, so the run waits in line without a thread.
       const on = (r.waitingOn ?? {}) as Record<string, Json>;
@@ -891,18 +904,18 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       // hold.ts: every model that may do it is at its usage limit for now.
       if (typeof r.heldUntil === "string") {
         return {
-          text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every model that may do it is at its usage limit, so Hattera holds the run and starts it by itself once the limit ends, at ${r.heldUntil}. It survives a restart.${project}${raised}${grouped}${reviewed}${approval}${result} Tell the person when it starts, and finish your turn: do not check, wait or delegate it again, and do not do it yourself in its place.`,
+          text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every model that may do it is at its usage limit, so Hattera holds the run and starts it by itself once the limit ends, at ${r.heldUntil}. It survives a restart.${project}${raised}${counted}${grouped}${reviewed}${approval}${result} Tell the person when it starts, and finish your turn: do not check, wait or delegate it again, and do not do it yourself in its place.`,
         };
       }
       return {
-        text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${project}${raised}${grouped}${reviewed}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+        text: `Delegated #${String(r.title)} on model id ${String(r.modelId)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${project}${raised}${counted}${grouped}${reviewed}${approval}${result}${ending}`, ...told,
       };
     }
     const timing = r.state === "queued"
       ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
       : " It starts when this turn ends.";
     return {
-      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on model id ${String(r.modelId)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${project}${raised}${grouped}${reviewed}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on model id ${String(r.modelId)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${project}${raised}${counted}${grouped}${reviewed}${timing}${approval}${result}${ending}`, ...told,
     };
   }
   if (name === "list_runs") {
@@ -943,7 +956,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
   }
   if (name === "request_review") {
     const body: Record<string, unknown> = { group: args.group };
-    for (const [key, field] of [["workspace_id", "workspaceId"], ["project", "project"], ["component", "component"]] as const) if (typeof args[key] === "string") body[field] = args[key];
+    for (const [key, field] of [["run_id", "runId"], ["workspace_id", "workspaceId"], ["project", "project"], ["component", "component"]] as const) if (typeof args[key] === "string") body[field] = args[key];
     const { ok, body: r } = await apiResponse("/api/internal/request-review", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't request the review: ${String(r.error ?? "unknown reason")}`, isError: true };
     return { text: String(r.text) };

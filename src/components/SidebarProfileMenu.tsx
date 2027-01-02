@@ -33,6 +33,7 @@ import { DiscordIcon } from "./DiscordIcon";
 import { AboutDialog } from "./AboutDialog";
 import { SidebarPopoverMenu, type SidebarMenuItem } from "./SidebarPopoverMenu";
 import { ShortcutHint } from "./ShortcutHint";
+import { PHONE_READY } from "../../shared/phone-ready";
 import { useSidebarPhoneStatus } from "./SidebarPhoneButton";
 import { useStore, type Action } from "@/state/store";
 import type { CloudAccountBridge, CloudAccountState } from "../../electron/cloud-account.mjs";
@@ -46,6 +47,7 @@ import {
   currentPhonePairingTarget,
   loadPhonePairingAccess,
   phoneDestinations,
+  phoneInDevelopment,
   phonePairingSettingsAction,
   type CloudPhoneDestination,
   type ConnectPhoneEntry,
@@ -342,8 +344,8 @@ export function SidebarProfileMenu({ iconOnly = false }: { iconOnly?: boolean } 
   const { state, dispatch } = useStore();
   const phone = useSidebarPhoneStatus();
   const connectPhone = useConnectPhoneEntry(state.config?.cloudHome === true);
-  const cloudPhone = useCloudPhoneDestination(connectPhone?.target === "computer");
-  const destinations = phoneDestinations(connectPhone, cloudPhone.cloud);
+  const cloudPhone = useCloudPhoneDestination(PHONE_READY && connectPhone?.target === "computer");
+  const destinations = PHONE_READY ? phoneDestinations(connectPhone, cloudPhone.cloud) : phoneInDevelopment(connectPhone);
   const update = useUpdateItem();
   const [aboutOpen, setAboutOpen] = useState(false);
   const triggerRef = useRef<HTMLSpanElement>(null);

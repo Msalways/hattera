@@ -10,6 +10,7 @@
 //     computer through server/harness-mcp-proxy.ts computer) as the one
 //     stdio `computer` server in turn.integrations.localComputer
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { claudeHasOwnHelpers, claudeSkillOverrides, hasHatteraHelpers } from "./own-helpers.ts";
 import { claudeAllowance } from "./claude-allowance.ts";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
@@ -50,7 +51,7 @@ import type {
 } from "../contracts.ts";
 import { gateServer, resultBudget, withResultBudget } from "../mcp-gate-config.ts";
 import { directLoopback } from "../proxy-env.ts";
-import { canUseMcpServer } from "../../shared/tool-scope.ts";
+import { allowsTool, canUseMcpServer } from "../../shared/tool-scope.ts";
 import { THIS_ACTION, type LastingAllow } from "../../shared/lasting-allow.ts";
 import { stableJson } from "./action-key.ts";
 import { KeptAnswers, type AskedAction } from "../kept-answers.ts";
@@ -62,7 +63,7 @@ import { askInputSummary, commandSummary, toolDetailPreview, toolInputPaths } fr
 import { claudeToolFacts, createCommandCalls } from "./tool-facts.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS, USAGE_LIMIT } from "./retry.ts";
 import { sessionIdlePolicy } from "./session-idle.ts";
-import { LaunchPrompts, type LaunchPrompt } from "./prompt-split.ts";
+import { changedPartsText, FRESH_INSTRUCTIONS_NOTE, LaunchPrompts, toldParts, type LaunchPrompt } from "./prompt-split.ts";
 import { chatLimitSetting } from "../context-budget.ts";
 import { parseVersionTriple, versionAtLeast } from "./acp/core.ts";
 import {
@@ -465,6 +466,22 @@ export const CLAUDE_FLAG_FLOORS = {
 const withWhy = (refusal: string, why: string | undefined) => why ? `${refusal} ${why}` : refusal;
 
 export const GUEST_CLAUDE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "WebSearch"] as const;
+/** Claude Code's own tools that cannot do their work in a bot's turn, where
+ * Hattera has its own for the same. Each costs a full definition at every
+ * step, and is worse than useless when a model picks it:
+ * - a wake-up or a cron job lives in this process and ends with it, so work
+ *   asked for "every Monday" is lost without a word: Hattera has routines;
+ * - ListAgents names other Claude sessions on this computer, not teammates;
+ * - ReportFindings fills a screen Hattera has not;
+ * - a Workflow starts agents that Hattera neither shows nor checks.
+ * Off when Hattera's tools are mounted and the instance does not name its
+ * tools itself (ClaudeConfig.tools). */
+export const REPLACED_CLAUDE_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "ListAgents", "ReportFindings", "Workflow"] as const;
+/** Its question tool, where Hattera's ask_user stands on the list: the same
+ * form on every engine (shared/ask-question.ts). */
+const CLAUDE_QUESTION_TOOLS = [ASK_USER_QUESTION_TOOL] as const;
+/** Its helpers, by both names it has had for them (own-helpers.ts). */
+export const CLAUDE_HELPER_TOOLS = ["Agent", "Task"] as const;
 /** In a conversation that holds text from outside (SendTurnInput.outsideText)
  * no web search either: a search phrase goes to an outside service. And no
  * file is written: each write is asked for, and a request ends the run. */
@@ -1420,10 +1437,14 @@ type ClaudeUserMessage = {
  * reaches a model whose process was launched with the old copy. The CLI's
  * own out-of-band convention inside a user turn, and it costs one short
  * append rather than a relaunch that re-uploads the whole prompt cache. */
-function withVolatileNote(text: string, volatile: string): string {
-  const body = volatile.trim()
+function withVolatileNote(text: string, volatile: string, changed: string | null): string {
+  const body = changed ?? (volatile.trim()
     ? `This part of your instructions changed since this session started. It replaces the earlier copy:\n\n${volatile.trim()}`
-    : "The notes that were in your instructions when this session started have been cleared.";
+    : "The notes that were in your instructions when this session started have been cleared.");
+  return reminded(body, text);
+}
+
+function reminded(body: string, text: string): string {
   const note = `<system-reminder>\n${body}\n</system-reminder>`;
   return text ? `${note}\n\n${text}` : note;
 }
@@ -1771,7 +1792,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         awaitingInit?: boolean;
         /** the volatile half this turn's message carries as a note; the
          * conversation was told once the CLI takes the turn */
-        tells?: string;
+        tells?: Pick<LaunchPrompt, "told" | "toldParts" | "renewed" | "noted">;
         authFailed?: boolean;
         updateRequired?: boolean;
         /** the window the latest `rate_limit_event` says refuses this
@@ -1972,10 +1993,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }
       if (turn.guestConfined) args.push("--restricted", "--tools", (turn.outsideText ? OUTSIDE_CLAUDE_TOOLS : GUEST_CLAUDE_TOOLS).join(","));
       else if (config.tools !== undefined) args.push("--tools", config.tools.join(","));
-      if (config.disallowedTools?.length) {
-        args.push("--disallowedTools", config.disallowedTools.join(","));
-      }
       const turnEnvironment = environment();
+      const replaces = !turn.guestConfined && config.tools === undefined && turn.integrations?.agents !== undefined;
+      const ownConfigDir = resolveClaudeConfigDir(config.configDir, turnEnvironment);
+      const worksIn = turn.cwd ?? homedir();
+      const helpersOff = replaces && hasHatteraHelpers(turn.integrations?.agents)
+        && !claudeHasOwnHelpers(ownConfigDir, worksIn, inheritsUserConfig(turnEnvironment));
+      const asksHere = replaces && allowsTool(turn.toolScope, { kind: "mcp", server: "ogb", name: ASK_USER_TOOL });
+      const skillOverrides = replaces ? claudeSkillOverrides(ownConfigDir, worksIn, helpersOff) : {};
+      const disallowed = [...new Set([...(config.disallowedTools ?? []), ...(replaces ? REPLACED_CLAUDE_TOOLS : []), ...(asksHere ? CLAUDE_QUESTION_TOOLS : []), ...(helpersOff ? CLAUDE_HELPER_TOOLS : [])])];
+      if (disallowed.length) args.push("--disallowedTools", disallowed.join(","));
       // The flags below follow the binary this turn starts, not the one a
       // snapshot last read (an update or downgrade since).
       await cliFactsFor(turnEnvironment);
@@ -2203,6 +2230,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // schema: "When false, Claude will not read from or write to the
       // auto-memory directory"), not the undocumented environment switch.
       if (turn.engineMemoryOff) settings.autoMemoryEnabled = false;
+      if (Object.keys(skillOverrides).length) settings.skillOverrides = skillOverrides;
       const authSettingsPath = mcpConfigPath && Object.keys(settings).length
         ? join(dirname(mcpConfigPath), "auth-settings.json") : null;
       if (authSettingsPath) args.push("--settings", authSettingsPath);
@@ -2234,6 +2262,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         hooks: Boolean(hooks),
         // so does the engine's own memory switch
         engineMemoryOff: Boolean(turn.engineMemoryOff),
+        skillOverrides,
         // An update that replaces the CLI at the same path leaves a warm
         // process running the old binary: its identity is part of the key.
         binary: binaryIdentity(config.cli),
@@ -2242,14 +2271,19 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       });
 
       const volatile = turn.systemVolatile ?? "";
+      const tells = { renewed: false, noted: false, told: volatile, toldParts: turn.systemVolatileParts ? toldParts(turn.systemVolatileParts) : undefined };
       /** The turn's message to a conversation launched with `launch`: with a
        * note when that conversation was last told something else. An engine's
        * own command must stay the first thing in its message, so it goes as it
        * is and the next turn brings the note. */
-      const messageAfter = ({ told }: LaunchPrompt) =>
-        (volatile === told && !turn.mentionTurn) || turn.text.trimStart().startsWith("/")
-          ? promptMsg
-          : claudeUserMessage(withVolatileNote(turn.text, volatile), turn.images);
+      const messageAfter = ({ told, toldParts: known, renewed }: LaunchPrompt, fresh = false) => {
+        if (turn.text.trimStart().startsWith("/")) return promptMsg;
+        // Instructions made for this turn already hold its notes.
+        const changed = volatile !== told || (turn.mentionTurn === true && !fresh);
+        tells.noted = changed;
+        const text = changed ? withVolatileNote(turn.text, volatile, changedPartsText(turn.systemVolatileParts, known, Boolean(turn.mentionTurn))) : turn.text;
+        return changed || renewed ? claudeUserMessage(renewed ? reminded(FRESH_INSTRUCTIONS_NOTE, text) : text, turn.images) : promptMsg;
+      };
 
       // Reuse the live process when it is idle, unchanged, and is the session
       // the harness wants resumed. Clearing a cursor alone does not opt out
@@ -2267,7 +2301,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }, turnId, broker: live.broker });
         emit({ ...base(threadId, turnId), type: "turn.started" });
         const message = messageAfter(live.launch);
-        if (message !== promptMsg) live.turn.tells = volatile;
+        if (message !== promptMsg) live.turn.tells = tells;
         const running = live.turn;
         // A warm process can end between turns just as the next one is
         // written: this driver learns of an exit only when the event loop
@@ -2289,8 +2323,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         id: (sessionId ?? newSessionId)!, resumed: sessionId !== null,
         sameFor: JSON.stringify([injected.model ?? null, env.ANTHROPIC_BASE_URL ?? null, env.CLAUDE_CONFIG_DIR ?? null, authKey, binaryIdentity(config.cli), cwd, Object.keys(mcpServers)]),
       });
-      // Instructions made for this turn already hold its notes.
-      const firstMessage = again ? messageAfter(launch) : promptMsg;
+      const firstMessage = messageAfter(launch, !again);
 
       // Until sessions.set() below, this turn owns every launch resource.
       // Any bind, private-config or synchronous spawn failure must release
@@ -2449,7 +2482,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         replaysUserMessages,
         hooksRun: Boolean(hooks) && claudeHooksRun(cliVersion),
         turn: { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null,
-          ...(firstMessage !== promptMsg ? { tells: volatile } : {}) },
+          ...(firstMessage !== promptMsg ? { tells } : {}) },
         idleTimer: null,
         closing: false,
         stderr: "",
@@ -2591,7 +2624,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // Now, and not when it was written: a message the CLI never
               // took told the conversation nothing.
               if (session.turn?.tells !== undefined) {
-                session.launch.told = session.turn.tells;
+                Object.assign(session.launch, session.turn.tells);
                 session.turn.tells = undefined;
               }
               if (session.sessionId) launches.used(key, session.launch, session.sessionId);
@@ -2632,6 +2665,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // just summarised: the model has the launch's copy again, and
               // the next turn tells it what changed.
               session.launch.told = session.launch.volatile;
+              session.launch.toldParts = session.launch.parts;
+              session.launch.renewed = false;
+              session.launch.noted = false;
             } else if (o.subtype === "thinking_tokens") {
               emit({ ...base(threadId, currentTurnId()), type: "item.updated", itemType: "reasoning", tokens: o.estimated_tokens });
             }
@@ -3245,7 +3281,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
      * call. The model is the one the caller names (K-04), else the catalog's
      * review model (cheapest listed); a hosted workspace runs only the
      * models assigned to it, as a turn does. */
-    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string, thinkingOff = false): Promise<string> => {
+    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string, thinkingOff = false, timeoutMs = 60_000): Promise<string> => {
       if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) return Promise.reject(new Error(NO_ANTHROPIC_KEY));
       if (signal?.aborted) return Promise.reject(new Error("Claude review aborted"));
       if (named !== undefined && config.managedModels && !config.managedModels.includes(named)) return Promise.reject(new Error("This model is not assigned to this workspace."));
@@ -3254,9 +3290,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const env = environment();
       return cliFactsFor(env)
         .then(() => (cliVersionText !== null && cliHelpVersion !== cliVersionText ? readCliHelp(cliVersionText, env) : undefined))
-        .then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage, named, thinkingOff)));
+        .then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage, named, thinkingOff, timeoutMs)));
     };
-    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string, thinkingOff = false): Promise<string> =>
+    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string, thinkingOff = false, timeoutMs = 60_000): Promise<string> =>
       new Promise((resolve, reject) => {
         const model = named ?? config.managedModels?.[0] ?? reviewModel(models);
         const env = environment(model);
@@ -3292,7 +3328,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const timer = setTimeout(() => {
           killCliTree(child);
           finish(new Error("Claude review timed out"));
-        }, 60_000);
+        }, timeoutMs);
         timer.unref?.();
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
@@ -3448,7 +3484,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           return () => listeners.delete(listener);
         },
       },
-      generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage, options?.model, options?.reasoning === "off"),
+      generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage, options?.model, options?.reasoning === "off", options?.timeoutMs),
       reviewPermission: async (prompt, signal) => reviewAnswer(await generateReview(prompt, signal), "Claude"),
       retireSessions: () => {
         for (const [key, session] of sessions) {

@@ -1,5 +1,6 @@
 import { approvalCardOutcome } from "../ApprovalCard";
 import { type Bot, type InstanceInfo, type Message } from "@/state/store";
+import { internalMessageLine } from "@/lib/internal-message";
 import { peerLine } from "@/lib/peer-message";
 import { lastNonReceipt } from "@/lib/receipts";
 import { activityPreview, botEngine } from "@/lib/failed-turn";
@@ -57,6 +58,8 @@ export function preview(bot: Bot, visible: Message[], instances: InstanceInfo[])
   if (last.kind === "connector" && last.connector) return sidebarConnectorPreview(last.connector, t);
   // one line of what the reply says, never the Markdown that draws it
   // (`**[repo](https://…)**` reads as "repo")
+  const internal = internalMessageLine(last);
+  if (internal) return internal;
   const peer = peerLine(last);
   if (peer) return `${peer.name}: ${plainPreviewText(peer.body)}`;
   if (last.role !== "user" && isClientCancellation(last.text ?? "")) return t("chat.turnStopped");

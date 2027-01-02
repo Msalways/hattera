@@ -477,6 +477,7 @@ export function frameForMember(payload: Record<string, unknown>, ctx: FrameConte
     case "tool.event":
       return visible.bot(str(payload.botId)) && visible.thread(str(payload.threadId)) ? payload : undefined;
     case "turn.changes":
+    case "helpers.changed":
     case "thread.changed":
     case "card.changed":
       return visible.thread(str(payload.threadId)) ? payload : undefined;

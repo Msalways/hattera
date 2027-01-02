@@ -233,26 +233,32 @@ export function computeAssurance(records: AssuranceRecords, allRuns: readonly Ru
     };
   });
 
-  // The low-risk sample: decisions taken on work in the window, by rate.
-  const decided = work.filter((run) => run.sample !== null);
-  const rates = [...new Set(decided.map((run) => run.sample!.rate))].sort((a, b) => a - b);
-  return {
-    spend,
-    reviews,
-    riskShares,
-    escapes,
-    sampling: {
-      rate: records.sampleRate,
+  // The sample, for one kind of work that no second bot has to read: the
+  // decisions taken on it in the window, by rate. Low-risk work is read by
+  // nobody, easy work by the lead; a finding says something else of each.
+  const sampleOf = (low: boolean) => {
+    const decided = work.filter((run) => run.sample !== null && (run.risk.level === "low") === low);
+    const drawn = sampledChains.filter((chain) => (chain.risk === "low") === low);
+    const rates = [...new Set(decided.map((run) => run.sample!.rate))].sort((a, b) => a - b);
+    return {
       decided: decided.length,
       sampled: decided.filter((run) => run.sample!.sampled).length,
       byRate: rates.map((rate) => {
         const at = decided.filter((run) => run.sample!.rate === rate);
         return { rate, decided: at.length, sampled: at.filter((run) => run.sample!.sampled).length };
       }),
-      ends: endsOf(sampledChains),
-      skipped: sampledChains.filter((chain) => chain.skipped).length,
-      findings: findingsOf(sampledChains, records),
-      spend: spendOf(placed.filter((item) => item.sampled).map((item) => item.row)),
-    },
+      ends: endsOf(drawn),
+      skipped: drawn.filter((chain) => chain.skipped).length,
+      findings: findingsOf(drawn, records),
+      spend: spendOf(placed.filter((item) => item.sampled && (item.risk === "low") === low).map((item) => item.row)),
+    };
+  };
+  return {
+    spend,
+    reviews,
+    riskShares,
+    escapes,
+    sampling: { rate: records.sampleRate, ...sampleOf(true) },
+    leadRead: { ...sampleOf(false), sentBack: work.filter((run) => run.leadRead === "sent_back").length },
   };
 }

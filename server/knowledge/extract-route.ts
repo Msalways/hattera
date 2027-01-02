@@ -19,6 +19,7 @@
 // Names no engine, vendor or model (scripts/check-model-literals.mjs guards
 // this folder): every one comes from the pool.
 import type { TextGenerationOptions, TextGenerationUsage } from "../contracts.ts";
+import { oneTextCall } from "../one-text-call.ts";
 import { previewText } from "../routing/lead-routing.ts";
 import type { RouteDecision, RouteDecisionStore } from "../routing/route-decisions.ts";
 import { candidates, decide, type Decided, type RouteProfile, type RouterWorld } from "../routing/router.ts";
@@ -90,12 +91,6 @@ export interface KnowledgeUsage extends TextGenerationUsage {
   estimated?: true;
 }
 
-/** Characters per token for an estimate: fewer than any provider's average
- * for text, so an estimate is never below the real count for typical text. */
-export const ESTIMATE_CHARS_PER_TOKEN = 3;
-export const estimateTokens = (text: string) => Math.ceil(text.length / ESTIMATE_CHARS_PER_TOKEN);
-const counted = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
-
 export interface KnowledgeRouteDeps {
   /** The router's world as it stands (the synced pool, capabilities, quota). */
   world(): Promise<RouterWorld>;
@@ -145,30 +140,9 @@ export async function knowledgeText(deps: KnowledgeRouteDeps, call: KnowledgeCal
     call.onUsage?.(usage);
   };
   const base = { jobId: call.jobId, routeDecisionId: decision.id, instanceId: instance.instanceId, driverKind: instance.driverKind, paid };
-  let reported = false;
   // The pick's model by its provider id; a pool variant has no one-shot form.
-  let text: string | null = null;
-  try {
-    text = await generate(call.prompt, {
-      model: chosen.model,
-      // A short JSON reply: thinking would only add output tokens.
-      reasoning: "off",
-      ...(call.signal ? { signal: call.signal } : {}),
-      onUsage: (usage) => {
-        reported = true;
-        // A count the engine left out is estimated, never taken as zero.
-        const whole = counted(usage.input) && counted(usage.output);
-        book({ ...usage, ...base, ...(whole ? {} : {
-          input: counted(usage.input) ? usage.input : estimateTokens(call.prompt),
-          output: counted(usage.output) ? usage.output : 0,
-          estimated: true as const,
-        }) });
-      },
-    });
-    return { text, decision };
-  } finally {
-    // No usage reported (the engine reports none, or the call failed after
-    // it was sent): book an estimate from the prompt and the reply.
-    if (!reported) book({ model: chosen.model, input: estimateTokens(call.prompt), output: text === null ? 0 : estimateTokens(text), ...base, estimated: true });
-  }
+  // A short JSON reply: thinking would only add output tokens.
+  const text = await oneTextCall(generate, call.prompt, { model: chosen.model, reasoning: "off", ...(call.signal ? { signal: call.signal } : {}) },
+    (usage) => book({ ...usage, ...base }));
+  return { text, decision };
 }

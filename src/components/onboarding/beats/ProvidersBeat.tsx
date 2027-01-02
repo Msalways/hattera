@@ -23,6 +23,7 @@ import { organisationSignIn, providerChoices, setupEffort } from "@/lib/onboardi
 import type { InstanceInfo } from "@/state/store";
 import { request } from "@/lib/api";
 import { instanceRoutes } from "../../../../shared/api/instances";
+import { BringSetupFirst, useSetupToBring } from "@/components/bring-setup/BringSetup";
 import { OrganisationRow } from "./OrganisationRow";
 import { BeatBody, BeatTitle, PrimaryButton, QuietButton, type BeatProps } from "./shared";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
@@ -143,6 +144,8 @@ export function ProvidersBeat({
   const instances = loaded || state.instances.length ? state.instances : null;
   const [open, setOpen] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const setup = useSetupToBring(!hosted);
+  const [bringing, setBringing] = useState<"not-yet" | "open" | "done">("not-yet");
 
   const refresh = useCallback(async () => {
     const asked = ++latestRequest.current;
@@ -197,6 +200,15 @@ export function ProvidersBeat({
 
   const choices = providerChoices(instances, engineReady);
 
+  if (bringing === "open" && setup) {
+    return (
+      <div className="flex flex-col">
+        <BeatTitle>{t("bringSetup.title")}</BeatTitle>
+        <BringSetupFirst found={setup} onDone={(kept) => setBringing(kept ? "done" : "not-yet")} />
+      </div>
+    );
+  }
+
   if (choices.ready.length > 0) {
     return (
       <div className="flex flex-col">
@@ -218,6 +230,12 @@ export function ProvidersBeat({
           {t("onboarding.providers.addMoreWhen")}
         </p>
         {routingSpineRunning(state.config) && <SpendingStep instances={instances} />}
+        {setup && bringing === "not-yet" && (
+          <p data-setup-offer className="mt-4 rounded-xl border border-hairline/40 px-3.5 py-2.5 text-[13px] leading-relaxed text-ink">
+            {t("bringSetup.firstOffer", { app: brand().name, tools: setup.tools.map((tool) => tool.label).join(", ") })}{" "}
+            <button type="button" onClick={() => setBringing("open")} className="font-medium text-accent hover:underline">{t("bringSetup.firstOpen")}</button>
+          </p>
+        )}
         <PrimaryButton onClick={onNext} className="mt-4">{t("onboarding.continue")}</PrimaryButton>
       </div>
     );

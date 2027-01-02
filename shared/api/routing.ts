@@ -222,6 +222,7 @@ const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), entries: z
   groups: poolGroups, levelText: perLevel(z.string()), groupsBy: z.enum(["owner", "hattera"]), accounts: z.array(poolAccount), draft: nullable(poolDraft), keepUpToDate: z.boolean(),
   waiting: z.array(z.object({ key: poolKey, suggestedGroup: nullable(z.enum(LEVELS)), replaces: nullable(poolKey) })),
   levelChanges: z.array(z.object({ id: z.string(), at: z.number(), key: poolKey, from: nullable(z.enum(LEVELS)), to: z.enum(LEVELS), undone: z.boolean() })),
+  learnedLevels: z.array(z.object({ roleId: z.string(), level: z.enum(LEVELS), to: z.enum(LEVELS), key: poolKey, misses: z.number(), of: z.number(), at: z.number() })).optional(),
 
   leadListCap: z.number().optional(), authAutoCheck: z.boolean().optional() });
 const authCheck: z.ZodType<AuthCheckResponse> = z.object({ check: modelAuthCheck, pool });
@@ -411,6 +412,11 @@ const findingFields = {
 const chainEnds: z.ZodType<ReportChainEnds> = z.object({
   chains: z.number(), pending: z.number(), passed: z.number(), blocked: z.number(), unreviewed: z.number(), acceptedByLead: z.number(), acceptedByOwner: z.number(),
 });
+const sampleFields = {
+  decided: z.number(), sampled: z.number(),
+  byRate: z.array(z.object({ rate: z.number(), decided: z.number(), sampled: z.number() })),
+  ends: chainEnds, skipped: z.number(), findings: z.object(findingFields), spend: z.object(spendFields),
+};
 const assurance: z.ZodType<ReportAssurance> = z.object({
   spend: z.object({
     byStep: z.array(z.object({ ...spendFields, step: reportStep })),
@@ -427,11 +433,8 @@ const assurance: z.ZodType<ReportAssurance> = z.object({
     lowReasons: z.object({ shown: z.array(z.object({ runId: z.string(), reason: z.string(), createdAt: z.number() })), more: z.number() }),
   })),
   escapes: z.array(z.object({ risk: reportRisk, delivered: z.number(), escaped: z.number(), byFix: z.number(), byOwner: z.number(), rate: nullable(z.number()) })),
-  sampling: z.object({
-    rate: z.number(), decided: z.number(), sampled: z.number(),
-    byRate: z.array(z.object({ rate: z.number(), decided: z.number(), sampled: z.number() })),
-    ends: chainEnds, skipped: z.number(), findings: z.object(findingFields), spend: z.object(spendFields),
-  }),
+  sampling: z.object({ rate: z.number(), ...sampleFields }),
+  leadRead: z.object({ ...sampleFields, sentBack: z.number() }),
 });
 const modelRecord: z.ZodType<ReportModelRecord> = z.object({
   rows: z.array(z.object({

@@ -11,6 +11,8 @@ export interface McpAuthMetadata {
   tokenEndpoint: string;
   registrationEndpoint?: string;
   revocationEndpoint?: string;
+  /** RFC 8628: where a sign-in by code starts, when the server offers that. */
+  deviceAuthorizationEndpoint?: string;
   scopes?: string[];
   /** RFC 8414 `token_endpoint_auth_methods_supported`; absent means
    * client_secret_basic for a client that has a secret. */
@@ -134,15 +136,19 @@ export async function discoverMcpAuth(
   const optionalEndpoint = (value: unknown) => typeof value === "string" && isAllowedAuthUrl(value) ? value : undefined;
   const registrationEndpoint = optionalEndpoint(metadata.registration_endpoint);
   const revocationEndpoint = optionalEndpoint(metadata.revocation_endpoint);
+  const deviceAuthorizationEndpoint = optionalEndpoint(metadata.device_authorization_endpoint);
   const scopes = stringList(resource?.scopes_supported);
   const tokenEndpointAuthMethods = stringList(metadata.token_endpoint_auth_methods_supported);
   target.hash = "";
   return {
-    issuer,
+    // As the sign-in server writes it itself: RFC 9207 has the callback's `iss`
+    // compared letter by letter, and the MCP server may spell it otherwise.
+    issuer: typeof metadata.issuer === "string" ? metadata.issuer : issuer,
     authorizationEndpoint,
     tokenEndpoint,
     ...(registrationEndpoint ? { registrationEndpoint } : {}),
     ...(revocationEndpoint ? { revocationEndpoint } : {}),
+    ...(deviceAuthorizationEndpoint ? { deviceAuthorizationEndpoint } : {}),
     ...(scopes?.length ? { scopes } : {}),
     ...(tokenEndpointAuthMethods?.length ? { tokenEndpointAuthMethods } : {}),
     resource: target.toString(),

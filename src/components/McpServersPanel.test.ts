@@ -54,6 +54,7 @@ describe("MCP server form", () => {
   it("sends a sign-in app only with a client id, keeping a saved secret behind a blank", () => {
     const blank = { clientId: "", clientSecret: "", scopes: "", forgetSecret: false };
     expect(parseMcpOAuthClient(blank)).toBeUndefined();
+    expect(parseMcpOAuthClient({ ...blank, clientId: "mine", device: true })).toEqual({ clientId: "mine", device: true });
     expect(parseMcpOAuthClient({ ...blank, clientId: "  corp-app ", scopes: "offline_access, api://x/read  " })).toEqual({
       clientId: "corp-app",
       scopes: ["offline_access", "api://x/read"],

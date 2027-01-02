@@ -17,6 +17,7 @@ vi.mock("@/components/DesktopCapabilities", async (importOriginal) => ({
 vi.mock("./DetailsTab", () => ({ DetailsTab: () => createElement("p", null, "details body") }));
 vi.mock("./LibraryTab", () => ({ LibraryTab: () => createElement("p", null, "library body") }));
 vi.mock("./ChangesTab", () => ({ ChangesTab: () => createElement("p", null, "changes body") }));
+vi.mock("./HelpersTab", () => ({ HelpersTab: () => createElement("p", null, "helpers body") }));
 vi.mock("@/components/lazy-screens", () => ({
   ComputerPanel: () => createElement("p", null, "computer body"),
   RemoteDesktopPanel: () => createElement("p", null, "remote computer body"),
@@ -44,7 +45,7 @@ const tabsIn = (html: string) => [...html.matchAll(/data-panel-tab="(\w+)"/g)].m
 describe("right panel", () => {
   it("shows Details, Library, Computer and Changes, Details first", () => {
     const { html } = render({ panelTab: "details" });
-    expect(tabsIn(html)).toEqual(["details", "library", "computer", "changes"]);
+    expect(tabsIn(html)).toEqual(["details", "library", "computer", "changes", "helpers"]);
     expect(html).toContain('role="tablist"');
     expect(html).toMatch(/aria-selected="true"[^>]*data-panel-tab="details"/);
     expect(html).toContain("details body");
@@ -54,13 +55,13 @@ describe("right panel", () => {
     setWorkMode("personal");
     for (const mode of ["personal", "code"] as const) {
       const { html } = render({ panelTab: "changes" }, false, mode, true);
-      expect(tabsIn(html)).toEqual(["details", "library", "computer"]);
+      expect(tabsIn(html)).toEqual(["details", "library", "computer", "helpers"]);
       expect(html).toContain("details body");
     }
     expect(panelTabForShortcut({ key: "$", code: "Digit4", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }, true, "code", "personal")).toBeNull();
     expect(terminalToggle(false, "details", true, "code", "personal")).toBeNull();
     setWorkMode("code");
-    expect(tabsIn(render({ panelTab: "details" }, false, "code", true).html)).toEqual(["details", "library", "computer", "changes", "terminal"]);
+    expect(tabsIn(render({ panelTab: "details" }, false, "code", true).html)).toEqual(["details", "library", "computer", "changes", "terminal", "helpers"]);
   });
 
   it("shows the tab the store names", () => {
@@ -71,7 +72,7 @@ describe("right panel", () => {
 
   it("always shows Changes fourth; without a project folder its body says why it is empty (P4)", () => {
     for (const tracked of [true, false]) {
-      expect(tabsIn(render({ panelTab: "details" }, false, "personal", tracked).html)).toEqual(["details", "library", "computer", "changes"]);
+      expect(tabsIn(render({ panelTab: "details" }, false, "personal", tracked).html)).toEqual(["details", "library", "computer", "changes", "helpers"]);
     }
     expect(render({ panelTab: "changes" }).html).toContain("changes body");
   });
@@ -84,7 +85,7 @@ describe("right panel", () => {
 
   it("adds Terminal fifth in a Code mode chat and shows it (K4)", () => {
     const { html } = render({ panelTab: "terminal" }, false, "code", true);
-    expect(tabsIn(html)).toEqual(["details", "library", "computer", "changes", "terminal"]);
+    expect(tabsIn(html)).toEqual(["details", "library", "computer", "changes", "terminal", "helpers"]);
     expect(html).toMatch(/aria-selected="true"[^>]*data-panel-tab="terminal"/);
     expect(html).toContain("terminal body");
   });
@@ -139,7 +140,12 @@ describe("panel tab shortcuts (P2)", () => {
     expect(panelTabForShortcut(key("5"), true, "code")).toBe("terminal");
     expect(panelTabForShortcut(key("1", { metaKey: false }), true)).toBeNull();
     expect(panelTabForShortcut(key("1", { altKey: true }), true)).toBeNull();
-    expect(panelTabForShortcut(key("6"), true, "code")).toBeNull();
+    expect(panelTabForShortcut(key("7"), true, "code")).toBeNull();
+  });
+
+  it("keeps Helpers on 6 in every chat and mode", () => {
+    for (const mode of ["personal", "code"] as const) for (const work of ["personal", "code"] as const) expect(panelTabForShortcut(key("6"), true, mode, work)).toBe("helpers");
+    expect(render({ panelTab: "helpers" }).html).toContain("helpers body");
   });
 });
 

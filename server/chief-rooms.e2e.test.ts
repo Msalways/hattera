@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { menuNames } from "./testing/menu-names.ts";
 
 type Bot = { id: string; threadId: string; name: string };
 type Room = { id: string; name: string; memberIds: string[]; section?: string; bulletin: string; working?: boolean };
@@ -76,14 +77,15 @@ it("creates and manages an own-section room through the mounted Chief MCP proxy"
     };
     // Those in the list, and those that wait behind more_tools (drivers/more-tools.ts).
     const toolNames = async (rpc: ReturnType<typeof connect>) =>
-      (await rpc<{ tools: Array<{ name: string; inputSchema: { properties: { name?: { enum?: string[] } } } }> }>("tools/list")).tools
-        .flatMap((entry) => (entry.name === "more_tools" ? entry.inputSchema.properties.name!.enum! : [entry.name]));
+      (await rpc<{ tools: Array<{ name: string; description: string }> }>("tools/list")).tools
+        .flatMap((entry) => (entry.name === "more_tools" ? menuNames(entry.description) : [entry.name]));
 
     // An ordinary teammate's turn is not shown the tools only a Chief may use.
     const peerMount = await mount(peer, "Say hello.");
     expect(peerMount.env.OMB_CHIEF_OF_STAFF).toBe("0");
     const peerTools = await toolNames(connect(peerMount));
     expect(peerTools).toContain("list_rooms");
+    expect(peerTools).toContain("list_routines");
     expect(CHIEF_ONLY_TOOLS.filter((name) => peerTools.includes(name))).toEqual([]);
     evidence.push({ peerTools });
     await control(["interrupt", "--bot", peer.id]);

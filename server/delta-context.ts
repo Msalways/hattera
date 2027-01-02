@@ -176,15 +176,16 @@ export function recordHanded(state: HandedState, order: readonly string[], recei
 
 /** What a new session is sent: the replayed `window` (the newest context
  * messages, oldest first) plus the messages the turn's own text carries.
- * Older context is left out, as in any replay. */
+ * Older context is left out, as in any replay. `dropped`: what the replay left
+ * out between newer messages it did send; that is not offered again either. */
 export interface SessionStart {
   omitted?: string;
   sent: string[];
 }
 
-export function sessionStart(order: readonly string[], window: readonly string[], carried: readonly string[]): SessionStart {
-  const sent = new Set([...window, ...carried]);
+export function sessionStart(order: readonly string[], window: readonly string[], carried: readonly string[], dropped: readonly string[] = []): SessionStart {
   const first = window.length ? order.indexOf(window[0]) : -1;
+  const sent = new Set([...window, ...carried, ...(window.length ? dropped.filter((id) => order.indexOf(id) > first) : [])]);
   const omitted = window.length ? (first > 0 ? order[first - 1] : undefined) : order.findLast((id) => !sent.has(id));
   return { ...(omitted === undefined ? {} : { omitted }), sent: [...sent] };
 }

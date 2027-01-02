@@ -5,7 +5,9 @@
 // then keep the tokens fresh. The browser comes back to a loopback listener
 // on this machine; a browser on another computer (My Cloud, a hosted
 // workspace) comes back to this server's own https address instead, and
-// where it cannot, the person pastes the address the browser ended on.
+// where it cannot, the person pastes the address the browser ended on. An
+// app registered for it signs in by code instead (RFC 8628): the person
+// enters a code on the app's page, and this server asks until that is done.
 // Engines never see this: they get an ordinary Authorization header.
 //
 // The loopback listener and callback checks follow
@@ -15,10 +17,11 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
+import { MCP_CALLBACK_PATH, mcpCallbackPort, shareRegistration } from "../shared/app-registrations.ts";
 import { describeFailure, holdRequests } from "../shared/request-listener.mjs";
 import { readRequestTarget } from "../shared/request-target.mjs";
 import type { McpServerSpec } from "./contracts.ts";
-import { discoverMcpAuth, type McpAuthMetadata } from "./mcp-oauth-discovery.ts";
+import { discoverMcpAuth, isAllowedAuthUrl, type McpAuthMetadata } from "./mcp-oauth-discovery.ts";
 import { McpOAuthStore, type McpOAuthRecord, type McpOAuthTokens, UnreadableSignIns } from "./mcp-oauth-store.ts";
 import { appAddress, isRemoteMcpServer, type McpOAuthClientConfig } from "./mcp-registry.ts";
 
@@ -36,6 +39,8 @@ export interface McpSignInStatus {
   /** The browser returns to a loopback address on this server's machine,
    * but the person is on another computer: they paste the page it ends on. */
   pasteBack?: boolean;
+  /** Sign-in by code: what to enter on the page at `authorizationUrl`. */
+  userCode?: string;
 }
 
 /** Where the browser that starts a sign-in is. `remote`: not on this
@@ -47,7 +52,7 @@ export interface McpSignInBrowser {
   origin?: string | null;
 }
 
-export type McpOAuthFailure = "not-oauth" | "no-registration" | "port-busy";
+export type McpOAuthFailure = "not-oauth" | "no-registration" | "no-device-sign-in" | "port-busy";
 
 export class McpOAuthError extends Error {
   readonly code: McpOAuthFailure;
@@ -65,10 +70,20 @@ const DEFAULT_LIFETIME_MS = 5 * 60_000;
  * that lapses mid-way. */
 const REFRESH_MARGIN_MS = 2 * 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
-/** The callback path, on a loopback listener and on this server's own
- * https address alike. */
-export const MCP_OAUTH_CALLBACK_PATH = "/mcp-oauth/callback";
-const CALLBACK_PATH = MCP_OAUTH_CALLBACK_PATH;
+/** RFC 8628 §3.2 and §3.5: how often to ask when the server does not say, and
+ * how much longer to wait each time it says that was too often. */
+const DEVICE_POLL_MS = 5_000;
+/** A server may give a code a long life; a sign-in does not stay open for more. */
+const DEVICE_LIFETIME_MAX_MS = 30 * 60_000;
+const EXPIRED = "Sign-in expired. Start again.";
+const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+/** The answers that end a saved sign-in: RFC 6749 §5.2, and the names GitHub
+ * has for the same two. Anything else may pass. */
+const SIGN_IN_OVER = new Set(["invalid_grant", "invalid_client", "bad_refresh_token", "incorrect_client_credentials"]);
+/** The other refusals of RFC 6749 §5.2. They may be about the one request, so
+ * they end nothing that still works; but the next request is the same, and once
+ * the access token has run out only a new sign-in helps. */
+const RENEWAL_REFUSED = new Set(["invalid_request", "unauthorized_client", "unsupported_grant_type", "invalid_scope"]);
 /** complete()'s answer for a flow that ended while its code was spent. */
 const DISCARDED = "discarded";
 
@@ -77,9 +92,9 @@ interface Flow {
   name: string;
   url: string;
   status: McpSignInStatus;
-  state: string;
-  verifier: string;
-  redirectUri: string;
+  /** What the browser brings back is checked against this; null for a sign-in
+   * by code, where no browser comes back. */
+  back: { state: string; verifier: string; redirectUri: string } | null;
   client: ClientAuth;
   meta: McpAuthMetadata;
   /** The loopback listener; null when the browser comes back to this
@@ -87,6 +102,8 @@ interface Flow {
   server: Server | null;
   consumed: boolean;
   expiry: ReturnType<typeof setTimeout>;
+  /** the next time a sign-in by code is asked about */
+  poll?: ReturnType<typeof setTimeout>;
 }
 
 interface StartingFlow {
@@ -106,22 +123,14 @@ export class McpSignInError extends Error {
   }
 }
 
-/** A port derived from the server URL: the same redirect URI on every
- * attempt, so a registered client can be reused instead of re-registered. */
-function preferredPort(url: string): number {
-  let hash = 0x811c9dc5;
-  for (const char of url) {
-    hash ^= char.charCodeAt(0);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return 20_000 + (hash % 20_000);
-}
-
-/** The redirect URI a sign-in for this server uses, to register with an
- * app made in advance for it. */
-export function mcpOAuthRedirectUri(url: string): string {
-  return `http://127.0.0.1:${preferredPort(url)}${CALLBACK_PATH}`;
-}
+/** What an app's own sign-in page needs beside the standard. Google and Dropbox
+ * give a sign-in that can be renewed only when asked, Google again only with
+ * consent. */
+const AUTHORIZE_EXTRAS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "https://accounts.google.com": { access_type: "offline", prompt: "consent" },
+  "https://www.dropbox.com": { token_access_type: "offline" },
+};
+const authorizeExtras = (endpoint: string): Readonly<Record<string, string>> => AUTHORIZE_EXTRAS[new URL(endpoint).origin] ?? {};
 
 /** An exact https origin (no path, no credentials), or null. */
 function httpsOrigin(value: string | null | undefined): string | null {
@@ -232,6 +241,7 @@ class RegistrationRefused extends Error {}
 export class McpOAuthManager {
   private readonly store: McpOAuthStore;
   private readonly lifetimeMs: number;
+  private readonly pollMs: number;
   private readonly isOwnerLive: (owner: string) => boolean;
   private readonly flows = new Map<string, Flow>();
   private readonly starting = new Map<string, StartingFlow>();
@@ -246,10 +256,11 @@ export class McpOAuthManager {
    * the moment it is needed: its secret is never copied into this store.
    * `onChange` hears of a server someone has signed in to, whichever way the
    * browser came back, or out of. A refreshed token is not such a change. */
-  constructor(options: { file: string; lifetimeMs?: number; clients?: (name: string, url: string) => McpOAuthClientConfig | undefined; isOwnerLive?: (owner: string) => boolean; onChange?: (name: string) => void }) {
+  constructor(options: { file: string; lifetimeMs?: number; pollMs?: number; clients?: (name: string, url: string) => McpOAuthClientConfig | undefined; isOwnerLive?: (owner: string) => boolean; onChange?: (name: string) => void }) {
     this.store = new McpOAuthStore(options.file);
     this.isOwnerLive = options.isOwnerLive ?? (() => true);
     this.lifetimeMs = options.lifetimeMs ?? DEFAULT_LIFETIME_MS;
+    this.pollMs = options.pollMs ?? DEVICE_POLL_MS;
     this.clients = options.clients ?? (() => undefined);
     this.onChange = options.onChange ?? (() => {});
   }
@@ -397,12 +408,14 @@ export class McpOAuthManager {
   async publicCallback(host: string | undefined, search: string): Promise<{ status: number; text: string }> {
     const state = new URLSearchParams(search).get("state") ?? "";
     let match: Flow | undefined;
+    let origin = "";
     for (const flow of this.flows.values()) {
-      const expected = new URL(flow.redirectUri);
-      if (!flow.server && expected.host === host?.trim().toLowerCase() && sameSecret(state, flow.state)) match = flow;
+      if (!flow.back || flow.server) continue;
+      const expected = new URL(flow.back.redirectUri);
+      if (expected.host === host?.trim().toLowerCase() && sameSecret(state, flow.back.state)) [match, origin] = [flow, expected.origin];
     }
     if (!match) return { status: 400, text: "Invalid sign-in callback. Return to Hattera and try again." };
-    return this.answer(match, new URL(`${new URL(match.redirectUri).origin}${CALLBACK_PATH}${search.startsWith("?") ? search : ""}`));
+    return this.answer(match, new URL(`${origin}${MCP_CALLBACK_PATH}${search.startsWith("?") ? search : ""}`));
   }
 
   /** Forget, then revoke with the server when it offers that (best effort).
@@ -416,8 +429,13 @@ export class McpOAuthManager {
     if (record?.tokens) await this.revoke(record, record.tokens, this.recordClient(name, record) ?? undefined);
   }
 
-  /** Tells the server that these tokens are not used any more (best effort). */
-  private async revoke(record: McpOAuthRecord, tokens: NonNullable<McpOAuthRecord["tokens"]>, client: Parameters<typeof postForm>[2]): Promise<void> {
+  /** Tells the server that these tokens are not used any more (best effort).
+   * Not while a saved sign-in uses the same registration for a group of apps:
+   * the server may end all of that registration's access, and so that one's.
+   * Nor while nobody can tell, because the file cannot be read. */
+  private async revoke(record: Pick<McpOAuthRecord, "url" | "clientId" | "revocationEndpoint">, tokens: McpOAuthTokens, client: Parameters<typeof postForm>[2]): Promise<void> {
+    if (shareRegistration(record.url, record.url) && (!this.store.isReadable() || this.store.signedIn().some(([name, other]) =>
+      other.clientId === record.clientId && shareRegistration(other.url, record.url) && this.clients(name, other.url)?.clientId === record.clientId))) return;
     if (record.revocationEndpoint) await postForm(record.revocationEndpoint, { token: tokens.refresh ?? tokens.access }, client).catch(() => undefined);
   }
 
@@ -488,8 +506,9 @@ export class McpOAuthManager {
     if (!next) {
       // Only a refused grant or client means the sign-in is over; a rate
       // limit, a proxy page or an outage keeps what still works.
-      const dead = (answer.status === 400 || answer.status === 401)
-        && (answer.body.error === "invalid_grant" || answer.body.error === "invalid_client");
+      // Some servers say so with a 200, so the answer's own words decide.
+      const refusal = (answer.status < 300 || answer.status === 400 || answer.status === 401) && typeof answer.body.error === "string" ? answer.body.error : "";
+      const dead = SIGN_IN_OVER.has(refusal) || (!stillValid && RENEWAL_REFUSED.has(refusal));
       if (!dead) return stillValid ? tokens.access : null;
       this.markNeedsSignIn(name, record.url);
       return null;
@@ -548,13 +567,14 @@ export class McpOAuthManager {
     const meta = await discoverMcpAuth(url, wwwAuthenticate ?? await this.challenge(url));
     if (!meta) throw new McpOAuthError("not-oauth", "This server does not offer an OAuth sign-in. Add its token as a header instead.");
     const registered = this.clients(name, url);
+    if (registered?.device) return this.beginByCode(name, url, starting, meta, registered);
 
     // A browser on another computer comes back to this server's own https
     // address. Only for a client registered now, for that address: an app
     // registered in advance keeps the loopback redirect it was given. A
     // server that refuses the address gets the loopback callback, pasted.
     if (!registered && starting.browser.remote && starting.browser.origin) {
-      const redirectUri = `${starting.browser.origin}${CALLBACK_PATH}`;
+      const redirectUri = `${starting.browser.origin}${MCP_CALLBACK_PATH}`;
       let clientId: string | null = null;
       try {
         clientId = await this.register(meta, redirectUri);
@@ -564,20 +584,31 @@ export class McpOAuthManager {
       if (clientId) return { ...this.open(name, url, starting, meta, redirectUri, { id: clientId, method: "none" }, null, meta.scopes).status };
     }
 
+    // Apps that share a registration return to one port. A sign-in that only
+    // waits for one of them gives way, but not somebody else's, and not one
+    // that is just being completed.
+    for (const other of this.flows.values()) {
+      if (!other.server || other.status.phase !== "waiting" || !shareRegistration(other.url, url)) continue;
+      if (other.consumed) throw new McpSignInError("A sign-in to another app with the same registration is being completed. Try again in a moment.", 409);
+      if (other.owner !== starting.owner && this.isOwnerLive(other.owner)) {
+        throw new McpSignInError("A sign-in to another app with the same registration is open in another browser. Finish it there, or try again in a few minutes.", 409);
+      }
+      this.finish(other, "cancelled", "Another sign-in was started in its place. Start again.");
+    }
     const server = createServer();
     try {
-      await listen(server, preferredPort(url));
+      await listen(server, mcpCallbackPort(url));
     } catch {
       // An app registered in advance was given this exact redirect URI.
       if (registered) {
-        throw new McpOAuthError("port-busy", `Port ${preferredPort(url)} on this computer is in use, and sign-ins for this server's app return there. Close what is using it and try again.`);
+        throw new McpOAuthError("port-busy", `Port ${mcpCallbackPort(url)} on this computer is in use, and sign-ins for this server's app return there. Close what is using it and try again.`);
       }
       await listen(server, 0);
     }
     try {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("The sign-in listener could not start.");
-      const redirectUri = `http://127.0.0.1:${address.port}${CALLBACK_PATH}`;
+      const redirectUri = `http://127.0.0.1:${address.port}${MCP_CALLBACK_PATH}`;
       const client: ClientAuth = registered
         ? { id: registered.clientId, ...(registered.clientSecret ? { secret: registered.clientSecret } : {}), method: tokenAuthMethod(meta, registered.clientSecret) }
         : { id: await this.register(meta, redirectUri), method: "none" };
@@ -597,10 +628,10 @@ export class McpOAuthManager {
     name: string, url: string, starting: StartingFlow, meta: McpAuthMetadata, redirectUri: string,
     client: ClientAuth, server: Server | null, scopes: string[] | undefined,
   ): Flow {
-    if (starting.cancelled || !this.isOwnerLive(starting.owner)) throw new McpSignInError("Sign-in cancelled because the session or server changed.", 409);
     const state = randomBytes(32).toString("base64url");
     const verifier = randomBytes(32).toString("base64url");
     const authorize = new URL(meta.authorizationEndpoint);
+    for (const [key, value] of Object.entries(authorizeExtras(meta.authorizationEndpoint))) authorize.searchParams.set(key, value);
     authorize.searchParams.set("response_type", "code");
     authorize.searchParams.set("client_id", client.id);
     authorize.searchParams.set("redirect_uri", redirectUri);
@@ -610,20 +641,95 @@ export class McpOAuthManager {
     authorize.searchParams.set("resource", meta.resource);
     if (scopes?.length) authorize.searchParams.set("scope", scopes.join(" "));
 
-    const status: McpSignInStatus = {
-      phase: "waiting",
-      flowId: randomUUID(),
+    return this.wait(starting, { name, url, client, meta, server, back: { state, verifier, redirectUri } }, this.lifetimeMs, {
       authorizationUrl: authorize.toString(),
-      expiresAt: new Date(Date.now() + this.lifetimeMs).toISOString(),
       ...(server && starting.browser.remote ? { pasteBack: true } : {}),
-    };
+    });
+  }
+
+  /** From here on the sign-in waits for the person, and for no longer than `lifetimeMs`. */
+  private wait(
+    starting: StartingFlow, parts: Pick<Flow, "name" | "url" | "client" | "meta" | "server" | "back">, lifetimeMs: number,
+    shown: Pick<McpSignInStatus, "authorizationUrl" | "pasteBack" | "userCode">,
+  ): Flow {
+    if (starting.cancelled || !this.isOwnerLive(starting.owner)) throw new McpSignInError("Sign-in cancelled because the session or server changed.", 409);
     const flow: Flow = {
-      owner: starting.owner, name, url, status, state, verifier, redirectUri, client, meta, server, consumed: false,
-      expiry: setTimeout(() => this.finish(flow, "expired", "Sign-in expired. Start again."), this.lifetimeMs),
+      ...parts, owner: starting.owner, consumed: false,
+      status: { phase: "waiting", flowId: randomUUID(), expiresAt: new Date(Date.now() + lifetimeMs).toISOString(), ...shown },
+      expiry: setTimeout(() => this.finish(flow, "expired", EXPIRED), lifetimeMs),
     };
     flow.expiry.unref();
-    this.flows.set(name, flow);
+    this.flows.set(parts.name, flow);
     return flow;
+  }
+
+  /** RFC 8628 §3.1 and §3.2: get a code for the person to enter on the app's
+   * page. Nothing comes back to this machine, so it is the same for a browser
+   * on another computer. */
+  private async beginByCode(name: string, url: string, starting: StartingFlow, meta: McpAuthMetadata, registered: McpOAuthClientConfig): Promise<McpSignInStatus> {
+    if (!meta.deviceAuthorizationEndpoint) {
+      throw new McpOAuthError("no-device-sign-in", "This server does not offer a sign-in with a code. Edit the server and switch that off under Sign-in app.");
+    }
+    const client: ClientAuth = { id: registered.clientId, ...(registered.clientSecret ? { secret: registered.clientSecret } : {}), method: tokenAuthMethod(meta, registered.clientSecret) };
+    const scopes = registered.scopes?.length ? registered.scopes : meta.scopes;
+    const { body } = await postForm(meta.deviceAuthorizationEndpoint, { ...(scopes?.length ? { scope: scopes.join(" ") } : {}), resource: meta.resource }, client);
+    const { device_code: deviceCode, user_code: userCode, verification_uri: page, expires_in: seconds, interval } = body;
+    if (typeof deviceCode !== "string" || !deviceCode || typeof userCode !== "string" || !/^[\x21-\x7e][\x20-\x7e]{0,63}$/.test(userCode)
+      || typeof page !== "string" || !isAllowedAuthUrl(page)) {
+      throw new McpOAuthError("no-device-sign-in", "This server gave no code to sign in with. Check that its sign-in app may sign in with a code, then try again.");
+    }
+    const lifetimeMs = typeof seconds === "number" && seconds > 0 ? Math.min(seconds * 1000, DEVICE_LIFETIME_MAX_MS) : this.lifetimeMs;
+    const flow = this.wait(starting, { name, url, client, meta, server: null, back: null }, lifetimeMs, { authorizationUrl: page, userCode });
+    this.askLater(flow, deviceCode, Math.max(typeof interval === "number" && interval > 0 ? interval * 1000 : this.pollMs, this.pollMs / 5));
+    return { ...flow.status };
+  }
+
+  /** Ask again after `waitMs`, which is longer than `intervalMs` only while the
+   * server has trouble. A question that would come after the code has ended is
+   * not asked, so no wait is longer than the code lives. */
+  private askLater(flow: Flow, deviceCode: string, intervalMs: number, waitMs = intervalMs): void {
+    const leftMs = Date.parse(flow.status.expiresAt) - Date.now();
+    clearTimeout(flow.expiry);
+    flow.expiry = setTimeout(() => this.finish(flow, "expired", EXPIRED), Math.max(leftMs, 0));
+    flow.expiry.unref();
+    if (waitMs >= leftMs) return;
+    flow.poll = setTimeout(() => {
+      this.ask(flow, deviceCode, intervalMs, waitMs).catch((error) => {
+        console.error(`mcp sign-in by code failed: ${describeFailure(error)}`);
+        this.finish(flow, "failed", "The sign-in could not be finished. Start again.");
+      });
+    }, waitMs);
+    flow.poll.unref();
+  }
+
+  /** RFC 8628 §3.4 and §3.5: has the person entered the code? One question at a
+   * time, and never sooner than the server wants the next one. */
+  private async ask(flow: Flow, deviceCode: string, intervalMs: number, waitedMs: number): Promise<void> {
+    if (!this.isOwnerLive(flow.owner)) return this.finish(flow, "cancelled", "Your session ended. Start again.");
+    // An approval that is on its way when the code ends still counts.
+    clearTimeout(flow.expiry);
+    const answer = await postForm(flow.meta.tokenEndpoint, { grant_type: DEVICE_GRANT, device_code: deviceCode, resource: flow.meta.resource }, flow.client).catch(() => undefined);
+    const tokens = answer && answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body) : null;
+    if (tokens) {
+      const failure = this.keep(flow, tokens);
+      if (failure !== DISCARDED) this.finish(flow, failure ? "failed" : "succeeded", failure ?? undefined);
+      return;
+    }
+    if (flow.status.phase !== "waiting") return;
+    const error = answer?.body.error;
+    if (error === "authorization_pending") return this.askLater(flow, deviceCode, intervalMs);
+    if (error === "slow_down") {
+      const wanted = typeof answer?.body.interval === "number" ? answer.body.interval * 1000 : 0;
+      return this.askLater(flow, deviceCode, Math.max(wanted, intervalMs + this.pollMs));
+    }
+    if (error === "access_denied") return this.finish(flow, "failed", "Sign-in was not approved.");
+    if (error === "expired_token") return this.finish(flow, "expired", EXPIRED);
+    // No answer, or the server's own trouble: the code still counts, so ask
+    // again, each time later (RFC 8628 §3.5) but at least once a minute.
+    if (!answer || answer.status >= 500 || answer.status === 429) {
+      return this.askLater(flow, deviceCode, intervalMs, Math.max(intervalMs, Math.min(waitedMs * 2, this.pollMs * 12)));
+    }
+    this.finish(flow, "failed", "The server did not accept this sign-in. Start again.");
   }
 
   private async callback(flow: Flow, request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse): Promise<void> {
@@ -637,8 +743,9 @@ export class McpOAuthManager {
     // the only check of that here: readRequestTarget answers on the redirect's
     // own origin, so acceptCallback's origin comparison always holds for a
     // callback from this listener, and guards only a pasted one.
-    const callback = request.headers.host === new URL(flow.redirectUri).host && /^\/(?![/\\])/.test(request.url ?? "")
-      ? readRequestTarget(request.url, flow.redirectUri) : null;
+    const own = flow.back!.redirectUri;
+    const callback = request.headers.host === new URL(own).host && /^\/(?![/\\])/.test(request.url ?? "")
+      ? readRequestTarget(request.url, own) : null;
     if (!callback) {
       response.writeHead(400).end("Invalid sign-in callback. Return to Hattera and try again.");
       return;
@@ -668,17 +775,18 @@ export class McpOAuthManager {
   private async acceptCallback(flow: Flow, callback: URL): Promise<void> {
     if (!this.isOwnerLive(flow.owner)) this.finish(flow, "cancelled", "Your session ended. Start again.");
     if (flow.status.phase === "waiting" && !flow.consumed && Date.now() >= Date.parse(flow.status.expiresAt)) {
-      this.finish(flow, "expired", "Sign-in expired. Start again.");
+      this.finish(flow, "expired", EXPIRED);
     }
     if (flow.consumed || flow.status.phase !== "waiting" || this.flows.get(flow.name) !== flow) {
       throw new McpSignInError("This sign-in has ended or is already being completed. Start again if needed.", 409);
     }
-    const expected = new URL(flow.redirectUri);
+    if (!flow.back) throw new McpSignInError("This sign-in has no redirect URL. Enter its code on the app's page.", 400);
+    const expected = new URL(flow.back.redirectUri);
     const params = callback.searchParams;
     if (callback.origin !== expected.origin || callback.pathname !== expected.pathname
       || callback.username || callback.password || callback.hash
       || [...params.keys()].some((key) => params.getAll(key).length !== 1)
-      || !sameSecret(params.get("state") ?? "", flow.state)
+      || !sameSecret(params.get("state") ?? "", flow.back.state)
       || (params.has("iss") && params.get("iss") !== flow.meta.issuer)
       || !((params.get("code") && !params.has("error") && params.get("code")!.length <= 4096)
         || (params.get("error") && !params.has("code")))) {
@@ -686,13 +794,13 @@ export class McpOAuthManager {
     }
     flow.consumed = true;
     clearTimeout(flow.expiry);
-    const failure = await this.complete(flow, params);
+    const failure = await this.complete(flow, flow.back, params);
     if (failure === DISCARDED) throw new McpSignInError("This sign-in was cancelled. Start again.", 409);
     this.finish(flow, failure ? "failed" : "succeeded", failure ?? undefined);
   }
 
   /** Spend the code; the error message on failure, null on success. */
-  private async complete(flow: Flow, params: URLSearchParams): Promise<string | null> {
+  private async complete(flow: Flow, back: NonNullable<Flow["back"]>, params: URLSearchParams): Promise<string | null> {
     if (params.has("error")) return "Sign-in was not approved.";
     const code = params.get("code");
     if (!code || code.length > 4096) return "The sign-in did not return a code. Start again.";
@@ -700,56 +808,59 @@ export class McpOAuthManager {
       const answer = await postForm(flow.meta.tokenEndpoint, {
         grant_type: "authorization_code",
         code,
-        redirect_uri: flow.redirectUri,
-        code_verifier: flow.verifier,
+        redirect_uri: back.redirectUri,
+        code_verifier: back.verifier,
         resource: flow.meta.resource,
       }, flow.client);
       const tokens = answer.status >= 200 && answer.status < 300 ? tokensFrom(answer.body) : null;
       if (!tokens) return "The server did not accept this sign-in. Start again.";
-      const giveBack = () => {
-        if (flow.meta.revocationEndpoint) {
-          void postForm(flow.meta.revocationEndpoint, { token: tokens.refresh ?? tokens.access }, flow.client).catch(() => undefined);
-        }
-      };
-      // Cancelled, signed out or removed while the code was being spent:
-      // hand the tokens back rather than resurrect a sign-in.
-      if (!this.isOwnerLive(flow.owner)) this.finish(flow, "cancelled", "Your session ended. Start again.");
-      if (this.flows.get(flow.name) !== flow || flow.status.phase !== "waiting") {
-        giveBack();
-        return DISCARDED;
-      }
-      try {
-        const startedOver = this.store.signIn(flow.name, {
-          url: flow.url,
-          state: "signed-in",
-          issuer: flow.meta.issuer,
-          clientId: flow.client.id,
-          ...(flow.client.method !== "none" ? { tokenAuth: flow.client.method } : {}),
-          redirectUri: flow.redirectUri,
-          tokenEndpoint: flow.meta.tokenEndpoint,
-          ...(flow.meta.revocationEndpoint ? { revocationEndpoint: flow.meta.revocationEndpoint } : {}),
-          tokens,
-          signIn: randomUUID(),
-        });
-        if (startedOver) flow.status = { ...flow.status, startedOver };
-      } catch (error) {
-        giveBack();
-        console.error(`mcp sign-ins could not be saved: ${describeFailure(error)}`);
-        return error instanceof UnreadableSignIns ? error.message : "This sign-in could not be saved. Start again.";
-      }
-      this.onChange(flow.name);
-      return null;
+      return this.keep(flow, tokens);
     } catch {
       return "Could not reach the sign-in server. Start again.";
     }
   }
 
+  /** Save what a sign-in brought; the error message on failure, null on success. */
+  private keep(flow: Flow, tokens: McpOAuthTokens): string | null {
+    const giveBack = () => void this.revoke({ url: flow.url, clientId: flow.client.id, revocationEndpoint: flow.meta.revocationEndpoint }, tokens, flow.client);
+    // Cancelled, signed out or removed while the tokens were on their way:
+    // hand the tokens back rather than resurrect a sign-in.
+    if (!this.isOwnerLive(flow.owner)) this.finish(flow, "cancelled", "Your session ended. Start again.");
+    if (this.flows.get(flow.name) !== flow || flow.status.phase !== "waiting") {
+      giveBack();
+      return DISCARDED;
+    }
+    try {
+      const startedOver = this.store.signIn(flow.name, {
+        url: flow.url,
+        state: "signed-in",
+        issuer: flow.meta.issuer,
+        clientId: flow.client.id,
+        ...(flow.client.method !== "none" ? { tokenAuth: flow.client.method } : {}),
+        ...(flow.back ? { redirectUri: flow.back.redirectUri } : {}),
+        tokenEndpoint: flow.meta.tokenEndpoint,
+        ...(flow.meta.revocationEndpoint ? { revocationEndpoint: flow.meta.revocationEndpoint } : {}),
+        tokens,
+        signIn: randomUUID(),
+      });
+      if (startedOver) flow.status = { ...flow.status, startedOver };
+    } catch (error) {
+      giveBack();
+      console.error(`mcp sign-ins could not be saved: ${describeFailure(error)}`);
+      return error instanceof UnreadableSignIns ? error.message : "This sign-in could not be saved. Start again.";
+    }
+    this.onChange(flow.name);
+    return null;
+  }
+
   private finish(flow: Flow, phase: McpSignInPhase, message?: string): void {
     if (flow.status.phase !== "waiting") return;
     clearTimeout(flow.expiry);
+    clearTimeout(flow.poll);
     flow.server?.close();
     flow.server?.closeIdleConnections();
-    flow.status = { ...flow.status, phase, authorizationUrl: null, ...(message ? { message } : {}) };
+    const { userCode: _spent, ...status } = flow.status;
+    flow.status = { ...status, phase, authorizationUrl: null, ...(message ? { message } : {}) };
   }
 }
 

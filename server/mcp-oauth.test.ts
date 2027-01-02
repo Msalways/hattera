@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { McpOAuthError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, type McpSignInStatus, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
+import { McpOAuthError, McpOAuthManager, mcpCallbackOrigin, type McpSignInStatus, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
+import { mcpOAuthRedirectUri } from "../shared/app-registrations.ts";
 import type { McpOAuthClientConfig } from "./mcp-registry.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "./testing/fake-oauth-server.ts";
@@ -301,6 +302,20 @@ describe("McpOAuthManager tokens", () => {
     expect(manager.authState("docs", mcp.url)).toBe("needs-sign-in");
   });
 
+  it("gives up on another refusal only once nothing works any more", async () => {
+    await signedIn({ expiresIn: 60, rejectRefresh: "invalid_request" });
+    const access = await manager.accessToken("docs", mcp.url);
+    expect(access).toEqual(expect.any(String));
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
+    // an answer that may pass ends nothing, whatever still works
+    oauth.options.rejectRefresh = "temporarily_unavailable";
+    expect(await manager.accessToken("docs", mcp.url, access!)).toBeNull();
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
+    oauth.options.rejectRefresh = "invalid_request";
+    expect(await manager.accessToken("docs", mcp.url, access!)).toBeNull();
+    expect(manager.authState("docs", mcp.url)).toBe("needs-sign-in");
+  });
+
   it("never hands a token to a different URL", async () => {
     await signedIn();
     expect(await manager.accessToken("docs", "https://elsewhere.example.com/mcp")).toBeNull();
@@ -580,6 +595,33 @@ describe("a sign-in app registered in advance", () => {
     expect(oauth.counts.register).toBe(0);
     expect(oauth.clientAuths).toEqual([{ method: "none", clientId: "entra-app" }]);
     expect(oauth.isValid(`Bearer ${await manager.accessToken("docs", mcp.url)}`)).toBe(true);
+  });
+
+  it("asks Google and Dropbox, and nobody else, for a sign-in that can be renewed", async () => {
+    const extras = async (authorizationEndpoint: string) => {
+      await setup({ authorizationEndpoint });
+      const { searchParams } = new URL((await manager.start("docs", mcp.url)).authorizationUrl!);
+      manager.dispose();
+      await Promise.all([mcp.close(), oauth.close()]);
+      return [searchParams.get("access_type"), searchParams.get("prompt"), searchParams.get("token_access_type")];
+    };
+    expect(await extras("https://accounts.google.com/o/oauth2/v2/auth")).toEqual(["offline", "consent", null]);
+    expect(await extras("https://www.dropbox.com/oauth2/authorize")).toEqual([null, null, "offline"]);
+    expect(await extras("https://accounts.google.com.example/auth")).toEqual([null, null, null]);
+  });
+
+  it("accepts the return of a sign-in server whose name the MCP server writes with a slash", async () => {
+    await setup({ slashInResource: true });
+    const { authorizationUrl, flowId } = await manager.start("docs", mcp.url);
+    const back = (await fetch(authorizationUrl!, { redirect: "manual" })).headers.get("location")!;
+    expect((await fetch(`${back}&iss=${encodeURIComponent(oauth.issuer)}`)).status).toBe(200);
+    expect((await settled("docs", flowId)).phase).toBe("succeeded");
+  });
+
+  it("returns to the address that was told to people before", () => {
+    // Registered by hand at the providers, so these may never change.
+    expect(mcpOAuthRedirectUri("https://mcp.example.com/mcp")).toBe("http://127.0.0.1:25934/mcp-oauth/callback");
+    for (const slash of ["", "/"]) expect(mcpOAuthRedirectUri(`https://sheetsmcp.googleapis.com/mcp/v1self${slash}`)).toBe("http://127.0.0.1:20690/mcp-oauth/callback");
   });
 
   it("uses the app in place of registration even when the server offers it", async () => {
@@ -946,5 +988,171 @@ describe("mcpCallbackOrigin", () => {
     expect(mcpCallbackOrigin("http://192.168.1.5:3000", [])).toBeNull();
     expect(mcpCallbackOrigin(null, ["http://me.example", "https://me.example/omb", "https://user:pw@me.example", "not a url"])).toBeNull();
     expect(mcpCallbackOrigin(null, [])).toBeNull();
+  });
+});
+
+describe("a sign-in by code", () => {
+  const POLL_MS = 20;
+  /** An app that knows Hattera only as registered by hand, and takes no secret. */
+  async function setupByCode(options: FakeOAuthOptions = {}, extra: { isOwnerLive?: (owner: string) => boolean } = {}) {
+    await setup({ noRegistration: true, preRegistered: { hattera: null }, device: { interval: POLL_MS / 1000 }, ...options });
+    registered = { clientId: "hattera", scopes: ["repo", "read:org"], device: true };
+    manager = new McpOAuthManager({ file: join(dir, "mcp-oauth.json"), pollMs: POLL_MS, clients: () => registered, ...extra });
+  }
+  const asked = async (times: number) => {
+    for (let i = 0; i < 200 && oauth.deviceAsked.length < times; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(oauth.deviceAsked.length).toBeGreaterThanOrEqual(times);
+  };
+  const quiet = async () => {
+    const before = oauth.deviceAsked.length;
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS * 5));
+    expect(oauth.deviceAsked.length).toBe(before);
+  };
+
+  it("shows a code and its page, asks until the person approved, and signs in without a secret", async () => {
+    await setupByCode();
+    const started = await manager.start("docs", mcp.url, undefined, "someone", { remote: true, origin: "https://hattera.example.com" });
+    // The same wherever the browser is: nothing comes back to this machine.
+    expect(started).toMatchObject({ phase: "waiting", userCode: "WDJB-MJHT", authorizationUrl: `${oauth.issuer}/device` });
+    expect(started.pasteBack).toBeUndefined();
+    expect(Object.fromEntries(oauth.lastDevice!)).toMatchObject({ client_id: "hattera", scope: "repo read:org" });
+    await asked(2);
+    expect(manager.authState("docs", mcp.url)).toBe("none");
+    oauth.deviceAnswer = "approved";
+    await expect.poll(() => manager.status("docs", started.flowId, "someone")?.phase).toBe("succeeded");
+    const ended = manager.status("docs", started.flowId, "someone")!;
+    expect([ended.userCode, ended.authorizationUrl]).toEqual([undefined, null]);
+    expect(oauth.isValid(`Bearer ${await manager.accessToken("docs", mcp.url)}`)).toBe(true);
+    expect(new Set(oauth.clientAuths.map((auth) => `${auth.method} ${auth.clientId}`))).toEqual(new Set(["none hattera"]));
+    expect(oauth.counts.register).toBe(0);
+    await quiet();
+  });
+
+  it("gives the same code to a second start, and none to another browser", async () => {
+    await setupByCode();
+    const [first, second] = await Promise.all([manager.start("docs", mcp.url), manager.start("docs", mcp.url)]);
+    expect([second.flowId, second.userCode]).toEqual([first.flowId, first.userCode]);
+    await expect(manager.start("docs", mcp.url, undefined, "other")).rejects.toMatchObject({ status: 409 });
+    expect(manager.status("docs", first.flowId, "other")).toBeUndefined();
+  });
+
+  it("waits longer each time the server finds it too often", async () => {
+    await setupByCode({ errorsAs200: true });
+    oauth.deviceAnswer = "slow_down";
+    await manager.start("docs", mcp.url);
+    await asked(4);
+    const gaps = oauth.deviceAsked.slice(1).map((at, index) => at - oauth.deviceAsked[index]!);
+    // 2, 3 and 4 times the first interval; a timer may fire a moment early.
+    gaps.slice(0, 3).forEach((gap, index) => expect(gap).toBeGreaterThan(POLL_MS * (index + 2) - 3));
+  });
+
+  it("goes on while the server has trouble of its own, and no longer waits for it afterwards", async () => {
+    await setupByCode();
+    oauth.deviceAnswer = 503;
+    const started = await manager.start("docs", mcp.url);
+    await asked(4);
+    oauth.deviceAnswer = "authorization_pending";
+    await asked(7);
+    const gaps = oauth.deviceAsked.slice(1).map((at, index) => at - oauth.deviceAsked[index]!);
+    expect(gaps[2]!).toBeGreaterThan(POLL_MS * 8 - 3);
+    // The fifth question ends the trouble; from then on the first interval counts.
+    expect(gaps[5]!).toBeLessThan(POLL_MS * 6);
+    expect(manager.status("docs", started.flowId)?.phase).toBe("waiting");
+    oauth.deviceAnswer = "approved";
+    expect((await settled("docs", started.flowId)).phase).toBe("succeeded");
+  });
+
+  it.each([
+    ["access_denied", "failed", /not approved/],
+    ["expired_token", "expired", /expired/],
+    ["incorrect_device_code", "failed", /did not accept/],
+  ])("ends with %s, and asks no more", async (answer, phase, message) => {
+    await setupByCode({ errorsAs200: true });
+    oauth.deviceAnswer = answer;
+    const started = await manager.start("docs", mcp.url);
+    const ended = await settled("docs", started.flowId);
+    expect(ended.phase).toBe(phase);
+    expect(ended.message).toMatch(message);
+    expect(manager.authState("docs", mcp.url)).toBe("none");
+    await quiet();
+  });
+
+  it("stops asking when the code has run out, or the person cancels or leaves", async () => {
+    let live = true;
+    await setupByCode({ device: { interval: POLL_MS / 1000, expiresIn: 0.1 } }, { isOwnerLive: () => live });
+    const started = await manager.start("docs", mcp.url);
+    expect((await settled("docs", started.flowId)).phase).toBe("expired");
+    await quiet();
+    oauth.options.device!.expiresIn = 900;
+    const second = await manager.start("docs", mcp.url);
+    manager.cancelFlow("docs", "loopback", second.flowId);
+    await quiet();
+    const third = await manager.start("docs", mcp.url);
+    live = false;
+    expect((await settled("docs", third.flowId)).phase).toBe("cancelled");
+    await quiet();
+  });
+
+  it.each([2_147_484, 1e300])("does not ask without a pause when the server wants %s seconds between questions", async (interval) => {
+    await setupByCode({ device: { interval } });
+    const started = await manager.start("docs", mcp.url);
+    await quiet();
+    expect(oauth.deviceAsked).toEqual([]);
+    expect(manager.status("docs", started.flowId)?.phase).toBe("waiting");
+  });
+
+  it("takes an approval whose tokens are on their way when the code ends", async () => {
+    await setupByCode({ device: { interval: POLL_MS / 1000, expiresIn: 0.15 }, beforeToken: () => new Promise((resolve) => setTimeout(resolve, 200)) });
+    oauth.deviceAnswer = "approved";
+    const started = await manager.start("docs", mcp.url);
+    expect((await settled("docs", started.flowId)).phase).toBe("succeeded");
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
+  });
+
+  it("keeps no tokens that arrive after a cancellation, and gives them back", async () => {
+    let arrive!: () => void;
+    const gate = new Promise<void>((resolve) => { arrive = resolve; });
+    await setupByCode({ beforeToken: () => gate });
+    oauth.deviceAnswer = "approved";
+    const started = await manager.start("docs", mcp.url);
+    await asked(1);
+    manager.cancelFlow("docs", "loopback", started.flowId);
+    arrive();
+    await expect.poll(() => oauth.counts.revoke).toBe(1);
+    expect(manager.authState("docs", mcp.url)).toBe("none");
+    expect(manager.status("docs", started.flowId)?.phase).toBe("cancelled");
+  });
+
+  it("takes no redirect URL, pasted or at its own address", async () => {
+    await setupByCode();
+    const started = await manager.start("docs", mcp.url);
+    await expect(manager.completeCallback("docs", started.flowId, "http://127.0.0.1:20000/mcp-oauth/callback?state=&code=x")).rejects.toMatchObject({ status: 400 });
+    expect((await manager.publicCallback("127.0.0.1", "?state=&code=x")).status).toBe(400);
+    expect(manager.status("docs", started.flowId)?.phase).toBe("waiting");
+  });
+
+  it("says so when the server has no codes, or gives none that can be used", async () => {
+    await setupByCode({ device: undefined });
+    await expect(manager.start("docs", mcp.url)).rejects.toMatchObject({ code: "no-device-sign-in" });
+    for (const answer of [{ error: "device_flow_disabled", device_code: undefined }, { verification_uri: "http://elsewhere.test/device" }, { user_code: "a\nb" }, { user_code: "x".repeat(65) }]) {
+      manager.dispose();
+      await mcp.close();
+      await oauth.close();
+      await setupByCode({ device: { answer } });
+      await expect(manager.start("docs", mcp.url), JSON.stringify(answer)).rejects.toMatchObject({ code: "no-device-sign-in" });
+    }
+  });
+
+  it("renews without a secret, and sees that a sign-in is over when the server says so with a 200", async () => {
+    await setupByCode({ expiresIn: 60, errorsAs200: true });
+    oauth.deviceAnswer = "approved";
+    const started = await manager.start("docs", mcp.url);
+    expect((await settled("docs", started.flowId)).phase).toBe("succeeded");
+    const token = await manager.accessToken("docs", mcp.url);
+    expect(oauth.isValid(`Bearer ${token}`)).toBe(true);
+    expect(oauth.counts.refresh).toBe(1);
+    oauth.options.rejectRefresh = true;
+    expect(await manager.accessToken("docs", mcp.url, token!)).toBeNull();
+    expect(manager.authState("docs", mcp.url)).toBe("needs-sign-in");
   });
 });

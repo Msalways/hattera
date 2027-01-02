@@ -154,6 +154,28 @@ describe("delegate", () => {
     expect(calls.map((call) => [call.path, call.body.wake])).toEqual([["/api/internal/delegate", "each"], ["/api/internal/delegate", undefined]]);
   });
 
+  it("ends the turn with the line for the person when the engine agreed, and otherwise has the lead tell them", async () => {
+    let told: boolean | undefined;
+    const sent: Record<string, unknown>[] = [];
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async (_path, init) => {
+        sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return { ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" }, ...(told === undefined ? {} : { told }) } };
+      },
+    };
+    const args = { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d", decisions: [] } };
+    const plain = await callTool("delegate", args, context({ client }));
+    expect([plain.endsTurn, plain.text]).toEqual([undefined, expect.stringContaining("Acknowledge it and finish your turn")]);
+    told = true;
+    const ended = await callTool("delegate", { ...args, tell: "The worker has it." }, context({ client }));
+    expect([ended.endsTurn, ended.text]).toEqual([true, expect.stringContaining("The person is told")]);
+    told = false;
+    const goesOn = await callTool("delegate", { ...args, tell: "The worker has it." }, context({ client }));
+    expect([goesOn.endsTurn, goesOn.text]).toEqual([undefined, expect.stringContaining("tell the person yourself")]);
+    expect(sent.map((body) => body.tell)).toEqual([undefined, "The worker has it.", "The worker has it."]);
+  });
+
   it("passes risk, risk_reason and the old high_risk through for the server to check, and says when an area raised the risk (slice 2)", async () => {
     const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
     let risk: Record<string, unknown> = { level: "low", source: "lead", reason: "a typo" };
@@ -188,6 +210,21 @@ describe("a fix mark (0084)", () => {
     expect(calls.map((call) => [call.path, call.body.relatedRun, call.body.fixesRelated])).toEqual([
       ["/api/internal/delegate", "r0", true], ["/api/internal/coordinate-bots", "r0", true],
     ]);
+  });
+});
+
+describe("delegate's note on a level Hattera raised", () => {
+  it("is one line when it raised it, and nothing else otherwise", async () => {
+    const levelNote = "It counts as normal, not easy: 3 of the last 4 checked results of such work were wrong.";
+    const args = { title: "T", role: "builder", brief: { goal: "g", done_check: "d", decisions: [] } };
+    const reply = async (more: Record<string, unknown>) => (await callTool("delegate", args, context({ client: { api: async () => ({}),
+      apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" }, ...more } }) } }))).text;
+    for (const more of [{}, { state: "waiting" }]) {
+      const plain = await reply(more);
+      const noted = await reply({ ...more, levelNote });
+      expect(noted).toContain(levelNote);
+      expect(noted.replace(` ${levelNote}`, "")).toBe(plain);
+    }
   });
 });
 

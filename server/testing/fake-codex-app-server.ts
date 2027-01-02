@@ -861,6 +861,7 @@ process.stdin.on("data", (chunk) => {
             notify("item/agentMessage/delta", { itemId: "m1", delta: answer.slice(0, 3) });
             notify("item/agentMessage/delta", { itemId: "m1", delta: answer.slice(3) });
             notify("item/completed", { item: { id: "m1", type: "agentMessage", text: answer } });
+            notify("thread/tokenUsage/updated", { tokenUsage: { total: { inputTokens: 100, cachedInputTokens: 50, outputTokens: 10 } } });
             notify("turn/completed", { turn: { status: "completed" } });
           } else if (mode === "review-approval") {
             const approval = process.env.FAKE_CODEX_APPROVAL_REQUEST

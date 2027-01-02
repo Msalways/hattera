@@ -73,7 +73,7 @@ export interface ConnectionGateway {
    * connection's tools once, until its settings change; one that does not say
    * them in time is not counted. The same connections get the same answer, so
    * a conversation's tools stay as they were from turn to turn. */
-  listed(caller: ConnectionCaller, given: Record<string, McpServerSpec>, uses?: (connection: string, tool: string) => boolean): Promise<Record<string, McpServerSpec>>;
+  listed(caller: ConnectionCaller, given: Record<string, McpServerSpec>, uses?: (connection: string, tool: string) => boolean, own?: CatalogSize): Promise<Record<string, McpServerSpec>>;
   /** The tools of a connection that Hattera may call itself to look what is new
    * there: those that only read. */
   toolsOf(connection: string, signal: AbortSignal): Promise<CatalogTool[]>;
@@ -343,7 +343,7 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
       else without.delete(key);
       return { missing, news: missing.filter(({ name, why }) => told.get(name)?.edition !== now.get(name)!.edition || told.get(name)?.why !== why) };
     },
-    async listed(caller, given, uses = () => true) {
+    async listed(caller, given, uses = () => true, own) {
       const names = Object.keys(given);
       if (!names.length) return given;
       const stop = new AbortController();
@@ -358,7 +358,7 @@ export function createConnectionGateway(options: ConnectionGatewayOptions): Conn
       limit.cancel();
       stops.delete(stop);
       if (!stops.size && openings.get(caller.threadId) === stops) openings.delete(caller.threadId);
-      const searched = new Set(searchedTogether(sizes));
+      const searched = new Set(searchedTogether(sizes, own));
       return Object.fromEntries(names.map((name) => {
         const server = given[name]!;
         return [name, searched.has(name) && "url" in server ? { ...server, headers: { ...server.headers, [SEARCHED_HEADER]: "1" } } : server];

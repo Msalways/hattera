@@ -156,6 +156,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                 <LevelChanges pool={pool} busy={busy} nameOf={nameOf} accountOf={accountOf}
                   onConfirm={(changes) => void save({ confirmChanges: changes.map((change) => change.id) }, { text: t(changes.length === 1 ? "settings.routing.models.changes.confirmedOne" : "settings.routing.models.changes.confirmed", { count: changes.length }) })}
                   onUndo={(change) => void save({ undoChange: change.id }, { text: undone() })}
+                  onUndoLearned={({ roleId, level, key }) => void save({ undoLearned: { roleId, level, key } }, { text: t("settings.routing.models.learned.undone", { role: roleId, level: t(LEVEL_NAMES[level]), model: nameOf(key) }) })}
                   onMove={(change, to) => saves.move(change.key, { group: to, at: shown[to].length }, t("settings.routing.models.waiting.placed", { model: nameOf(change.key), level: t(LEVEL_NAMES[to]) }))} />
               </div>
             </>

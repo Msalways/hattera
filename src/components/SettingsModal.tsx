@@ -19,7 +19,9 @@ import { brand } from "../lib/brand";
 import { EnginesSettings } from "./EnginesSettings";
 import { ModelRoutingSettings } from "./ModelRoutingSettings";
 import { LocalComputerSection } from "./LocalComputerSection";
+import { PHONE_READY } from "../../shared/phone-ready";
 import { CompanionSection } from "./CompanionSection";
+import { PhoneInDevelopment } from "./PhoneInDevelopment";
 import { ServerPairingCard } from "./ServerPairingCard";
 import { PeopleSection } from "./PeopleSection";
 import { ActivitySection } from "./ActivitySection";
@@ -42,6 +44,7 @@ import { PrivateNetworkSettings } from "./PrivateNetworkSettings";
 import { LocalRuntimeSettings } from "./LocalRuntimeSettings";
 import { KeepAwakeRow } from "./KeepAwakeRow";
 import { AlwaysAllowedSettings } from "./AlwaysAllowedSettings";
+import { BringSetup } from "./bring-setup/BringSetup";
 import { SkillsSection } from "./SkillsSection";
 import { LicenseExpiryBanner } from "./LicenseExpiryBanner";
 import { WorkspacesSection, workspacesAvailable } from "./WorkspacesSection";
@@ -913,7 +916,11 @@ export function SettingsModal() {
     .filter((entry) => entry.id !== "activity" || (!window.ogb && ownerOrAdmin === true));
   // the Skills surface browses the shared library, which exists only where
   // features.skillsLibrary switched it on
-  const availableSections = baseSections.filter((entry) => entry.id !== "skills" || skillsLibraryEnabled(state.config))
+  const availableSections = baseSections
+    // it reads the other tools on the person's own computer: not on My Cloud, and not on a
+    // workspace whose people come from a portal
+    .filter((entry) => entry.id !== "bringSetup" || (state.config?.cloudHome !== true && state.config?.membership?.pairingCodes !== false && ownerOrAdmin !== false))
+    .filter((entry) => entry.id !== "skills" || skillsLibraryEnabled(state.config))
     // the switch, and while the routing spine runs the rest; a spine that
     // failed to start gets the page too, to say why
     .filter((entry) => entry.id !== "routing" || modelRoutingOffered(state.config));
@@ -1013,6 +1020,9 @@ export function SettingsModal() {
   /** One setting row. A paired remote client sees only the rows that act on
    * this device (REMOTE_ROWS); the rest belong to the server it reaches. */
   const renderRow = (id: SettingRowId): ReactNode => {
+    // A remote client has no phone setup of its own, but its menu line has to
+    // end somewhere that answers it.
+    if (remoteActive && id === "phone" && !PHONE_READY) return <PhoneInDevelopment focusRequest={phoneFocus} />;
     if (remoteActive && !REMOTE_ROWS.has(id)) return null;
     switch (id) {
       case "advancedMode": return <AdvancedModeRow />;
@@ -1047,6 +1057,7 @@ export function SettingsModal() {
         if (routingSpineRunning(state.config)) return <ModelRoutingSettings />;
         if (routingSpineStartFailed(state.config)) return <ModelRoutingSettings startFailed />;
         return modelRoutingOffered(state.config) ? <ModelRoutingSettings running={false} /> : null;
+      case "bringSetup": return <BringSetup />;
       // the shared skills library exists only where features.skillsLibrary is on
       case "skills": return skillsLibraryEnabled(state.config) ? <SkillsSection /> : null;
       case "approveForMe": return <ApproveForMeEverywhere />;
@@ -1061,8 +1072,8 @@ export function SettingsModal() {
       // a remote client of a hosted workspace: its requests carry that server's session, and
       // Settings there is the only place that server's phones can be paired from (MOCA-84).
       // The server decides who may act, an owner or an admin session, not this gate.
-      case "serverPairing": return <ServerPairingCard cloudHome={state.config?.cloudHome === true} focusRequest={computerPairs ? 0 : phoneFocus} />;
-      case "phone": return <CompanionSection profileEmail={state.config?.profile?.email} focusRequest={computerPairs ? phoneFocus : 0} />;
+      case "serverPairing": return <ServerPairingCard cloudHome={state.config?.cloudHome === true} focusRequest={computerPairs || !PHONE_READY ? 0 : phoneFocus} />;
+      case "phone": return <CompanionSection profileEmail={state.config?.profile?.email} focusRequest={computerPairs || !PHONE_READY ? phoneFocus : 0} />;
       case "desktopWorkspaces": return <ConnectedWorkspacesSettings />;
       case "builtInBrowser": return <BuiltInBrowserRow />;
       case "browserProfiles": return <BrowserProfilesRow />;

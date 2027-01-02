@@ -645,6 +645,7 @@ export function windowAssurance(): ReportAssurance {
       { risk: "high", delivered: 0, escaped: 0, byFix: 0, byOwner: 0, rate: null },
     ],
     sampling: { rate: ASSURANCE_RATE, decided: 0, sampled: 0, byRate: [], ends: ends(), skipped: 0, findings: findings(), spend: noSpend() },
+    leadRead: { decided: 0, sampled: 0, byRate: [], ends: ends(), skipped: 0, findings: findings(), spend: noSpend(), sentBack: 0 },
   };
 }
 
@@ -720,5 +721,6 @@ export function expectedAssurance(ids: Record<string, string>): ReportAssurance 
       findings: findings({ reviews: 2, findings: 1, blocking: 1, perReview: 0.5, fates: { fixed: 1 } }),
       spend: spend(3, 2_000, 220, 0.875),
     },
+    leadRead: { decided: 0, sampled: 0, byRate: [], ends: ends(), skipped: 0, findings: findings(), spend: noSpend(), sentBack: 0 },
   };
 }

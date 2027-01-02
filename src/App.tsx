@@ -170,7 +170,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   const cloudJobWaiting = Boolean(viewer?.cloudHome && viewer.canSave && cloudIntent.pending);
 
   // App-wide shortcuts: ⌘N new thread with the open bot · ⌘⇧N new bot · ⌘1–9 jump to bot · ⌘⇧[ / ⌘⇧] prev/next · ⌘/ or ? shortcuts cheat sheet.
-  // ⌘⇧1–5 open the right panel on a tab beside a bot (P2); 5 is Terminal, in Code mode.
+  // ⌘⇧1–6 open the right panel on a tab beside a bot (P2); 5 is Terminal, in Code mode.
   // Ctrl+` shows or hides the Terminal tab (K4).
   // Kept deliberately small; every panel already closes on Esc.
   useEffect(() => {

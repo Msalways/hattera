@@ -1,8 +1,10 @@
-// Which model does the rework of work that a review sent back. The verdict
-// is a failed check, so the work moves up as a lead's own redo does
-// (router.ts startOf): one level, once per failure; at the top, to another
-// model there. The decision and the change of model are recorded with the
-// rework run (review-chain.ts startRework, whose transaction this runs in).
+// Which model does the rework of work that a review sent back, and whether it
+// goes on in the chat the work was done in. The model that did the work fixes
+// it first, once, in its own chat. When that fix fails a check too, the work
+// moves up as a lead's own redo does (router.ts afterFailures): one level; at
+// the top, to another model there. The decision and the change of model are
+// recorded with the rework run (review-chain.ts startRework, whose
+// transaction this runs in).
 //
 // Where nothing moves, the work stays on its model and the run says why:
 // the owner has not accepted the levels, nothing above can run, or the work
@@ -24,19 +26,24 @@ export interface ReworkRoute {
 /** Another model for the rework, or null to stay, each with why. */
 export interface ReworkAnswer {
   route: ReworkRoute | null;
+  /** The model that did the work fixes it for the first time: it goes on in
+   * the chat it did it in. A second try starts a new one, since going on
+   * from there failed. */
+  ownFix: boolean;
   why: string;
 }
 
 const COMPONENT = "review-chain";
-const stays = (why: string): ReworkAnswer => ({ route: null, why: `It stays on its model: ${why}.` });
 
 export function routeRework(spine: Pick<RoutingSpine, "hdb" | "runs" | "routeDecisions" | "modelChanges">, world: RouterWorld, roles: readonly RolePolicy[], work: Run): ReworkAnswer {
+  const { ownerLevel, said, stands: _stands, ...checks } = workSoFar(spine, work);
+  const ownFix = checks.fix !== undefined;
+  const stays = (why: string): ReworkAnswer => ({ route: null, ownFix, why: `It stays on its model: ${why}.` });
   const role = roles.find((candidate) => candidate.roleId === work.roleId);
   if (!role) return stays("it was not routed for a role");
   if (world.pool.groupsBy !== "owner") return stays("the owner has not accepted the levels yet");
   const was = work.routeDecisionId ? spine.routeDecisions.get(work.routeDecisionId) : null;
   const { related, approvalMode } = was?.constraints ?? {};
-  const { ownerLevel, said, stands: _stands, ...checks } = workSoFar(spine, work);
   const decided = decide(world, {
     role,
     // A review judged the result, and judges the next one too.
@@ -49,12 +56,14 @@ export function routeRework(spine: Pick<RoutingSpine, "hdb" | "runs" | "routeDec
   const { instanceId, model, variant } = decision.chosen;
   const at = levelName(decision.level ?? DEFAULT_LEVEL);
   const why = decision.why ?? `It moves up to ${at}.`;
-  if (!decision.concerns.includes("moved-up")) return stays(`nothing in ${at} is known to be another model, and nothing above it can run now`);
   const { frozen: _frozen, effort, ...from } = work.requested;
-  if (instanceId === from.instanceId && model === from.model && variant === (from.variant ?? "")) return stays(`nothing in ${at} or above can run now`);
+  const same = instanceId === from.instanceId && model === from.model && variant === (from.variant ?? "");
+  if (ownFix && same) return stays("the model that did the work fixes it first");
+  if (!ownFix && !decision.concerns.includes("moved-up")) return stays(`nothing in ${at} is known to be another model, and nothing above it can run now`);
+  if (same) return stays(`nothing in ${at} or above can run now`);
   const requested = { instanceId, model, ...(variant ? { variant } : {}) };
   return {
-    why,
+    why, ownFix: false,
     route: {
       requested, routeDecisionId: spine.routeDecisions.record(decision).id,
       made: (rework) => {

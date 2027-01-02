@@ -235,6 +235,24 @@ export async function noteWork(commits: CommitStore, git: WorkCopyGit, { id, hea
   commits.setWork(id, { base, head, commits: found.filter((sha) => !empty.has(sha)) });
 }
 
+/** Who made a piece of work, asked while its writer is still at it: what is
+ * recorded, and for a commit that came in since the last reading what the
+ * next one will say. Nothing is recorded: a reading in the middle of a turn
+ * would count what its worker did to the default branch as having been there
+ * before. What cannot be told is "unknown". */
+export async function workMakers(commits: CommitStore, git: WorkCopyGit, at: WorkCopyAt, workId: string): Promise<CommitMaker[]> {
+  const work = commits.workOf(workId);
+  if (!work) return ["unknown"];
+  const known = new Map(work.commits.map((sha) => [sha, commits.recordedFor(sha)]));
+  const before = commits.last(at.place.id);
+  if (before && !before.owed && before.writers.length && [...known.values()].some((makers) => !makers.length)) {
+    for (const { sha, patch, makers } of await newCommits(commits, git.gitDir, git.options(), before, work.head, at)) {
+      if (known.get(sha)?.length === 0) known.set(sha, [...makers, ...commits.copiesOf(sha, patch)]);
+    }
+  }
+  return [...new Set([...known.values()].flatMap((makers) => (makers.length ? makers : ["unknown" as const])))];
+}
+
 /** Those of the commits that are merges holding what git makes of their two
  * sides and nothing else: their content is their parents', whose makers are
  * asked for. A git that cannot say so in one call names none. */
@@ -256,7 +274,7 @@ async function emptyMerges(git: WorkCopyGit, range: readonly string[], among: Re
 }
 
 /** Where the default branch is now, and the branch it follows elsewhere. */
-async function defaultHeads(gitDir: string, options: RunGitOptions, defaultBranch: string): Promise<string[]> {
+export async function defaultHeads(gitDir: string, options: RunGitOptions, defaultBranch: string): Promise<string[]> {
   const ref = `refs/heads/${defaultBranch}`;
   const upstream = (await runGit(gitDir, ["for-each-ref", "--format=%(upstream)", ref], options)).trim();
   const heads = await Promise.all([ref, ...(upstream ? [upstream] : [])].map((name) => askGit(gitDir, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`], options)));

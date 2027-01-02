@@ -112,6 +112,9 @@ export type InstanceConfigMap = Record<InstanceId, InstanceConfig>;
  * no action. */
 export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavailable";
 
+/** One section of the part of the instructions that changes mid-conversation. */
+export interface VolatilePart { id: string; label: string; text: string }
+
 // ── adapter contract (upstream ProviderAdapterShape, promise-flavored) ──
 // The conversation runtime every provider is flattened into. streamEvents
 // becomes onEvent(listener) → unsubscribe; sessions start implicitly on
@@ -200,6 +203,10 @@ export interface SendTurnInput {
    * prefix stays byte-identical. */
   systemStable?: string;
   systemVolatile?: string;
+  /** The sections `systemVolatile` is made of, in order. With them a driver
+   * tells a conversation only what changed since it was last told
+   * (drivers/prompt-split.ts changedParts). Without them it gets the half whole. */
+  systemVolatileParts?: readonly VolatilePart[];
   /** True when this turn's user message tags teammates: the mentions part of
    * systemVolatile describes this turn even when its text is unchanged from
    * the previous turn, so digest-based delivery must not suppress the note. */
@@ -368,8 +375,9 @@ export interface ProviderAdapter {
     /** True when the engine holds back the tools of those servers itself and
      * its model searches them. Absent, also when it is not known: Hattera
      * counts the tools of all of a bot's servers together, and what is too much
-     * to list is searched through its own directory (mcp-directory.ts). */
-    searchesTools?: boolean;
+     * to list is searched through its own directory (mcp-directory.ts). A
+     * function where it hangs on the model a turn runs on. */
+    searchesTools?: boolean | ((model: string) => boolean);
     /** Whether the engine runs file or shell tools of its own (its built-in
      * write, edit or shell), beside any app-supplied MCP tools. False only
      * for an engine whose every tool is an app-supplied MCP tool (the
@@ -718,6 +726,8 @@ export interface TextGenerationOptions {
    * it. Absent: the engine's own default. */
   reasoning?: "off";
   onUsage?: (usage: TextGenerationUsage) => void;
+  /** How long the call may take, in place of the driver's own limit. */
+  timeoutMs?: number;
 }
 
 export interface ProviderInstance {
@@ -764,6 +774,11 @@ export interface ProviderInstance {
    * session on the engine's own provider, so it is never offered to titles,
    * which would then spawn a process for every new chat. */
   generateMemoryText?(prompt: string, options?: TextGenerationOptions): Promise<string>;
+  /** The isolated call below for a question instead of a review, on the model
+   * that is named and with its usage reported: for an engine that has neither
+   * of the two above (one-text-call.ts namedTextCall). It starts a process of
+   * the engine, so titles and memory do not use it. */
+  plainText?(prompt: string, options?: TextGenerationOptions): Promise<string>;
   /** Isolated, tool-free permission review on this same provider. Kept
    * separate from generateText so the UI never infers a security capability
    * from a generic helper that may expose prompts in argv or lack approvals.

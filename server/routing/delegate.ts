@@ -20,6 +20,7 @@
 // (role-target.ts, P1-15).
 import { classifyError } from "../drivers/retry.ts";
 import { QUOTE_RULE } from "./brief-quote.ts";
+import { matterLines, parseMatters } from "./matters.ts";
 import { decisionLines, FOR_LEAD, sentDecisions, type Decision, type ForLead } from "./decisions.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { isLevel, type Level, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
@@ -47,7 +48,7 @@ import type { CheckState } from "../../shared/check-state.ts";
 import type { RunCheckStates } from "../workspaces/check-gate.ts";
 import { checkStateLine } from "../workspaces/check-state.ts";
 import { entryOf, whyNotUsable } from "./usable.ts";
-import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
+import { parseWorkspaceAsk, patchLines, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
 export const RESULT_SUMMARY_LIMIT = 1_500;
@@ -72,6 +73,10 @@ export interface DelegateBrief {
    * binding for the checker as for the worker. The tools ask for it with
    * every hand-off; absent when nothing was open. */
   decisions?: Decision[];
+  /** What would make the work wrong for the person though its tests pass
+   * (matters.ts), at most three lines; absent when the done check says it
+   * all. */
+  matters?: string[];
   /** Facts from the lead's memory the run should know, by id (`f:12`, or a
    * short id of the lead's session such as `f3`), never by text (knowledge
    * R7): the run's envelope turns them into text under its own audience. */
@@ -280,6 +285,8 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   if (facts.value.some((ref) => !/^f:?[1-9]\d*$/.test(ref))) return { ok: false, error: "brief.facts names facts by id only, such as f:12 or f3" };
   const decisions = sentDecisions(briefRaw.decisions);
   if (!decisions.ok) return decisions;
+  const matters = parseMatters(briefRaw.matters);
+  if (!matters.ok) return matters;
   // A registered project's id or name; delegate resolves it to the id
   // (run-project.ts resolveProject).
   const project = text(raw.project);
@@ -318,7 +325,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
     value: {
       title,
       brief: { goal, doneCheck, ...(scopeIn ? { scopeIn } : {}), ...(scopeOut ? { scopeOut } : {}), ...(files.value.length ? { files: files.value } : {}),
-        ...(decisions.value.length ? { decisions: decisions.value } : {}), ...(facts.value.length ? { facts: [...new Set(facts.value)] } : {}) },
+        ...(matters.value.length ? { matters: matters.value } : {}), ...(decisions.value.length ? { decisions: decisions.value } : {}), ...(facts.value.length ? { facts: [...new Set(facts.value)] } : {}) },
       ...(project ? { project } : {}),
       ...(selection ? { selection } : {}),
       ...(text(raw.toBotId) ? { toBotId: text(raw.toBotId) } : {}),
@@ -527,7 +534,7 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection), role!.roleId);
     const later = decided.code === "no-candidates" ? decideOnceReset(world, asked) : null;
     const held = later ? selected(later.decision) : null;
-    return { ok: false, ...(held?.ok ? { held: { ...held.value, until: later!.until } } : {}), error: redo && !redo.soFar.evidence && decided.code === "evidence-required" ? `Run ${redo.run.id} did not fail a check that has not moved its work yet, so the work stays at its level. Re-split the task or sharpen the brief first.\n${text}` : text };
+    return { ok: false, ...(held?.ok ? { held: { ...held.value, until: later!.until } } : {}), error: redo?.soFar.fix && decided.code === "evidence-required" ? `The model that did run ${redo.run.id} fixes it first; the work moves up when that fix fails a check too. Leave the selection out, or say it is harder.\n${text}` : redo && !redo.soFar.evidence && decided.code === "evidence-required" ? `Run ${redo.run.id} did not fail a check that has not moved its work yet, so the work stays at its level. Re-split the task or sharpen the brief first.\n${text}` : text };
   }
   return selected(decided.decision);
 }
@@ -563,6 +570,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     ...(brief.scopeOut ? [`Out of scope: ${brief.scopeOut}`] : []),
     ...(brief.files?.length ? [`Files: ${brief.files.join(", ")}`] : []),
     `Done when: ${brief.doneCheck}`,
+    ...matterLines(brief.matters),
     ...decisionLines(brief.decisions),
     ...(request.chain?.step === "review" ? [] : [openPointRule(canSubmit)]),
     // C8: integrate merges a slice's committed head only, the one its result
@@ -588,6 +596,9 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
       : `End with a short summary of what you did, at most ${RESULT_SUMMARY_LIMIT} characters: only your last message goes back.`,
   ].join("\n");
 }
+
+/** What a worker is told when it fixes its own work in the chat it did it in. */
+export const OWN_CHAT = "This is a fix of the work you did above, in this same chat. Go on from what you know of it: open again only what you have to check or what may have changed since, and give a new result for this run.";
 
 /** What the worker of a run sent again is told of the run before it, whose
  * chat its new thread does not have; "" for a first run. A review chain's own
@@ -771,12 +782,15 @@ export function nameless(run: Pick<Run, "requested" | "actualModel" | "modelIden
 }
 
 /** What a status means when the worker did not say it itself. */
-function statusNote(result: DelegatedResult): string {
+export function statusNote(result: DelegatedResult): string {
   if (result.status === "unstructured") return " (the worker ended without submit_result; its last message, cut)";
   if (result.status !== DONE_UNVERIFIED) return "";
   // How they were checked is the check state's to say, on its own line.
   return " (the worker ended without submit_result and left commits, which Hattera took as done; the check state says how they were checked; the summary is its last message, cut)";
 }
+
+export const splitLine = (slices: DelegatedResult["proposedSplit"]): string =>
+  `proposed split: ${slices.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`;
 
 /** What the lead reads: short, structured, and stamped by the harness. */
 /** `state`: how the run's work was checked, when it writes (check-state.ts). */
@@ -793,7 +807,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     lines.push(`summary: ${result.summary}${result.truncated ? " [cut]" : ""}`);
     if (result.artifacts.length) lines.push(`artifacts: ${result.artifacts.join(", ")}`);
     if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
-    if (result.proposedSplit.length) lines.push(`proposed split: ${result.proposedSplit.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`);
+    if (result.proposedSplit.length) lines.push(splitLine(result.proposedSplit));
     lines.push(stampLine(result.workspace, run.workspaceId));
   } else {
     lines.push(`failure: ${nameless(run, outcome.failure, figures.engineNames).slice(0, RESULT_SUMMARY_LIMIT)}`);
@@ -801,6 +815,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
   if (state) lines.push(checkStateLine(state));
   if (hint) lines.push(hint);
   lines.push("The full transcript stays in the run's thread.");
+  if ("result" in outcome) lines.push(...patchLines(outcome.result.workspace));
   return lines.join("\n");
 }
 
@@ -1250,6 +1265,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(constraints.approvalMode ? { approvalMode: constraints.approvalMode } : {}),
         // So does what the checks of the work said, and the level that led to.
         ...(constraints.evidence?.failed && failed.failureClass !== OWNER_LEVEL_CLASS ? { evidence: constraints.evidence } : {}),
+        ...(constraints.fix && failed.failureClass !== OWNER_LEVEL_CLASS ? { fix: constraints.fix } : {}),
         ...(constraints.failed ? { failed: constraints.failed } : {}),
         ...(decision?.level && ownerLevel === null && (constraints.evidence?.failed || constraints.reached) ? { reached: decision.level } : {}),
       }, avoid });

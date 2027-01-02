@@ -35,6 +35,7 @@ import { fileURLToPath } from "node:url";
 import qrcode from "qrcode-terminal";
 
 import { phonePairingLink } from "../shared/pairing-link.ts";
+import { PHONE_READY } from "../shared/phone-ready.ts";
 import { parseAllowList } from "./account-signin.ts";
 import { appendAdminAction, flushAdminActivity, sharedSignIn } from "./admin-activity.ts";
 import { bindDecisionRetention, decisionRetentionDays } from "./decision-log.ts";
@@ -267,7 +268,7 @@ export const USAGE = `hattera — your team of AI bots, ready in a few steps
                   | delete NAME --yes [--keep-data] | upgrade   (all take --dry-run)
                   | agent [--socket PATH] [--group USER]   (root; installed by init --operator)
 
-setup   choose AI access and optional phone access; keep existing bots and chats
+setup   choose AI access; keep existing bots and chats
 web     start or reopen the same persistent local runtime from any folder;
         --cli-only starts without opening a browser. Configure providers in UI.
 stop    gracefully stop a runtime started by hattera web; keep saved work
@@ -722,9 +723,20 @@ export async function runPair(options: CliOptions): Promise<number> {
       }
     }
     if (!origin || !normalizePhoneOrigin(origin)) {
+      if (!PHONE_READY) {
+        console.log("Your workspace is running only on this computer, so another device cannot open it.");
+        console.log("To give it an address, stop it and start it with --tailscale, --domain HOST or --public-url https://host.");
+        return 1;
+      }
       console.log("Your workspace is running only on this computer. A phone cannot use its localhost address.");
       console.log("Stop the server, run hattera setup and choose phone access, then start hattera again.");
       return 1;
+    }
+    if (!PHONE_READY) {
+      // The phone app is not there yet; a browser on another device is.
+      console.log(await mintPairing(options.port, { client: true, publicUrl: origin }));
+      console.log("(client scope: chat and approvals only. For full access: hattera pair --label NAME)");
+      return 0;
     }
     const ui = defaultSetupIo();
     try {
@@ -889,6 +901,10 @@ export async function runAccess(options: CliOptions, io: CliIo = defaultIo()): P
   return 0;
 }
 
+/** What `login` and `--tunnel` say while there is no Hattera account service
+ * to sign in to, or the configured one is not usable. */
+const NO_ACCOUNT_SERVICE = "No Hattera account service is set up (neither HATTERA_CONTROL_PLANE_URL nor OMB_CONTROL_PLANE_URL holds an https address). To reach this server from elsewhere, use an address of your own: --tailscale, --domain HOST or --public-url https://host";
+
 export async function runLogin(options: CliOptions, io: CliIo = defaultIo()): Promise<number> {
   const account = createTunnelAccount({ dataDir: options.dataDir, version: serverVersion() });
   if (fleetCredential()) io.log(`note: ${FLEET_CREDENTIAL_ENV} is set, so serve --tunnel will use that credential rather than this account`);
@@ -897,7 +913,7 @@ export async function runLogin(options: CliOptions, io: CliIo = defaultIo()): Pr
     return 1;
   }
   if (!account.controlPlane) {
-    io.error("OMB_CONTROL_PLANE_URL is set but is not an https address");
+    io.error(NO_ACCOUNT_SERVICE);
     return 1;
   }
   const existing = describeTunnelAccount(account.credentials.read());
@@ -1348,7 +1364,7 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
       }
     }
     log(options.guided ? "\nKeep this terminal open while using your bots. Ctrl+C stops the server, not your saved work." : "stop with Ctrl+C");
-    if (options.guided) log(`Next time: hattera · Change AI or phone setup: hattera setup${ways ? ` · Pair another phone: ${ways.openCommand ? "hattera pair" : "Settings → Remote access"}` : ""}`);
+    if (options.guided) log(`Next time: hattera · Change AI${PHONE_READY ? " or phone" : ""} setup: hattera setup${ways ? ` · Pair another ${PHONE_READY ? "phone" : "browser"}: ${ways.openCommand ? "hattera pair" : "Settings → Remote access"}` : ""}`);
     return await childExit;
   } finally {
     serveOwnerToken = undefined;
@@ -1471,7 +1487,13 @@ export async function runOnboardingCommand(
     // An explicit setup revisits the access choice. Normal starts reuse consent
     // instead of asking again or unexpectedly turning a local session public.
     let launch = options.command === "setup" ? options : applyStartupPreferences(options, saved);
-    if (interactive && options.pair && !options.local && (options.command === "setup" || !saved)) {
+    const accessChoice = interactive && options.pair && !options.local && (options.command === "setup" || !saved);
+    if (accessChoice && !PHONE_READY) {
+      // No phone can be connected yet, so nothing is asked. An access choice
+      // made before, or given as an option now, is kept as it is.
+      launch = applyStartupPreferences(options, saved);
+      saveCliStartup(options.dataDir, startupPreferences(launch));
+    } else if (accessChoice) {
       io.log("\nOne optional step: connect your phone. You can skip this and start chatting here.");
       const result = await (flow.phoneSetup ?? runPhoneSetup)(launch, prompts, {
         accountReady: (value) => !!describeTunnelAccount(createTunnelAccount({ dataDir: value.dataDir, version: serverVersion() }).credentials.read()).email,

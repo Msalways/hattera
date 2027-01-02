@@ -53,7 +53,7 @@ import { GitError } from "../workspaces/git.ts";
 import type { Workspace } from "../workspaces/workspaces.ts";
 import type { DelegateRequest } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { BUNDLE_DIFF_BYTES, MODEL_WAIT_MS, noReviewerWhy, openBlocking, reviewBundle, reviewPick, reviewRoleOf, SAMPLE_OWNER_WAIT_MS, selectionOf, stampOfWork, type BundleDiff, type NobodyToReview, type ChainStepRow, type ReviewChain, type WaitingReason } from "./review-chain.ts";
+import { BUNDLE_DIFF_BYTES, isControl, MODEL_WAIT_MS, noReviewerWhy, openBlocking, reviewBundle, reviewPick, reviewRoleOf, SAMPLE_OWNER_WAIT_MS, selectionOf, stampOfWork, type BundleDiff, type NobodyToReview, type ChainStepRow, type ReviewChain, type WaitingReason } from "./review-chain.ts";
 import { botsOf, factsOf, someoneUnknown } from "./independence.ts";
 import type { RouterWorld } from "./router.ts";
 import { notesOfWork } from "./notes.ts";
@@ -186,7 +186,7 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   // limited). Where none exists at all, a sample does not wait either.
   const nobody = (reason: NobodyToReview, why: string, exists: boolean): ReviewStartOutcome => {
     const required = chain!.diversity === "required" || (reason !== "no_reviewer" && found !== null && found.diversity.some((rule) => rule.required && rule.differentFrom === work.roleId));
-    spine.chains.nobodyToReview(chainId, reason, why, required || (chain!.sampled && exists));
+    spine.chains.nobodyToReview(chainId, reason, why, required || (isControl(chain!) && exists));
     return spine.chains.get(chainId)?.state === "pending" ? { kind: "waiting", why } : { kind: "ended", why };
   };
   if (someoneUnknown(makers)) return nobody("makers_unknown", "could not tell who made the work: nobody Hattera has a record of made some of the commits under review, so no reviewer can be known to be another bot. Adding one does not help: the owner reads the work", false);
@@ -209,7 +209,7 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     const since = chain!.unavailableSince ?? world.now;
     // High-risk work waits for it as long as it takes.
     const patient = chain!.risk === "high";
-    if (picked.passing && (patient || world.now - since < (chain!.sampled ? SAMPLE_OWNER_WAIT_MS : MODEL_WAIT_MS))) return wait("model_unavailable", why);
+    if (picked.passing && (patient || world.now - since < (isControl(chain!) ? SAMPLE_OWNER_WAIT_MS : MODEL_WAIT_MS))) return wait("model_unavailable", why);
     // What passes had its time; a sample waits for the owner only for what
     // they must end (a sign-in).
     return nobody(picked.reason, why, picked.exists && !picked.passing);

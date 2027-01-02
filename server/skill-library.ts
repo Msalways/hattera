@@ -2,8 +2,8 @@
 // disabling one does not require changing a provider driver. A future Skills
 // UI can use the same manifests; today enabled built-ins are selected by their
 // declared trigger terms and mounted capabilities.
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdirSync } from "node:fs";
@@ -151,6 +151,19 @@ export function renderSkillInstructions(
 
 export type LibraryReviewState = "approved" | "disabled";
 
+/** One of a skill's other files: a script, or something to read. */
+export interface LibrarySkillFile {
+  /** Relative to the skill's folder, with forward slashes. */
+  path: string;
+  sha256: string;
+  bytes: number;
+  executable: boolean;
+}
+
+/** Whom a skill is for without being assigned bot by bot: every bot, or
+ * whoever works in one folder. */
+export type LibrarySkillOffer = { to: "everyone" } | { to: "folder"; folder: string };
+
 export interface SkillLibraryEntry {
   name: string;
   description: string;
@@ -168,6 +181,10 @@ export interface SkillLibraryEntry {
    * library, mapped from the per-bot manifest on migration. Never exposed
    * to agents or clients. */
   package?: SkillPackageStamp;
+  /** Kept beside SKILL.md, and part of what was reviewed: a changed file
+   * switches the skill off, as a changed SKILL.md does. */
+  files?: LibrarySkillFile[];
+  offer?: LibrarySkillOffer;
 }
 
 /** A library skill projected the way per-bot `SkillListing` reads, so
@@ -185,6 +202,11 @@ export interface LibrarySkillListing {
   tags: string[];
   warnings: string[];
   skippedFiles: string[];
+}
+
+/** A path that stays inside the skill's folder and is not SKILL.md. */
+export function isInnerPath(path: string): boolean {
+  return path.length > 0 && path.length <= 400 && !/[\\:\0]/.test(path) && path.split("/").every((part) => part !== "" && part !== "." && part !== "..") && path.toLowerCase() !== "skill.md";
 }
 
 const skillLibraryEntrySchema = z.object({
@@ -207,6 +229,8 @@ const skillLibraryEntrySchema = z.object({
     w: z.string().regex(/^[a-f0-9]{64}$/),
     via: z.literal("preset").optional(),
   }).optional(),
+  files: z.array(z.object({ path: z.string().refine(isInnerPath), sha256: z.string().regex(/^[a-f0-9]{64}$/), bytes: z.number(), executable: z.boolean() })).optional(),
+  offer: z.union([z.object({ to: z.literal("everyone") }), z.object({ to: z.literal("folder"), folder: z.string().min(1) })]).optional(),
 });
 const skillLibraryIndexSchema = z.record(z.string(), skillLibraryEntrySchema);
 
@@ -267,7 +291,7 @@ function writeSkillLibraryIndex(root: string, index: Record<string, SkillLibrary
   writeFileAtomic(libraryIndexPath(root), `${JSON.stringify(index, null, 2)}\n`, { mode: 0o600 });
 }
 
-function sha256Hex(text: string): string {
+function sha256Hex(text: string | Buffer): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
@@ -275,10 +299,24 @@ function libraryContentMatches(root: string, entry: SkillLibraryEntry): boolean 
   try {
     const file = join(librarySkillDirectory(root, entry.name), "SKILL.md");
     if (!existsSync(file)) return false;
-    return sha256Hex(readFileSync(file, "utf8")) === entry.sha256;
+    return sha256Hex(readFileSync(file, "utf8")) === entry.sha256
+      && (entry.files ?? []).every((kept) => fileHash(join(librarySkillDirectory(root, entry.name), kept.path)) === kept.sha256);
   } catch {
     return false;
   }
+}
+
+/** A file's hash, read again only when the file is another one than last
+ * time: a bot's skills are checked on every turn. */
+const hashes = new Map<string, { seen: string; sha256: string }>();
+function fileHash(path: string): string {
+  const info = statSync(path, { bigint: true });
+  const seen = `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  const held = hashes.get(path);
+  if (held?.seen === seen) return held.sha256;
+  const sha256 = sha256Hex(readFileSync(path));
+  hashes.set(path, { seen, sha256 });
+  return sha256;
 }
 
 function librarySkillListing(root: string, entry: SkillLibraryEntry): LibrarySkillListing {
@@ -322,6 +360,9 @@ export function installLibrarySkill(input: {
   warnings?: string[];
   reviewState?: LibraryReviewState;
   package?: SkillPackageStamp;
+  files?: readonly { path: string; content: Buffer; executable: boolean }[];
+  skippedFiles?: string[];
+  offer?: LibrarySkillOffer;
   root?: string;
 }): LibrarySkillListing | { error: string } {
   const root = input.root ?? skillsLibraryRoot();
@@ -336,9 +377,12 @@ export function installLibrarySkill(input: {
   const indexRead = readSkillLibraryIndexState(root);
   if ("error" in indexRead) return indexRead;
   const index = indexRead.index;
+  const wrong = (input.files ?? []).find((file) => !isInnerPath(file.path));
+  if (wrong) return { error: `the file ${JSON.stringify(wrong.path)} does not belong in a skill` };
+  const files = (input.files ?? []).map((file): LibrarySkillFile => ({ path: file.path, sha256: sha256Hex(file.content), bytes: file.content.length, executable: file.executable }));
   const existing = index[input.name];
   if (existing) {
-    if (existing.sha256 === sha256) return librarySkillListing(root, existing);
+    if (existing.sha256 === sha256 && JSON.stringify(existing.files ?? []) === JSON.stringify(files)) return librarySkillListing(root, existing);
     return { error: `a skill named "${input.name}" is already in the library — choose a different name` };
   }
   // Callers such as the library migration do not pass tags; frontmatter
@@ -355,13 +399,22 @@ export function installLibrarySkill(input: {
     ...(input.compatibility ? { compatibility: input.compatibility } : {}),
     ...(tags?.length ? { tags } : {}),
     warnings: input.warnings ?? [],
-    skippedFiles: [],
+    skippedFiles: input.skippedFiles ?? [],
+    ...(files.length ? { files } : {}),
+    ...(input.offer ? { offer: input.offer } : {}),
     ...(input.package ? { package: { ...input.package } } : {}),
   };
   // Bytes first, index second: the index is the commit point, so a crash
   // between the two leaves unreferenced bytes, never a dangling entry.
   mkdirSync(librarySkillDirectory(root, input.name), { recursive: true, mode: 0o700 });
   writeFileAtomic(join(librarySkillDirectory(root, input.name), "SKILL.md"), input.instructions, { mode: 0o600 });
+  for (const file of input.files ?? []) {
+    const path = join(librarySkillDirectory(root, input.name), file.path);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    // Not atomic on its own: the index below is what makes the skill exist.
+    writeFileSync(path, file.content);
+    chmodSync(path, file.executable ? 0o700 : 0o600);
+  }
   index[input.name] = entry;
   writeSkillLibraryIndex(root, index);
   skillLibraryEvents.emit("invalidate", { kind: "install", name: input.name });
@@ -396,4 +449,57 @@ export function setLibrarySkillReviewState(
   writeSkillLibraryIndex(root, index);
   skillLibraryEvents.emit("invalidate", { kind: "review-state", name });
   return librarySkillListing(root, entry);
+}
+
+/** Names of the switched-on skills offered to whoever works in `folders`
+ * (a bot's folder, its project's), on top of those assigned to the bot. */
+export function offeredSkillNames(folders: readonly string[], root: string = skillsLibraryRoot()): string[] {
+  const within = (folder: string) => folders.some((at) => at === folder || at.startsWith(folder.endsWith(sep) ? folder : folder + sep));
+  return Object.values(readSkillLibraryIndex(root))
+    .filter((entry) => entry.reviewState === "approved" && (entry.offer?.to === "everyone" || (entry.offer?.to === "folder" && within(entry.offer.folder))))
+    .map((entry) => entry.name).sort();
+}
+
+/** Whether a skill is still exactly what was put in, its files included:
+ * any of `hashes`, for one whose words were being changed at a crash. */
+const isOneOf = (root: string, entry: SkillLibraryEntry, hashes: readonly string[]) => {
+  const text = (() => { try { return readFileSync(join(librarySkillDirectory(root, entry.name), "SKILL.md"), "utf8"); } catch { return null; } })();
+  return text !== null && hashes.includes(entry.sha256) && hashes.includes(sha256Hex(text)) && libraryContentMatches(root, { ...entry, sha256: sha256Hex(text) });
+};
+
+/** Gives a skill other words and keeps the rest of it: its files, who it is
+ * offered to, whether it is on. Only while it is still one of `from`. */
+export function rewordLibrarySkill(name: string, from: readonly string[], instructions: string, root: string = skillsLibraryRoot()): { sha256: string } | { error: string } {
+  const indexRead = readSkillLibraryIndexState(root);
+  if ("error" in indexRead) return indexRead;
+  const entry = indexRead.index[name];
+  if (!entry) return { error: `"${name}" is not there any more` };
+  const sha256 = sha256Hex(instructions);
+  if (!isOneOf(root, entry, [...from, sha256])) return { error: `"${name}" was changed after it was added, so it stays` };
+  if (Buffer.byteLength(instructions, "utf8") > SKILL_FILE_MAX_BYTES) return { error: `SKILL.md is larger than ${SKILL_FILE_MAX_BYTES / 1024}KB` };
+  const parsed = parseSkillMd(instructions);
+  if ("error" in parsed) return parsed;
+  if (parsed.name !== name) return { error: `the skill is named "${parsed.name}", not "${name}"` };
+  writeFileAtomic(join(librarySkillDirectory(root, name), "SKILL.md"), instructions, { mode: 0o600 });
+  indexRead.index[name] = { ...entry, sha256, description: parsed.description };
+  writeSkillLibraryIndex(root, indexRead.index);
+  skillLibraryEvents.emit("invalidate", { kind: "reword", name });
+  return { sha256 };
+}
+
+/** Takes a skill out again, only while it is exactly what was put in
+ * (one of `hashes`, its files included): what someone changed since stays. */
+export function removeLibrarySkill(name: string, hashes: readonly string[], root: string = skillsLibraryRoot()): { removed: boolean } | { error: string } {
+  if (!isSkillName(name)) return { error: "invalid skill name" };
+  const indexRead = readSkillLibraryIndexState(root);
+  if ("error" in indexRead) return indexRead;
+  const entry = indexRead.index[name];
+  if (!entry) return { removed: false };
+  if (!isOneOf(root, entry, hashes)) return { error: `"${name}" was changed after it was added, so it stays` };
+  // The index first: a crash in between leaves bytes nobody refers to.
+  delete indexRead.index[name];
+  writeSkillLibraryIndex(root, indexRead.index);
+  rmSync(librarySkillDirectory(root, name), { recursive: true, force: true });
+  skillLibraryEvents.emit("invalidate", { kind: "remove", name });
+  return { removed: true };
 }

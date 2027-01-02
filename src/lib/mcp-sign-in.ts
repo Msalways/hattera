@@ -16,6 +16,8 @@ export interface McpSignInStatus {
   /** The browser ends on a page on the server's own machine that cannot
    * load here: the person pastes its address instead. */
   pasteBack?: boolean;
+  /** Sign-in by code: the person enters this on the page at `authorizationUrl`. */
+  userCode?: string;
 }
 
 interface Deps {
@@ -39,7 +41,8 @@ export function mcpSignInLink(value: string | null | undefined): string | null {
   }
 }
 
-/** Start a sign-in for `name`, open its page, and resolve when it ends.
+/** Start a sign-in for `name`, open its page, and resolve when it ends. A page
+ * that asks for a code is not opened yet: the person has to see the code first.
  * A start the server refuses (a server without OAuth, another owner's flow)
  * rejects with the server's message. */
 export async function runMcpSignIn(name: string, deps: Deps): Promise<McpSignInStatus> {
@@ -74,7 +77,7 @@ export async function runMcpSignIn(name: string, deps: Deps): Promise<McpSignInS
     deps.onStarted?.(started, complete);
     if (deps.signal?.aborted) return cancelledStatus;
     // Cancellation must not wait for a popup or status request to settle.
-    await Promise.race([Promise.resolve().then(() => deps.open(link)).catch(() => undefined), cancelled]);
+    if (!started.userCode) await Promise.race([Promise.resolve().then(() => deps.open(link)).catch(() => undefined), cancelled]);
     if (deps.signal?.aborted) return cancelledStatus;
     let status = started;
     while (status.phase === "waiting") {

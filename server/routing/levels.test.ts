@@ -66,7 +66,7 @@ describe("the instruction for the lead", () => {
 
   it("offers the levels that hold something, and normal always, each with its text", () => {
     expect(levelInstruction(offeredLevels(pool({ hard: [key("one", "big")], very_easy: [key("two", "small")] })))).toBe([
-      "Say how hard the work is, not which model you want. Not sure: normal.",
+      "Judge by what can go wrong: small is not easy. Name no model. Not sure: normal.",
       `- very_easy: ${LEVEL_TEXT.very_easy}`, `- normal: ${LEVEL_TEXT.normal}`, `- hard: ${LEVEL_TEXT.hard}`,
     ].join("\n"));
     expect(Object.keys(offeredLevels(pool({})))).toEqual(["normal"]);
@@ -255,6 +255,28 @@ describe("a role's level", () => {
 
   it("Hattera's own text calls are the one easy work that nothing judges", () => {
     expect(chosen(choose(world(SIDE_BY_SIDE), { level: "easy", ownWork: true }))).toBe("two/small");
+  });
+});
+
+describe("the model that did the work fixes the first finding", () => {
+  const fix = (instanceId: string, name: string, level: Level = "normal"): RouteConstraints => ({ fix: { runId: "run-1", failed: key(instanceId, name), level } });
+  const without = (...levels: Level[]) => world(SIDE_BY_SIDE.filter((found) => !levels.includes(found.tier as Level)));
+
+  it("at the level of the work, whichever level that model stands in", () => {
+    // Named from an easier level, or taken from a harder one while its own could not run.
+    for (const [account, name] of [["two", "small"], ["two", "large"]] as const) {
+      const made = choose(world(SIDE_BY_SIDE), { judged: true }, fix(account, name));
+      expect(chosen(made)).toBe(`${account}/${name}`);
+      expect(made).toMatchObject({ level: "normal", concerns: [], why: expect.stringContaining("the model that did it fixes it, once, before the work moves up") });
+    }
+  });
+
+  it("but never where the work may not run, nor when it is now said to be harder", () => {
+    // Nothing judges it any more: not below normal. High-risk work: not below hard while hard can run.
+    expect(choose(world(SIDE_BY_SIDE), {}, fix("two", "small"))).toMatchObject({ level: "normal", chosen: { level: "normal" }, why: expect.stringContaining("cannot run now, so another fixes it") });
+    expect(choose(world(SIDE_BY_SIDE), { highRisk: true, judged: true }, fix("one", "mid", "hard"))).toMatchObject({ level: "hard", chosen: { level: "hard" } });
+    expect(chosen(choose(without("hard", "extra_hard"), { highRisk: true, judged: true }, fix("one", "mid", "hard")))).toBe("one/mid");
+    expect(choose(world(SIDE_BY_SIDE), { level: "hard" }, fix("one", "mid"))).toMatchObject({ level: "hard", chosen: { level: "hard" } });
   });
 });
 

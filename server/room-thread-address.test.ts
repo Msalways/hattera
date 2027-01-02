@@ -116,6 +116,7 @@ const SHOWN_THREAD_READERS: Record<string, Record<string, string>> = {
     "Store.pinGroupCwd": "a bot-to-bot channel's one thread, and the shown pointer's mirror",
   },
   "server/comms-visibility.ts": {
+    copyFrom: "compares it with the thread a line was said in, and sends nothing",
     mirrorExchange: "a bot-to-bot channel's one thread",
     mirrorReply: "a bot-to-bot channel's one thread",
     mirrorActivity: "a bot-to-bot channel's one thread",

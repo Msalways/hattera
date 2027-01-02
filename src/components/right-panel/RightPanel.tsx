@@ -13,7 +13,7 @@
 // UI-60: the phone sheet has peek, half and full heights (drag or tap its
 // handle, arrow keys on it), kept on this device across reloads; Details
 // rows open as their own pages there (DetailsTab).
-import { BookOpen, Info, Monitor, SquareTerminal, X, GitCompareArrows, type LucideIcon } from "lucide-react";
+import { BookOpen, Info, Monitor, SquareTerminal, Users, X, GitCompareArrows, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { Bot } from "@/state/store";
 import { useAppSelector, useStoreActions } from "@/state/app-store";
@@ -33,6 +33,7 @@ import type { LocaleKey } from "@/locales";
 import { DetailsTab } from "./DetailsTab";
 import { LibraryTab } from "./LibraryTab";
 import { ChangesTab } from "./ChangesTab";
+import { HelpersTab } from "./HelpersTab";
 import { PhoneTerminal } from "@/components/phone/PhoneTerminal";
 
 const TAB_META: Record<PanelTab, { icon: LucideIcon; label: LocaleKey }> = {
@@ -41,6 +42,7 @@ const TAB_META: Record<PanelTab, { icon: LucideIcon; label: LocaleKey }> = {
   computer: { icon: Monitor, label: "panel.tab.computer" },
   changes: { icon: GitCompareArrows, label: "panel.tab.changes" },
   terminal: { icon: SquareTerminal, label: "panel.tab.terminal" },
+  helpers: { icon: Users, label: "panel.tab.helpers" },
 };
 
 // The laptop frame is `lg:max-[1440px]:` (from 1024 up to the wide frame).
@@ -165,7 +167,7 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
         <div
           {...dragProps}
           className={cn(
-            "flex shrink-0 items-center gap-1 border-b border-hairline/40 px-3 py-2",
+            "@container flex shrink-0 items-center gap-1 border-b border-hairline/40 px-3 py-2",
             "lg:max-[1440px]:w-[68px] lg:max-[1440px]:flex-col lg:max-[1440px]:items-stretch lg:max-[1440px]:gap-1 lg:max-[1440px]:border-r lg:max-[1440px]:border-b-0 lg:max-[1440px]:px-1.5 lg:max-[1440px]:py-2",
             // ml-2 keeps the drag region clear of the resize handle.
             "lg:ml-2",
@@ -215,7 +217,10 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
                   )}
                 >
                   <Icon size={15} aria-hidden className={active ? "text-accent-text" : undefined} />
-                  <span>{t(label)}</span>
+                  {/* A row of tabs across the top of a narrow panel has no room for
+                      every word: the open tab keeps its own, the others show
+                      their icon, and each keeps its name for a screen reader. */}
+                  <span className={active ? undefined : "md:max-lg:@max-[600px]:sr-only min-[1440px]:@max-[600px]:sr-only"}>{t(label)}</span>
                 </button>
               );
             })}
@@ -234,6 +239,8 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
             <ChangesTab key={`changes:${bot.threadId}`} bot={bot} state={changes.state} reload={changes.reload} />
           ) : tab === "library" ? (
             <LibraryTab key={`library:${bot.id}`} bot={bot} />
+          ) : tab === "helpers" ? (
+            <HelpersTab key={`helpers:${bot.threadId}`} bot={bot} />
           ) : tab === "terminal" ? (
             phone ? <PhoneTerminal key={`terminal:${bot.threadId}`} bot={bot} /> : <TerminalTab key={`terminal:${bot.threadId}`} bot={bot} />
           ) : remoteClient ? (

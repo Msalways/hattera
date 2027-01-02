@@ -11,10 +11,12 @@
 // through data: the provider key rows read their names from the credential
 // registry that draws them (ApiKeys), and the engines a server runs come from
 // its instances, which the modal passes in as SettingsSearchData.
-import { Archive, Blocks, Building2, CircleUser, Coins, FlaskConical, KeyRound, Monitor, Palette, Route, ScrollText, ShieldCheck, SlidersHorizontal, Sparkles, TabletSmartphone, Terminal, User, Users, Zap, BookOpen } from "lucide-react";
+import { Archive, ArrowDownToLine, Blocks, Building2, CircleUser, Coins, FlaskConical, KeyRound, Monitor, Palette, Route, ScrollText, ShieldCheck, SlidersHorizontal, Sparkles, TabletSmartphone, Terminal, User, Users, Zap, BookOpen } from "lucide-react";
 import type { LocaleKey } from "@/locales";
 import type { AppSettingsSection } from "@/state/store";
+import { analyticsProject } from "@/lib/analytics-project";
 import { t } from "@/lib/i18n";
+import { PHONE_READY } from "../../shared/phone-ready";
 import { providerKeyLabels } from "./ApiKeys";
 
 export type SettingsGroup = "you" | "bots" | "safety" | "connect" | "appearance" | "advanced";
@@ -52,6 +54,7 @@ export const SECTIONS: SettingsSectionEntry[] = [
   { id: "connections", group: "bots", labelKey: "settings.section.connections", icon: KeyRound, keywords: ["keys", "api", "api key", "api keys", "vps", "router", "base url", "provider"] },
   { id: "newBots", group: "bots", labelKey: "settings.section.newBots", icon: Sparkles, keywords: ["new bots", "defaults", "new bot"] },
   { id: "routing", group: "bots", labelKey: "settings.section.routing", icon: Route, keywords: ["routing", "models", "model pool", "pool", "difficulty", "hard", "normal", "easy", "spend", "roles", "lead", "backups", "runs", "delegate", "routing report"] },
+  { id: "bringSetup", group: "bots", labelKey: "settings.section.bringSetup", icon: ArrowDownToLine, keywords: ["import", "bring", "setup", "rules", "instructions", "skills", "memories", "notes", "migrate", "other tools", "rewrite", "clearer"] },
   { id: "skills", group: "bots", labelKey: "settings.section.skills", icon: BookOpen, keywords: ["skills", "library", "assign", "agent skills", "skill md"] },
   // Permissions and safety
   { id: "permissions", group: "safety", labelKey: "settings.section.permissions", icon: ShieldCheck, keywords: ["permissions", "permission", "safety", "approve", "approvals", "full access", "mode"] },
@@ -72,7 +75,7 @@ export const SECTIONS: SettingsSectionEntry[] = [
 export type SettingRowId =
   | "advancedMode" | "pro" | "profile" | "language" | "sendKey" | "updates" | "analytics"
   | "usage" | "workspaceBackup" | "companyBackup" | "cloudAccount" | "organization" | "people" | "workspaces"
-  | "engines" | "providerKeys" | "newBotDefaults" | "newBotEffort" | "backupModel" | "routing" | "skills"
+  | "engines" | "providerKeys" | "newBotDefaults" | "newBotEffort" | "backupModel" | "routing" | "bringSetup" | "skills"
   | "approveForMe" | "alwaysAllowed" | "activity"
   | "remoteClient" | "privateNetwork" | "customDomain" | "serverPairing" | "phone" | "desktopWorkspaces"
   | "builtInBrowser" | "browserProfiles" | "localComputer" | "apps"
@@ -117,6 +120,7 @@ export const SETTING_ROWS: SettingRowEntry[] = [
   { id: "newBotEffort", section: "newBots", labelKey: "settings.newBotEffort.title", keywords: ["effort", "reasoning", "new bots"] },
   { id: "backupModel", section: "newBots", labelKey: "settings.recovery.title", keywords: ["automatic recovery", "backup model", "fallback", "recovery"] },
   { id: "routing", section: "routing", labelKey: "settings.section.routing", keywords: [] },
+  { id: "bringSetup", section: "bringSetup", labelKey: "settings.section.bringSetup", keywords: [] },
   { id: "skills", section: "skills", labelKey: "settings.section.skills", keywords: [] },
 
   { id: "approveForMe", section: "permissions", labelKey: "settings.approveForMe.title", keywords: ["approve for me", "auto approve", "everywhere"] },
@@ -126,7 +130,7 @@ export const SETTING_ROWS: SettingRowEntry[] = [
   { id: "remoteClient", section: "companion", labelKey: "settings.row.remoteClient", keywords: ["client", "another computer", "remote"] },
   { id: "privateNetwork", section: "companion", labelKey: "privateNetwork.title", keywords: ["tailscale", "private network", "tailnet"] },
   { id: "customDomain", section: "companion", labelKey: "settings.domain.title", keywords: ["domain", "dns", "caddy", "https"] },
-  { id: "serverPairing", section: "companion", labelKey: "remote.serverPairing.title", keywords: ["pair", "pairing", "code", "other computers"] },
+  { id: "serverPairing", section: "companion", labelKey: PHONE_READY ? "remote.serverPairing.title" : "remote.serverPairing.browserTitle", keywords: ["pair", "pairing", "code", "other computers"] },
   { id: "phone", section: "companion", labelKey: "settings.row.phone", keywords: ["phone", "mobile", "companion", "iphone", "android"] },
   { id: "desktopWorkspaces", section: "desktopWorkspaces", labelKey: "settings.section.desktopWorkspaces", keywords: [] },
   { id: "builtInBrowser", section: "computer", labelKey: "settings.experimental.browser", keywords: ["browser", "built-in browser", "browser engine"] },
@@ -158,8 +162,10 @@ export const SETTING_ROWS: SettingRowEntry[] = [
   { id: "experimental", section: "experimental", labelKey: "settings.experimental.title", keywords: [] },
 ];
 
+/** The rows a page draws and search finds. The analytics switch is there only
+ * in a build that has somewhere to send them. */
 export const rowsOf = (section: AppSettingsSection): SettingRowEntry[] =>
-  SETTING_ROWS.filter((row) => row.section === section);
+  SETTING_ROWS.filter((row) => row.section === section && (row.id !== "analytics" || analyticsProject() !== undefined));
 
 const hits = (labelKey: LocaleKey, words: readonly string[], query: string) =>
   [t(labelKey), ...words].some((part) => part.toLowerCase().includes(query));

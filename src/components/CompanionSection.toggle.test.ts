@@ -13,6 +13,7 @@ vi.mock("./PhoneSetupFlow", () => ({
   loadCompanionBridgeState: () => null,
   shouldHydrateCompanionEmail: () => false,
 }));
+import { PHONE_READY } from "../../shared/phone-ready";
 import { CompanionSection } from "./CompanionSection";
 
 const toggle = (enabled: boolean) => {
@@ -27,6 +28,14 @@ describe("Remote access switch", () => {
     expect(button).toBeDefined();
     expect(button).toContain('role="switch"');
     expect(button).toContain(`aria-checked="${checked}"`);
+  });
+
+  it.skipIf(PHONE_READY)("stays, with the devices paired before, while the phone setup says in development", () => {
+    f.state = { enabled: true, devices: [{ id: "d1", name: "Old phone", lastSeenAt: 0 }], port: 8810 } as never;
+    const markup = renderToStaticMarkup(createElement(() => CompanionSection({})));
+    expect(markup).toContain("data-phone-in-development");
+    expect(markup).toContain('aria-label="Remote access"');
+    expect(markup).toContain("Old phone");
   });
 
   it("explains both states in one sentence beside the switch", () => {

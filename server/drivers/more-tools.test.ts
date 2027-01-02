@@ -2,80 +2,93 @@
 // in their place, and that every one of them still runs, through the real
 // proxy a driver spawns. No engine, server or keychain: the harness is a stub.
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { waitForExit } from "../testing/cleanup.ts";
 import { childEnv } from "../testing/hattera-env.ts";
-import { availableTools, catalogProfileFromEnv } from "./agents-catalog.ts";
-import { listedTools, MORE_TOOLS, openTool, WHEN_NEEDED } from "./more-tools.ts";
+import { PACKS, packOfTool, ROUTINE_PROMPT, shownPacks, type PackReader } from "../packs.ts";
+import { availableTools, catalogProfileFromEnv, shownFrom } from "./agents-catalog.ts";
+import { menuNames } from "../testing/menu-names.ts";
+import { listedTools as list, MORE_TOOLS, openTool as openIn } from "./more-tools.ts";
 
 type Listed = { name: string; description: string; inputSchema: { properties: Record<string, { enum?: string[] }>; required?: string[] } };
+const packs = (bot: PackReader) => ({ OMB_SHOWN_PACKS: shownPacks(bot).join(",") });
 /** A lead's direct chat with everything on, and an ordinary bot's. */
-const LEAD = { OMB_BOT_ID: "bot-a", OMB_ROOM_TURN: "1", OMB_OWN_THREAD_CREATION: "1", OMB_SKILL_AUTHORING_ENABLED: "1", OMB_CHIEF_OF_STAFF: "1", OMB_ROUTING_SPINE: "1", OMB_TASK_THREADS: "1" };
-const BOT = { ...LEAD, OMB_CHIEF_OF_STAFF: "0", OMB_ROUTING_SPINE: "0", OMB_TASK_THREADS: "0" };
+const LEAD = { OMB_BOT_ID: "bot-a", OMB_ROOM_TURN: "1", OMB_OWN_THREAD_CREATION: "1", OMB_SKILL_AUTHORING_ENABLED: "1", OMB_CHIEF_OF_STAFF: "1", OMB_ROUTING_SPINE: "1", OMB_TASK_THREADS: "1", ...packs({ lead: true }) };
+const BOT = { ...LEAD, OMB_CHIEF_OF_STAFF: "0", OMB_TASK_THREADS: "0", ...packs({}) };
 const DIRECT = { ...LEAD, OMB_ROOM_TURN: "0" };
 const toolsOf = (env: Record<string, string>) => availableTools(catalogProfileFromEnv(env)) as unknown as Listed[];
+const shownTo = (env: Record<string, string>) => shownFrom(catalogProfileFromEnv(env));
+const listed = (env: Record<string, string>) => list(toolsOf(env), shownTo(env)) as Listed[];
+const openTool = (env: Record<string, string>, args: unknown) => openIn(toolsOf(env), shownTo(env), args);
 const names = (tools: readonly { name: string }[]) => tools.map((tool) => tool.name);
 const size = (tools: unknown) => JSON.stringify(tools).length;
 
-describe("the tools that wait until one is needed", () => {
-  it("are named in the one tool shown in their place, and nothing else changes", () => {
+describe("the menu", () => {
+  it("names by pack what is not shown from the start, and nothing else changes", () => {
     for (const env of [LEAD, BOT, DIRECT]) {
       const all = toolsOf(env);
-      const listed = listedTools(all) as Listed[];
-      const waiting = names(all).filter((name) => Object.hasOwn(WHEN_NEEDED, name));
+      const shown = shownTo(env).packs!;
+      const waiting = all.filter((tool) => !shown.has(packOfTool(tool.name)!)).map((tool) => tool.name);
       expect(waiting.length).toBeGreaterThan(5);
-      expect(listed.slice(0, -1)).toEqual(all.filter((tool) => !waiting.includes(tool.name)));
-      const opener = listed.at(-1)!;
-      expect(opener.name).toBe(MORE_TOOLS);
-      expect(opener.inputSchema.properties.name!.enum).toEqual(waiting);
-      for (const name of waiting) expect(opener.description).toContain(`${name} (${WHEN_NEEDED[name]})`);
-      // A bot is never told of a tool it does not have.
-      for (const name of Object.keys(WHEN_NEEDED).filter((known) => !waiting.includes(known))) expect(JSON.stringify(opener)).not.toContain(name);
+      expect(listed(env).slice(0, -1)).toEqual(all.filter((tool) => !waiting.includes(tool.name)));
+      const menu = listed(env).at(-1)!;
+      expect(menu.name).toBe(MORE_TOOLS);
+      const said = menuNames(menu.description);
+      expect(said.sort()).toEqual([...waiting].sort());
     }
+    // A bot is never told of a tool it does not have.
+    expect(listed(BOT).at(-1)!.description).not.toContain("create_bot");
+    expect(listed(LEAD).at(-1)!.description).toContain(`- ${PACKS.routines.about}: list_routines, propose_routine, propose_routine_action`);
   });
 
-  it("are a third of a lead's list and more of an ordinary bot's", () => {
-    expect(size(listedTools(toolsOf(LEAD)))).toBeLessThan(size(toolsOf(LEAD)) * 0.7);
-    expect(size(listedTools(toolsOf(BOT)))).toBeLessThan(size(toolsOf(BOT)) * 0.6);
+  it("keeps an ordinary bot's list small, and a lead's to what it leads with", () => {
+    expect(size(listed(BOT))).toBeLessThan(18_500);
+    expect(size(listed(LEAD))).toBeLessThan(47_000);
+    expect(size(listed(BOT))).toBeLessThan(size(toolsOf(BOT)) * 0.35);
   });
 
-  it("are never what a bot works, hands over or remembers with", () => {
-    const shown = new Set([LEAD, BOT, DIRECT].flatMap((env) => names(listedTools(toolsOf(env)))));
-    for (const name of ["delegate", "coordinate_bots", "send_to_bot", "list_bots", "list_room_targets", "ask_bot", "delegate_bot", "check_delegation", "wait_delegation", "start_thread", "stop_thread",
-      "integrate", "request_review", "run_checks", "get_run", "list_runs", "post_to_room", "manage_room", "create_room_thread", "session_search", "session_read", "memory_update", "memory_log",
-      "propose_team_memory", "tool_result_read", "attach_file", "select_computer", "vm_exec"]) {
-      expect(shown, name).toContain(name);
+  it("holds nothing a bot answers, remembers or asks a teammate with", () => {
+    for (const env of [LEAD, BOT, DIRECT]) {
+      const shown = names(listed(env));
+      for (const name of ["session_search", "session_read", "memory_update", "tool_result_read", "attach_file", "select_computer", "list_bots", "start_thread"]) expect(shown, name).toContain(name);
+      expect(shown).toContain(env === DIRECT ? "ask_bot" : "coordinate_bots");
     }
-    // A teammate that does one piece of work has three tools and no opener.
-    const worker = toolsOf({ ...LEAD, OMB_DELEGATED_RUN: "1" });
-    expect(listedTools(worker)).toBe(worker);
+    for (const name of ["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate", "request_review", "create_room_thread", "stop_thread"]) expect(names(listed(LEAD)), name).toContain(name);
+    expect(names(listed(BOT))).not.toContain("delegate");
+    // A teammate that does one piece of work has three tools and no menu.
+    const worker = { ...LEAD, OMB_DELEGATED_RUN: "1" };
+    expect(names(listed(worker))).toEqual(names(toolsOf(worker)));
   });
 
-  it("are all tools there are: a renamed one does not stay behind here", () => {
-    const every = new Set([LEAD, BOT, DIRECT].flatMap((env) => names(toolsOf(env))));
-    expect(Object.keys(WHEN_NEEDED).filter((name) => !every.has(name))).toEqual([]);
+  it("is not there without packs, nor on text from outside", () => {
+    const { OMB_SHOWN_PACKS: _packs, ...bare } = LEAD;
+    expect(names(listed(bare))).toEqual(names(toolsOf(bare)));
+    expect(names(listed({ ...bare, OMB_OUTSIDE_TEXT: "1" }))).not.toContain(MORE_TOOLS);
   });
 
-  it("wait for no bot whose tools its owner chose, and for none on text from outside", () => {
-    const runtime = readFileSync(fileURLToPath(new URL("../runtime.ts", import.meta.url)), "utf8");
-    expect(runtime.match(/OMB_MORE_TOOLS/g)).toHaveLength(1);
-    expect(runtime).toContain('...(!outsideText && !store.bot(botId)?.toolScope ? { OMB_MORE_TOOLS: "1" } : {}),');
+  it("leaves out what the owner did not choose, and shows what they chose by name", () => {
+    const only = { ...BOT, OMB_TOOL_SELECTION: JSON.stringify({ allow: ["mcp:agents:session_search", "mcp:agents:list_routines"] }) };
+    expect(names(listed(only))).toEqual(["session_search", "list_routines"]);
+    const less = { ...BOT, OMB_TOOL_SELECTION: JSON.stringify({ deny: ["mcp:agents:propose_routine"] }) };
+    expect(listed(less).at(-1)!.description).toContain("list_routines, propose_routine_action");
+    expect(openTool(less, { name: "propose_routine", arguments: {} })).toMatchObject({ isError: true });
+    // One that cannot be read allows nothing.
+    expect(listed({ ...BOT, OMB_TOOL_SELECTION: "{" })).toEqual([]);
   });
 
-  it("are not run when something they need is missing, and the answer says what", () => {
-    const all = toolsOf(LEAD);
-    expect(openTool(all, { name: "propose_profile" })).toMatchObject({ isError: false, answer: expect.stringContaining('"inputSchema"') });
-    expect(openTool(all, { name: "add_mcp_server", arguments: {} })).toMatchObject({ isError: true, answer: expect.stringContaining("Nothing was run: add_mcp_server also needs name") });
-    expect(openTool(all, { name: "add_mcp_server", arguments: "not json" })).toMatchObject({ isError: true });
+  it("answers with what a tool takes and its rules, and says what is missing", () => {
+    expect(openTool(LEAD, { name: "propose_routine" })).toMatchObject({ isError: false, answer: expect.stringContaining('"inputSchema"') });
+    expect(openTool(LEAD, { name: "propose_routine" })).toMatchObject({ answer: expect.stringContaining(ROUTINE_PROMPT) });
+    expect(openTool(LEAD, { name: "add_mcp_server", arguments: {} })).toMatchObject({ isError: true, answer: expect.stringContaining("Nothing was run: add_mcp_server also needs name") });
+    expect(openTool(LEAD, { name: "add_mcp_server", arguments: "not json" })).toMatchObject({ isError: true });
     // Some engines hand a free object over as its text.
-    expect(openTool(all, { name: "list_routines", arguments: "{}" })).toEqual({ run: { name: "list_routines", arguments: {} } });
-    for (const name of ["delegate", "no_such_tool", undefined]) expect(openTool(all, { name, arguments: {} })).toMatchObject({ isError: true, answer: expect.stringContaining("propose_routine") });
+    expect(openTool(LEAD, { name: "list_routines", arguments: "{}" })).toEqual({ run: { name: "list_routines", arguments: {} } });
+    for (const name of ["delegate", "no_such_tool", undefined]) expect(openTool(LEAD, { name, arguments: {} })).toMatchObject({ isError: true, answer: expect.stringContaining("propose_routine") });
     // Another bot's tool is no way in.
-    expect(openTool(toolsOf(BOT), { name: "create_bot", arguments: { name: "x" } })).toMatchObject({ isError: true });
+    expect(openTool(BOT, { name: "create_bot", arguments: { name: "x" } })).toMatchObject({ isError: true });
   });
 });
 
@@ -128,8 +141,8 @@ describe("through the proxy", () => {
   }
 
   it("a tool that waits is read, then run just as when it is called by its own name", async () => {
-    const at = open({ ...LEAD, OMB_MORE_TOOLS: "1" });
-    expect(await at.list()).toEqual(listedTools(toolsOf(LEAD)));
+    const at = open({ ...LEAD });
+    expect(await at.list()).toEqual(listed(LEAD));
 
     const about = await at.call(MORE_TOOLS, { name: "propose_profile" });
     expect(about.result.isError).toBe(false);
@@ -148,13 +161,14 @@ describe("through the proxy", () => {
   });
 
   it("two bots are shown the same bytes, so an engine's cache serves both", async () => {
-    const [one, two] = await Promise.all(["bot-a", "bot-b"].map((id) => open({ ...LEAD, OMB_BOT_ID: id, OMB_MORE_TOOLS: "1" }).list()));
+    const [one, two] = await Promise.all(["bot-a", "bot-b"].map((id) => open({ ...LEAD, OMB_BOT_ID: id }).list()));
     expect(JSON.stringify(one)).toBe(JSON.stringify(two));
   });
 
-  it("without the switch the whole list is shown, and there is no way round it", async () => {
-    const at = open(BOT);
-    expect(await at.list()).toEqual(toolsOf(BOT));
+  it("without packs the whole list is shown, and there is no menu to call", async () => {
+    const { OMB_SHOWN_PACKS: _packs, ...bare } = BOT;
+    const at = open(bare);
+    expect(await at.list()).toEqual(toolsOf(bare));
     expect((await at.call(MORE_TOOLS, { name: "propose_profile", arguments: { name: "Kiwi" } })).error).toMatchObject({ message: "Unknown tool: more_tools" });
     expect(asked).toEqual([]);
   });

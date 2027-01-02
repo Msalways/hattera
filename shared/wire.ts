@@ -617,6 +617,12 @@ export interface WireMessage {
   /** A delegated run's result card in the room task thread it was started
    * from (1b-07), with `threadRef` naming the run's own thread. */
   runCard?: RoomRunCard;
+  /** The delegated job this message reports on (the run, or the review group,
+   * it is about), and whether it says all of it (server/job-reports.ts). */
+  job?: { id: string; says: "full" | "progress" };
+  /** A copy, in the channel two bots share, of what was said in another
+   * conversation: that one's thread. */
+  copyOf?: string;
   /** What the model ids in this message stand for, for the screen alone: no
    * text a model reads takes them from here. */
   models?: ModelMention[];
@@ -980,6 +986,9 @@ export type V2Frame =
   | { kind: "presence.changed"; presence: Presence }
   | { kind: "tool.event"; botId: string; threadId: string; event: ToolEvent }
   | { kind: "turn.changes"; threadId: string; turnId: string; files: TurnFileChange[] }
+  /** A board of helpers of this conversation changed: the Helpers tab asks
+   * again. */
+  | { kind: "helpers.changed"; threadId: string }
   /** No `botId` for a setup item (an engine or a model): owner-only. */
   | { kind: "needs_you.changed"; itemId: string; botId?: string; threadId?: string; open: boolean }
   /** A run was created, changed status (with what it waits on), recorded
