@@ -12,6 +12,7 @@ const fixture = vi.hoisted(() => ({
   dispatch: vi.fn(),
   bots: [] as unknown[],
   instances: [] as unknown[],
+  servers: [] as unknown[],
   overrides: new Map<number, unknown>(),
   index: 0,
   counting: false,
@@ -41,11 +42,15 @@ vi.mock("@/state/store", () => ({
   }),
 }));
 vi.mock("./McpServersPanel", () => ({
-  McpServersPanel: ({ embedded, whopCard }: { embedded?: boolean; whopCard?: boolean }) => whopCard
-    ? createElement("div", { "data-whop-card": true }, "Connect Whop")
-    : createElement("div", { "data-embedded": String(Boolean(embedded)) }, "MCP inventory"),
+  McpServersPanel: ({ embedded, hidden }: { embedded?: boolean; hidden?: ReadonlySet<string> }) =>
+    createElement("div", { "data-embedded": String(Boolean(embedded)), "data-hidden": [...(hidden ?? [])].join(" ") }, "MCP inventory"),
+}));
+vi.mock("@/lib/use-mcp-connections", async (original) => ({
+  ...(await original<typeof import("@/lib/use-mcp-connections")>()),
+  useMcpConnections: () => ({ servers: fixture.servers, busy: null, signingIn: null, probe: {}, appError: null, error: null, load: vi.fn() }),
 }));
 vi.mock("./Avatar", () => ({ BotAvatar: ({ bot }: { bot: Bot }) => createElement("span", { "data-avatar": bot.id }) }));
+import { DIRECT_APPS } from "@/lib/direct-apps";
 import { APPS_PREVIEW_COUNT, PluginsPanel, USED_BY_AVATAR_SIZE, botsUsingService } from "./PluginsPanel";
 import { FACE_BOX } from "./cursor-face-data";
 import { MASCOT_BODIES } from "../../shared/mascot-bodies";
@@ -54,6 +59,8 @@ const CARDS = 0;
 const CONFIGURED = 3;
 const STATUS = 6;
 const PHASE = 13;
+const CATEGORY = 18;
+const THROUGH_COMPOSIO = 20;
 
 type Node = ReactElement<{ children?: ReactNode; "aria-pressed"?: boolean; "data-apps-filter"?: string; onClick?: () => void; [key: string]: unknown }>;
 function nodes(value: ReactNode): Node[] {
@@ -85,6 +92,7 @@ beforeEach(() => {
   fixture.dispatch.mockReset();
   fixture.effects = [];
   fixture.bots = [];
+  fixture.servers = [];
   fixture.instances = [];
   fixture.overrides = new Map<number, unknown>([
     [CARDS, [card("gmail"), card("slack"), card("notion")]],
@@ -96,19 +104,45 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Apps pop-up", () => {
-  it("connects Whop inside the apps grid without a Composio key or MCP detour", () => {
+  const direct = (slug: string, extra = {}) => {
+    const app = DIRECT_APPS.find((candidate) => candidate.slug === slug)!;
+    return { name: slug, type: "http", url: app.url, headerKeys: [], enabled: true, auth: "signed-in", ...extra };
+  };
+  const tiles = (html: string) => [...html.matchAll(/data-app-tile="([^"]*)"( data-direct-app)?/g)].map(([, slug, here]) => `${slug}${here ? " directly" : ""}`);
+
+  it("connects every direct app inside the apps grid without a Composio key or MCP detour", () => {
     fixture.overrides.set(CONFIGURED, false);
-    const { html, nodes: tree } = render();
-    expect(html).toContain("Connect Whop");
-    expect(html).not.toContain("Set up Whop");
-    const grid = tree.find((node) => node.props["data-apps-grid"] !== undefined)!;
-    expect(nodes(grid).some((node) => node.props.whopCard === true)).toBe(true);
+    fixture.overrides.set(STATUS, {});
+    const { html } = render();
+    for (const app of DIRECT_APPS) expect(html).toMatch(new RegExp(`aria-label="Connect ${app.label}"(?![^>]* disabled="")`));
+    // they come first, and what needs a key is still there
+    expect(tiles(html).slice(-2)).toEqual(["gmail", "slack"]);
+    expect(tiles(html).slice(0, -2).every((tile) => tile.endsWith(" directly"))).toBe(true);
+    expect(html).not.toContain("Use Composio for this app");
     expect(fixture.dispatch).not.toHaveBeenCalled();
   });
-  it("counts Whop among connected apps", () => {
-    fixture.overrides.set(18, true);
+  it("shows them even when the marketplace did not answer", () => {
+    fixture.overrides.set(CARDS, null);
+    expect(tiles(render().html)).toEqual(DIRECT_APPS.map((app) => `${app.slug} directly`));
+  });
+  it("counts an app once, whichever way it is connected, and lists its server once", () => {
+    fixture.servers = [direct("whop"), direct("notion", { name: "notes" }), { name: "docs", type: "http", url: "https://mcp.example.com/mcp", headerKeys: [], enabled: true }];
+    fixture.overrides.set(STATUS, { slack: { connected: true, accounts: [{ id: "ca_1", status: "ACTIVE" }] }, notion: { connected: true, accounts: [{ id: "ca_2", status: "ACTIVE" }] } });
     const { html } = render();
-    expect(html).toContain("2 connected");
+    expect(html).toContain("3 connected");
+    // the Composio card does not speak for the person's own Notion server, so the list does
+    expect(html).toContain('data-hidden="whop"');
+  });
+  it("keeps the Composio card of an app that is connected through it, and offers that way where it is set up", () => {
+    fixture.overrides.set(CARDS, [card("notion"), card("linear")]);
+    fixture.overrides.set(STATUS, { notion: { connected: true, accounts: [{ id: "ca_2", status: "ACTIVE" }] } });
+    const { html } = render();
+    expect(tiles(html)).toContain("notion");
+    expect(tiles(html)).toContain("linear directly");
+    // only Linear: the marketplace does not have the others here
+    expect(html.match(/Use Composio for this app/g)).toHaveLength(tiles(html).filter((tile) => tile.startsWith("linear")).length);
+    fixture.overrides.set(THROUGH_COMPOSIO, ["linear"]);
+    expect(tiles(render().html)).toContain("linear");
   });
   it("keeps a safe explicit authorization link and reopens without creating another account", async () => {
     const url = "https://auth.example.test/flow";
@@ -267,7 +301,7 @@ describe("Apps pop-up", () => {
   it("is titled Apps and shows app tiles and the MCP servers section on one view", () => {
     const { html } = render();
     expect(html).toContain(">Apps</h2>");
-    expect(html).toContain("Connect an app or your own MCP server once. Then choose which bots may use it.");
+    expect(html).toContain("Connect an app or your own MCP server once, and every bot can use it. You can limit it to some bots.");
     expect(html).toContain("glass-surface");
     expect(html).toContain("@container");
     // rows in two columns, one when the pop-up is narrow
@@ -297,10 +331,10 @@ describe("Apps pop-up", () => {
   });
 
   it("drops a selected category when a filter is chosen, so the MCP section comes back", () => {
-    fixture.overrides.set(20, "Design");
+    fixture.overrides.set(CATEGORY, "Design");
     expect(render().html).not.toContain("MCP inventory");
     chip(render().nodes, "mcp").props.onClick!();
-    expect(fixture.overrides.get(20)).toBeNull();
+    expect(fixture.overrides.get(CATEGORY)).toBeNull();
     expect(render().html).toContain("MCP inventory");
   });
 
@@ -321,30 +355,31 @@ describe("Apps pop-up", () => {
       categorized("gmail", "Communication"),
       ...Array.from({ length: 5 }, (_, index) => categorized(`doc${index}`, "Productivity")),
       categorized("figma", "Design"),
+      categorized("sketch", "Design"),
       ...["Files", "Finance", "Social", "Analytics"].map((category) => categorized(category.toLowerCase(), category)),
     ]);
     const { html, nodes: tree } = render();
     const headings = [...html.matchAll(/<h3 id="[^"]*"[^>]*>([^<]*)/g)].map((match) => match[1]);
-    expect(headings).toEqual(["Connected", "Productivity", "Communication", "Analytics", "All apps"]);
+    expect(headings).toEqual(["Connected", "Productivity", "Developer tools", "Communication", "All apps"]);
     // the five most used categories as pills, the rest under More
-    expect(tree.filter((node) => node.props["data-apps-category"]).map((node) => node.props["data-apps-category"])).toEqual(["Productivity", "Communication", "Analytics", "Design", "Files"]);
+    expect(tree.filter((node) => node.props["data-apps-category"]).map((node) => node.props["data-apps-category"])).toEqual(["Productivity", "Developer tools", "Communication", "Design", "Finance"]);
     expect(html).toContain('aria-label="More categories"');
     // a category pill narrows the list to it and drops the sections
     tree.find((node) => node.props["data-apps-category"] === "Design")!.props.onClick!();
     const design = render();
-    expect(design.html.match(/data-app-tile="(?!whop)[^"]*"/g)).toEqual(['data-app-tile="figma"']);
+    expect(design.html.match(/data-app-tile="[^"]*"/g)).toEqual(['data-app-tile="figma"', 'data-app-tile="sketch"']);
     expect([...design.html.matchAll(/<h3 id="[^"]*"[^>]*>([^<]*)/g)].map((match) => match[1])).toEqual(["Design"]);
     expect(chip(design.nodes, "all").props["aria-pressed"]).toBe(false);
     expect(design.nodes.find((node) => node.props["data-apps-category"] === "Design")!.props["aria-pressed"]).toBe(true);
     // View all on a category preview opens that category
-    fixture.overrides.set(20, null);
+    fixture.overrides.set(CATEGORY, null);
     const again = render();
     // only a section with more than it previews offers View all
     expect(again.html.match(/>View all</g)).toHaveLength(1);
     const sections = again.nodes.filter((node) => node.props.viewAll);
     expect(sections.map((node) => node.props.title)).toEqual(["Productivity"]);
     (sections[0]!.props.viewAll as { onClick: () => void }).onClick();
-    expect(fixture.overrides.get(20)).toBe("Productivity");
+    expect(fixture.overrides.get(CATEGORY)).toBe("Productivity");
   });
 
   it("pairs the search with an MCP servers pill and puts the connected count, with app icons, in the header", () => {
@@ -360,8 +395,8 @@ describe("Apps pop-up", () => {
   it("caps the unsearched catalog so the MCP servers stay a short scroll away", () => {
     fixture.overrides.set(CARDS, Array.from({ length: APPS_PREVIEW_COUNT + 5 }, (_, index) => card(`app${index}`)));
     const { html } = render();
-    expect(html.match(/data-app-tile=/g)).toHaveLength(APPS_PREVIEW_COUNT);
-    expect(html).toContain(`Show all ${APPS_PREVIEW_COUNT + 5} apps`);
+    expect(html.slice(html.indexOf('id="apps-grid-title"')).match(/data-app-tile=/g)).toHaveLength(APPS_PREVIEW_COUNT);
+    expect(html).toContain(`Show all ${APPS_PREVIEW_COUNT + 5 + DIRECT_APPS.length} apps`);
   });
 
   it("keeps the per-bot banner, stale notice and self-host key link reachable", () => {

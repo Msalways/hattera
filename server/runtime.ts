@@ -508,7 +508,7 @@ import {
 } from "./skills.ts";
 import { fetchSkillFromSource } from "./skill-fetch.ts";
 import { pickBotName } from "./names.ts";
-import { botSkillTemplateSchema, newBotDefaultsSchema, resolveBotCreationDefaults } from "./new-bot-defaults.ts";
+import { botSkillTemplateSchema, newBotDefaultsSchema, resolveBotCreationDefaults, type NewBotDefaults } from "./new-bot-defaults.ts";
 import { expandLearnTurnText, learnSource } from "./skill-learn.ts";
 import { expandSetupTurnText, setupModeActive, setupSystemPrompt } from "./setup-mode.ts";
 import type { SkillRequestCardData } from "../shared/skill-request.ts";
@@ -21086,7 +21086,8 @@ function mcpServerResponse() {
   // While enrolled with custom servers off, say which servers stay configured
   // but never reach bots, and why. Nothing here is written to config.json.
   const policy = managedPolicy.current();
-  const servers = listMcpServers(cfg.mcpServers).map((server) => {
+  const servers = listMcpServers(cfg.mcpServers).map((saved) => {
+    const server = { ...saved, newBots: newBotsHaveServer(saved.name) };
     if (!("url" in server)) return server;
     const auth = mcpOAuth.authState(server.name, server.url);
     // the redirect URI to register with a pre-registered sign-in app
@@ -21120,18 +21121,25 @@ function engineMcpServers(bot: BotRecord) {
   return withoutPendingSignIn(managedPolicy.filterMcp(customMcpServers(cfg, bot.mcpServers)), mcpOAuth);
 }
 
-/** Save the servers. A new one is given to `botIds` only: a bot, or the saved
- * defaults for new bots, still holding its name from an earlier server of
- * that name loses it first. */
-function persistMcpServers(next: Record<string, unknown>, botIds: readonly string[] = []): void {
+const newBotsHaveServer = (name: string): boolean => cfg.newBotDefaults?.profile.mcpServers?.includes(name) ?? false;
+/** The saved defaults for new bots, with another list of servers. */
+function newBotsWithServers(change: (names: string[]) => string[]): NewBotDefaults {
+  const defaults = cfg.newBotDefaults ?? newBotDefaultsSchema.parse({});
+  return { ...defaults, profile: { ...defaults.profile, mcpServers: change(defaults.profile.mcpServers ?? []) } };
+}
+
+/** Save the servers. A new one is given to `botIds` only, and to bots made
+ * later with `newBots`: a bot, or the saved defaults for new bots, still
+ * holding its name from an earlier server of that name loses it first. */
+function persistMcpServers(next: Record<string, unknown>, { botIds = [], newBots = false }: { botIds?: readonly string[]; newBots?: boolean } = {}): void {
   const before = cfg.mcpServers ?? {};
   const added = Object.keys(next).filter((name) => !Object.hasOwn(before, name));
   const removed = Object.keys(before).filter((name) => !Object.hasOwn(next, name));
   if (store.bots.some((bot) => bot.mcpServers?.some((name) => added.includes(name)))) store.assignMcpServers(added, []);
   const stale = (name: string) => added.includes(name) || removed.includes(name);
-  const defaults = cfg.newBotDefaults;
-  const newBotDefaults = defaults?.profile.mcpServers?.some(stale)
-    ? { ...defaults, profile: { ...defaults.profile, mcpServers: defaults.profile.mcpServers.filter((name) => !stale(name)) } } : undefined;
+  const given = newBots ? added : [];
+  const newBotDefaults = given.length || cfg.newBotDefaults?.profile.mcpServers?.some(stale)
+    ? newBotsWithServers((names) => [...names.filter((name) => !stale(name)), ...given]) : undefined;
   saveConfig({ mcpServers: next, ...(newBotDefaults ? { newBotDefaults } : {}) });
   if (newBotDefaults) cfg.newBotDefaults = newBotDefaults;
   // Do not reload the provider fleet: integrations are assembled from cfg at
@@ -21144,18 +21152,24 @@ function persistMcpServers(next: Record<string, unknown>, botIds: readonly strin
   store.assignMcpServers(added, botIds);
 }
 
-/** The bots a person chose while adding a server (`bots`, by id). Giving a bot
+/** The bots a person gives a server while adding it (`bots`): a list of ids, or
+ * "all" for every bot they have and the ones they make later, which a list
+ * leaves out unless `newBots` says otherwise. Giving a bot
  * a server widens what it may do, so it needs the same proof as on the bot's
  * own Access settings. A new server is saved switched off, so a bot that is
  * working may be chosen: its running turn does not change. */
-function botsForNewMcpServer(body: unknown, auth: RequestAuth): { ok: true; botIds: string[] } | { ok: false; status: number; body: object } {
-  const chosen = (body as { bots?: unknown } | null | undefined)?.bots;
-  if (chosen === undefined) return { ok: true, botIds: [] };
-  if (!Array.isArray(chosen) || chosen.some((id) => typeof id !== "string" || !store.bot(id))) {
-    return { ok: false, status: 400, body: { error: "bots must be a list of existing bot ids." } };
+function botsForNewMcpServer(body: unknown, auth: RequestAuth): { ok: true; botIds: string[]; newBots: boolean } | { ok: false; status: number; body: object } {
+  const { bots: chosen = [], newBots = chosen === "all" } = (body ?? {}) as { bots?: unknown; newBots?: unknown };
+  if (typeof newBots !== "boolean") return { ok: false, status: 400, body: { error: "newBots must be true or false." } };
+  if (chosen === "all") {
+    if (widenRefused(auth)) return { ok: false, status: 409, body: widenNeedsPerson(workingBotNames()) };
+    return { ok: true, botIds: store.bots.filter((bot) => !bot.hidden).map((bot) => bot.id), newBots };
   }
-  if (chosen.length && widenRefused(auth)) return { ok: false, status: 409, body: widenNeedsPerson(workingBotNames()) };
-  return { ok: true, botIds: [...new Set(chosen as string[])] };
+  if (!Array.isArray(chosen) || chosen.some((id) => typeof id !== "string" || !store.bot(id))) {
+    return { ok: false, status: 400, body: { error: "bots must be \"all\" or a list of existing bot ids." } };
+  }
+  if ((chosen.length || newBots) && widenRefused(auth)) return { ok: false, status: 409, body: widenNeedsPerson(workingBotNames()) };
+  return { ok: true, botIds: [...new Set(chosen as string[])], newBots };
 }
 
 async function describeInstances() {
@@ -31640,7 +31654,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (refusal) return json(res, 403, { error: refusal, code: "managed_policy" });
         const chosen = botsForNewMcpServer(body, auth);
         if (!chosen.ok) return json(res, chosen.status, chosen.body);
-        persistMcpServers({ ...current, [name]: parsed.server }, chosen.botIds);
+        persistMcpServers({ ...current, [name]: parsed.server }, chosen);
         return json(res, 201, mcpServerResponse());
       } finally {
         mcpConfigBusy = false;
@@ -31677,7 +31691,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (refused.length) return json(res, 403, { error: `${mcpPolicyRefusal(refused[0]!, parsed.servers[refused[0]!] as object)} Not approved: ${refused.join(", ")}.`, code: "managed_policy" });
         const chosen = botsForNewMcpServer(body, auth);
         if (!chosen.ok) return json(res, chosen.status, chosen.body);
-        persistMcpServers({ ...current, ...parsed.servers }, chosen.botIds);
+        persistMcpServers({ ...current, ...parsed.servers }, chosen);
         return json(res, 201, { ...mcpServerResponse(), added: names });
       } finally {
         mcpConfigBusy = false;
@@ -31707,9 +31721,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!existing.ok) return json(res, 400, { error: existing.error });
         const body = await readBody(req);
         if (method === "PATCH") {
-          if (!body || typeof body !== "object" || Array.isArray(body)
-            || Object.keys(body).length !== 1 || typeof body.enabled !== "boolean") {
-            return json(res, 400, { error: "Only an enabled boolean can be changed here." });
+          const only = body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length === 1;
+          if (only && typeof body.newBots === "boolean") {
+            if (body.newBots !== newBotsHaveServer(name)) {
+              if (body.newBots && widenRefused(auth)) return json(res, 409, widenNeedsPerson(workingBotNames()));
+              const newBotDefaults = newBotsWithServers((names) => [...names.filter((other) => other !== name), ...(body.newBots ? [name] : [])]);
+              saveConfig({ newBotDefaults });
+              cfg.newBotDefaults = newBotDefaults;
+            }
+            return json(res, 200, mcpServerResponse());
+          }
+          if (!only || typeof body.enabled !== "boolean") {
+            return json(res, 400, { error: "Only an enabled or a newBots boolean can be changed here." });
           }
           persistMcpServers({ ...current, [name]: { ...existing.server, enabled: body.enabled } });
           return json(res, 200, mcpServerResponse());

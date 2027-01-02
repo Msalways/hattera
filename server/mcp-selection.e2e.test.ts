@@ -1,5 +1,6 @@
 import { request } from "node:http";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
@@ -16,6 +17,7 @@ async function withFixture(mode: string, run: (helpers: {
   dump: () => Promise<Dump>;
   clearDump: () => void;
   url: string;
+  dataDir: string;
   evidence: unknown[];
 }) => Promise<void>) {
   const fixture = await launchVerificationServer({ ...process.env, FAKE_CLAUDE_MODE: mode });
@@ -23,6 +25,7 @@ async function withFixture(mode: string, run: (helpers: {
   try {
     await run({
       url: fixture.info.url,
+      dataDir: fixture.info.dataDir,
       evidence,
       api: async (method, path, body, headers = {}) => {
         const response = await fetch(`${fixture.info.url}${path}`, {
@@ -114,7 +117,7 @@ it("imports atomically and mounts the selected MCP servers in fresh direct and r
 }, 90_000);
 
 it("validates MCP grants, refuses live changes and client sessions, and rechecks delayed imports after revocation", async () => {
-  await withFixture("hang", async ({ api, control, dump, clearDump, url, evidence }) => {
+  await withFixture("hang", async ({ api, control, dump, clearDump, url, dataDir, evidence }) => {
     const { bot } = await control(["new-bot", "--name", "Working fixture"]) as { bot: Bot };
     const { bot: idle } = await control(["new-bot", "--name", "Idle fixture"]) as { bot: Bot };
     for (const mcpServers of [null, "notes", [""], ["bad.name"], ["agents"], [1], Array.from({ length: 21 }, (_, i) => `server-${i}`)]) {
@@ -160,6 +163,41 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
     const later = await api("POST", "/api/bots", { name: "Made later" });
     expect(later.status).toBe(201);
     expect(await listed(later.body.bot.id)).toEqual([]);
+    expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
+    // Given to all: the bots that are there and the ones made later, with the same
+    // proof. An archived bot is not among them, and the saved default model stays
+    // (read from the file: the running server would still remember it).
+    const saved = () => JSON.parse(readFileSync(join(dataDir, "config.json"), "utf8"));
+    const model = { instanceId: "claude", model: "chosen-in-setup" };
+    writeFileSync(join(dataDir, "config.json"), JSON.stringify({ ...saved(), defaultModelSelection: model }));
+    const archived = (await api("POST", "/api/bots", { name: "Archived" })).body.bot.id as string;
+    expect((await api("PATCH", `/api/bots/${archived}`, { hidden: true })).status).toBe(200);
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: "all" })).status).toBe(409);
+    expect((await api("POST", "/api/mcp/servers/import", { json: JSON.stringify({ extra: command }), bots: "all" }, { authorization: `Bearer ${person.token}` })).status).toBe(201);
+    expect([await listed(idle.id), await listed(bot.id), await listed(archived)]).toEqual([["extra"], ["notes", "extra"], []]);
+    expect(saved()).toMatchObject({ defaultModelSelection: model, newBotDefaults: { profile: { mcpServers: ["extra"] } } });
+    const made = await api("POST", "/api/bots", { name: "Made after that" });
+    expect(made.status).toBe(201);
+    expect(await listed(made.body.bot.id)).toEqual(["extra"]);
+    expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
+    expect([await listed(idle.id), await listed(bot.id), await listed(made.body.bot.id)]).toEqual([[], ["notes"], []]);
+    const after = await api("POST", "/api/bots", { name: "Made last" });
+    expect(await listed(after.body.bot.id)).toEqual([]);
+    // Given to some: a bot made later gets it only when that was chosen as well.
+    const proof = { authorization: `Bearer ${person.token}` };
+    const extra = async () => (await api("GET", "/api/mcp/servers")).body.servers.find((row: { name: string }) => row.name === "extra");
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: [idle.id], newBots: "yes" }, proof)).status).toBe(400);
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: [], newBots: true })).status).toBe(409);
+    expect((await api("POST", "/api/mcp/servers", { name: "extra", ...command, bots: [idle.id] }, proof)).status).toBe(201);
+    expect((await extra()).newBots).toBe(false);
+    expect(await listed((await api("POST", "/api/bots", { name: "Not chosen" })).body.bot.id)).toEqual([]);
+    expect((await api("PATCH", "/api/mcp/servers/extra", { newBots: true })).status).toBe(409);
+    expect((await api("PATCH", "/api/mcp/servers/extra", { newBots: true }, proof)).status).toBe(200);
+    expect((await extra()).newBots).toBe(true);
+    expect(await listed((await api("POST", "/api/bots", { name: "Chosen" })).body.bot.id)).toEqual(["extra"]);
+    // Taking it away needs no proof, and leaves the bots that have it alone.
+    expect((await api("PATCH", "/api/mcp/servers/extra", { newBots: false })).status).toBe(200);
+    expect([(await extra()).newBots, await listed(idle.id)]).toEqual([false, ["extra"]]);
     expect((await api("DELETE", "/api/mcp/servers/extra")).status).toBe(200);
     // An Origin header proves nothing either: a bot's shell can send one.
     expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: ["notes"] }, { origin: url })).status).toBe(409);

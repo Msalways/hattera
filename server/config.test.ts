@@ -1610,6 +1610,18 @@ describe("credential env preference", () => {
     expect(loadConfig().instances).toEqual(existing.instances);
   });
 
+  it("keeps the default model when a template that never held one is saved, and drops it when it is taken out", () => {
+    const model = { instanceId: "codex", model: "chosen-in-setup" };
+    saveConfig({ defaultModelSelection: model });
+    const template = { profile: { mcpServers: ["notes"] }, memory: {}, skills: [], routines: [] };
+    saveConfig({ newBotDefaults: template });
+    saveConfig({ newBotDefaults: { ...template, profile: {} } });
+    expect(loadConfig().defaultModelSelection).toEqual(model);
+    saveConfig({ newBotDefaults: { ...template, profile: { modelSelection: model } } });
+    saveConfig({ newBotDefaults: template });
+    expect(loadConfig().defaultModelSelection).toBeUndefined();
+  });
+
   it("rejects oversized default model changes before writing the template", () => {
     saveConfig({ newBotDefaults: { profile: { modelSelection: { instanceId: "codex", model: "valid" } }, memory: {}, skills: [], routines: [] } });
     const path = join(DATA_DIR, "config.json");
