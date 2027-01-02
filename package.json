@@ -130,7 +130,7 @@
     "mdast-util-from-markdown": "^2.0.3",
     "mermaid": "^12.1.0",
     "node-pty": "1.1.0",
-    "papaparse": "^5.7.0",
+    "papaparse": "^5.7.1",
     "pg": "^8.23.1",
     "posthog-js": "^1.415.6",
     "qrcode-terminal": "0.12.0",
