@@ -47,15 +47,19 @@ whatever you named it.
 If you use Composio, an app you connected through it keeps that card, and **Use
 Composio for this app** on the other cards offers that way instead.
 
-**GitHub** has a **Connect** button too, after one step of your own: GitHub only
-signs in apps that were registered there. The **i** beside its name shows what to
-do, see [GitHub](#github).
+PostHog, Stripe, Airtable and Zapier have the same button. Zapier documents this
+sign-in only for the clients on its own list; if it refuses Hattera, add Zapier as a
+server of your own with a token from mcp.zapier.com.
+
+**GitHub, Slack, HubSpot, Asana, Dropbox, X, Gmail, Google Calendar, Google Drive,
+Google Docs and Google Sheets** have a **Connect** button too, after one step of your own: they only sign
+in apps that were registered with them. The **i** beside the name shows what to do,
+see [GitHub](#github), [Slack](#slack), [HubSpot, Asana, Dropbox and
+X](#hubspot-asana-dropbox-and-x) and [Google](#google).
 
 The list is [`src/lib/direct-apps.ts`](../src/lib/direct-apps.ts). An app can be
-on it when its server lets Hattera register itself for the sign-in, or when it
-signs in with a code and the person can register an app there; then its row has
-the steps. Slack and Gmail need their own token or registered app (below) or
-Composio.
+on it when its server lets Hattera register itself for the sign-in, or when the
+person can register an app there; then its row has the steps.
 
 Jira's sign-in is Atlassian's: which of its products and sites a bot can reach
 is what you approve there. Whop currently requests admin access across
@@ -89,7 +93,8 @@ lists its tools.
   (owner-only), never in `config.json` or an API response, and are left out of
   workspace backups. They belong to the server's address: changing the
   address or removing the server drops them. **Sign out** revokes them when
-  the server offers that, then forgets them.
+  the server offers that, then forgets them. For Google's apps, which share
+  one registration, see [Google](#google).
 - **Refresh.** A token is refreshed shortly before it expires. If the server
   refuses the refresh, the server goes back to **Needs sign-in**.
 
@@ -152,7 +157,9 @@ provider, then edit the server and fill in **Sign-in app**:
   the authorization server's token endpoint (HTTP Basic, or in the form when
   the server lists only `client_secret_post`). It is never copied into
   `mcp-oauth.json`. Leave it blank to keep the saved one; **Remove saved
-  secret** drops it.
+  secret** drops it. It stays with the server's address: after a move to another
+  host, port or protocol you enter it again (for [Google's apps](#google), after
+  a move to any address but their five).
 - **Scopes**, separated by spaces. They replace the scopes the server
   advertises; add `offline_access` when your provider needs it to issue a
   refresh token.
@@ -189,6 +196,75 @@ included; GitHub has no narrower scope for an OAuth app. An organization can
 require that an owner approves the app before its repositories are reachable.
 **Sign out** forgets the sign-in here; to end the access at GitHub too, remove
 the app there under **Settings → Applications**.
+
+### Slack
+
+Slack's own MCP server takes only apps that were made in your workspace or are on
+Slack's Marketplace, so you make one for this Hattera. The steps are on the card.
+
+1. Under **Plugins**, press **Connect** on Slack. **Open the registration page at
+   Slack** leads to a form that is already filled in: the name, the address
+   `http://127.0.0.1` to return to, the permissions, and the MCP server switched on.
+   Choose your workspace and create the app.
+2. In the app, check under **Agents** that **Slack Model Context Protocol (MCP)
+   Server** is on. Where your workspace requires it, an admin approves the app.
+3. Enter the **Client ID** and **Client Secret** from **Basic Information** on the
+   card and press **Save and connect**.
+
+The bots act as you: they see the channels and direct messages that you see, and
+messages are sent in your name. To allow less, remove permissions in the app at
+Slack and the same ones from **Scopes** under **Sign-in app**. You need not switch on
+PKCE in Slack's settings; Slack cannot switch it off again.
+
+### HubSpot, Asana, Dropbox and X
+
+The card has the steps, the address to return to, and a link to the right page.
+Enter that address exactly as the card shows it.
+
+- **HubSpot:** under **Development**, **MCP Connectors**, make an MCP connector and enter its client ID and secret. What the
+  bots may do you choose at HubSpot when you sign in. HubSpot's own examples return
+  to `localhost`; Hattera returns to `127.0.0.1`.
+- **Asana:** make an app of the kind **MCP app**. Under **Manage distribution** add
+  your workspace, or Asana refuses the sign-in.
+- **Dropbox:** make an app with **Full Dropbox** access and turn on the permissions
+  from the card. The App key is the client ID, the App secret the client secret.
+- **X:** make a **Native App**, which has no secret. Use it for one Hattera only:
+  X ends the older sign-in when a second program uses the same app. X charges your
+  developer account for each request, from prepaid credits. The bots read posts and
+  users and keep your bookmarks; Hattera does not ask for permission to post.
+
+### Google
+
+Gmail, Google Calendar, Drive, Docs and Sheets use Google's own MCP servers and
+share one registration.
+
+1. Press **Connect** on one of them. **Open the registration page at Google** leads
+   to Google's quick setup for personal use, which makes a project and switches the
+   services on. Create a project, name it Hattera, choose **Add URI** under **Authorized redirect
+   URIs** and enter the address from the card.
+2. Leave **Use this client for an AI-powered agent** ticked: without it Google
+   refuses every request. Read and accept Google's policy and choose **Continue**.
+3. Enter the **Client ID** and **Client Secret** on the card and press **Save and
+   connect**. Google shows the secret once.
+
+The other four then need only **Connect** and a sign-in each, because Hattera uses
+the saved registration again. It does so only for these five addresses of Google's.
+**Disconnect**, and a sign-in that you cancel, keep the access at Google while
+another of the five is signed in with the same registration, since ending it there
+could end it for all. End it at
+[myaccount.google.com/connections](https://myaccount.google.com/connections).
+
+The quick setup works only for the Google account that made it. For several people,
+or where an organization does not allow it, follow
+[Google's full guide](https://developers.google.com/workspace/guides/configure-mcp-servers)
+with a **Web application** client and the same address. A project that is
+"External" and in "Testing" has its sign-ins end after seven days.
+
+Hattera uses the addresses that end in `/mcp/v1self`, for programs that do not pass
+on a server's questions to you. Google leaves out there what it would ask you about
+first: in Gmail the bots can read, label and draft, but not send; they cannot delete
+a calendar event or share a file in Drive. Google may also refuse moving something to
+the trash, or a change that other people would see.
 
 ### Example: give your bots web search
 

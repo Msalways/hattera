@@ -180,9 +180,15 @@ describe("bot setup and tools in the real renderer", () => {
     await expect.poll(registry, { timeout: 10_000 }).toMatchObject([{ name: "fixture", enabled: true }]);
     await press("Escape");
     await openTools();
+    await expect.poll(() => evaluate("document.querySelector('[aria-label=\"Let this bot use fixture\"]')?.getAttribute('aria-checked')"), { timeout: 10_000 }).toBe("true");
+    // Every bot has it from the start; one bot can be left out and taken in again.
+    const granted = async () => (await bots()).find((bot) => bot.id === created[0].id)?.mcpServers ?? [];
+    expect(await granted()).toEqual(["fixture"]);
+    await click("Let this bot use fixture");
+    await expect.poll(granted, { timeout: 10_000 }).toEqual([]);
     await expect.poll(() => evaluate("document.querySelector('[aria-label=\"Let this bot use fixture\"]')?.getAttribute('aria-checked')"), { timeout: 10_000 }).toBe("false");
     await click("Let this bot use fixture");
-    await expect.poll(async () => (await bots()).find((bot) => bot.id === created[0].id)?.mcpServers, { timeout: 10_000 }).toEqual(["fixture"]);
+    await expect.poll(granted, { timeout: 10_000 }).toEqual(["fixture"]);
     await press("Escape");
     await openTools();
     await expect.poll(() => evaluate("document.querySelector('[aria-label=\"Let this bot use fixture\"]')?.getAttribute('aria-checked')"), { timeout: 10_000 }).toBe("true");

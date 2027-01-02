@@ -19,14 +19,18 @@ export interface FakeOAuthOptions {
   noRegistration?: boolean;
   /** refuse to register a client for a redirect URI this matches */
   refuseRedirect?: (redirectUri: string) => boolean;
-  /** answer every refresh with invalid_grant */
-  rejectRefresh?: boolean;
+  /** answer every refresh with invalid_grant, or with this error */
+  rejectRefresh?: boolean | string;
   /** /authorize answers ?error=access_denied instead of a code */
   deny?: boolean;
   /** hold every token response this long */
   tokenDelayMs?: number;
   /** answer refreshes with this status and a non-grant error */
   refreshStatus?: number;
+  /** the sign-in page named in the metadata, in place of its own */
+  authorizationEndpoint?: string;
+  /** the MCP server names this issuer with a slash at its end, which the issuer itself does not write */
+  slashInResource?: boolean;
   /** metadata claims this issuer instead of its own address */
   claimIssuer?: string;
   /** apps registered in advance: client id → its secret, or null for a
@@ -129,12 +133,12 @@ export async function startFakeOAuth(options: FakeOAuthOptions = {}): Promise<Fa
     void (async () => {
       const url = new URL(req.url ?? "/", issuer);
       if (req.method === "GET" && url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
-        return json(res, 200, { resource: `${issuer}/mcp`, authorization_servers: [issuer], scopes_supported: ["mcp"] });
+        return json(res, 200, { resource: `${issuer}/mcp`, authorization_servers: [options.slashInResource ? `${issuer}/` : issuer], scopes_supported: ["mcp"] });
       }
       if (req.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
         return json(res, 200, {
           issuer: options.claimIssuer ?? issuer,
-          authorization_endpoint: `${issuer}/authorize`,
+          authorization_endpoint: options.authorizationEndpoint ?? `${issuer}/authorize`,
           token_endpoint: `${issuer}/token`,
           ...(options.noRegistration ? {} : { registration_endpoint: `${issuer}/register` }),
           revocation_endpoint: `${issuer}/revoke`,
@@ -214,7 +218,7 @@ export async function startFakeOAuth(options: FakeOAuthOptions = {}): Promise<Fa
           counts.refresh += 1;
           if (options.refreshStatus) return json(res, options.refreshStatus, { error: "slow_down" });
           const token = form.get("refresh_token") ?? "";
-          if (options.rejectRefresh || !refresh.has(token)) return json(res, 400, { error: options.errorsAs200 ? "bad_refresh_token" : "invalid_grant" });
+          if (options.rejectRefresh || !refresh.has(token)) return json(res, 400, { error: typeof options.rejectRefresh === "string" ? options.rejectRefresh : options.errorsAs200 ? "bad_refresh_token" : "invalid_grant" });
           refresh.delete(token);
           const renewed = issue();
           await options.beforeRefreshAnswer?.();

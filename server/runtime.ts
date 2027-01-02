@@ -306,6 +306,7 @@ import {
   parseMcpServersImport,
   parseStoredMcpServer,
   type StoredRemoteMcpServer,
+  withProvenSecret,
 } from "./mcp-registry.ts";
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
 import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
@@ -313,7 +314,8 @@ import { notConnected } from "./mcp-http.ts";
 import { notPerformed } from "./routes/connections.ts";
 import { type MissingApp, missingAppsNotice, missingAppsPrompt, openingApps } from "./connections/missing.ts";
 import { CutTurns, NotedSpeakers } from "./cut-turns.ts";
-import { MCP_OAUTH_CALLBACK_PATH, McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
+import { McpOAuthError, McpSignInError, McpOAuthManager, mcpCallbackOrigin, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
+import { MCP_CALLBACK_PATH, mcpOAuthRedirectUri } from "../shared/app-registrations.ts";
 import { probeMcpServer } from "./mcp-probe.ts";
 import {
   GROUP_GOAL_MAX_TURNS,
@@ -2467,8 +2469,22 @@ const mcpOAuth = new McpOAuthManager({
   // Read the registered app when needed; never copy its secret into the token
   // store.
   clients: (name, url) => mcpSignInClient(name, cfg.mcpServers?.[name], url),
-  onChange: (name) => connections.signInChanged(name),
+  onChange: (name) => {
+    shareProvenSecret(name);
+    connections.signInChanged(name);
+  },
 });
+/** The sign-in stands whether or not the others could be changed. */
+function shareProvenSecret(name: string): void {
+  try {
+    const servers = withProvenSecret(name, cfg.mcpServers ?? {});
+    const proven = servers?.[name];
+    if (servers && proven && isRemoteMcpServer(proven) && mcpOAuth.authState(name, proven.url) === "signed-in") persistMcpServers(servers);
+  } catch (error) {
+    console.error(`a client secret could not be saved for the other apps of its registration: ${describeFailure(error)}`);
+  }
+}
+const savedMcpServers = (servers: Record<string, unknown>) => ({ servers, signedIn: (name: string, url: string) => mcpOAuth.authState(name, url) === "signed-in" });
 /** The apps bots are connected to, all through this server
  * (server/connections/gateway.ts). */
 const connections = createConnectionGateway({
@@ -22854,7 +22870,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // An MCP server's sign-in, started in a browser on another computer,
     // comes back here (server/mcp-oauth.ts). Public like the loopback
     // listener it stands in for: the state is the credential, checked once.
-    if (path === MCP_OAUTH_CALLBACK_PATH) {
+    if (path === MCP_CALLBACK_PATH) {
       const answer = method === "GET"
         ? await mcpOAuth.publicCallback(req.headers.host, url.search)
         : { status: 400, text: "Invalid sign-in callback. Return to Hattera and try again." };
@@ -31647,7 +31663,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (Object.keys(current).length >= MAX_MCP_SERVERS) {
           return json(res, 400, { error: `You can add at most ${MAX_MCP_SERVERS} MCP servers.` });
         }
-        const parsed = parseMcpServerMutation(name, mcpServerBody(body));
+        const parsed = parseMcpServerMutation(name, mcpServerBody(body), undefined, savedMcpServers(current));
         if (!parsed.ok) return json(res, 400, { error: parsed.error });
         const refusal = mcpPolicyRefusal(name, parsed.server);
         if (refusal) return json(res, 403, { error: refusal, code: "managed_policy" });
@@ -31706,6 +31722,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       mcpConfigBusy = true;
       try {
         const name = mcpServerRoute[1];
+        // First the body, which may take its time: a sign-in can change what is saved meanwhile.
+        const body = method === "DELETE" ? null : await readBody(req);
         const current = cfg.mcpServers ?? {};
         if (!Object.hasOwn(current, name)) return json(res, 404, { error: "MCP server not found." });
         if (method === "DELETE") {
@@ -31718,7 +31736,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
         const existing = parseStoredMcpServer(name, current[name]);
         if (!existing.ok) return json(res, 400, { error: existing.error });
-        const body = await readBody(req);
         if (method === "PATCH") {
           const only = body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length === 1;
           if (only && typeof body.newBots === "boolean") {
@@ -31737,7 +31754,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, mcpServerResponse());
         }
 
-        const parsed = parseMcpServerMutation(name, body, existing.server);
+        const parsed = parseMcpServerMutation(name, body, existing.server, savedMcpServers(current));
         if (!parsed.ok) return json(res, 400, { error: parsed.error });
         const refusal = mcpPolicyRefusal(name, parsed.server);
         if (refusal) return json(res, 403, { error: refusal, code: "managed_policy" });

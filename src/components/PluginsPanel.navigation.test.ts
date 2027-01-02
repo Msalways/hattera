@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, InstanceInfo } from "@/state/store";
 import { api } from "@/state/store";
+import * as stubbedStore from "@/state/store";
 
 // PluginsPanel's own state, seeded by call order: effects never run under
 // server rendering, so the catalog is put in place the way a finished fetch
@@ -40,6 +41,10 @@ vi.mock("@/state/store", () => ({
     state: { pluginsSurface: fixture.surface, bots: fixture.bots, instances: fixture.instances },
     dispatch: fixture.dispatch,
   }),
+}));
+vi.mock("@/state/app-store", async (original) => ({
+  ...(await original<typeof import("@/state/app-store")>()),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("./McpServersPanel", () => ({
   McpServersPanel: ({ embedded, hidden }: { embedded?: boolean; hidden?: ReadonlySet<string> }) =>
@@ -111,19 +116,21 @@ describe("Apps pop-up", () => {
   const tiles = (html: string) => [...html.matchAll(/data-app-tile="([^"]*)"( data-direct-app)?/g)].map(([, slug, here]) => `${slug}${here ? " directly" : ""}`);
 
   it("connects every direct app inside the apps grid without a Composio key or MCP detour", () => {
+    fixture.overrides.set(CARDS, [card("discord"), card("gmail"), card("trello")]);
     fixture.overrides.set(CONFIGURED, false);
     fixture.overrides.set(STATUS, {});
     const { html } = render();
-    for (const app of DIRECT_APPS) expect(html).toMatch(new RegExp(`aria-label="Connect ${app.label}"(?![^>]* disabled="")`));
+    for (const app of DIRECT_APPS) expect(html).toMatch(new RegExp(`aria-label="Connect ${app.label.replace(/[()]/g, "\\$&")}"(?![^>]* disabled="")`));
     // they come first, and what needs a key is still there
-    expect(tiles(html).slice(-2)).toEqual(["gmail", "slack"]);
+    expect(tiles(html).slice(-2)).toEqual(["discord", "trello"]);
     expect(tiles(html).slice(0, -2).every((tile) => tile.endsWith(" directly"))).toBe(true);
     expect(html).not.toContain("Use Composio for this app");
     expect(fixture.dispatch).not.toHaveBeenCalled();
   });
   it("shows them even when the marketplace did not answer", () => {
     fixture.overrides.set(CARDS, null);
-    expect(tiles(render().html)).toEqual(DIRECT_APPS.map((app) => `${app.slug} directly`));
+    // Slack is connected through the marketplace and keeps that card
+    expect(tiles(render().html)).toEqual(["slack", ...DIRECT_APPS.filter((app) => app.slug !== "slack").map((app) => `${app.slug} directly`)]);
   });
   it("counts an app once, whichever way it is connected, and lists its server once", () => {
     fixture.servers = [direct("whop"), direct("notion", { name: "notes" }), { name: "docs", type: "http", url: "https://mcp.example.com/mcp", headerKeys: [], enabled: true }];
@@ -168,6 +175,7 @@ describe("Apps pop-up", () => {
   });
 
   it("reserves before requesting authorization and closes its blank when the panel closes", async () => {
+    fixture.overrides.set(THROUGH_COMPOSIO, ["gmail"]);
     fixture.overrides.set(9, "gmail");
     fixture.overrides.set(10, "work");
     let resolve!: (value: unknown) => void;
@@ -353,21 +361,23 @@ describe("Apps pop-up", () => {
     fixture.overrides.set(CARDS, [
       categorized("slack", "Communication"),
       categorized("gmail", "Communication"),
+      categorized("chat", "Communication"),
       ...Array.from({ length: 5 }, (_, index) => categorized(`doc${index}`, "Productivity")),
       categorized("figma", "Design"),
       categorized("sketch", "Design"),
+      categorized("canvas", "Design"),
       ...["Files", "Finance", "Social", "Analytics"].map((category) => categorized(category.toLowerCase(), category)),
     ]);
     const { html, nodes: tree } = render();
     const headings = [...html.matchAll(/<h3 id="[^"]*"[^>]*>([^<]*)/g)].map((match) => match[1]);
     expect(headings).toEqual(["Connected", "Productivity", "Developer tools", "Communication", "All apps"]);
     // the five most used categories as pills, the rest under More
-    expect(tree.filter((node) => node.props["data-apps-category"]).map((node) => node.props["data-apps-category"])).toEqual(["Productivity", "Developer tools", "Communication", "Design", "Finance"]);
+    expect(tree.filter((node) => node.props["data-apps-category"]).map((node) => node.props["data-apps-category"])).toEqual(["Productivity", "Developer tools", "Communication", "Design", "Files"]);
     expect(html).toContain('aria-label="More categories"');
     // a category pill narrows the list to it and drops the sections
     tree.find((node) => node.props["data-apps-category"] === "Design")!.props.onClick!();
     const design = render();
-    expect(design.html.match(/data-app-tile="[^"]*"/g)).toEqual(['data-app-tile="figma"', 'data-app-tile="sketch"']);
+    expect(design.html.match(/data-app-tile="[^"]*"/g)).toEqual(['data-app-tile="figma"', 'data-app-tile="sketch"', 'data-app-tile="canvas"']);
     expect([...design.html.matchAll(/<h3 id="[^"]*"[^>]*>([^<]*)/g)].map((match) => match[1])).toEqual(["Design"]);
     expect(chip(design.nodes, "all").props["aria-pressed"]).toBe(false);
     expect(design.nodes.find((node) => node.props["data-apps-category"] === "Design")!.props["aria-pressed"]).toBe(true);
@@ -393,6 +403,7 @@ describe("Apps pop-up", () => {
   });
 
   it("caps the unsearched catalog so the MCP servers stay a short scroll away", () => {
+    fixture.overrides.set(STATUS, {});
     fixture.overrides.set(CARDS, Array.from({ length: APPS_PREVIEW_COUNT + 5 }, (_, index) => card(`app${index}`)));
     const { html } = render();
     expect(html.slice(html.indexOf('id="apps-grid-title"')).match(/data-app-tile=/g)).toHaveLength(APPS_PREVIEW_COUNT);

@@ -1,6 +1,6 @@
 // Contracts for the MCP servers this workspace mounts into its engines:
-// GET /api/mcp/servers and PATCH /api/mcp/servers/:name (switch one on or off,
-// or give it to bots made later: `newBots`).
+// the list, adding, changing and removing one (each answers with the new list),
+// signing out of one, and asking one for its tools.
 import { z } from "zod";
 import { route } from "./contract.ts";
 
@@ -46,6 +46,33 @@ export interface McpServersResponse {
   managed?: { organizationName: string; allowlist: string[] };
 }
 
+/** What a server answered when it was asked for its tools. */
+export interface McpTestResponse {
+  ok: boolean;
+  tools?: Array<{ name: string; description?: string }>;
+  /** how many tools the server advertised, when `tools` shows only the first */
+  total?: number;
+  error?: string;
+  /** the server answered 401 and offers an OAuth sign-in */
+  auth?: "required";
+}
+
+/** An app the person registered. `true` is the secret that is saved already. */
+export interface McpOAuthClientInput {
+  clientId: string;
+  clientSecret?: string | true;
+  scopes: string[];
+  device?: boolean;
+}
+export interface RemoteMcpInput {
+  type: "http" | "sse";
+  url: string;
+  enabled: boolean;
+  /** `true` keeps the saved value */
+  headers?: Record<string, string | true>;
+  oauth?: McpOAuthClientInput;
+}
+
 const listing: z.ZodType<McpServerListing> = z.union([
   z.object({ name: z.string(), command: z.string(), args: z.array(z.string()), envKeys: z.array(z.string()), enabled: z.boolean(), managedBy: z.string().optional(), newBots: z.boolean().optional() }),
   z.object({
@@ -65,7 +92,21 @@ const servers: z.ZodType<McpServersResponse> = z.object({
   managed: z.object({ organizationName: z.string(), allowlist: z.array(z.string()) }).optional(),
 });
 
+const tested: z.ZodType<McpTestResponse> = z.object({
+  ok: z.boolean(),
+  tools: z.array(z.object({ name: z.string(), description: z.string().optional() })).optional(),
+  total: z.number().optional(),
+  error: z.string().optional(),
+  auth: z.literal("required").optional(),
+});
+
 export const mcpRoutes = {
   list: route()("GET", "/api/mcp/servers", servers),
   setEnabled: route<{ enabled: boolean }>()("PATCH", "/api/mcp/servers/:name", servers),
+  /** whether bots made later start with it */
+  setNewBots: route<{ newBots: boolean }>()("PATCH", "/api/mcp/servers/:name", servers),
+  add: route<RemoteMcpInput & { name: string; bots: "all" }>()("POST", "/api/mcp/servers", servers),
+  change: route<RemoteMcpInput>()("PUT", "/api/mcp/servers/:name", servers),
+  signOut: route()("POST", "/api/mcp/servers/:name/sign-out", servers),
+  test: route()("POST", "/api/mcp/servers/:name/test", tested),
 } as const;

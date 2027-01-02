@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { McpOAuthError, McpOAuthManager, mcpCallbackOrigin, mcpOAuthRedirectUri, type McpSignInStatus, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
+import { McpOAuthError, McpOAuthManager, mcpCallbackOrigin, type McpSignInStatus, withMcpSignIn, withoutPendingSignIn } from "./mcp-oauth.ts";
+import { mcpOAuthRedirectUri } from "../shared/app-registrations.ts";
 import type { McpOAuthClientConfig } from "./mcp-registry.ts";
 import { startFakeHttpMcp, type FakeHttpMcp } from "./testing/fake-http-mcp-server.ts";
 import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "./testing/fake-oauth-server.ts";
@@ -301,6 +302,20 @@ describe("McpOAuthManager tokens", () => {
     expect(manager.authState("docs", mcp.url)).toBe("needs-sign-in");
   });
 
+  it("gives up on another refusal only once nothing works any more", async () => {
+    await signedIn({ expiresIn: 60, rejectRefresh: "invalid_request" });
+    const access = await manager.accessToken("docs", mcp.url);
+    expect(access).toEqual(expect.any(String));
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
+    // an answer that may pass ends nothing, whatever still works
+    oauth.options.rejectRefresh = "temporarily_unavailable";
+    expect(await manager.accessToken("docs", mcp.url, access!)).toBeNull();
+    expect(manager.authState("docs", mcp.url)).toBe("signed-in");
+    oauth.options.rejectRefresh = "invalid_request";
+    expect(await manager.accessToken("docs", mcp.url, access!)).toBeNull();
+    expect(manager.authState("docs", mcp.url)).toBe("needs-sign-in");
+  });
+
   it("never hands a token to a different URL", async () => {
     await signedIn();
     expect(await manager.accessToken("docs", "https://elsewhere.example.com/mcp")).toBeNull();
@@ -580,6 +595,33 @@ describe("a sign-in app registered in advance", () => {
     expect(oauth.counts.register).toBe(0);
     expect(oauth.clientAuths).toEqual([{ method: "none", clientId: "entra-app" }]);
     expect(oauth.isValid(`Bearer ${await manager.accessToken("docs", mcp.url)}`)).toBe(true);
+  });
+
+  it("asks Google and Dropbox, and nobody else, for a sign-in that can be renewed", async () => {
+    const extras = async (authorizationEndpoint: string) => {
+      await setup({ authorizationEndpoint });
+      const { searchParams } = new URL((await manager.start("docs", mcp.url)).authorizationUrl!);
+      manager.dispose();
+      await Promise.all([mcp.close(), oauth.close()]);
+      return [searchParams.get("access_type"), searchParams.get("prompt"), searchParams.get("token_access_type")];
+    };
+    expect(await extras("https://accounts.google.com/o/oauth2/v2/auth")).toEqual(["offline", "consent", null]);
+    expect(await extras("https://www.dropbox.com/oauth2/authorize")).toEqual([null, null, "offline"]);
+    expect(await extras("https://accounts.google.com.example/auth")).toEqual([null, null, null]);
+  });
+
+  it("accepts the return of a sign-in server whose name the MCP server writes with a slash", async () => {
+    await setup({ slashInResource: true });
+    const { authorizationUrl, flowId } = await manager.start("docs", mcp.url);
+    const back = (await fetch(authorizationUrl!, { redirect: "manual" })).headers.get("location")!;
+    expect((await fetch(`${back}&iss=${encodeURIComponent(oauth.issuer)}`)).status).toBe(200);
+    expect((await settled("docs", flowId)).phase).toBe("succeeded");
+  });
+
+  it("returns to the address that was told to people before", () => {
+    // Registered by hand at the providers, so these may never change.
+    expect(mcpOAuthRedirectUri("https://mcp.example.com/mcp")).toBe("http://127.0.0.1:25934/mcp-oauth/callback");
+    for (const slash of ["", "/"]) expect(mcpOAuthRedirectUri(`https://sheetsmcp.googleapis.com/mcp/v1self${slash}`)).toBe("http://127.0.0.1:20690/mcp-oauth/callback");
   });
 
   it("uses the app in place of registration even when the server offers it", async () => {

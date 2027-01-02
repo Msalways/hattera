@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
+import { shareRegistration } from "../shared/app-registrations.ts";
 import type { McpServerSpec, RemoteMcpSpec, StdioMcpSpec } from "./contracts.ts";
 
 /** One server as kept in config.json `mcpServers`. The shape is the block
@@ -159,8 +160,50 @@ const remoteMutationSchema = remoteEntrySchema.extend({
   }).optional(),
 });
 
+/** What a mutation may take a saved client secret from. */
+export interface SavedMcpServers {
+  servers: Record<string, unknown>;
+  /** whether somebody is signed in to a server now */
+  signedIn: (name: string, url: string) => boolean;
+}
+
+/** The saved app with this client ID whose secret is good for this address: the
+ * server's own while it stays at its origin, else that of a server that takes
+ * the same registration, and there first of one somebody is signed in to. */
+function savedOAuthClient(name: string, url: string, clientId: string, existing: StoredMcpServer | undefined, saved: SavedMcpServers | undefined): McpOAuthClientConfig | undefined {
+  const others = Object.entries(saved?.servers ?? {}).flatMap(([other, raw]) => {
+    const parsed = other === name ? null : parseStoredMcpServer(other, raw);
+    return parsed?.ok ? [[other, parsed.server] as const] : [];
+  });
+  const fitting = [...(existing ? [[name, existing] as const] : []), ...others].flatMap(([of, server]) =>
+    isRemoteMcpServer(server) && server.oauth?.clientId === clientId && server.oauth.clientSecret
+      && (shareRegistration(server.url, url) || (of === name && !shareRegistration(server.url, server.url) && new URL(server.url).origin === new URL(url).origin))
+      ? [{ of, url: server.url, oauth: server.oauth }] : []);
+  return (fitting.find((one) => one.of === name) ?? fitting.find((one) => saved?.signedIn(one.of, one.url)) ?? fitting[0])?.oauth;
+}
+
+/** The servers after a sign-in to `name` succeeded, which proves its client
+ * secret: the others that use the same registration get it in place of an old
+ * or mistyped one. Null when there is nothing to change. */
+export function withProvenSecret(name: string, servers: Record<string, unknown>): Record<string, StoredMcpServer> | null {
+  const read = (of: string) => {
+    const parsed = parseStoredMcpServer(of, servers[of]);
+    return parsed.ok && isRemoteMcpServer(parsed.server) ? parsed.server : undefined;
+  };
+  const proven = Object.hasOwn(servers, name) ? read(name) : undefined;
+  const secret = proven?.oauth?.clientSecret;
+  if (!proven || !secret) return null;
+  const changed = Object.keys(servers).flatMap((of) => {
+    const server = read(of);
+    return server?.oauth?.clientSecret && server.oauth.clientSecret !== secret && server.oauth.clientId === proven.oauth!.clientId && shareRegistration(server.url, proven.url)
+      ? [[of, { ...server, oauth: { ...server.oauth, clientSecret: secret } }] as const] : [];
+  });
+  return changed.length ? { ...servers as Record<string, StoredMcpServer>, ...Object.fromEntries(changed) } : null;
+}
+
 /** The sign-in app for a mutation: a `true` secret keeps the saved one, but
- * only for the same client ID — a secret never moves to another app. */
+ * only for the same client ID at the same place: a secret moves neither to
+ * another app nor to another server. */
 function resolveOAuthClient(
   incoming: z.infer<typeof remoteMutationSchema>["oauth"],
   saved: McpOAuthClientConfig | undefined,
@@ -168,8 +211,8 @@ function resolveOAuthClient(
   if (!incoming) return { ok: true, value: undefined };
   let clientSecret: string | undefined;
   if (incoming.clientSecret === true) {
-    if (!saved?.clientSecret || saved.clientId !== incoming.clientId) {
-      return { ok: false, error: "No client secret is saved for this client ID. Enter it again, or leave it out for an app without one." };
+    if (!saved?.clientSecret) {
+      return { ok: false, error: "No client secret is saved for this client ID at this address. Enter it again, or leave it out for an app without one." };
     }
     clientSecret = saved.clientSecret;
   } else {
@@ -245,7 +288,7 @@ function parseStdio(raw: unknown, mutation: boolean, existing?: StoredMcpServer)
   };
 }
 
-function parseRemote(raw: unknown, mutation: boolean, existing?: StoredMcpServer): Parsed {
+function parseRemote(name: string, raw: unknown, mutation: boolean, existing?: StoredMcpServer, saved?: SavedMcpServers): Parsed {
   const parsed = (mutation ? remoteMutationSchema : remoteEntrySchema).safeParse(raw);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid MCP server." };
@@ -260,7 +303,8 @@ function parseRemote(raw: unknown, mutation: boolean, existing?: StoredMcpServer
   if (!headers.ok) return headers;
   const invalidHeader = Object.entries(headers.values).map(([name, value]) => headerError(name, value)).find((error) => error !== null);
   if (invalidHeader) return { ok: false, error: invalidHeader };
-  const oauth = resolveOAuthClient(parsed.data.oauth, existing && isRemoteMcpServer(existing) ? existing.oauth : undefined);
+  const oauth = resolveOAuthClient(parsed.data.oauth,
+    parsed.data.oauth?.clientSecret === true ? savedOAuthClient(name, parsed.data.url, parsed.data.oauth.clientId, existing, saved) : undefined);
   if (!oauth.ok) return oauth;
   return {
     ok: true,
@@ -293,7 +337,7 @@ export function mcpSignInClient(name: string, raw: unknown, url: string): McpOAu
 export function parseStoredMcpServer(name: string, raw: unknown): Parsed {
   const nameError = mcpServerNameError(name);
   if (nameError) return { ok: false, error: nameError };
-  return looksRemote(raw) ? parseRemote(raw, false) : parseStdio(raw, false);
+  return looksRemote(raw) ? parseRemote(name, raw, false) : parseStdio(raw, false);
 }
 
 /** Parse a renderer mutation. `true` is a write-only placeholder meaning
@@ -302,10 +346,12 @@ export function parseMcpServerMutation(
   name: string,
   raw: unknown,
   existing?: StoredMcpServer,
+  /** for a registration that several servers share */
+  saved?: SavedMcpServers,
 ): Parsed {
   const nameError = mcpServerNameError(name);
   if (nameError) return { ok: false, error: nameError };
-  return looksRemote(raw) ? parseRemote(raw, true, existing) : parseStdio(raw, true, existing);
+  return looksRemote(raw) ? parseRemote(name, raw, true, existing, saved) : parseStdio(raw, true, existing);
 }
 
 /** The fields POST /api/mcp/servers keeps (`mcpServerBody` in server/index.ts),

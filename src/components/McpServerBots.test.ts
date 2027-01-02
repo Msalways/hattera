@@ -13,11 +13,12 @@ vi.mock("@/state/store", () => ({
   useStore: () => ({ state: { config: null, bots: fixture.bots }, dispatch: fixture.dispatch }),
 }));
 
+import { serveFromApi } from "@/testing/fake-api";
 import { McpServersPanel } from "./McpServersPanel";
 
 let host: HTMLDivElement;
 let root: Root;
-const settle = () => act(async () => { for (let turn = 0; turn < 5; turn += 1) await Promise.resolve(); });
+const settle = () => act(async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise((done) => setTimeout(done, 0)); });
 const button = (label: string) => [...host.querySelectorAll("button")].find((element) => element.textContent?.trim() === label)!;
 const press = async (element: HTMLElement) => { await act(async () => element.click()); await settle(); };
 const fill = (element: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
@@ -42,6 +43,7 @@ async function open() {
 beforeEach(() => {
   vi.clearAllMocks();
   setLocale("en");
+  serveFromApi(fixture.api);
   fixture.servers = [{ name: "notes", command: "npx", args: [], envKeys: [], enabled: true }];
   fixture.bots = [
     { id: "ada", name: "Ada", mcpServers: ["notes"] },

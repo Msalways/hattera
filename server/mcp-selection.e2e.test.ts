@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
+import { GOOGLE_MCP } from "../shared/app-registrations.ts";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
 
 const FAKE_MCP = fileURLToPath(new URL("./testing/fake-mcp-server.ts", import.meta.url));
@@ -240,5 +241,28 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
     evidence.push({ method: "POST", path: "/api/mcp/servers/import", status: lateStatus, revokedDuringBody: true });
     expect(lateStatus).toBe(401);
     expect((await api("GET", "/api/mcp/servers")).body.servers).toEqual([]);
+  });
+}, 60_000);
+
+it("uses a saved registration for another app that takes the same one, and nowhere else", async () => {
+  await withFixture("happy", async ({ api, dataDir }) => {
+    const secret = "fixture-only-client-secret";
+    const saved = () => JSON.parse(readFileSync(join(dataDir, "config.json"), "utf8")).mcpServers;
+    const add = (name: string, url: string, clientSecret: string | true) =>
+      api("POST", "/api/mcp/servers", { name, url, oauth: { clientId: "mine", clientSecret } });
+    const answers = [await add("gmail", GOOGLE_MCP.gmail, secret), await add("googledrive", GOOGLE_MCP.drive, true)];
+    expect(answers.map(({ status }) => status)).toEqual([201, 201]);
+    expect(saved().googledrive.oauth).toEqual({ clientId: "mine", clientSecret: secret });
+    const { servers } = answers[1]!.body;
+    expect(servers.map((server: any) => server.oauth.clientSecretConfigured)).toEqual([true, true]);
+    expect(new Set(servers.map((server: any) => server.oauth.redirectUri)).size).toBe(1);
+    // An app that is there without one takes it too, and no other address does.
+    expect((await api("POST", "/api/mcp/servers", { name: "docs", url: GOOGLE_MCP.docs })).status).toBe(201);
+    const oauth = { clientId: "mine", clientSecret: true };
+    expect((await api("PUT", "/api/mcp/servers/docs", { url: GOOGLE_MCP.docs, oauth })).status).toBe(200);
+    expect(saved().docs.oauth.clientSecret).toBe(secret);
+    const refused = [await add("other", "https://gmailmcp.example/mcp/v1self", true), await api("PUT", "/api/mcp/servers/docs", { url: "https://docs.example/mcp", oauth: { clientId: "another", clientSecret: true } })];
+    expect(refused.map(({ status }) => status)).toEqual([400, 400]);
+    expect(JSON.stringify([...answers, ...refused, await api("GET", "/api/mcp/servers")].map(({ body }) => body))).not.toContain(secret);
   });
 }, 60_000);

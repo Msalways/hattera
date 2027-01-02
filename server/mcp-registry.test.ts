@@ -1,3 +1,4 @@
+import { GOOGLE_MCP } from "../shared/app-registrations.ts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -7,6 +8,7 @@ import {
   MAX_MCP_SERVERS,
   mcpServerNameError,
   parseMcpServerMutation,
+  withProvenSecret,
   parseMcpServersImport,
   parseStoredMcpServer, mcpSignInClient } from "./mcp-registry.ts";
 
@@ -276,7 +278,7 @@ describe("a url server's sign-in app", () => {
       server: { type: "http", url, headers: {}, oauth: { clientId: "corp-app", clientSecret: "app-secret-value" }, enabled: true },
     });
     expect(parseMcpServerMutation("docs", { url, oauth: { clientId: "other-app", clientSecret: true } }, saved)).toEqual({
-      ok: false, error: "No client secret is saved for this client ID. Enter it again, or leave it out for an app without one.",
+      ok: false, error: "No client secret is saved for this client ID at this address. Enter it again, or leave it out for an app without one.",
     });
     expect(parseMcpServerMutation("docs", { url, oauth: { clientId: "corp-app", clientSecret: true } })).toMatchObject({ ok: false });
     // a stored entry never takes the placeholder
@@ -325,5 +327,51 @@ describe("the app a server is signed in to with", () => {
     expect(parseMcpServerMutation("docs", stored)).toMatchObject({ ok: true, server: { oauth: { device: true } } });
     const off = parseStoredMcpServer("docs", { url, oauth: { clientId: "mine", device: false } });
     expect(off.ok && "oauth" in off.server && off.server.oauth).toEqual({ clientId: "mine" });
+  });
+});
+
+describe("a registration that several servers take", () => {
+  const oauth = { clientId: "mine", clientSecret: "for-google" };
+  const servers = { mail: { url: GOOGLE_MCP.gmail, oauth } };
+  const add = (url: string, { clientId = "mine", saved = servers as Record<string, unknown>, signedIn = [] as string[] } = {}) =>
+    parseMcpServerMutation("new", { url, oauth: { clientId, clientSecret: true, scopes: ["drive"] } }, undefined, { servers: saved, signedIn: (name) => signedIn.includes(name) });
+
+  it("takes the secret that is saved for another of them", () => {
+    for (const url of [GOOGLE_MCP.drive, `${GOOGLE_MCP.drive}/`]) expect(add(url)).toMatchObject({ ok: true, server: { url, oauth: { ...oauth, scopes: ["drive"] } } });
+  });
+  it("gives it to no other address and no other client ID", () => {
+    for (const url of ["https://drive.example/mcp/v1self", GOOGLE_MCP.drive.replace("v1self", "v1"), `${GOOGLE_MCP.drive}?to=elsewhere`, "https://mcp.slack.com/mcp"]) expect(add(url), url).toMatchObject({ ok: false });
+    expect(add(GOOGLE_MCP.drive, { clientId: "another" })).toMatchObject({ ok: false });
+  });
+  it("takes none from a server outside the group, whatever its client ID", () => {
+    expect(add(GOOGLE_MCP.drive, { saved: { other: { url: "https://mail.example/mcp", oauth } } })).toMatchObject({ ok: false });
+  });
+  it("keeps the server's own, and else takes first the one somebody is signed in with", () => {
+    const old = { clientId: "mine", clientSecret: "old" };
+    const saved = { mail: { url: GOOGLE_MCP.gmail, oauth: old }, drive: { url: GOOGLE_MCP.drive, oauth } };
+    expect(add(GOOGLE_MCP.docs, { saved })).toMatchObject({ server: { oauth: { clientSecret: "old" } } });
+    expect(add(GOOGLE_MCP.docs, { saved, signedIn: ["drive"] })).toMatchObject({ server: { oauth: { clientSecret: "for-google" } } });
+    // just entered for Drive, while Gmail still has a sign-in from before
+    const existing = { type: "http" as const, url: GOOGLE_MCP.drive, headers: {}, enabled: true, oauth };
+    expect(parseMcpServerMutation("drive", { url: GOOGLE_MCP.drive, oauth: { clientId: "mine", clientSecret: true } }, existing, { servers: saved, signedIn: (name) => name === "mail" }))
+      .toMatchObject({ server: { oauth: { clientSecret: "for-google" } } });
+  });
+  it("gives one that was proven by a sign-in to the others of its registration only", () => {
+    const entry = (url: string, clientId = "mine", clientSecret: string | undefined = "old") => ({ type: "http", url, headers: { "X-Team": "a" }, enabled: false, oauth: { clientId, ...(clientSecret ? { clientSecret } : {}) } });
+    const all = {
+      drive: entry(GOOGLE_MCP.drive, "mine", "right"), mail: entry(GOOGLE_MCP.gmail), docs: entry(GOOGLE_MCP.docs, "another"),
+      sheets: { type: "http", url: GOOGLE_MCP.sheets, headers: {}, enabled: true }, elsewhere: entry("https://mcp.example/mcp"), notes: { command: "npx", args: [], env: {}, enabled: true },
+    };
+    expect(withProvenSecret("drive", all)).toEqual({ ...all, mail: entry(GOOGLE_MCP.gmail, "mine", "right") });
+    for (const name of ["sheets", "elsewhere", "notes", "missing", "constructor"]) expect(withProvenSecret(name, all), name).toBeNull();
+    expect(withProvenSecret("drive", { ...all, mail: entry(GOOGLE_MCP.gmail, "mine", "right") })).toBeNull();
+  });
+  it("does not go along when the server moves to another host", () => {
+    const move = (from: string, to: string) => parseMcpServerMutation("docs", { url: to, oauth: { clientId: "mine", clientSecret: true } }, { type: "http", url: from, headers: {}, enabled: true, oauth });
+    expect(move("https://mcp.example/v1", "https://mcp.example/v2")).toMatchObject({ ok: true });
+    expect(move(GOOGLE_MCP.drive, GOOGLE_MCP.docs)).toMatchObject({ ok: true });
+    for (const [from, to] of [["https://mcp.example/v1", "https://elsewhere.example/v1"], [GOOGLE_MCP.drive, "https://elsewhere.example/mcp"], [GOOGLE_MCP.drive, "https://drivemcp.googleapis.com/other"]]) {
+      expect(move(from!, to!), to).toMatchObject({ ok: false });
+    }
   });
 });

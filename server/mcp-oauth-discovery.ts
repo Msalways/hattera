@@ -141,7 +141,9 @@ export async function discoverMcpAuth(
   const tokenEndpointAuthMethods = stringList(metadata.token_endpoint_auth_methods_supported);
   target.hash = "";
   return {
-    issuer,
+    // As the sign-in server writes it itself: RFC 9207 has the callback's `iss`
+    // compared letter by letter, and the MCP server may spell it otherwise.
+    issuer: typeof metadata.issuer === "string" ? metadata.issuer : issuer,
     authorizationEndpoint,
     tokenEndpoint,
     ...(registrationEndpoint ? { registrationEndpoint } : {}),
