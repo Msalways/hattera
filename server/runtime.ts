@@ -824,6 +824,7 @@ import { outsideRunPrompt } from "./routine-events/prompt.ts";
 import { LookingSource } from "./routine-events/looking/source.ts";
 import { routineEventStore } from "./routine-events/store.ts";
 import { watchTroubleWords } from "./routine-events/trouble.ts";
+import { ComposioStarts } from "./routine-events/composio-starts.ts";
 import { RoutineWatcher } from "./routine-events/watcher.ts";
 import { RoutineReader } from "./routine-reads/reader.ts";
 import { cutWords } from "../shared/routine-reads.ts";
@@ -16043,9 +16044,18 @@ function tellRoutineTrouble(routine: Routine, words: string): void {
   const bot = store.bot(routine.botId);
   if (bot) notify(buildNotification("routine-failed", bot, routine.resultsThreadId ?? bot.threadId, `${redactSecretsInText(routine.name)}: ${words}`));
 }
-/** Watches apps for the routines that start from one. */
+/** Watches apps for the routines that start from one. What tells it what is
+ * new there is a source: Hattera looks itself, or the app tells it over
+ * Composio. That only with the person's own key: the managed service has one
+ * project for everybody. */
 const routineWatcher = new RoutineWatcher({
-  sources: [lookedInto],
+  sources: [lookedInto, new ComposioStarts({
+    project: () => {
+      const apiKey = cfg.composio?.apiKey?.trim(), userId = cfg.composio?.userId;
+      return apiKey && userId ? { apiKey, userId } : null;
+    },
+    base: () => (process.env.OMB_COMPOSIO_API ?? "https://backend.composio.dev/api/v3.1").replace(/\/$/, ""),
+  })],
   store: routineEventStore,
   storeFailure: () => storeFailure()?.error,
   onStoreUse: (error) => void recordStoreUse("events of apps", error === null ? null : isDamage(error) ? DAMAGED : error instanceof Error ? error.message : String(error), Date.now()),

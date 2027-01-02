@@ -161,14 +161,20 @@ export class RoutineEventStore {
   expect(watch: Watch, since: number, now: number): WatchRow {
     const known = this.watch(watch);
     if (known?.since !== since || known.state !== "new") {
-      this.db.prepare(`INSERT OR REPLACE INTO routine_watches (routine_id, start_key, since, counts_from, state, start) VALUES (?, ?, ?, ?, 'new', ?)`)
-        .run(watch.routineId, watch.key, since, Math.min(since, now), JSON.stringify(watch.start));
+      // What the source left in the app is still there, so its bookmark stays.
+      this.db.prepare(`INSERT OR REPLACE INTO routine_watches (routine_id, start_key, since, counts_from, state, start, bookmark) VALUES (?, ?, ?, ?, 'new', ?, ?)`)
+        .run(watch.routineId, watch.key, since, Math.min(since, now), JSON.stringify(watch.start), known?.bookmark ?? null);
     }
     return this.watch(watch)!;
   }
   /** The routine says itself what the row could not. */
   mend(watch: Watch): void {
     this.db.prepare("UPDATE routine_watches SET start = ? WHERE routine_id = ? AND start_key = ?").run(JSON.stringify(watch.start), watch.routineId, watch.key);
+  }
+  /** Something is about to change in the app, and this says how to undo it. */
+  note(watch: Watch, since: number, bookmark: string, now: number): void {
+    this.expect(watch, since, now);
+    this.db.prepare("UPDATE routine_watches SET bookmark = ? WHERE routine_id = ? AND start_key = ?").run(bookmark, watch.routineId, watch.key);
   }
   /** The clock was ahead when it was turned on. */
   countFrom(watch: Pick<Watch, "routineId" | "key">, from: number): void {

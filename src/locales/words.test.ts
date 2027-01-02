@@ -11,6 +11,9 @@ import en from "./en.json";
 const ALLOWED = new Set([
   "engines.account.apiKey", // the Anthropic Console's "workspace API key"
   "engineSetup.device.enableHint", // a ChatGPT "workspace admin"
+  "slack.setup.create", // Slack's own "workspace", on Slack's page
+  "slack.setup.enable", // the same
+  "asana.setup.distribute", // Asana's own button, "Specific workspaces"
   // Keys another branch adds with its own wording go here until reviewed.
 ]);
 
