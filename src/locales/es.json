@@ -1,4 +1,8 @@
 {
+  "github.notice": "Inicia sesión con un código en la página de GitHub. Hattera pide leer y modificar tus repositorios, también los privados, y tus proyectos, y ver tus organizaciones y notificaciones. Desconectar cierra la sesión aquí. Para terminar también el acceso en GitHub, quita Hattera allí en Settings → Applications.",
+  "github.setup.fill": "Registra una nueva OAuth app en GitHub con estos valores.",
+  "github.setup.device": "Marca «Enable Device Flow» y elige «Register application». No hace falta un secreto de cliente, así que no crees ninguno.",
+  "github.setup.paste": "Copia el Client ID que muestra GitHub y pégalo abajo.",
   "pro.fromPrice": "Planes de Hattera Cloud desde {price}/mes + impuestos.",
   "pro.seePlans": "Comparar planes",
   "pro.reauthShort": "Vuelve a iniciar sesión para usar My Cloud en este equipo. Tu plan no se ve afectado.",
@@ -1683,6 +1687,8 @@
   "mcp.probe.toolsMany": "· {count} herramientas: {names}",
   "mcp.probe.noTools": "· no se anunció ninguna herramienta",
   "mcp.probe.limits": "Los bots usan esta aplicación mediante sus herramientas. La aplicación en sí no puede hacerte una pregunta, preguntar en qué carpetas trabaja un bot ni hacer que el modelo de un bot escriba algo para ella.",
+  "mcp.oauth.device": "Iniciar sesión con un código introducido en la página de la app, sin redirección",
+  "mcp.oauth.hintDevice": "Solo para un servidor que inicia sesión con apps registradas de antemano. Permite que la app inicie sesión con un código (device flow) donde la registraste. Así no necesita aquí un secreto de cliente.",
   "engineSetup.chatgpt.description": "Usa tu plan de ChatGPT para las solicitudes de IA aptas en Hattera. Es independiente de Hattera Cloud y de la facturación de la API.",
   "engineSetup.chatgpt.welcomeBody": "Las solicitudes de IA aptas en Hattera usan tu plan de ChatGPT. Gestiona el uso y el acceso en los ajustes de ChatGPT. Tu plan de ChatGPT es independiente de Hattera Cloud.",
   "remote.serverPairing.title": "Vincular un teléfono u otro ordenador",
@@ -1826,6 +1832,14 @@
   "directApp.setupFailed": "No se pudo añadir {app}. Actualiza e inténtalo de nuevo.",
   "directApp.testFailed": "Sesión iniciada, pero no se pudieron cargar las herramientas de {app}: {reason} Conéctate de nuevo para reintentarlo.",
   "directApp.loadingTools": "Sesión iniciada. Cargando las herramientas de {app}…",
+  "directApp.setup.show": "Cómo conectar {app}",
+  "directApp.setup.why": "{app} solo inicia sesión con apps registradas allí. Registra la tuya una vez. Nadie que use este Hattera tendrá que repetirlo.",
+  "directApp.setup.open": "Abrir la página de registro de {app}",
+  "directApp.setup.openFailed": "No se pudo abrir la página. Su dirección:",
+  "directApp.setup.save": "Guardar y conectar",
   "mcp.auth.needsSignIn": "Hay que iniciar sesión",
+  "mcp.auth.codeHint": "Introduce este código en la página de {app}:",
+  "mcp.auth.codeOpen": "Copiar el código y abrir {app}",
+  "mcp.auth.codeCopyFailed": "No se pudo copiar el código. Selecciónalo y cópialo tú.",
   "apps.filter.mcp": "Servidores MCP"
 }

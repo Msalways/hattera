@@ -1,4 +1,8 @@
 {
+  "github.notice": "Entre com um código na página do GitHub. O Hattera pede para ler e alterar seus repositórios, inclusive os privados, e seus projetos, e para ver suas organizações e notificações. Desconectar encerra a sessão aqui. Para encerrar o acesso também no GitHub, remova o Hattera lá em Settings → Applications.",
+  "github.setup.fill": "Registre um novo OAuth app no GitHub com estes valores.",
+  "github.setup.device": "Marque “Enable Device Flow” e escolha “Register application”. Não é preciso um segredo do cliente, então não crie nenhum.",
+  "github.setup.paste": "Copie o Client ID que o GitHub mostra e cole abaixo.",
   "pro.fromPrice": "Planos do Hattera Cloud a partir de {price}/mês + impostos.",
   "pro.seePlans": "Comparar planos",
   "pro.reauthShort": "Entre novamente para usar o My Cloud neste computador. Seu plano não é afetado.",
@@ -1699,6 +1703,8 @@
   "mcp.probe.toolsMany": "· {count} ferramentas: {names}",
   "mcp.probe.noTools": "· nenhuma ferramenta anunciada",
   "mcp.probe.limits": "Os bots usam este app pelas ferramentas dele. O app em si não pode fazer uma pergunta a você, perguntar em quais pastas um bot trabalha nem pedir que o modelo de um bot escreva algo para ele.",
+  "mcp.oauth.device": "Entrar com um código digitado na página do app, sem redirecionamento",
+  "mcp.oauth.hintDevice": "Só para um servidor que aceita apps registrados com antecedência. Permita que o app entre com um código (device flow) onde você o registrou. Assim ele não precisa de segredo do cliente aqui.",
   "engineSetup.chatgpt.description": "Use seu plano do ChatGPT para solicitações de IA elegíveis no Hattera. Ele é separado do Hattera Cloud e da cobrança da API.",
   "engineSetup.chatgpt.welcomeBody": "As solicitações de IA elegíveis no Hattera usam seu plano do ChatGPT. Gerencie o uso e o acesso nas configurações do ChatGPT. Seu plano do ChatGPT é separado do Hattera Cloud.",
   "remote.serverPairing.title": "Parear um celular ou outro computador",
@@ -1842,6 +1848,14 @@
   "directApp.setupFailed": "Não foi possível adicionar {app}. Atualize e tente de novo.",
   "directApp.testFailed": "Login feito, mas não foi possível carregar as ferramentas de {app}: {reason} Conecte de novo para tentar outra vez.",
   "directApp.loadingTools": "Login feito. Carregando as ferramentas de {app}…",
+  "directApp.setup.show": "Como conectar o {app}",
+  "directApp.setup.why": "O {app} só aceita apps registrados nele. Registre o seu uma única vez. Ninguém que use este Hattera precisará repetir isso.",
+  "directApp.setup.open": "Abrir a página de registro do {app}",
+  "directApp.setup.openFailed": "Não foi possível abrir a página. O endereço dela:",
+  "directApp.setup.save": "Salvar e conectar",
   "mcp.auth.needsSignIn": "É preciso entrar",
+  "mcp.auth.codeHint": "Digite este código na página do {app}:",
+  "mcp.auth.codeOpen": "Copiar o código e abrir o {app}",
+  "mcp.auth.codeCopyFailed": "Não foi possível copiar o código. Selecione e copie você mesmo.",
   "apps.filter.mcp": "Servidores MCP"
 }

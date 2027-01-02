@@ -301,9 +301,11 @@ import {
   isRemoteMcpServer,
   listMcpServers,
   mcpServerNameError,
+  mcpSignInClient,
   parseMcpServerMutation,
   parseMcpServersImport,
   parseStoredMcpServer,
+  type StoredRemoteMcpServer,
 } from "./mcp-registry.ts";
 import { BETWEEN_TURNS, betweenTurns, createConnectionGateway } from "./connections/gateway.ts";
 import { NOT_PERFORMED_HEADER } from "./connections/types.ts";
@@ -2462,12 +2464,9 @@ const providerAuthSessions = new ProviderAuthSessions();
 const mcpOAuth = new McpOAuthManager({
   file: join(DATA_DIR, "mcp-oauth.json"),
   isOwnerLive: (owner) => owner === "loopback" || sessions.isLive(owner),
-  // Read the registered app when needed; never copy its secret into the token store.
-  clients: (name, url) => {
-    const raw = cfg.mcpServers?.[name];
-    const parsed = raw === undefined ? null : parseStoredMcpServer(name, raw);
-    return parsed?.ok && isRemoteMcpServer(parsed.server) && parsed.server.url === url ? parsed.server.oauth : undefined;
-  },
+  // Read the registered app when needed; never copy its secret into the token
+  // store.
+  clients: (name, url) => mcpSignInClient(name, cfg.mcpServers?.[name], url),
   onChange: (name) => connections.signInChanged(name),
 });
 /** The apps bots are connected to, all through this server
@@ -31753,6 +31752,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // no tokens behind it; the next Test asks again if it still applies.
         if (before !== after || app(existing.server) !== app(parsed.server)
           || (after && mcpOAuth.authState(name, after) === "needs-sign-in")) mcpOAuth.forget(name);
+        // A sign-in under way goes by the app as it was: its secret, or how it signs in.
+        else if (JSON.stringify((existing.server as StoredRemoteMcpServer).oauth) !== JSON.stringify((parsed.server as StoredRemoteMcpServer).oauth)) mcpOAuth.cancel(name);
         return json(res, 200, mcpServerResponse());
       } finally {
         mcpConfigBusy = false;

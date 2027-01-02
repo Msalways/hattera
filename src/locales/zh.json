@@ -1,4 +1,8 @@
 {
+  "github.notice": "在 GitHub 的页面上输入代码登录。Hattera 会请求读取和更改你的仓库（包括私有仓库）和项目，并查看你的组织和通知。断开连接会在这里退出登录。要同时结束 GitHub 上的访问权限，请在 GitHub 的 Settings → Applications 中移除 Hattera。",
+  "github.setup.fill": "使用以下值在 GitHub 注册一个新的 OAuth app。",
+  "github.setup.device": "勾选“Enable Device Flow”，然后选择“Register application”。不需要客户端密钥，因此请不要创建。",
+  "github.setup.paste": "复制 GitHub 显示的 Client ID 并粘贴到下方。",
   "pro.fromPrice": "Hattera Cloud 方案每月 {price} 起，另加税费。",
   "pro.seePlans": "比较方案",
   "pro.reauthShort": "重新登录即可在这台电脑上使用 My Cloud。你的方案不受影响。",
@@ -2327,6 +2331,8 @@
   "mcp.headers.duplicate": "“{key}”重复出现。",
   "mcp.err.nameAndUrl": "请输入服务器名称及完整的 http:// 或 https:// 网址。",
   "mcp.headersSaved": "已保存标头：{keys}",
+  "mcp.oauth.device": "使用在应用页面上输入的代码登录，无需重定向",
+  "mcp.oauth.hintDevice": "仅适用于使用预先注册的应用登录的服务器。请在注册该应用的地方允许其使用代码登录（设备流程）。这样这里就不需要客户端密钥。",
   "mcp.claude.title": "同时使用我的 Claude Code MCP 服务器",
   "mcp.claude.desc": "关闭：Claude 机器人只能使用在此页面上为它选择的服务器，以及各自项目的 .mcp.json。打开：所有 Claude 机器人每次发送消息时，也会使用你 Claude Code 设置中的所有 MCP 服务器与连接器，就像 Codex 机器人会读取你的 Codex 设置一样。工具越多，每则消息使用的权杖也越多；除非有需要，否则请保持关闭。",
   "mcp.claude.aria": "使用我的 Claude Code MCP 服务器",
@@ -2687,6 +2693,14 @@
   "directApp.setupFailed": "无法添加 {app}。请刷新后重试。",
   "directApp.testFailed": "已登录，但无法加载 {app} 的工具：{reason} 请重新连接以重试。",
   "directApp.loadingTools": "已登录。正在加载 {app} 的工具…",
+  "directApp.setup.show": "如何连接 {app}",
+  "directApp.setup.why": "{app} 只允许已在其处注册的应用登录。请在那里注册你自己的应用，只需一次。使用此 Hattera 的其他人无需再次注册。",
+  "directApp.setup.open": "打开 {app} 的注册页面",
+  "directApp.setup.openFailed": "无法打开页面。其地址为：",
+  "directApp.setup.save": "保存并连接",
   "mcp.auth.needsSignIn": "需要登录",
+  "mcp.auth.codeHint": "在 {app} 的页面上输入此代码：",
+  "mcp.auth.codeOpen": "复制代码并打开 {app}",
+  "mcp.auth.codeCopyFailed": "无法复制代码。请选中后自行复制。",
   "apps.filter.mcp": "MCP 服务器"
 }

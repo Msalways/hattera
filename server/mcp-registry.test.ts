@@ -8,8 +8,7 @@ import {
   mcpServerNameError,
   parseMcpServerMutation,
   parseMcpServersImport,
-  parseStoredMcpServer,
-} from "./mcp-registry.ts";
+  parseStoredMcpServer, mcpSignInClient } from "./mcp-registry.ts";
 
 describe("custom MCP registry", () => {
   it("parses stdio servers and keeps newly added commands disabled", () => {
@@ -306,5 +305,25 @@ describe("which app an entry is", () => {
     const others = [desk, { ...desk, url: "https://desk.example.com/other" }, local, { ...local, args: ["b"] }, { ...local, command: "other" },
       { ...local, command: desk.url, args: [] }];
     expect(new Set(others.map(appKey)).size).toBe(others.length);
+  });
+});
+
+describe("the app a server is signed in to with", () => {
+  const url = "https://docs.example/mcp";
+
+  it("is the one saved with it, for the address it was saved with", () => {
+    const oauth = { clientId: "mine", device: true };
+    expect(mcpSignInClient("docs", { url, oauth }, url)).toEqual(oauth);
+    expect(mcpSignInClient("docs", { url: "https://other.example/mcp", oauth }, url)).toBeUndefined();
+    for (const other of [{ url }, { command: "npx" }, undefined]) expect(mcpSignInClient("docs", other, url)).toBeUndefined();
+  });
+
+  it("keeps that it signs in with a code: when stored, listed and edited", () => {
+    const stored = { url, oauth: { clientId: "mine", device: true } };
+    expect(parseStoredMcpServer("docs", stored)).toMatchObject({ ok: true, server: { oauth: { clientId: "mine", device: true } } });
+    expect(listMcpServers({ docs: stored })).toMatchObject([{ oauth: { clientId: "mine", device: true } }]);
+    expect(parseMcpServerMutation("docs", stored)).toMatchObject({ ok: true, server: { oauth: { device: true } } });
+    const off = parseStoredMcpServer("docs", { url, oauth: { clientId: "mine", device: false } });
+    expect(off.ok && "oauth" in off.server && off.server.oauth).toEqual({ clientId: "mine" });
   });
 });

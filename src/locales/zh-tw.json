@@ -1,5 +1,9 @@
 {
   "whop.description": "透過 Whop 官方整合管理商品、結帳連結、會員資格與付款。",
+  "github.notice": "在 GitHub 的頁面上輸入代碼登入。Hattera 會要求讀取和變更你的儲存庫（包括私人儲存庫）和專案，並查看你的組織和通知。中斷連線會在這裡登出。若要同時結束 GitHub 上的存取權，請在 GitHub 的 Settings → Applications 中移除 Hattera。",
+  "github.setup.fill": "使用以下值在 GitHub 註冊一個新的 OAuth app。",
+  "github.setup.device": "勾選「Enable Device Flow」，然後選擇「Register application」。不需要用戶端密鑰，因此請不要建立。",
+  "github.setup.paste": "複製 GitHub 顯示的 Client ID 並貼到下方。",
   "directApp.connect": "連線 {app}",
   "directApp.useComposio": "此應用程式改用 Composio",
   "directApp.disconnect": "中斷 {app} 連線",
@@ -3160,6 +3164,9 @@
   "mcp.auth.completing": "正在完成登入…",
   "mcp.auth.openAgain": "開啟登入頁面",
   "mcp.auth.openFailed": "無法開啟登入頁面，請再試一次。",
+  "mcp.auth.codeHint": "在 {app} 的頁面上輸入此代碼：",
+  "mcp.auth.codeOpen": "複製代碼並開啟 {app}",
+  "mcp.auth.codeCopyFailed": "無法複製代碼。請選取後自行複製。",
   "mcp.auth.waiting": "請在瀏覽器中完成登入…",
   "mcp.auth.done": "已登入 {name}。請先測試，再將其開啟。",
   "mcp.auth.failed": "登入未完成，請再試一次。",
@@ -3190,6 +3197,8 @@
   "mcp.oauth.secretSaved": "已儲存・留空即可保留",
   "mcp.oauth.removeSecret": "移除已儲存的密鑰",
   "mcp.oauth.scopes": "範圍・以空格分隔",
+  "mcp.oauth.device": "使用在應用程式頁面上輸入的代碼登入，無需重新導向",
+  "mcp.oauth.hintDevice": "僅適用於使用預先註冊的應用程式登入的伺服器。請在註冊該應用程式的地方允許其使用代碼登入（裝置流程）。這樣這裡就不需要用戶端密鑰。",
   "mcp.oauth.saved": "登入應用程式：{clientId}",
   "mcp.oauth.savedWithSecret": "登入應用程式：{clientId}・已儲存密鑰",
   "mcp.claude.title": "同時使用我的 Claude Code MCP 伺服器",
@@ -3882,5 +3891,10 @@
   "error.plain.modelCut": "回答到一半時與 {name} 的連線中斷了。請再試一次。",
   "error.plain.modelSilent": "{name} 太久沒有傳送任何內容。請再試一次。",
   "error.plain.stepsRan": "先前的步驟已經執行，請只要求完成剩下的部分。",
-  "directApp.loadingTools": "已登入。正在載入 {app} 的工具…"
+  "directApp.loadingTools": "已登入。正在載入 {app} 的工具…",
+  "directApp.setup.show": "如何連接 {app}",
+  "directApp.setup.why": "{app} 只允許已在其處註冊的應用程式登入。請在那裡註冊你自己的應用程式，只需一次。使用此 Hattera 的其他人無須再次註冊。",
+  "directApp.setup.open": "開啟 {app} 的註冊頁面",
+  "directApp.setup.openFailed": "無法開啟頁面。其位址為：",
+  "directApp.setup.save": "儲存並連接"
 }

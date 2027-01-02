@@ -28,6 +28,8 @@ export interface McpOAuthClientListing {
   clientId: string;
   scopes: string[];
   clientSecretConfigured: boolean;
+  /** signs in with a code instead of a return to `redirectUri` */
+  device?: true;
   redirectUri: string;
 }
 /** managedBy: the enrolled organisation has not approved this server, so it
@@ -53,7 +55,7 @@ const listing: z.ZodType<McpServerListing> = z.union([
     headerKeys: z.array(z.string()),
     enabled: z.boolean(),
     auth: z.enum(["signed-in", "needs-sign-in"]).optional(),
-    oauth: z.object({ clientId: z.string(), scopes: z.array(z.string()), clientSecretConfigured: z.boolean(), redirectUri: z.string() }).optional(),
+    oauth: z.object({ clientId: z.string(), scopes: z.array(z.string()), clientSecretConfigured: z.boolean(), device: z.literal(true).optional(), redirectUri: z.string() }).optional(),
     managedBy: z.string().optional(),
     newBots: z.boolean().optional(),
   }),
