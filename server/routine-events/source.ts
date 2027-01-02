@@ -77,10 +77,15 @@ export interface EventSource {
    * looked at every few minutes. */
   arrives(start: AppStart): boolean;
   /** Begins to watch, and gives everything that is there already: none of it
-   * starts anything, except at its time what is still ahead. Asked twice for the same watch, it does nothing new. */
-  begin(watch: Watch, signal: AbortSignal): Promise<Look>;
-  /** Asked for a watch it does not have, it does nothing. */
-  stop(watch: Watch, signal: AbortSignal): Promise<void>;
+   * starts anything, except at its time what is still ahead. Asked twice for the same watch, it does nothing new.
+   * `watch.bookmark` is what it gave before, if it was watched until now. It
+   * is there to undo things by, not to look since then: what is there, is seen.
+   * With `note` it can keep a bookmark before it changes something in the app,
+   * so that `stop` can undo it even when Hattera ends before this answers. */
+  begin(watch: Watch & { bookmark?: string }, signal: AbortSignal, note?: (bookmark: string) => void): Promise<Look>;
+  /** Asked for a watch it does not have, it does nothing. With the bookmark
+   * it gave, when there is one: Hattera may have been started again since. */
+  stop(watch: Watch & { bookmark?: string }, signal: AbortSignal): Promise<void>;
   /** What is new since the bookmark. It may tell again what it told before. */
   catchUp(watch: Watch, bookmark: string | undefined, signal: AbortSignal): Promise<Look>;
   /** What is wrong with a watch whose events arrive by themselves, or null. For
@@ -95,6 +100,10 @@ export interface EventSource {
   again?(watch: Watch, event: { key: string; at: number }, signal: AbortSignal): Promise<FoundEvent | null>;
   /** Called once, before anything else. */
   listen?(listener: SourceListener): void;
+  /** Called at every round, a few times a minute, whatever is watched. */
+  round?(): void;
+  /** Hattera stands still or stops: no more lines. The next catchUp opens them. */
+  close?(): void;
 }
 
 export const sourceOf = <T extends Pick<EventSource, "id">>(sources: readonly T[], start: Pick<AppStart, "connection">): T | undefined =>
