@@ -37,11 +37,11 @@ export function bedrockConverseBody(body: Record<string, any>): Record<string, u
 }
 
 /** Uses only the key and endpoint passed by this instance; redirects never carry credentials. */
-export const bedrockConverseFetch: typeof fetch = async (address, options) => {
+export const bedrockFetch = (send: typeof fetch): typeof fetch => async (address, options) => {
   const url = new URL(String(address));
   const body = JSON.parse(String(options?.body));
   url.pathname = `/model/${encodeURIComponent(body.model)}/converse`;
-  const response = await fetch(url, { ...options, body: JSON.stringify(bedrockConverseBody(body)), redirect: "error" });
+  const response = await send(url, { ...options, body: JSON.stringify(bedrockConverseBody(body)), redirect: "error" });
   const headers = new Headers();
   for (const [key, value] of response.headers) if (key.startsWith("x-ratelimit-") || key === "retry-after") headers.set(key, value);
   const json = await response.json() as { message?: unknown; output?: { message?: { content?: unknown } };
@@ -56,3 +56,5 @@ export const bedrockConverseFetch: typeof fetch = async (address, options) => {
     finish_reason: json.stopReason === "tool_use" ? "tool_calls" : json.stopReason === "max_tokens" ? "length" : "stop",
   }], ...(json.usage ? { usage: { prompt_tokens: json.usage.inputTokens, completion_tokens: json.usage.outputTokens } } : {}) }, { headers });
 };
+
+export const bedrockConverseFetch = bedrockFetch((address, options) => fetch(address, options));

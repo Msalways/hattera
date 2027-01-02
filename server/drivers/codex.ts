@@ -24,6 +24,7 @@ import { laterStartup, openStartupModelCatalog, writeStartupModelCache } from ".
 import { hostedWorkspaceConfigured } from "../enterprise.ts";
 import { cloudHomeConfigured } from "../cloud-home.ts";
 import { serverVersion } from "../environment.ts";
+import { CODEX_API_KEY_ENV } from "../../shared/codex-api-key.ts";
 import { ChatGptPlanAuthController } from "./chatgpt-plan-auth.ts";
 import { describeSpawnFailure, execCli, killCliTree, probeTimedOut, spawnCli } from "../procs.ts";
 import { isHarnessOwnedMcpEnvName } from "../mcp-registry.ts";
@@ -169,19 +170,20 @@ async function codexReleaseUpdate(version: string, cli: string): Promise<Provide
 export interface CodexConfig {
   cli: string;
   fullAuto: boolean;
-  authMode?: "chatgpt-plan" | "browser-cli";
+  authMode?: "chatgpt-plan" | "browser-cli" | "api-key";
   /** Ephemeral Company routing, supplied by the trusted desktop parent. */
   managed?: { url: string; models: string[] };
 }
 
 function decodeConfig(raw: unknown): CodexConfig {
   const o = (raw ?? {}) as Record<string, unknown>;
-  if (o.authMode !== undefined && o.authMode !== "chatgpt-plan" && o.authMode !== "browser-cli") throw new Error("Unknown Codex sign-in mode.");
+  const authMode = o.authMode === "chatgpt-plan" || o.authMode === "browser-cli" || o.authMode === "api-key" ? o.authMode : undefined;
+  if (o.authMode !== undefined && !authMode) throw new Error("Unknown Codex sign-in mode.");
   if (o.authMode && o.managed) throw new Error("ChatGPT sign-in and Company billing cannot be combined.");
   return {
     cli: typeof o.cli === "string" ? o.cli : "codex",
     fullAuto: o.fullAuto === true,
-    ...(o.authMode === "chatgpt-plan" || o.authMode === "browser-cli" ? { authMode: o.authMode } : {}),
+    ...(authMode ? { authMode } : {}),
     ...(o.managed && typeof o.managed === "object" ? { managed: decodeManagedCodex(o.managed) } : {}),
   };
 }
@@ -217,6 +219,22 @@ export function chatgptPlanCodexArgs(): string[] {
     // replace the lower layers' list and drop their filters.
   ];
 }
+
+/** Codex on the OpenAI key saved in Settings, billed per use. The key stays in
+ * the environment, and no ChatGPT login is read or written. */
+export function codexApiKeyArgs(): string[] {
+  return [
+    "-c", 'model_provider="openai_api_key"',
+    "-c", 'model_providers.openai_api_key.name="OpenAI API"',
+    "-c", 'model_providers.openai_api_key.base_url="https://api.openai.com/v1"',
+    "-c", `model_providers.openai_api_key.env_key="${CODEX_API_KEY_ENV}"`,
+    "-c", 'model_providers.openai_api_key.wire_api="responses"',
+    "-c", "model_providers.openai_api_key.requires_openai_auth=false",
+    "-c", 'cli_auth_credentials_store="ephemeral"',
+    "-c", "shell_environment_policy.ignore_default_excludes=false",
+  ];
+}
+const NO_OPENAI_KEY = "No API key. Save an OpenAI API key in Settings → API keys.";
 
 function decodeManagedCodex(raw: object): NonNullable<CodexConfig["managed"]> {
   const value = raw as { url?: unknown; models?: unknown };
@@ -1044,6 +1062,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   async create(input: DriverCreateInput<CodexConfig>): Promise<ProviderInstance> {
     const { instanceId, config } = input;
     const plan = config.authMode === "chatgpt-plan";
+    const keyed = config.authMode === "api-key";
+    /** The credential a route of Hattera's own puts in the environment. */
+    const routeSecrets = plan ? ["OPENMAUSBOT_CHATGPT_TOKEN"] : keyed ? [CODEX_API_KEY_ENV] : [];
+    const routeArgs = (env: Record<string, string | undefined>, model: string | null | undefined) => plan ? chatgptPlanCodexArgs()
+      : keyed ? codexApiKeyArgs() : config.managed ? managedCodexArgs(config.managed) : codexLocalProviderArgs(env, model);
+    const routeSelection = (model: string | undefined) => config.managed ? { model, modelProvider: "openmaus_company" }
+      : plan ? { model, modelProvider: "openai_chatgpt_plan" }
+      : keyed ? { model, modelProvider: "openai_api_key" } : decodeCodexSelection(model);
     const planUnavailable = plan && (hostedWorkspaceConfigured() || cloudHomeConfigured())
       ? "ChatGPT plan sign-in for hosted Pro requires OpenAI's hosted-app approval. Use a Company model or API key until that integration is approved; the local desktop flow cannot be used here."
       : undefined;
@@ -1064,6 +1090,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       stripWorkspaceCredentialEnv(env);
       delete env.OPENMAUSBOT_CHATGPT_TOKEN;
       if (plan) env.CODEX_HOME = join(planDirectory, "codex");
+      // Never another engine's: only the key saved for this entry.
+      delete env[CODEX_API_KEY_ENV];
+      if (keyed) {
+        // A home of its own: the person's ChatGPT login and their own model
+        // providers have no part in a turn billed to the key.
+        env.CODEX_HOME = join(DATA_DIR, "providers", "codex-api-key", createHash("sha256").update(instanceId).digest("hex"));
+        mkdirSync(env.CODEX_HOME, { recursive: true, mode: 0o700 });
+        if (input.environment[CODEX_API_KEY_ENV]) env[CODEX_API_KEY_ENV] = input.environment[CODEX_API_KEY_ENV];
+      }
       return env;
     };
     const catalogEnv = childEnv();
@@ -1092,7 +1127,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       } else {
         try {
           const resolved = await readCodexModelCatalog(catalogEnv, fetch, config.cli);
-          if (resolved.options.length) models = resolved;
+          // A local model is its own provider, which this entry never uses.
+          const options = keyed ? resolved.options.filter((option) => decodeCodexSelection(option.id).modelProvider === OFFICIAL_CODEX_PROVIDER) : resolved.options;
+          if (options.length) models = { ...resolved, options };
         } catch {
           // Keep the last usable catalog when a local provider is down.
         }
@@ -1125,7 +1162,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     // that succeeds, a new sign-in and sign-out clear it. Only a stored
     // ChatGPT login is marked: an API-key login (`codex login --with-api-key`)
     // cannot be fixed by the ChatGPT sign-in Settings offers.
-    const ownLogin = !plan && !config.managed;
+    const ownLogin = !plan && !keyed && !config.managed;
     // No model means the catalog's default, which is provider-qualified when
     // config.toml picks another provider.
     const onOfficialProvider = (model: string | undefined) =>
@@ -1184,7 +1221,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
 
     const PLAN_MODEL_UNAVAILABLE = "This model is not available to the selected ChatGPT plan. Refresh models and choose a listed model; API billing will not be used.";
     /** A Company turn or review needs an approved model and its credentials. */
-    const assertCompanyReady = (model: string | undefined) => {
+    const assertRouteReady = (model: string | undefined) => {
+      if (keyed && !input.environment[CODEX_API_KEY_ENV]) throw new Error(NO_OPENAI_KEY);
       if (!config.managed) return;
       // One blanket refusal hides which prerequisite broke; name it so the
       // person can fix the actual gap instead of reconnecting blind.
@@ -1222,7 +1260,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         mkdirSync(join(planDirectory, "codex"), { recursive: true, mode: 0o700 });
       }
-      assertCompanyReady(turn.model);
+      assertRouteReady(turn.model);
       // One driver instance serves many threads. Interrupt state belongs to
       // this turn so activity elsewhere cannot cancel or revive its retry.
       let stopRequested = false;
@@ -1278,7 +1316,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // `mcp_servers` has no other: a tool selection, or a confined turn (which
         // has each connection whole when the bot has no selection).
         const gated = turn.toolScope !== undefined || turn.guestConfined === true;
-        const appServerArgs = ["app-server", ...(plan ? chatgptPlanCodexArgs() : config.managed ? managedCodexArgs(config.managed) : codexLocalProviderArgs(env, turn.model)), ...codexToolSurfaceArgs(),
+        const appServerArgs = ["app-server", ...routeArgs(env, turn.model), ...codexToolSurfaceArgs(),
           // Native snapshots can restore inherited variables after the shell
           // policy has filtered them. Scoped MCP gate settings must stay private.
           // Codex asks the model after a second, with or without the tools of
@@ -2331,7 +2369,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             throw new Error(`Codex could not disable inherited shell snapshots. No prompt was sent.${why}`);
           }
         }
-        if (privateEnv.length || plan) {
+        if (privateEnv.length || routeSecrets.length) {
           // Extend the effective policy, never replace it, for both new and
           // resumed threads, so local, Company and ChatGPT turns keep the
           // person's own exclusions, and a plan turn adds its token's to
@@ -2341,7 +2379,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             throw new Error(`Codex could not confirm its shell environment policy. No prompt was sent.${why}`);
           }
           selectionConfig.config = { ...selectionConfig.config,
-            ...extendShellExclusions((rawPolicy ?? {}) as Record<string, unknown>, [...(plan ? ["OPENMAUSBOT_CHATGPT_TOKEN"] : []), ...privateEnv]) };
+            ...extendShellExclusions((rawPolicy ?? {}) as Record<string, unknown>, [...routeSecrets, ...privateEnv]) };
         }
         if (gated) {
           const listed = plainRecord(effectiveConfig)?.mcp_servers;
@@ -2421,11 +2459,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // Each turn launches a new app-server. Reassert current bot instructions
         // on start AND resume so Codex owns their lifetime through compaction.
         // Removed bot rules are cleared without dropping native configured rules.
-        const selection = config.managed
-          ? { model: turn.model, modelProvider: "openmaus_company" }
-          : config.authMode === "chatgpt-plan"
-            ? { model: turn.model, modelProvider: "openai_chatgpt_plan" }
-            : decodeCodexSelection(turn.model);
+        const selection = routeSelection(turn.model);
         const cursor = typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
         let startedModel: string | null = null;
         let resumedNativeThread = false;
@@ -2645,13 +2679,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       if (!model || !models.options.some((option) => option.id === model)) throw new Error(PLAN_MODEL_UNAVAILABLE);
       mkdirSync(join(planDirectory, "codex"), { recursive: true, mode: 0o700 });
     }
-    assertCompanyReady(model);
+    assertRouteReady(model);
     const env = childEnv();
     if (planToken) env.OPENMAUSBOT_CHATGPT_TOKEN = planToken;
-    const providerArgs = plan ? chatgptPlanCodexArgs() : config.managed ? managedCodexArgs(config.managed) : codexLocalProviderArgs(env, model);
-    const selection = config.managed
-      ? { model, modelProvider: "openmaus_company" }
-      : plan ? { model, modelProvider: "openai_chatgpt_plan" } : decodeCodexSelection(model);
+    const providerArgs = routeArgs(env, model);
+    const selection = routeSelection(model);
     const stop = new AbortController();
     const onAbort = () => stop.abort();
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -2662,7 +2694,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       env,
       model: selection.model || null,
       modelProvider: selection.modelProvider,
-      shellExclusions: plan ? ["OPENMAUSBOT_CHATGPT_TOKEN"] : [],
+      shellExclusions: routeSecrets,
     }, prompt, stop.signal, question ? {
       maxChars: PLAIN_TEXT_MAX_CHARS,
       ...(question.timeoutMs ? { timeoutMs: question.timeoutMs } : {}),
@@ -2696,6 +2728,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       : { reason: `\`${config.cli}\` CLI not found` }), ...(plan ? { chatgptPlan: true } : {}) };
     if (planAuth) return { state: "available", version, chatgptPlan: true, billing: "subscription", ...await planAuth.snapshot(), update: await codexReleaseUpdate(version, config.cli),
       ...(planWarning ? { warning: { title: "Check ChatGPT connection", message: planWarning } } : {}) };
+    // Never falls back to a login: without the key it is not set up.
+    if (keyed) return input.environment[CODEX_API_KEY_ENV]
+      ? { state: "available", version, authenticated: true, account: { method: "api-key" }, billing: "metered", update: await codexReleaseUpdate(version, config.cli) }
+      : { state: "unavailable", version, reason: NO_OPENAI_KEY };
     if (config.managed) return { state: "available", version, authenticated: Boolean(input.environment.OPENMAUSBOT_COMPANY_API_KEY && input.environment.CODEX_HOME), billing: "metered" };
     // null: the CLI said neither, or did not answer in time.
     // How the CLI says it is signed in decides how it is paid for: a ChatGPT
@@ -2739,7 +2775,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     },
     refreshModels,
     accountUsage: async () => {
-      if (planUnavailable || planSigningOut || disposed || config.managed || planAuth) return { metrics: [], source: "Codex account reporting is unavailable for this connection" };
+      if (planUnavailable || planSigningOut || disposed || config.managed || planAuth || keyed) return { metrics: [], source: "This connection does not report its allowance" };
       const env = childEnv();
       const result = await codexAccountRequests(config.cli, env, ["account/rateLimits/read", "account/usage/read"]);
       const limits = result?.["account/rateLimits/read"];
@@ -2752,6 +2788,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     ...(!plan ? { authenticationMethods: ["device-code", "browser-pkce"] as const } : {}),
     startAuthentication: async (method) => {
       if (planUnavailable) throw new Error(planUnavailable);
+      if (keyed) throw new Error(NO_OPENAI_KEY);
       if (planSigningOut || disposed) throw new Error("This account is being disconnected. Wait before signing in again.");
       if (planAuth) return planAuth.start();
       const selected = method === "browser-pkce" ? browserAuthentication : method === "device-code" ? deviceAuthentication : defaultAuthentication;

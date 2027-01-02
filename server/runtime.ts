@@ -7,7 +7,7 @@ import { BOOT_CLOUD_SECRETS } from "./cloud-secrets-boot.ts";
 import { delegatedThreadTitle } from "./delegation-title.ts";
 import { reportedTokens, type TokenUsage } from "../shared/token-usage.ts";
 import { postgresRuntime } from "./postgres-runtime.ts";
-import { configureProviderAccount, providerAccountInput } from "./provider-account-setup.ts";
+import { configureProviderAccess, configureProviderAccount, providerAccessInput, providerAccountInput } from "./provider-account-setup.ts";
 import { openPostgresSessions } from "./postgres-sessions.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -21266,6 +21266,10 @@ async function describeInstances() {
     // Windows keeps what Antigravity's runtime unpacked whenever it is
     // stopped by force; its Settings card offers to clear that.
     if (instance.driverKind === "antigravityAgent" && process.platform === "win32") return { ...described, ...policy, freeUpSpace: true };
+    // Codex on the workspace OpenAI key has no account to sign in to either.
+    if (entry?.driver === "codex" && profileConfig(entry).authMode === "api-key") {
+      return { ...described, ...policy, authentication: undefined, install: { ...instance.install, signInCommand: undefined } };
+    }
     if (entry?.driver !== "claudeAgent") return { ...described, ...policy };
     // Claude on the workspace API key has no account to sign in to.
     if (instance.instanceId === CLAUDE_API_INSTANCE || entry && profileConfig(entry).requireApiKey === true) {
@@ -31308,7 +31312,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (activeGroupTurnForBot(bot.id) || (bot.busy && busyTasks.length === 0)) selections.push(bot.modelSelection);
       return selections;
     });
-    const providerAccount = /^\/api\/instances\/([\w.-]+)\/account$/.exec(path);
+    const providerAccount = /^\/api\/instances\/([\w.-]+)\/(account|access)$/.exec(path);
     const runtimeRemovalAction = /^\/api\/instances\/([\w.-]+)\/(uninstall|restore-runtime)$/.exec(path);
     if (method === "POST" && runtimeRemovalAction) {
       if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return json(res, 415, { error: "content-type must be application/json" });
@@ -31354,8 +31358,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
     if (method === "POST" && providerAccount) {
       if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return json(res, 415, { error: "content-type must be application/json" });
-      const parsed = providerAccountInput.safeParse(await readBody(req, 16_384));
-      if (!parsed.success) return json(res, 400, { error: "Enter a valid API key and the provider's required model, URL or AWS region." });
+      const access = providerAccount[2] === "access";
+      const body = await readBody(req, 16_384);
+      const parsed = access ? providerAccessInput.safeParse(body) : providerAccountInput.safeParse(body);
+      if (!parsed.success) return json(res, 400, { error: access ? "Check the fields: one of them is not valid." : "Enter a valid API key and the provider's required model, URL or AWS region." });
       const instanceId = providerAccount[1];
       await providerAuthSessions.refresh([instanceId]);
       if (providerConfigBusy || providerAuthSessions.isActive(instanceId)) return json(res, 409, { error: "Finish or cancel the account operation already in progress before changing this provider." });
@@ -31367,7 +31373,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       res.setHeader("cache-control", "no-store");
       try {
         // Setup must resolve the same private native home as the running adapter.
-        instances[instanceId] = configureProviderAccount(instanceId, instances[instanceId], parsed.data, providerConfigs()[instanceId]?.environment);
+        instances[instanceId] = access ? configureProviderAccess(instances[instanceId], parsed.data)
+          : configureProviderAccount(instanceId, instances[instanceId], parsed.data, providerConfigs()[instanceId]?.environment);
         await persistProviderInstance(instanceId, instances);
         return json(res, 200, { instances: await describeInstances() });
       } catch (error) {

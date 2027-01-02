@@ -296,6 +296,17 @@ export function claudeResultError(frame: { errors?: unknown; result?: unknown; s
   return `Claude ended the turn with an error (${String(frame.subtype ?? frame.terminal_reason ?? "unknown")}).`;
 }
 
+const CLAUDE_CLOUD_SWITCHES = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"] as const;
+
+/** An account set up with a token or a company's cloud (provider-access.ts)
+ * runs on that alone. A token saved beside an address of its own is not one:
+ * a subscription token is never sent to another host. */
+function savedClaudeAccess(instanceEnvironment: NodeJS.ProcessEnv): "token" | "cloud" | null {
+  if (instanceEnvironment.ANTHROPIC_BASE_URL) return null;
+  if (CLAUDE_CLOUD_SWITCHES.some((key) => instanceEnvironment[key])) return "cloud";
+  return instanceEnvironment.CLAUDE_CODE_OAUTH_TOKEN ? "token" : null;
+}
+
 /** The CLI environment shared by auth probes and real turns.
  *
  * Subscription users can be billed pay-as-you-go if an inherited API key
@@ -310,11 +321,15 @@ export function claudeEnvironment(
   instanceEnvironment: NodeJS.ProcessEnv = {},
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...source, PATH: augmentedPath(), NPM_CONFIG_LOGLEVEL: "error" };
+  const access = savedClaudeAccess(instanceEnvironment);
+  if (access) for (const key of CLAUDE_ACCOUNT_ENV_KEYS) if (!instanceEnvironment[key]) delete env[key];
   if (configDir?.trim()) {
     env.CLAUDE_CONFIG_DIR = resolveClaudeConfigDir(configDir, env);
     for (const key of CLAUDE_ACCOUNT_ENV_KEYS) {
       // Explicit custom endpoint settings still work; subscription OAuth
-      // always belongs to this account's CLI-managed login, never its parent.
+      // belongs to this account's CLI-managed login or the token saved for
+      // it, never its parent.
+      if (key === "CLAUDE_CODE_OAUTH_TOKEN" && access === "token") continue;
       if (key.startsWith("CLAUDE_CODE_OAUTH_") || key.endsWith("_FILE_DESCRIPTOR") || !Object.hasOwn(instanceEnvironment, key)) {
         delete env[key];
       }
@@ -3268,7 +3283,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // claudeEnvironment strips ANTHROPIC_API_KEY, so turns run on the
       // CLI's own login. On a plan (Pro/Max) the cost it reports is what the
       // call WOULD bill, not a charge; `auth` says when it is one.
-      return { state: "available", version, ...auth, ...(update ? { update } : {}), ...(warning ? { warning } : {}) };
+      // A company's cloud bills per use, whatever the CLI calls that login.
+      const cloud = savedClaudeAccess(input.environment) === "cloud" ? { billing: "metered" as const } : {};
+      return { state: "available", version, ...auth, ...cloud, ...(update ? { update } : {}), ...(warning ? { warning } : {}) };
     };
 
     /** One-shot Claude call with the prompt on stdin, never argv. Approval

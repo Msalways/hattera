@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { InstanceConfig } from "./contracts.ts";
 import { PROVIDER_KEY_ENV, providerAccountForm, type ProviderAccountForm } from "../shared/provider-account-setup.ts";
+import { PROVIDER_ACCESS, providerAccessRoute, type ProviderAccessState } from "../shared/provider-access.ts";
 
 /** This list describes account isolation, not login or quota support. */
 export const PROFILE_DRIVERS = new Set([
@@ -24,9 +25,24 @@ export function profileAccountForm(id: string, entry: InstanceConfig): ProviderA
   return providerAccountForm(entry.driver, id);
 }
 
+/** Which of its engine's other ways in this account is set up with; nothing
+ * for an account that has none (an API-key entry, a managed one). */
+export function publicAccountAccess(entry: InstanceConfig): ProviderAccessState | undefined {
+  const raw = profileConfig(entry);
+  if (!PROVIDER_ACCESS[entry.driver] || raw.requireApiKey || raw.managed) return undefined;
+  const route = providerAccessRoute(entry.driver, entry.environment);
+  const values: ProviderAccessState["values"] = {};
+  for (const field of route?.fields ?? []) {
+    const value = entry.environment?.[field.env];
+    if (!field.secret && value) values[field.id] = value;
+  }
+  return { route: route?.id ?? null, values };
+}
+
 export function publicAccountSetup(id: string, entry: InstanceConfig) {
+  const access = publicAccountAccess(entry);
   const form = profileAccountForm(id, entry);
-  if (!form) return undefined;
+  if (!form) return access && { access };
   const raw = profileConfig(entry);
   let url: string | undefined;
   try {
@@ -34,7 +50,7 @@ export function publicAccountSetup(id: string, entry: InstanceConfig) {
     if (!parsed.username && !parsed.password && !parsed.search && !parsed.hash) url = parsed.href;
   } catch { /* Missing or credential-bearing routes are never echoed. */ }
   const region = form === "bedrock" ? /^https:\/\/bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com\/?$/.exec(url ?? "")?.[1] : undefined;
-  return { form, ...(typeof raw.model === "string" ? { model: raw.model } : {}), ...(url ? { url } : {}), ...(region ? { region } : {}) };
+  return { form, ...(access ? { access } : {}), ...(form === "bedrock" && raw.awsSignIn ? { awsSignIn: true, ...(typeof raw.awsProfile === "string" ? { awsProfile: raw.awsProfile } : {}) } : {}), ...(typeof raw.model === "string" ? { model: raw.model } : {}), ...(url ? { url } : {}), ...(region ? { region } : {}) };
 }
 
 /** Generate a new identity. Never clone keys, login files, custom headers, or

@@ -466,6 +466,8 @@ export interface AcpSupport {
    * (ProviderInstance.usesOwnSignIn). Default: every model but one served on
    * this computer. */
   usesOwnSignIn?(model: string, env: Record<string, string | undefined>): boolean;
+  /** How this account is paid for, where its own setup says so. */
+  billing?(env: Record<string, string | undefined>): ProviderSnapshot["billing"];
   /** This authenticate method opens a browser sign-in when the agent has no
    * working login. It is sent only once a login was read, never to get one. */
   startsSignIn?(methodId: string): boolean;
@@ -2640,7 +2642,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         installed = parseVersionTriple(probe.version ?? "");
         if (!probe.version) return { state: "unavailable", reason: probe.reason, ...(probe.timedOut ? { unconfirmed: "no-answer" as const } : {}) };
         const reading = await readSignIn(env, config);
-        return { state: "available", version: probe.version, authenticated: reading === true, ...(reading === null ? { unconfirmed: "no-answer" as const } : {}) };
+        const billing = support.billing?.(env);
+        return { state: "available", version: probe.version, authenticated: reading === true, ...(billing ? { billing } : {}), ...(reading === null ? { unconfirmed: "no-answer" as const } : {}) };
       };
 
       /** Memory upkeep's one-shot call on this engine's own provider: a

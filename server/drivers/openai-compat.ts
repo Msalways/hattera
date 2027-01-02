@@ -3,7 +3,8 @@
 import type { ModelCatalog, ProviderDriver } from "../contracts.ts";
 import { observedModelSchema, ownerModelSchema, providerAuthSchema, type ObservedModel, type OwnerModel, type ProviderAuth } from "../../shared/custom-provider.ts";
 import { anthropicBaseUrl, anthropicMaxTokens, anthropicMessagesFetch, ANTHROPIC_VERSION } from "./anthropic-messages.ts";
-import { bedrockConverseFetch } from "./bedrock-converse.ts";
+import { awsSignedFetch, awsSignIn } from "../aws-sign-in.ts";
+import { bedrockConverseFetch, bedrockFetch } from "./bedrock-converse.ts";
 import { assertImageTransport } from "./chat-images.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
 import { withCatalogVendor } from "./catalog-vendor.ts";
@@ -56,6 +57,9 @@ export interface OpenAICompatConfig {
   apiKeyEnv: string;
   /** "openai": seed and filter the catalog for OpenAI's own API. */
   catalog?: "openai" | "bedrock";
+  /** Bedrock with the AWS sign-in of this computer, in place of a key. */
+  awsSignIn?: boolean;
+  awsProfile?: string;
   key?: string;
   model?: string;
   provider?: string;
@@ -157,6 +161,7 @@ function decodeConfig(raw: unknown): OpenAICompatConfig {
       ? config.apiKeyEnv
       : DEFAULT_KEY_ENV,
     ...(config.catalog === "openai" || config.catalog === "bedrock" ? { catalog: config.catalog } : {}),
+    ...(config.catalog === "bedrock" && config.awsSignIn === true ? { awsSignIn: true, ...(typeof config.awsProfile === "string" && config.awsProfile ? { awsProfile: config.awsProfile } : {}) } : {}),
     key: typeof config.key === "string" && config.key ? config.key : undefined,
     model: typeof config.model === "string" && config.model
       ? config.model
@@ -226,7 +231,8 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       "";
     // The default key and the built-in providers' keys are saved in
     // Settings → API keys; any other variable is configured where it was written.
-    const missingKey = config.catalog === "bedrock" ? "Configure a Bedrock API key, AWS region and model ID in this provider's setup."
+    const awsRegion = config.awsSignIn ? /^https:\/\/bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com$/.exec(config.url)?.[1] : undefined;
+    const missingKey = config.catalog === "bedrock" ? "Configure a Bedrock API key or your AWS sign-in, AWS region and model ID in this provider's setup."
       : !ownKeyVariable || OWN_KEY_ENVS.has(config.apiKeyEnv)
       ? "No API key — open Settings → API keys."
       : `no API key — set ${config.apiKeyEnv} or add it to the instance config`;
@@ -338,9 +344,11 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     return createOpenAIChatRuntime({
       input,
       driverKind: DRIVER_KIND,
-      apiKey: config.catalog === "bedrock" && !config.model ? "" : apiKey,
+      apiKey: config.catalog === "bedrock" && (!config.model || awsRegion) ? "" : apiKey,
+      ...(awsRegion && config.model ? { keyless: true, headers: {} } : {}),
       apiUrl,
-      ...(config.catalog === "bedrock" ? { fetch: bedrockConverseFetch } : anthropic ? { fetch: anthropicMessagesFetch(transport, outputCaps) } : own ? { fetch: transport } : {}),
+      ...(awsRegion ? { fetch: bedrockFetch(awsSignedFetch({ region: awsRegion, service: "bedrock" }, awsSignIn(awsRegion, config.awsProfile))) }
+        : config.catalog === "bedrock" ? { fetch: bedrockConverseFetch } : anthropic ? { fetch: anthropicMessagesFetch(transport, outputCaps) } : own ? { fetch: transport } : {}),
       ...(own ? {
         headers: requestHeaders,
         keyless: true,
