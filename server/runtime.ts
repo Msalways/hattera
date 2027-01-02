@@ -610,6 +610,7 @@ import {
   loadBundledSkills,
   loadUserSkills,
   mergeSkills,
+  offeredSkillNames,
   readLibrarySkillFile,
   readSkillLibraryIndex,
   renderSkillInstructions,
@@ -2540,7 +2541,22 @@ const availableSkills = () => mergeSkills(bundledSkills, loadUserSkills(join(DAT
 // helpers reduce exactly to today's per-bot calls; assignments recorded on
 // bot records stay inert until it is on.
 const listBotSkills = (bot: BotRecord) =>
-  skillsLibraryEnabled(cfg) ? resolveBotSkills(bot.id, bot.assignedSkills) : listSkills(bot.id);
+  skillsLibraryEnabled(cfg) ? resolveBotSkills(bot.id, librarySkillsFor(bot)) : listSkills(bot.id);
+/** The library skills a bot has: those assigned to it, and those offered to
+ * every bot or to whoever works in this conversation's folder. Undefined
+ * while the library is off. The stored bot is read, so an assignment made
+ * while a turn was being set up still reaches it. */
+function librarySkillsFor(bot: Pick<BotRecord, "id" | "assignedSkills" | "cwd">, threadId?: string): string[] | undefined {
+  if (!skillsLibraryEnabled(cfg)) return undefined;
+  const stored = store.bot(bot.id) ?? bot;
+  const spine = currentRoutingSpine();
+  const project = spine ? conversationProjectIn(spine, bot.id, threadId) : null;
+  const folders = [
+    threadId === undefined ? undefined : store.taskByThread(bot.id, threadId)?.cwd, stored.cwd,
+    ...(project ? spine!.projects.get(project)?.components.map((component) => component.path) ?? [] : []),
+  ].filter((folder): folder is string => typeof folder === "string" && folder !== "");
+  return [...new Set([...(stored.assignedSkills ?? []), ...offeredSkillNames(folders)])];
+}
 const readBotSkillFile = (bot: BotRecord, name: string): string | null => {
   const own = readSkillFile(bot.id, name);
   if (own !== null || !skillsLibraryEnabled(cfg)) return own;
@@ -2549,8 +2565,8 @@ const readBotSkillFile = (bot: BotRecord, name: string): string | null => {
   // broken private file stays unreadable instead of exporting another
   // bot's library instructions under this bot's name.
   if (listSkills(bot.id).some((skill) => skill.name === name)) return null;
-  // The library fallback is by assignment only, never by name alone.
-  if (!bot.assignedSkills?.includes(name)) return null;
+  // The library fallback is by assignment or offer only, never by name alone.
+  if (!librarySkillsFor(bot)?.includes(name)) return null;
   return readLibrarySkillFile(name);
 };
 
@@ -5246,7 +5262,7 @@ function previewSystemPrompt(bot: BotRecord) {
       "team-memory": teamMemoryPrompt(bot.section),
       availability: teammateAvailabilityPrompt(agentsMounted && coordination ? peers : []),
       memory: memorySystemPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }),
-      skills: privateWorkspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? bot.assignedSkills : undefined) : "",
+      skills: privateWorkspace ? skillsSystemPrompt(bot.id, librarySkillsFor(bot)) : "",
     },
   });
   const totalBytes = built.sections.reduce((n, s) => n + s.bytes, 0) + built.tools.bytes;
@@ -14582,7 +14598,7 @@ async function startTurn(
       // the skills index rides the prompt: an engine without workspace files
       // never sees the skill, so it keeps the person's literal text.
       const skillCommandText = supportsWorkspaceFiles(instance.driverKind) && !outsideText
-        ? expandSkillCommandTurnText(bot.id, providerText, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined)
+        ? expandSkillCommandTurnText(bot.id, providerText, librarySkillsFor(bot, threadId))
         : providerText;
       const setupText = agentsMounted && !outsideText ? expandSetupTurnText(skillCommandText) : skillCommandText;
       const userTurnText = promptWithReply(
@@ -15452,7 +15468,7 @@ async function startTurn(
           memory: memorySystemPrompt(bot.id, { managedWrites: Boolean(integrations.agents), fileTools: worksInWorkspace, enabled: bot.memoryEnabled !== false }),
           // liveBot was captured before awaited setup work; an assignment PUT
           // in that window must still reach this turn's prompt.
-          skills: privateWorkspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined) : "",
+          skills: privateWorkspace ? skillsSystemPrompt(bot.id, librarySkillsFor(bot, threadId)) : "",
           "skill-instructions": skillInstructions,
           playbooks: packagePlaybooks,
           mentions: boundedCoordination && tagged.length ? `The user named these existing teammates: ${tagged.map(b => `${peerName(b.name)} (${b.id})`).join(", ")}. Use coordinate_bots when their contribution is needed; do not substitute native helper agents for these bots.` : mentionPrompt(tagged),
@@ -18528,7 +18544,7 @@ async function runGroupMemberTurn(
       memory: roomMemory ? `\n${roomMemory.trim()}` : "",
       // readyBot was captured before awaited setup work; an assignment PUT in
       // that window must still reach this turn's prompt.
-      skills: workspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined) : "",
+      skills: workspace ? skillsSystemPrompt(bot.id, librarySkillsFor(bot, threadId)) : "",
       "skill-instructions": renderSkillInstructions(selectedSkills, { includeRoot: Boolean(workspace) }),
       playbooks: installedPlaybookInstructions(turnContext.skillInput ?? text, bot.playbooks),
     },
@@ -29134,7 +29150,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "GET") {
       if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
       if (skillsLibraryEnabled(cfg)) {
-        const { skills, library } = listBotSkillsWithOrigin(m[1]!, store.bot(m[1])!.assignedSkills);
+        const { skills, library } = listBotSkillsWithOrigin(m[1]!, librarySkillsFor(store.bot(m[1])!));
         return json(res, 200, {
           skills,
           library,
