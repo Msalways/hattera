@@ -565,6 +565,27 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(owner.calls.find((call) => call.method === "turn/start")?.params).not.toHaveProperty("environments");
   });
 
+  it("turns off Codex's helpers where Hattera's are there, and leaves servers, skills and the person's own roles", async () => {
+    mkdirSync(join(scratch, ".codex")); writeFileSync(join(scratch, ".codex/config.toml"), '[mcp_servers.own]\ncommand="x"\n');
+    await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex") } });
+    const dump = join(scratch, "dump.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    const off = ["features.multi_agent=false", "features.multi_agent_v2=false", "agents.enabled=false"];
+    const launched = async (env: Record<string, string>) => {
+      const threadId = `t-helpers-${Math.random()}`;
+      await instance.adapter.sendTurn({ threadId, text: "go", system: "You are Testy.", model: "gpt-5.6-sol", approvalMode: "ask", cwd: scratch,
+        integrations: { agents: { command: process.execPath, args: ["fixture-agents"], env } } });
+      await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId);
+      return (JSON.parse(readFileSync(dump, "utf8")) as { argv: string[] }).argv;
+    };
+    const argv = await launched({ OMB_ROUTING_SPINE: "1" });
+    expect(argv).toEqual(expect.arrayContaining(off));
+    expect(argv.filter((arg) => /skills|features\.(plugins|apps)=|mcp_servers\.own/.test(arg))).toEqual([]);
+    for (const one of off) expect(await launched({})).not.toContain(one);
+    writeFileSync(join(scratch, ".codex/config.toml"), '[agents.reviewer]\ndescription="x"\n');
+    for (const one of off) expect(await launched({ OMB_ROUTING_SPINE: "1" })).not.toContain(one);
+  });
+
   it("gives a turn on text from outside none of the person's own apps or servers", async () => {
     mkdirSync(join(scratch, ".codex")); writeFileSync(join(scratch, ".codex/config.toml"), '[mcp_servers.own]\ncommand="x"\n');
     await create({ environment: { HOME: scratch, CODEX_HOME: join(scratch, ".codex"), FAKE_CODEX_MCP_OVERRIDES: "1", FAKE_CODEX_MCP_CONFIG: JSON.stringify({ own: { command: "x" } }) } });
@@ -962,6 +983,26 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     const fourth = await send("split-4.json", "fourth", "Memory: moved to Toronto.", "codex-thread-1", true);
     expect(turnText(fourth)).toContain("Memory: moved to Toronto.");
     expect(turnText(fourth)).toContain("fourth");
+  });
+
+  it("sends only the sections that changed, and a section that came back to what it was", async () => {
+    await create({ mode: "resume" });
+    const send = async (jobs: string, cursor?: string) => {
+      const dump = join(scratch, `parts-${Math.random()}.json`);
+      process.env.FAKE_CODEX_DUMP = dump;
+      const parts = [{ id: "memory", label: "Memory", text: " Memory: likes quiet hours." }, { id: "jobs", label: "Jobs", text: ` Jobs: ${jobs}.` }];
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-parts", text: "go", system: "Stable rules.", systemStable: "Stable rules.",
+        systemVolatile: parts.map((part) => part.text).join(""), systemVolatileParts: parts, ...(cursor ? { resumeCursor: cursor } : {}) });
+      await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+      return JSON.parse(readFileSync(dump, "utf8")).calls.find((c: { method: string }) => c.method === "turn/start").params.input[0].text as string;
+    };
+    expect(await send("none")).toContain("likes quiet hours");
+    for (const jobs of ["one", "none"]) {
+      const text = await send(jobs, "codex-thread-1");
+      expect(text).toContain(`Jobs: ${jobs}.`);
+      expect(text).not.toContain("likes quiet hours");
+    }
+    expect(await send("none", "codex-thread-1")).toBe("go");
   });
 
   describe("the size of a conversation", () => {

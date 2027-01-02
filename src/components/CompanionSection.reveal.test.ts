@@ -11,6 +11,7 @@ vi.mock("react", async (original) => ({
   useEffect: (effect: EffectCallback) => { f.effects.push(effect); },
 }));
 vi.mock("../lib/phone-pairing", () => ({ revealPhonePairing: (root: unknown) => { if (!root) return false; f.revealed.push(root); return true; } }));
+vi.mock("../../shared/phone-ready", () => ({ PHONE_READY: true }));
 vi.mock("@/state/store", () => ({ useStore: () => ({ state: { config: {} } }) }));
 vi.mock("./PhoneSetupFlow", () => ({
   companionBridge: () => ({}),

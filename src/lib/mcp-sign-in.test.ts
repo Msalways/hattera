@@ -4,12 +4,12 @@ import { completeMcpSignIn, mcpSignInLink, runMcpSignIn } from "./mcp-sign-in";
 
 const waiting = { phase: "waiting", flowId: "11111111-2222-3333-4444-555555555555", authorizationUrl: "https://clerk.higgsfield.ai/oauth/authorize?client_id=x", expiresAt: "2026-09-30T12:00:00Z" };
 
-function stubApi(statuses: unknown[]) {
+function stubApi(statuses: unknown[], started: unknown = waiting) {
   const calls: Array<[string, string]> = [];
   const api = vi.fn(async (path: string, init?: { method?: string }) => {
     const method = init?.method ?? "GET";
     calls.push([method, path]);
-    if (method === "POST") return { auth: waiting };
+    if (method === "POST") return { auth: started };
     if (method === "DELETE") return { ok: true };
     const next = statuses.shift();
     if (next instanceof Error) throw next;
@@ -40,6 +40,15 @@ describe("runMcpSignIn", () => {
       ["GET", `/api/mcp/servers/hf/sign-in/${waiting.flowId}`],
       ["GET", `/api/mcp/servers/hf/sign-in/${waiting.flowId}`],
     ]);
+  });
+
+  it("does not open a page that asks for a code: the person has to see the code first", async () => {
+    const { api } = stubApi([{ ...waiting, phase: "succeeded", authorizationUrl: null }], { ...waiting, userCode: "WDJB-MJHT" });
+    const open = vi.fn(async () => {});
+    const onStarted = vi.fn();
+    expect((await runMcpSignIn("hf", { api, open, sleep: async () => {}, onStarted })).phase).toBe("succeeded");
+    expect(onStarted.mock.calls[0]![0]).toMatchObject({ userCode: "WDJB-MJHT", authorizationUrl: waiting.authorizationUrl });
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("refuses a sign-in page that is not https and cancels the flow", async () => {

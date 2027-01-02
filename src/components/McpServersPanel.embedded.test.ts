@@ -24,18 +24,18 @@ vi.mock("@/state/store", () => ({
 }));
 import { McpServersPanel } from "./McpServersPanel";
 
-function render(embedded: boolean, whopCard = false) {
+function render(embedded: boolean) {
   function Capture() {
     fixture.index = 0;
     fixture.counting = true;
-    try { return McpServersPanel({ embedded, whopCard }); } finally { fixture.counting = false; }
+    try { return McpServersPanel({ embedded }); } finally { fixture.counting = false; }
   }
   return renderToStaticMarkup(createElement(Capture));
 }
 
-/** useState order in McpServersPanel: the server whose sign-in is open, then its flow. */
-const SIGNING_IN = 7;
-const SIGN_IN_FLOW = 8;
+/** useState order in useMcpConnections, which the panel calls first: the server whose sign-in is open, then its flow. */
+const SIGNING_IN = 5;
+const SIGN_IN_FLOW = 6;
 
 beforeEach(() => {
   vi.stubGlobal("window", {});
@@ -68,32 +68,20 @@ describe("Your MCP servers inside the Apps pop-up", () => {
     expect(html).toContain("Add server");
   });
 
-  it("offers Whop setup with no API key form or forced installation", () => {
-    fixture.servers = [];
-    const html = render(true, true);
-    expect(html).toContain('data-app-tile="whop"');
-    expect(html).toContain('aria-label="Connect Whop"');
-    expect(html).toContain("no API key needed");
-    expect(html).toContain("admin access across businesses");
-    expect(html).not.toContain("<textarea");
-    expect(html).not.toContain("Your MCP servers");
-    expect(html).not.toContain("Paste config");
-  });
-
   it("recognizes an existing Whop URL under any name and exposes access and disconnect", () => {
     fixture.servers = [{ name: "business", type: "http", url: "https://mcp.whop.com/mcp", headerKeys: [], enabled: true, auth: "signed-in" }];
     const html = render(true);
-    expect(html).toContain('data-whop-server="business"');
+    expect(html).toContain('data-direct-app="whop"');
+    // the name its person gave it is the one they look for
+    expect(html).toContain(">business</span>");
     expect(html).toContain("Disconnect Whop");
     expect(html).toContain("Bot access");
-    expect(html).not.toContain("data-whop-setup");
   });
 
   it("does not brand an unrelated endpoint just because its name is whop", () => {
     fixture.servers = [{ name: "whop", type: "http", url: "https://unrelated.example/mcp", headerKeys: [], enabled: false }];
     const html = render(true);
-    expect(html).not.toContain("data-whop-setup");
-    expect(html).not.toContain("data-whop-server");
+    expect(html).not.toContain("data-direct-app");
   });
 
   it.each([true, false])("shows the paste step openly only when the browser cannot come back (pasteBack %s)", (pasteBack) => {
@@ -102,8 +90,9 @@ describe("Your MCP servers inside the Apps pop-up", () => {
       [SIGNING_IN]: "whop",
       [SIGN_IN_FLOW]: { phase: "waiting", flowId: "00000000-0000-4000-8000-000000000000", authorizationUrl: "https://whop.example/authorize", ...(pasteBack ? { pasteBack } : {}) },
     };
-    for (const html of [render(true, true), render(true)]) {
-      expect(html).toContain('id="mcp-callback-whop"');
+    for (const html of [render(true)]) {
+      const id = /<label[^>]* for="([^"]+)"/.exec(html)?.[1];
+      expect(html).toContain(`id="${id}" data-mcp-callback="whop"`);
       if (pasteBack) {
         expect(html).toContain("your browser shows a page that can&#x27;t load. Copy that page&#x27;s full address and paste it here.");
         expect(html).not.toContain("Signing in from another computer?");

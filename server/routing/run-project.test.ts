@@ -293,7 +293,7 @@ describe("the result card, the chain report and list_threads name the project re
     const work = { ...delegated(runs, ALPHA, { requester: { botId: LEAD, threadId: THREAD } }), workspaceId: "ws1", result };
     const chain = { id: work.id, workRunId: work.id, anchorRunId: work.id, state: "passed", risk: "normal", round: 1, rounds: 1, sampled: false, endReason: "approved" } as unknown as ReviewChain;
     const first = leadReport(work, { result }, { tokens: { input: 1, output: 1 }, durationMs: 1, project: line(work) });
-    const end = chainReport(chain, { get: () => work, reviewedByAnother: () => true, changedChecks: () => null }, [], [], null, line);
+    const end = chainReport(chain, { get: () => work, reviewedByAnother: () => true, changedChecks: () => null, leadJudges: () => null }, [], [], null, line);
     for (const said of ["SUMMARY", "ARTIFACT", "QUESTION", "SPLIT", "GOAL", "BRANCH", work.id, line(work), "model: ", "the worker ended without submit_result"]) {
       expect(first).toContain(said);
       expect(end).toContain(said);
@@ -307,7 +307,7 @@ describe("the result card, the chain report and list_threads name the project re
     delegated(runs, BETA);
     const chain = { id: work.id, workRunId: work.id, anchorRunId: work.id, state: "passed", risk: "normal", round: 0, rounds: 2, sampled: false, endReason: "passed" } as unknown as ReviewChain;
     const lead = { ...work, requester: { botId: LEAD, threadId: THREAD } };
-    const report = chainReport(chain, { get: () => lead, reviewedByAnother: () => false, changedChecks: () => null }, [], [], null, requesterProjectLine(runs, projects));
+    const report = chainReport(chain, { get: () => lead, reviewedByAnother: () => false, changedChecks: () => null, leadJudges: () => null }, [], [], null, requesterProjectLine(runs, projects));
     expect(report.split("\n")[1]).toBe("project: alpha (another project)");
   });
 

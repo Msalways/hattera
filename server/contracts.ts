@@ -112,6 +112,9 @@ export type InstanceConfigMap = Record<InstanceId, InstanceConfig>;
  * no action. */
 export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavailable";
 
+/** One section of the part of the instructions that changes mid-conversation. */
+export interface VolatilePart { id: string; label: string; text: string }
+
 // ── adapter contract (upstream ProviderAdapterShape, promise-flavored) ──
 // The conversation runtime every provider is flattened into. streamEvents
 // becomes onEvent(listener) → unsubscribe; sessions start implicitly on
@@ -200,6 +203,10 @@ export interface SendTurnInput {
    * prefix stays byte-identical. */
   systemStable?: string;
   systemVolatile?: string;
+  /** The sections `systemVolatile` is made of, in order. With them a driver
+   * tells a conversation only what changed since it was last told
+   * (drivers/prompt-split.ts changedParts). Without them it gets the half whole. */
+  systemVolatileParts?: readonly VolatilePart[];
   /** True when this turn's user message tags teammates: the mentions part of
    * systemVolatile describes this turn even when its text is unchanged from
    * the previous turn, so digest-based delivery must not suppress the note. */

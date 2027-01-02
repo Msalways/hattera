@@ -755,7 +755,7 @@ describe("OpenAICompatDriver", () => {
       });
       const recorder = recordEvents(inst.adapter);
       let turns = 0;
-      const send = async (input: { text: string; volatile: string; transcript: Array<{ role: "user" | "assistant"; text: string }>; threadId?: string; mentionTurn?: boolean; recalled?: string }) => {
+      const send = async (input: { text: string; volatile: string; transcript: Array<{ role: "user" | "assistant"; text: string }>; threadId?: string; mentionTurn?: boolean; recalled?: string; parts?: Array<{ id: string; label: string; text: string }> }) => {
         const threadId = input.threadId ?? "thread-replay";
         const settled = ++turns;
         await inst.adapter.sendTurn({
@@ -767,6 +767,7 @@ describe("OpenAICompatDriver", () => {
           transcript: input.transcript,
           ...(input.mentionTurn ? { mentionTurn: true } : {}),
           ...(input.recalled ? { recalled: input.recalled } : {}),
+          ...(input.parts ? { systemVolatileParts: input.parts } : {}),
         });
         await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId &&
           recorder.events.filter((x) => x.type === "turn.completed").length >= settled);
@@ -790,6 +791,24 @@ describe("OpenAICompatDriver", () => {
         { role: "assistant", content: "hi" },
         { role: "user", content: clock("01") + "next" },
       ]);
+      await done();
+    });
+
+    it("sends only the sections that changed, and all of them when the message that had them is no longer sent", async () => {
+      const { send, done } = await fixture();
+      const turn = (jobs: string, transcript: Array<{ role: "user" | "assistant"; text: string }>) => {
+        const parts = [{ id: "memory", label: "Memory", text: " Memory: likes quiet hours." }, { id: "jobs", label: "Jobs", text: ` Jobs: ${jobs}.` }];
+        return send({ text: "go", volatile: parts.map((part) => part.text).join(""), parts, transcript });
+      };
+      const said = [{ role: "user" as const, text: "go" }, { role: "assistant" as const, text: "hi" }];
+      await turn("none", []);
+      const second = await turn("one", said);
+      expect(second.at(-1).content).toContain("Jobs: one.");
+      expect(second.at(-1).content).not.toContain("likes quiet hours");
+      expect(JSON.stringify(second)).toContain("likes quiet hours");
+      // The conversation starts after the message that carried the memory.
+      const later = await turn("two", [{ role: "user", text: "another" }, { role: "assistant", text: "hi" }]);
+      expect(later.at(-1).content).toContain("likes quiet hours");
       await done();
     });
 

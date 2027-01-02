@@ -349,8 +349,11 @@ describe("a run that asked for a program's own choice", () => {
     const dataDir = upgraded({ "claude/default": "in_pool", "grok/grok-4.7": "in_pool" }, [["default", "claude-fable-5-2"], ["default", "claude-opus-5-6"]], { "claude/default": "premium" });
     const { spine, list } = start({ dataDir });
     list();
+    // Runs made in the same millisecond have no order of their own.
     ran(spine, "claude", "default", null);
+    await tick();
     ran(spine, "claude", "opus", "claude-fable-5-2");
+    await tick();
     ran(spine, "grok", "grok-4.7", "grok-4.7");
     const [first, second, silent, short, other] = spine.runs.list({});
     expect([first, second].map((run) => run!.requested.model)).toEqual(["default", "default"]);

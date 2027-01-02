@@ -21,7 +21,7 @@ import { outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
 import { notKnown } from "./model-identity.ts";
 import { workSoFar } from "./work-so-far.ts";
 import { routeRework } from "./rework-route.ts";
-import { briefBreaking, LINEAGE_MAX, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
+import { briefBreaking, LEAD_READS_MS, LINEAGE_MAX, OWNER_WAITS, poolNeedsOwner, REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
 import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable, type KnowledgeEnvelopeInput } from "./delegate-internal.ts";
 import { buildEnvelope, OWNER_RULES_HEADER } from "../knowledge/envelope.ts";
@@ -124,23 +124,27 @@ function decidedAt(spine: RoutingSpine, level: Level): string {
 let threads = 0;
 /** A delegated run of the lead's that runs and submits `submitted`, then
  * settles as the runtime settles it. */
-function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string; request?: DelegateRequest; previousRunId?: string; level?: Level } = {}) {
+function executor(spine: RoutingSpine, submitted: DelegatedResult, options: { risk?: RunRisk; wakeEach?: boolean; lead?: string; leadThread?: string; request?: DelegateRequest; previousRunId?: string; level?: Level; alsoBy?: string } = {}) {
   const threadId = `t-exec-${++threads}`;
   const run = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId, requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"],
     requester: { botId: options.lead ?? "lead", threadId: options.leadThread ?? "t-lead" }, request: { ...(options.request ?? REQUEST), ...(options.wakeEach ? { wake: "each" as const } : {}) },
     ...(options.risk ? { risk: options.risk } : {}), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}),
     ...(options.level ? { routeDecisionId: decidedAt(spine, options.level) } : {}) });
   starting(spine, threadId);
+  // As a run hands in: who made the work stands in its stamp, and is recorded
+  // only once its turn is over (commit-makers.ts).
+  const handed: DelegatedResult = submitted.workspace && submitted.workspace.purpose !== "review"
+    ? { ...submitted, workspace: { ...submitted.workspace, makers: [`run:${run.id}`, ...(options.alsoBy ? [`run:${options.alsoBy}` as const] : [])] } } : submitted;
+  expect(spine.delegations.submit(threadId, "builder-bot", handed).ok).toBe(true);
+  const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
   if (submitted.workspace) {
     // The stamp's one commit, recorded as the run's (commit-makers.ts).
     const { workspaceId, headSha } = submitted.workspace;
     const { commits } = spine.workspaces;
     const began = commits.last(workspaceId)?.id ?? 0;
-    commits.put({ id: workspaceId, projectId: "p1", componentId: "web" }, [], { head: headSha, defaults: [], uncommitted: null, leftBy: [], heads: [] }, { began, made: [{ sha: headSha, patch: null, makers: [`run:${run.id}`] }] });
-    commits.setWork(run.id, { base: "b".repeat(40), head: headSha, commits: [headSha] });
+    commits.put({ id: workspaceId, projectId: "p1", componentId: "web" }, [], { head: headSha, defaults: [], uncommitted: null, leftBy: [], heads: [] }, { began, made: [{ sha: headSha, patch: null, makers: [`run:${run.id}`] }, ...(options.alsoBy ? [{ sha: "c".repeat(40), patch: null, makers: [`run:${options.alsoBy}` as const] }] : [])] });
+    commits.setWork(run.id, { base: "b".repeat(40), head: headSha, commits: [headSha, ...(options.alsoBy ? ["c".repeat(40)] : [])] });
   }
-  expect(spine.delegations.submit(threadId, "builder-bot", submitted).ok).toBe(true);
-  const settled = settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" }, WATCH);
   return { run: spine.runs.get(run.id)!, settled, threadId };
 }
 
@@ -727,6 +731,17 @@ describe("a finding that breaks the brief (A1, L6)", () => {
     const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
     expect(report.split("\n")[0]).toContain("or accept it at integrate with accept_review and a reason");
     expect(report).toContain(`[breaks the brief: "${STALE.breaks}" (verified; the reviewer said minor)]`);
+  });
+
+  it("gives the lead the reviewer's summary whole, end included", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk, request: WAKE_REQUEST });
+    const summary = `Ran the suite. ${"Read each changed file. ".repeat(55)}Nothing covers an empty list.`;
+    expect(summary.length).toBeGreaterThan(1_300);
+    runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", { ...submitted("approve", []), summary });
+    const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
+    expect(report).toContain(`the reviewer's summary: ${summary}`);
   });
 
   it("keeps a minor finding with breaks none minor, and an approve with notes passes", async () => {
@@ -2000,6 +2015,151 @@ describe("easy work that the lead reads itself", () => {
     expect(spine.runs.get(run.id)).toMatchObject({ leadRead: "due" });
     expect(spine.chains.integrateRefusal(spine.runs.get(run.id)!)).toBeNull();
     expect((payloadOf(spine, `chain_end:${run.id}`) as unknown as ChainEndWake).report).toContain(`You are its reader.`);
+  });
+
+  describe("whose changed tests it has to judge", () => {
+    const test = { kind: "test" as const, command: "pnpm test", outcome: "passed" as const };
+    const ownChecks = { count: 1, files: [{ path: "total.test.ts", why: "edited" as const }] };
+    const unsettled = { kind: "start_checks_failed" as const, sha: STAMP.headSha, commands: [test], ownChecks,
+      startChecks: { outcome: "failed" as const, base: "b".repeat(40), tree: "d".repeat(40), commands: [{ ...test, outcome: "failed" as const }] } };
+    const openUnsettled = (now?: () => number, state: unknown = unsettled) => {
+      const spine = open(now);
+      vi.spyOn(spine.checkStates, "stateFor").mockReturnValue(state as never);
+      writeSampleRate(spine.hdb.db, 0);
+      return spine;
+    };
+    const again = (spine: RoutingSpine, run: Run) => spine.runs.get(run.id)!;
+    const asksOwner = (spine: RoutingSpine, run: Run) => spine.chains.ownerAcceptState(again(spine, run)).due;
+    const LEAD = { botId: "lead", threadId: "t-lead" };
+    /** Another run the lead asked for in that conversation, still going. */
+    const goingFor = (spine: RoutingSpine) => {
+      const { id } = spine.delegations.open({ botId: "other-bot", roleId: "builder", threadId: "t-other", requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"], requester: LEAD, request: REQUEST });
+      return spine.runs.transition(id, "running");
+    };
+
+    it("holds the work for the lead's word, and that word settles it", () => {
+      const spine = openUnsettled();
+      const { run, settled } = executor(spine, shown, { level: "easy" });
+      expect(settled?.reply).toContain("It changed tests that judge it: total.test.ts");
+      expect(spine.chains.integrateRefusal(run)).toMatch(/waits for your word.*total\.test\.ts.*request_review/s);
+      expect(spine.chains.leadApproves(run)).toBe(true);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+      expect(asksOwner(spine, run)).toBe(false);
+    });
+
+    it("is not the lead's to judge when its own bot made some of it, or nobody knows who did", () => {
+      const spine = openUnsettled();
+      const earlier = spine.delegations.open({ botId: "lead", roleId: "builder", threadId: "t-earlier", requested: { instanceId: "acct-a", model: "alpha-1" }, audience: ["owner"], requester: { botId: "other-lead", threadId: "t-o" }, request: REQUEST });
+      for (const alsoBy of [earlier.id, "nobody-knows"]) {
+        const { run } = executor(spine, shown, { level: "easy", alsoBy });
+        expect(run).toMatchObject({ leadRead: null, reviewState: "pending" });
+        expect(spine.chains.leadApproves(run)).toBe(false);
+      }
+    });
+
+    it("starts the lead's time when it is woken, not when the work ends, and keeps it over other changes and a restart", async () => {
+      let now = NOW;
+      const dataDir = mkdtempSync(join(tmpdir(), "omb-lead-time-"));
+      let spine = startRoutingSpine({ dataDir, appVersion: "9.9.9", now: () => now });
+      vi.spyOn(spine.checkStates, "stateFor").mockReturnValue(unsettled as never);
+      writeSampleRate(spine.hdb.db, 0);
+      const { run } = executor(spine, shown, { level: "easy" });
+      // Its wake is held for hours while another run goes on.
+      goingFor(spine);
+      for (let quarter = 0; quarter < 20; quarter++) {
+        now += LEAD_READS_MS;
+        await spine.timers.fireDue();
+        expect(asksOwner(spine, run)).toBe(false);
+      }
+      spine.chains.leadTold(LEAD);
+      now += LEAD_READS_MS - 1;
+      spine.chains.leadTold(LEAD);
+      stopRoutingSpine();
+      spine = startRoutingSpine({ dataDir, appVersion: "9.9.9", now: () => now });
+      expect(asksOwner(spine, run)).toBe(false);
+      now += 1;
+      await spine.timers.fireDue();
+      expect(asksOwner(spine, run)).toBe(true);
+      // The lead may still say it, and then nobody is asked.
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(true);
+      expect(asksOwner(spine, run)).toBe(false);
+    });
+
+    it("asks the owner when the run that would have woken the lead now waits itself", async () => {
+      let now = NOW;
+      const spine = openUnsettled(() => now);
+      const { run } = executor(spine, shown, { level: "easy" });
+      const other = goingFor(spine);
+      now += LEAD_READS_MS;
+      await spine.timers.fireDue();
+      expect(asksOwner(spine, run)).toBe(false);
+      spine.runs.transition(other.id, "waiting", { waitKind: "quota" });
+      now += LEAD_READS_MS;
+      await spine.timers.fireDue();
+      expect(asksOwner(spine, run)).toBe(true);
+    });
+
+    it("holds the lead's word to the tests it was about", () => {
+      const spine = openUnsettled();
+      const { run } = executor(spine, shown, { level: "easy" });
+      const merged = (...files: { path: string; why: string }[]) =>
+        spine.runs.checkRounds.record(run.id, "ws-merge", { ...unsettled, sha: "e".repeat(40), ownChecks: { count: files.length, files } } as never);
+      expect(spine.chains.leadApproves(run)).toBe(true);
+      // The merge shows the same test: the word holds.
+      merged(...ownChecks.files);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+      // Another one it can read: it says so again, about both.
+      merged({ path: "tax.test.ts", why: "edited" });
+      expect(spine.chains.integrateRefusal(again(spine, run))).toMatch(/waits for your word.*tax\.test\.ts/s);
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(true);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+      // One that the change does not show is not its to judge.
+      merged({ path: "vitest.config.ts", why: "settings" });
+      expect(spine.chains.integrateRefusal(again(spine, run))).toContain("only the owner can accept it");
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(false);
+    });
+
+    it("takes the lead's word on what only the merge showed", () => {
+      const { kind: _kind, ...rest } = unsettled;
+      const spine = openUnsettled(undefined, { ...rest, kind: "passed", onlyChecks: false, startChecks: { ...unsettled.startChecks, outcome: "passed", commands: [test] } });
+      const { run } = executor(spine, shown, { level: "easy" });
+      expect(spine.chains.integrateRefusal(run)).toBeNull();
+      expect(spine.chains.leadApproves(run)).toBe(false);
+      spine.runs.checkRounds.record(run.id, "ws-merge", { ...unsettled, sha: "e".repeat(40) });
+      expect(spine.chains.integrateRefusal(run)).toContain("waits for your word");
+      expect(asksOwner(spine, run)).toBe(false);
+      expect(spine.chains.leadApproves(run)).toBe(true);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+    });
+
+    it("takes the lead's word when the second bot it was drawn for could not read it", () => {
+      const spine = openUnsettled();
+      writeSampleRate(spine.hdb.db, 1);
+      const { run } = executor(spine, shown, { level: "easy" });
+      spine.chains.nobodyToReview(run.id, "no_reviewer", "no other bot is bound", false);
+      const { report } = payloadOf(spine, `chain_end:${run.id}`) as unknown as ChainEndWake;
+      expect(report).toContain("You are its reader.");
+      expect(report).not.toContain("only the owner");
+      expect(spine.chains.integrateRefusal(again(spine, run))).toContain("waits for your word");
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(true);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+      spine.hdb.db.prepare("UPDATE review_chains SET unreviewed_for = NULL, end_reason = 'the review failed' WHERE id = ?").run(run.id);
+      expect(spine.chains.integrateRefusal(again(spine, run))).toBeNull();
+    });
+
+    it("never lets the lead's word stand over the owner's", () => {
+      const spine = openUnsettled();
+      const { run } = executor(spine, shown, { level: "easy" });
+      spine.runs.markWrong(run.id, "it drops the last line");
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(false);
+      spine.runs.markWrong(run.id, null);
+      expect(spine.chains.leadApproves(again(spine, run))).toBe(true);
+      expect(spine.runs.reviewedByAnother(again(spine, run))).toBe(true);
+      spine.runs.markWrong(run.id, "it drops the last line");
+      expect(spine.chains.integrateRefusal(again(spine, run))).toContain("only the owner can accept it");
+      // What the routing report counts by, too.
+      expect(spine.runs.reviewedByAnother(again(spine, run))).toBe(false);
+    });
   });
 
   it("never calls drawn work unread once a review found it wrong and nobody can read the rework", async () => {

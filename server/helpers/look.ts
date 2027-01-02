@@ -18,7 +18,7 @@ export interface LookFolder {
   path: string;
   /** Git's view of it when it is a work copy of Hattera's. */
   workCopy?: WorkCopyListing | null;
-  /** Places never read, as real paths: keys, sign-ins, Hattera's own data. */
+  /** Places never read: keys, sign-ins, Hattera's own data. */
   secret: readonly string[];
 }
 
@@ -151,14 +151,17 @@ async function list(folder: LookFolder, root: string, look: Extract<Look, { list
 }
 
 /** What one look shows, always as text: what cannot be seen says why. */
-export async function lookAt(folder: LookFolder | null, look: Look, signal?: AbortSignal): Promise<string> {
-  if (!folder) return "this conversation works in no folder, so there is nothing to look at";
+export async function lookAt(given: LookFolder | null, look: Look, signal?: AbortSignal): Promise<string> {
+  if (!given) return "this conversation works in no folder, so there is nothing to look at";
   let root: string;
   try {
-    root = await realpath(folder.path);
+    root = await realpath(given.path);
   } catch {
     return "the folder is gone";
   }
+  // One place can be written in several ways (a link, a short name on
+  // Windows), so they are told by the same call as what is looked at.
+  const folder = { ...given, secret: await Promise.all(given.secret.map((place) => realpath(place).catch(() => place))) };
   try {
     const shown = "read" in look ? await read(folder, root, look) : "search" in look ? await search(folder, root, look, signal) : await list(folder, root, look);
     return redactSecretsInText(shown);

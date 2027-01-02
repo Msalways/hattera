@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { PHONE_READY } from "../../shared/phone-ready";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
 import type { AppSettingsSection } from "@/state/store";
-import { SECTIONS, SETTINGS_GROUPS, SETTING_ROWS, searchSettings, type SettingRowId } from "./settings-index";
+import { SECTIONS, SETTINGS_GROUPS, SETTING_ROWS, rowsOf, searchSettings, type SettingRowId } from "./settings-index";
 
 beforeEach(() => setLocale("en"));
 
@@ -48,7 +49,7 @@ const OLD_SETTINGS: Array<{ was: AppSettingsSection; name: string; row: SettingR
   { was: "companion", name: "Remote access", row: "remoteClient", home: "companion" },
   { was: "companion", name: "Private network", row: "privateNetwork", home: "companion" },
   { was: "companion", name: "Connect your domain", row: "customDomain", home: "companion" },
-  { was: "companion", name: "Pair a phone or another computer", row: "serverPairing", home: "companion" },
+  { was: "companion", name: PHONE_READY ? "Pair a phone or another computer" : "Pair another computer or browser", row: "serverPairing", home: "companion" },
   { was: "companion", name: "Phone", row: "phone", home: "companion" },
   // AI
   { was: "engines", name: "Model providers", row: "engines", home: "engines" },
@@ -86,6 +87,9 @@ const NEW_SETTINGS: Array<{ name: string; row: SettingRowId; home: AppSettingsSe
 ];
 
 describe("settings in six groups (UI-50)", () => {
+  // Every row there can be: the analytics switch needs a project to send to.
+  beforeEach(() => void vi.stubEnv("VITE_POSTHOG_KEY", "phc_test"));
+  afterEach(() => vi.unstubAllEnvs());
   it("draws the six groups in order, each with at least one page", () => {
     expect(SETTINGS_GROUPS.map((group) => group.id)).toEqual(["you", "bots", "safety", "connect", "appearance", "advanced"]);
     for (const group of SETTINGS_GROUPS) expect(SECTIONS.some((entry) => entry.group === group.id), group.id).toBe(true);
@@ -144,5 +148,19 @@ describe("settings in six groups (UI-50)", () => {
     expect(searchSettings("acme agent", data)).toContain("engines");
     expect(searchSettings("Second", data)).toContain("engines");
     expect(searchSettings("acme agent")).not.toContain("engines");
+  });
+});
+
+describe("the analytics switch", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const shown = () => rowsOf("general").some((row) => row.id === "analytics");
+
+  it("is there, and found, only in a build that names a project", () => {
+    vi.stubEnv("VITE_POSTHOG_KEY", "");
+    expect(shown()).toBe(false);
+    expect(searchSettings("telemetry")).toEqual([]);
+    vi.stubEnv("VITE_POSTHOG_KEY", "phc_test");
+    expect(shown()).toBe(true);
+    expect(searchSettings("telemetry")).toEqual(["general"]);
   });
 });

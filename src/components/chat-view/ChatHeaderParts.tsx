@@ -3,6 +3,7 @@ import { useAdvancedMode } from "@/lib/interface-mode";
 import { Archive, Bug, Copy, Crown, Download, ListChecks, MessageSquarePlus, MoreHorizontal, Pencil, Pin, Route, Search, Wrench, X } from "lucide-react";
 import { api, type Bot, type Message, type ConfigStatus } from "@/state/store";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
+import { internalMessageLine } from "@/lib/internal-message";
 import { peerLine } from "@/lib/peer-message";
 import { SidebarPopoverMenu, type SidebarMenuItem } from "../SidebarPopoverMenu";
 import { ShortcutHint } from "../ShortcutHint";
@@ -33,7 +34,7 @@ export function PinnedBanner({
   const pinnedPeer = peerLine(pinned);
   const sender =
     pinned.role === "user" ? (pinnedPeer?.name ?? t("chat.you")) : (pinned.from?.name ?? bot.name);
-  const text = citationPreviewText(pinnedPeer?.body ?? pinned.text ?? "").replace(/\s+/g, " ").trim();
+  const text = internalMessageLine(pinned) ?? citationPreviewText(pinnedPeer?.body ?? pinned.text ?? "").replace(/\s+/g, " ").trim();
   if (!text) return null;
   return (
     <div className="w-full px-5">

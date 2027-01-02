@@ -1,3 +1,4 @@
+import { codexHasOwnHelpers, hasHatteraHelpers } from "./own-helpers.ts";
 import { codexAllowance } from "./codex-allowance.ts";
 import { codexToolSurfaceArgs } from "./codex-tool-surface.ts";
 // Codex driver — upstream CodexDriver skeleton over agentcal's
@@ -55,7 +56,7 @@ import { permissionCommand, permissionLaunchCwd } from "./permission-command.ts"
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { codexToolFacts, codexToolResult } from "./tool-facts.ts";
 import { codexDeveloperInstructions, forgetCodexVolatile, syncCodexInstructions } from "./codex-instructions.ts";
-import { volatileContextNote, withContextNote } from "./prompt-split.ts";
+import { changedPartsText, toldParts, volatileContextNote, withContextNote } from "./prompt-split.ts";
 import { chatLimitSetting } from "../context-budget.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { CodexBrowserAuthController, CodexDeviceAuthController } from "./codex-device-auth.ts";
@@ -419,6 +420,9 @@ function declinedFormNote(params: unknown): string {
     : `${what}: it asks for details that cannot be entered here. Nothing was sent.`;
 }
 
+/** Codex's own helpers off. */
+const CODEX_HELPERS_OFF_ARGS = ["-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false"] as const;
+
 /** What a guest-driven turn's app-server starts with: the shell, unified
  * exec and image reads off (codex-cli 0.159.0 `features`), web search too.
  * ChatGPT apps, Codex's own plugins and helper agents too: each can bring
@@ -428,7 +432,7 @@ function declinedFormNote(params: unknown): string {
 export const GUEST_CONFINED_CODEX_ARGS = [
   "-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", "features.view_image=false", "-c", 'web_search="disabled"',
   "-c", "features.apps=false", "-c", "features.plugins=false",
-  "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false",
+  ...CODEX_HELPERS_OFF_ARGS,
   "-c", "features.hooks=false",
 ] as const;
 
@@ -1284,7 +1288,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // A guest-driven turn (SendTurnInput.guestConfined): no shell and
           // no file reads, whatever the person's own config says (-c wins
           // over config files). The turn also starts with no environment.
-          ...(turn.guestConfined ? GUEST_CONFINED_CODEX_ARGS : []),
+          ...(turn.guestConfined ? GUEST_CONFINED_CODEX_ARGS
+            : hasHatteraHelpers(turn.integrations?.agents) && !codexHasOwnHelpers(env, turn.cwd ?? homedir()) ? CODEX_HELPERS_OFF_ARGS : []),
           // Text from outside (SendTurnInput.outsideText): none of the
           // person's own Codex apps either, as for a review.
           ...(turn.outsideText ? [...CODEX_REVIEW_ARGS, ...CODEX_MEMORY_OFF_ARGS] : [])];
@@ -2499,7 +2504,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           startedModel = typeof started?.model === "string" && started.model ? started.model : null;
         }
         if (!codexThreadId) throw new Error("Codex did not return a native thread id");
-        const { deliverVolatile, hadVolatile, commitVolatile } = await syncCodexInstructions(
+        const { deliverVolatile, hadVolatile, told, commitVolatile } = await syncCodexInstructions(
           threadId,
           codexThreadId,
           developerInstructions,
@@ -2507,6 +2512,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           resumedNativeThread,
           request,
           Boolean(turn.mentionTurn),
+          promptSplit && turn.systemVolatileParts ? toldParts(turn.systemVolatileParts) : undefined,
         );
         // A changed volatile half rides the next user input as a labelled
         // context block. It never touches the developer slot, so an
@@ -2514,7 +2520,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // copy of the prompt to history nor re-uploads the conversation.
         if (deliverVolatile) {
           promptText = withContextNote(
-            volatileContextNote(promptSplit ? turn.systemVolatile ?? "" : "", hadVolatile),
+            (promptSplit ? changedPartsText(turn.systemVolatileParts, told, Boolean(turn.mentionTurn)) : null)
+              ?? volatileContextNote(promptSplit ? turn.systemVolatile ?? "" : "", hadVolatile),
             promptText,
           );
         }

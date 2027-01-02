@@ -423,6 +423,28 @@ describe("ACP turns (fake CLI)", () => {
     expect(await send("fifth", "")).toBe("fifth");
   });
 
+  it("sends only the sections that changed", async () => {
+    const dump = join(scratch, "acp-parts.json");
+    process.env.FAKE_ACP_DUMP = dump;
+    process.env.FAKE_ACP_DUMP_PROMPT = "1";
+    await create();
+    const threadId = "t-acp-parts-" + randomUUID();
+    const send = async (jobs: string) => {
+      const parts = [{ id: "memory", label: "Memory", text: " Memory: likes quiet hours." }, { id: "jobs", label: "Jobs", text: ` Jobs: ${jobs}.` }];
+      const volatile = parts.map((part) => part.text).join("");
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "go", system: "Rules." + volatile, systemStable: "Rules.", systemVolatile: volatile, systemVolatileParts: parts });
+      await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+      return (JSON.parse(readFileSync(dump + ".prompt.json", "utf8")) as Array<{ text: string }>)[0]!.text;
+    };
+    expect(await send("none")).toContain("likes quiet hours");
+    for (const jobs of ["one", "none"]) {
+      const text = await send(jobs);
+      expect(text).toContain(`Jobs: ${jobs}.`);
+      expect(text).not.toContain("likes quiet hours");
+    }
+    expect(await send("none")).toBe("go");
+  });
+
   it("re-anchors the full prompt after eight bare turns on one native session", async () => {
     const dump = join(scratch, "acp-prompt-reanchor.json");
     process.env.FAKE_ACP_DUMP = dump;

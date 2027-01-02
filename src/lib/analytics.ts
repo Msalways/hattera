@@ -1,5 +1,6 @@
-// PostHog usage analytics + the email → person identity link.
-// The phc_ token is a write-only public key (safe to ship in the client).
+// PostHog usage analytics + the email → person identity link, in a build that
+// names a project for them (analytics-project.ts). Without one nothing here
+// loads or sends anything.
 // Only the named events below are sent — autocapture is OFF on purpose:
 // it would ship the $el_text of clicked elements, and the sidebar/option
 // cards render model output and message previews, so it would leak fragments
@@ -9,9 +10,8 @@
 // import would put ~240 kB into the startup bundle that every launch
 // evaluates before first paint, opted-out installs included.
 import type { PostHog } from "posthog-js";
+import { analyticsProject } from "@/lib/analytics-project";
 import { appVersion } from "@/lib/app-links";
-
-const TOKEN = "phc_m2hP39w8y2gLPvHgDvSXAu6xcZ3agjf4ruL56rGcMZEe";
 
 // Analytics are off by default; Settings → General can turn them on. The choice
 // lives in localStorage because it has to be readable BEFORE init() runs: an
@@ -34,8 +34,10 @@ let pending: Array<(ph: PostHog) => void> = [];
 // Storage is how the choice survives a restart, not where it lives.
 let choice: boolean | undefined;
 
-/** True only after the user has opted in on this machine. */
+/** True only after the user has opted in on this machine, in a build that has
+ * a project to send to. */
 export function analyticsEnabled(): boolean {
+  if (!analyticsProject()) return false;
   if (choice !== undefined) return choice;
   try {
     return localStorage.getItem(OPT_OUT_KEY) === "0";
@@ -98,11 +100,12 @@ export function initAnalytics(): Promise<void> {
 
 function start(posthog: PostHog) {
   // switched off while the library loaded: it must not start at all
-  if (!analyticsEnabled()) {
+  const project = analyticsProject();
+  if (!project || !analyticsEnabled()) {
     pending = [];
     return;
   }
-  posthog.init(TOKEN, {
+  posthog.init(project, {
     api_host: "https://us.i.posthog.com",
     autocapture: false, // never capture clicked-element text (conversation leak)
     capture_pageview: false, // single-window desktop app — no page routes

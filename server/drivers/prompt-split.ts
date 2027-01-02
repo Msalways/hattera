@@ -9,7 +9,12 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "../config.ts";
 import { writeFileAtomic } from "../atomic.ts";
-import type { SendTurnInput } from "../contracts.ts";
+import type { SendTurnInput, VolatilePart } from "../contracts.ts";
+
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+
+export const isToldParts = (value: unknown): value is ToldParts =>
+  value !== null && typeof value === "object" && !Array.isArray(value) && Object.values(value).every((print) => typeof print === "string");
 
 /** The halves of a turn's system prompt. The stable half is null for a
  * legacy single-block turn, so callers keep their pre-split behaviour. */
@@ -37,6 +42,52 @@ export const VOLATILE_CONTEXT_NOTE_PREFIX =
 export const VOLATILE_CONTEXT_CLEARED_NOTE =
   "The Hattera context notes from earlier in this conversation have been cleared; the standing instructions still apply.";
 
+/** What a conversation was told of each section, by section id: a short hash,
+ * and the words it began with. The sections stand in the instructions without
+ * a name, so a section that is gone or replaced is pointed at by those. */
+export type ToldParts = Readonly<Record<string, string>>;
+const OPENING_CHARS = 60;
+const openingOf = (told: string): string => told.slice(HASH_CHARS + 1);
+const HASH_CHARS = 16;
+
+/** Describes the message it rides with, so it is told on every such turn. */
+const MENTIONS = "mentions";
+
+export const toldParts = (parts: readonly VolatilePart[]): ToldParts =>
+  Object.fromEntries(parts.filter((part) => part.text.trim()).map((part) => [part.id, `${digest(part.text.trim()).slice(0, HASH_CHARS)} ${part.text.trim().split("\n", 1)[0]!.slice(0, OPENING_CHARS).trim()}`]));
+
+/** What to tell a conversation that holds `told` already: the sections that
+ * are new or changed, and the ids of those that are gone. Everything else
+ * still stands where it was said, and saying it again costs the same as new
+ * text. Null when the sections, or what was told of them, are not known: then
+ * the half goes whole. `mentionTurn`: SendTurnInput.mentionTurn. */
+export function changedParts(parts: readonly VolatilePart[] | undefined, told: ToldParts | undefined, mentionTurn = false): { changed: VolatilePart[]; gone: string[] } | null {
+  if (!parts || !told) return null;
+  const now = toldParts(parts);
+  return {
+    changed: parts.filter((part) => now[part.id] !== undefined && (told[part.id] !== now[part.id] || (mentionTurn && part.id === MENTIONS))),
+    gone: Object.keys(told).filter((id) => now[id] === undefined),
+  };
+}
+
+export const CHANGED_PARTS_NOTE = "Only these parts of the context from Hattera changed. Each replaces its earlier copy; the other parts still stand:";
+
+/** changedParts in words, or null when the half goes whole: it is not known
+ * what was told, or nothing of it is left. */
+export function changedPartsText(parts: readonly VolatilePart[] | undefined, told: ToldParts | undefined, mentionTurn = false): string | null {
+  const found = changedParts(parts, told, mentionTurn);
+  if (!found || Object.keys(told!).length === 0) return null;
+  const { changed, gone } = found;
+  const held = parts!.filter((part) => part.text.trim()).length - changed.length;
+  if (held <= 0 || (!changed.length && !gone.length) || gone.some((id) => !openingOf(told![id]!))) return null;
+  const now = toldParts(parts!);
+  const began = (id: string) => openingOf(told![id] ?? "");
+  // Known by its opening words where those are still the same.
+  const replaces = (id: string) => (began(id) && began(id) !== openingOf(now[id]!) ? ` (in place of what began "${began(id)}")` : "");
+  return [CHANGED_PARTS_NOTE, ...changed.map((part) => `[${part.label}]${replaces(part.id)}\n${part.text.trim()}`),
+    ...(gone.length ? [`No longer true, and nothing takes its place: ${gone.map((id) => `what began "${began(id)}"`).join("; ")}.`] : [])].join("\n\n");
+}
+
 /** The labelled block that carries a changed volatile half inside a user
  * turn. A half that is empty and always was needs no note; one that was
  * cleared announces the removal so the model stops relying on it. */
@@ -45,6 +96,11 @@ export function volatileContextNote(volatile: string, hadVolatile: boolean): str
   if (text) return VOLATILE_CONTEXT_NOTE_PREFIX + "\n\n" + text;
   return hadVolatile ? VOLATILE_CONTEXT_CLEARED_NOTE : "";
 }
+
+/** A conversation goes on with instructions made afresh (LaunchPrompts): notes
+ * told in it earlier stand later in it than those, and would be taken for the
+ * newer word. */
+export const FRESH_INSTRUCTIONS_NOTE = "The instructions at the start of this conversation were renewed just now. They hold over every earlier note about changes to them.";
 
 /** Prepend a delivered note to the turn text: the one composition shape
  * every split-aware driver uses. */
@@ -64,6 +120,15 @@ export interface LaunchPrompt {
   volatile: string;
   /** the volatile half the conversation was told last */
   told: string;
+  /** the sections of `volatile`, and of `told`, when the turn named them */
+  parts?: ToldParts;
+  toldParts?: ToldParts;
+  /** The conversation has yet to hear that these instructions are newer than
+   * the notes told in it before (FRESH_INSTRUCTIONS_NOTE). */
+  renewed?: boolean;
+  /** A note about changes was told in the conversation since its instructions
+   * were last made or said to be newer. */
+  noted?: boolean;
   usedAt: number;
 }
 
@@ -80,6 +145,9 @@ export const LAUNCH_PROMPT_REUSE_MS = 55 * 60_000;
  * the turn's message, when `volatile` differs from `told`. */
 export class LaunchPrompts {
   private readonly kept = new Map<string, LaunchPrompt>();
+  /** By key, the conversation known to hold no note that new instructions
+   * would have to overrule. Outlives `kept`; one not known here may hold one. */
+  private readonly withoutNotes = new Map<string, string>();
 
   /** What to launch the next process with: the last launch's own instructions
    * (`again`) when it resumes that conversation, soon enough and with nothing
@@ -87,7 +155,7 @@ export class LaunchPrompts {
    * tell a note by, and always gets its own. */
   next(
     key: string,
-    turn: Pick<SendTurnInput, "system" | "systemStable" | "systemVolatile">,
+    turn: Pick<SendTurnInput, "system" | "systemStable" | "systemVolatile" | "systemVolatileParts">,
     session: { id: string; resumed: boolean; sameFor: string },
     now = Date.now(),
   ): { launch: LaunchPrompt; again: boolean } {
@@ -96,7 +164,8 @@ export class LaunchPrompts {
     const sameFor = JSON.stringify([stable, session.sameFor]);
     const before = this.kept.get(key);
     if (before && stable !== null && session.resumed && before.sessionId === session.id && before.sameFor === sameFor) return { launch: before, again: true };
-    return { launch: { sessionId: session.id, sameFor, system: turn.system ?? "", volatile, told: volatile, usedAt: now }, again: false };
+    const parts = turn.systemVolatileParts ? toldParts(turn.systemVolatileParts) : undefined;
+    return { launch: { sessionId: session.id, sameFor, system: turn.system ?? "", volatile, told: volatile, ...(parts ? { parts, toldParts: parts } : {}), ...(session.resumed && stable !== null && this.withoutNotes.get(key) !== session.id ? { renewed: true } : {}), usedAt: now }, again: false };
   }
 
   /** The engine took a turn on these instructions. */
@@ -104,6 +173,8 @@ export class LaunchPrompts {
     launch.sessionId = sessionId;
     launch.usedAt = now;
     this.kept.set(key, launch);
+    if (launch.noted || launch.renewed) this.withoutNotes.delete(key);
+    else this.withoutNotes.set(key, sessionId);
   }
 }
 
@@ -111,6 +182,8 @@ export class LaunchPrompts {
 export interface PromptSplitReceipt {
   stable: string;
   volatile: string;
+  /** What was told of each section; absent when the turn did not name them. */
+  parts?: ToldParts;
   /** Turns delivered since the full prompt last rode. Re-anchor
    * bookkeeping; absent on receipts written before the counter existed. */
   turnsSinceFull?: number;
@@ -120,8 +193,6 @@ export interface PromptSplitReceipt {
   /** Highest reported context size since the last detected compaction. */
   peakUsed?: number;
 }
-
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 const EMPTY_FINGERPRINT = digest("");
 
@@ -140,11 +211,12 @@ export function readPromptSplitReceipt(scope: string, key: string): PromptSplitR
   try {
     const raw = JSON.parse(readFileSync(receiptPath(scope, key), "utf8")) as unknown;
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      const record = raw as { stable?: unknown; volatile?: unknown; turnsSinceFull?: unknown; lastUsed?: unknown; peakUsed?: unknown };
+      const record = raw as { stable?: unknown; volatile?: unknown; parts?: unknown; turnsSinceFull?: unknown; lastUsed?: unknown; peakUsed?: unknown };
       if (typeof record.stable === "string" && typeof record.volatile === "string") {
         return {
           stable: record.stable,
           volatile: record.volatile,
+          ...(isToldParts(record.parts) ? { parts: record.parts } : {}),
           ...(typeof record.turnsSinceFull === "number" ? { turnsSinceFull: record.turnsSinceFull } : {}),
           ...(typeof record.lastUsed === "number" && record.lastUsed > 0 ? { lastUsed: record.lastUsed } : {}),
           ...(typeof record.peakUsed === "number" && record.peakUsed > 0 ? { peakUsed: record.peakUsed } : {}),
@@ -195,8 +267,9 @@ export function splitSessionPrompt(
   text: string,
   perTurnVolatile = false,
   reAnchorAfterTurns = 0,
+  parts?: readonly VolatilePart[],
 ): { text: string; receipt: PromptSplitReceipt } {
-  const fingerprints = promptSplitFingerprints(stable, volatile);
+  const fingerprints: PromptSplitReceipt = { ...promptSplitFingerprints(stable, volatile), ...(parts ? { parts: toldParts(parts) } : {}) };
   // Legacy receipts predate the turn counter; count them from zero.
   const turnsSinceFull = typeof previous?.turnsSinceFull === "number" ? previous.turnsSinceFull : 0;
   const reAnchor = reAnchorAfterTurns > 0 && previous !== null && turnsSinceFull >= reAnchorAfterTurns;
@@ -205,6 +278,6 @@ export function splitSessionPrompt(
   }
   const note = previous.volatile === fingerprints.volatile && !perTurnVolatile
     ? ""
-    : volatileContextNote(volatile, previous.volatile !== EMPTY_FINGERPRINT);
+    : changedPartsText(parts, previous.parts, perTurnVolatile) ?? volatileContextNote(volatile, previous.volatile !== EMPTY_FINGERPRINT);
   return { text: withContextNote(note, text), receipt: { ...fingerprints, turnsSinceFull: turnsSinceFull + 1 } };
 }

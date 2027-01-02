@@ -39,6 +39,14 @@ export interface RequestReviewAsk {
 
 /** request_review's internal body (camelCase): the group, and the
  * integration workspace or the project and component, nothing else. */
+/** request_review with a run_id alone: the lead's word on work it was given to
+ * read (assurance.ts testsToRead). Null when the call is about a group. */
+export function readRunOf(body: unknown): string | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const { runId, ...rest } = body as Record<string, unknown>;
+  return typeof runId === "string" && runId.trim() && Object.values(rest).every((value) => value === undefined) ? runId.trim() : null;
+}
+
 export function parseRequestReview(body: unknown): Parsed<RequestReviewAsk> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "send a JSON object" };
   const raw = body as Record<string, unknown>;

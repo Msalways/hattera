@@ -956,7 +956,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
   }
   if (name === "request_review") {
     const body: Record<string, unknown> = { group: args.group };
-    for (const [key, field] of [["workspace_id", "workspaceId"], ["project", "project"], ["component", "component"]] as const) if (typeof args[key] === "string") body[field] = args[key];
+    for (const [key, field] of [["run_id", "runId"], ["workspace_id", "workspaceId"], ["project", "project"], ["component", "component"]] as const) if (typeof args[key] === "string") body[field] = args[key];
     const { ok, body: r } = await apiResponse("/api/internal/request-review", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't request the review: ${String(r.error ?? "unknown reason")}`, isError: true };
     return { text: String(r.text) };

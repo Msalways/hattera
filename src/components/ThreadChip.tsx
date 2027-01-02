@@ -7,6 +7,7 @@ import { ChevronRight, MessagesSquare } from "lucide-react";
 import { openThread, useStore, type Message } from "@/state/store";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { t } from "@/lib/i18n";
+import { internalMessageLine } from "@/lib/internal-message";
 import { BotAvatar } from "./Avatar";
 
 export function ThreadChip({ message }: { message: Message }) {
@@ -26,7 +27,7 @@ export function ThreadChip({ message }: { message: Message }) {
         className="ui-pill"
       >
         {bot ? <BotAvatar bot={bot} state="happy" size={16} /> : <MessagesSquare size={13} aria-hidden="true" />}
-        <span className="max-w-[480px] truncate">{tool.name}</span>
+        <span className="max-w-[480px] truncate">{internalMessageLine(message) ?? tool.name}</span>
         <ChevronRight size={13} />
       </button>
     </div>

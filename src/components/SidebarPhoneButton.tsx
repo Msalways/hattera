@@ -4,6 +4,7 @@ import { Plus, TabletSmartphone } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { phonePairingSettingsAction } from "@/lib/phone-pairing";
+import { PHONE_READY } from "../../shared/phone-ready";
 import type { SidebarDensity } from "@/lib/sidebar-preferences";
 import { companionBridge, type CompanionState } from "./PhoneSetupFlow";
 
@@ -204,6 +205,10 @@ export function SidebarPhoneButton({
   density: SidebarDensity;
   onOpen: () => void;
 }) {
-  const status = useSidebarPhoneStatus();
+  const live = useSidebarPhoneStatus();
+  // The plus and "Pair" would promise a setup that is not there yet.
+  const status: SidebarPhoneStatus = PHONE_READY
+    ? live
+    : { kind: "unavailable", label: `${t("sidebar.menu.connectPhone")}: ${t("sidebar.menu.connectPhone.inDevelopment")}`, pairedCount: 0, connectedCount: 0 };
   return <SidebarPhoneStatusButton density={density} status={status} onOpen={onOpen} />;
 }

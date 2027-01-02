@@ -451,7 +451,7 @@ describe("what a person and the lead are told", () => {
     expect(spine.chains.integrateRefusal(one.run())).toBeNull();
     expect(spine.chains.ownerAcceptState(one.run()).due).toBe(false);
     expect(one.spine.checkStates.shown(one.run())).toMatchObject({ kind: "start_checks_failed", reviewed: true });
-    expect(checkStateText(one.spine.checkStates.shown(one.run())!)).toMatch(/^checks changed, reviewed; .*A review of this work passed/);
+    expect(checkStateText(one.spine.checkStates.shown(one.run())!)).toMatch(/^checks changed, reviewed; .*Another bot than its maker has read it and says it is right/);
   });
 
   it("a rework and a redo of the work are one item, judged by the last", async () => {

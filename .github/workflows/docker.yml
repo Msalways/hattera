@@ -9,6 +9,7 @@ on:
     tags: ["v*"]
     paths:
       - Dockerfile
+      - compose.yaml
       - .dockerignore
       - deploy/**
       - server/**
@@ -26,6 +27,7 @@ on:
   pull_request:
     paths:
       - Dockerfile
+      - compose.yaml
       - .dockerignore
       - deploy/**
       - server/**
@@ -259,6 +261,27 @@ jobs:
           grep -q '"baseUrl":"https://localhost"' <<<"$(body -b "$jar" $H/api/webhooks)"   # OMB_WEBHOOK_PUBLIC_URL is advertised
           test "$(code $H/api/bots)" = 403                                        # and without the cookie it is still closed
           stack down -v
+      - name: The README's own Docker start answers on localhost and pairs with the code from its log
+        # `docker compose up -d` in the repository root, on the image built
+        # above instead of a second build. The commands a person copies.
+        env:
+          HATTERA_LOCAL_IMAGE: hattera:ci
+        run: |
+          set -euo pipefail
+          docker compose up -d --no-build
+          H=http://localhost:8080
+          for i in $(seq 1 45); do
+            grep -q '^{"app":"openmausbot"}$' <<<"$(curl -s --max-time 2 $H/api/health || true)" && break
+            sleep 2
+            if [ "$i" = "45" ]; then docker compose logs; echo "localhost:8080 never answered"; exit 1; fi
+          done
+          code=$(docker compose logs omb | grep "setup code" | grep -o 'setup code: [A-Z2-9-]*' | head -1 | cut -d' ' -f3)
+          test "${#code}" -eq 29
+          grep -qi '<html' <<<"$(curl -s $H/pair)"
+          jar=$(mktemp)
+          curl -s -o /dev/null -c "$jar" -X POST $H/api/auth/pair -H 'content-type: application/json' -d "{\"code\":\"$code\",\"cookie\":true,\"label\":\"ci\"}"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -b "$jar" $H/api/bots)" = 200
+          docker compose down -v
       - name: Cloud Pro home image (--target cloud-home) boots, stays private and pairs on a signed request
         # The Fly home machine, built from the same runtime as the image above, with the environment
         # openmaus-cloud's provisioner writes (docs/cloud-pro.md): Caddy on

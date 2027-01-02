@@ -540,6 +540,28 @@ describe("PiDriver turns (fake CLI)", () => {
       .toBe("Context from Hattera updated since this conversation started; it replaces any earlier copy:\n\nMemory: moved to Toronto.\n\nthird");
   });
 
+  it("sends only the sections that changed", async () => {
+    const dump = join(mkdtempSync(join(tmpdir(), "omb-pi-parts-")), "dump.jsonl");
+    await create(undefined, { FAKE_PI_DUMP: dump });
+    const threadId = "t-pi-parts-" + randomUUID();
+    let cursor: string | undefined;
+    const send = async (jobs: string) => {
+      const parts = [{ id: "memory", label: "Memory", text: " Memory: likes quiet hours." }, { id: "jobs", label: "Jobs", text: ` Jobs: ${jobs}.` }];
+      const volatile = parts.map((part) => part.text).join("");
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "go", system: "Rules." + volatile, systemStable: "Rules.", systemVolatile: volatile, systemVolatileParts: parts, ...(cursor ? { resumeCursor: cursor } : {}) });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      cursor = (recorder.events.find((e) => e.type === "session.started" && e.turnId === turnId) as { sessionId: string }).sessionId;
+      return readFileSync(dump, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { prompt?: { message?: string } }).filter((row) => row.prompt).at(-1)!.prompt!.message!;
+    };
+    expect(await send("none")).toContain("likes quiet hours");
+    for (const jobs of ["one", "none"]) {
+      const text = await send(jobs);
+      expect(text).toContain(`Jobs: ${jobs}.`);
+      expect(text).not.toContain("likes quiet hours");
+    }
+    expect(await send("none")).toBe("go");
+  });
+
   it("re-establishes the full prompt after pi compaction summarizes the session", async () => {
     const dir = mkdtempSync(join(tmpdir(), "omb-pi-compaction-"));
     const dump = join(dir, "dump.jsonl");

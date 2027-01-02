@@ -76,6 +76,14 @@ export class McpOAuthStore {
     return recordFrom(this.readable()?.servers[name])?.tokens !== undefined;
   }
 
+  /** Everybody who is signed in, by name. */
+  signedIn(): Array<[name: string, record: McpOAuthRecord]> {
+    return Object.entries(this.readable()?.servers ?? {}).flatMap(([name, raw]) => {
+      const record = recordFrom(raw);
+      return record?.tokens ? [[name, record]] : [];
+    });
+  }
+
   /** Whether there is anything to go by; a missing file is empty, not that. */
   isReadable(): boolean {
     return this.readable() !== undefined;

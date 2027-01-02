@@ -148,7 +148,7 @@ const MAX_RECEIPTS = 100;
 const RECEIPT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 /** Room for a whole report with the change it shows (workspaces/work-shown.ts):
  * a cut inside a change would read as all of it. */
-const RESULT_MAX_CHARS = 8_000;
+const RESULT_MAX_CHARS = 12_000;
 const RESULT_CUT = "\n[Cut here: the rest is in the conversation where the work was done.]";
 
 /** A busy handoff's delivery window. An available target may still pick up

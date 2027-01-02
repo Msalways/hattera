@@ -5,6 +5,8 @@ import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store
 import { BotAvatar } from "../Avatar";
 import { ThreadChip } from "../ThreadChip";
 import { ToolActivity } from "../ToolActivity";
+import { InternalMessage, InternalText } from "../InternalMessage";
+import { internalMessageLine } from "@/lib/internal-message";
 import { FailedTurnRow } from "../ChatView";
 import { botEngine, failedTurnCause } from "@/lib/failed-turn";
 import { cn } from "@/lib/cn";
@@ -54,6 +56,8 @@ export function RoomToolChip({ message, roomId }: { message: Message; roomId?: s
       </div>
     );
   }
+  const line = comm ? null : internalMessageLine(message);
+  if (line) return <InternalMessage line={line} failed={tool.ok === false}><InternalText>{tool.name}</InternalText></InternalMessage>;
   if (!comm) return <ToolActivity tool={tool} turnId={message.turnId} />;
   return (
     <div className="flex justify-start">

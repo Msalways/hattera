@@ -4,6 +4,7 @@
 // short sentence: a reply that has finished, a turn that failed, and an
 // approval that is waiting. A stop the person asked for is none of those.
 import { t } from "@/lib/i18n";
+import { internalMessageLine } from "@/lib/internal-message";
 import { failedTurnCause } from "../../shared/failed-turn";
 import type { Message } from "@/state/store";
 import { isCancelledTranscriptRow } from "../../shared/client-cancel";
@@ -80,7 +81,7 @@ export function latestReply(
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     if (message.role === "bot" && message.kind === "text" && message.text?.trim() && !isCancelledTranscriptRow(message)) {
-      return { id: message.id, name: nameOf(message), text: message.text };
+      return { id: message.id, name: nameOf(message), text: internalMessageLine(message) ?? message.text };
     }
   }
   return undefined;
@@ -95,7 +96,7 @@ export function latestFailure(
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     const cause = message.kind === "activity" && message.tool ? failedTurnCause(message.tool.name) : null;
-    if (cause) return { id: message.id, name: nameOf(message), cause };
+    if (cause) return { id: message.id, name: nameOf(message), cause: internalMessageLine(message) ?? cause };
   }
   return undefined;
 }

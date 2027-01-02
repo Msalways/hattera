@@ -1,7 +1,8 @@
 // A tiny OAuth 2.1 authorization server for tests: protected-resource and
 // authorization-server metadata, dynamic client registration, an /authorize
 // that approves at once (302 back to the redirect URI, like a person who
-// clicked Allow), a token endpoint that checks PKCE, and revocation.
+// clicked Allow), a token endpoint that checks PKCE, a sign-in by code (RFC
+// 8628) that the test approves, and revocation.
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -18,14 +19,18 @@ export interface FakeOAuthOptions {
   noRegistration?: boolean;
   /** refuse to register a client for a redirect URI this matches */
   refuseRedirect?: (redirectUri: string) => boolean;
-  /** answer every refresh with invalid_grant */
-  rejectRefresh?: boolean;
+  /** answer every refresh with invalid_grant, or with this error */
+  rejectRefresh?: boolean | string;
   /** /authorize answers ?error=access_denied instead of a code */
   deny?: boolean;
   /** hold every token response this long */
   tokenDelayMs?: number;
   /** answer refreshes with this status and a non-grant error */
   refreshStatus?: number;
+  /** the sign-in page named in the metadata, in place of its own */
+  authorizationEndpoint?: string;
+  /** the MCP server names this issuer with a slash at its end, which the issuer itself does not write */
+  slashInResource?: boolean;
   /** metadata claims this issuer instead of its own address */
   claimIssuer?: string;
   /** apps registered in advance: client id → its secret, or null for a
@@ -33,6 +38,10 @@ export interface FakeOAuthOptions {
   preRegistered?: Record<string, string | null>;
   /** advertised token_endpoint_auth_methods_supported */
   tokenAuthMethods?: string[];
+  /** offer a sign-in by code; `answer` overrides what /device/code says */
+  device?: { interval?: number; expiresIn?: number; answer?: Record<string, unknown> };
+  /** as GitHub does: errors come with status 200, and a dead grant has a name of its own */
+  errorsAs200?: boolean;
 }
 
 /** How the last /token or /revoke request identified its client. */
@@ -51,6 +60,12 @@ export interface FakeOAuth {
   mint(): string;
   counts: { register: number; token: number; refresh: number; revoke: number };
   lastAuthorize: URLSearchParams | null;
+  /** the last request for a code, and what the next questions about it get:
+   * an error, a status without one, or tokens with "approved" */
+  lastDevice: URLSearchParams | null;
+  deviceAnswer: string | number;
+  /** when each question came, in ms */
+  deviceAsked: number[];
   /** every /token and /revoke client identification, in order */
   clientAuths: FakeClientAuth[];
   options: FakeOAuthOptions;
@@ -74,7 +89,7 @@ export async function startFakeOAuth(options: FakeOAuthOptions = {}): Promise<Fa
   const counts = { register: 0, token: 0, refresh: 0, revoke: 0 };
   let issuer = "";
   const clientAuths: FakeClientAuth[] = [];
-  const fake: Partial<FakeOAuth> = { lastAuthorize: null, clientAuths, options };
+  const fake: Partial<FakeOAuth> = { lastAuthorize: null, lastDevice: null, deviceAnswer: "authorization_pending", deviceAsked: [], clientAuths, options };
   const preRegistered = options.preRegistered ?? {};
 
   /** The client a token request authenticates as, or null when its secret
@@ -110,23 +125,25 @@ export async function startFakeOAuth(options: FakeOAuthOptions = {}): Promise<Fa
     refresh.add(refreshToken);
     return { access_token: token, token_type: "Bearer", expires_in: options.expiresIn ?? 3600, refresh_token: refreshToken, scope: "mcp" };
   };
-  const json = (res: import("node:http").ServerResponse, status: number, body: unknown) =>
-    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+  const deviceCodes = new Map<string, string>();
+  const json = (res: import("node:http").ServerResponse, status: number, body: object) =>
+    res.writeHead(options.errorsAs200 && "error" in body ? 200 : status, { "content-type": "application/json" }).end(JSON.stringify(body));
 
   const server: Server = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? "/", issuer);
       if (req.method === "GET" && url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
-        return json(res, 200, { resource: `${issuer}/mcp`, authorization_servers: [issuer], scopes_supported: ["mcp"] });
+        return json(res, 200, { resource: `${issuer}/mcp`, authorization_servers: [options.slashInResource ? `${issuer}/` : issuer], scopes_supported: ["mcp"] });
       }
       if (req.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
         return json(res, 200, {
           issuer: options.claimIssuer ?? issuer,
-          authorization_endpoint: `${issuer}/authorize`,
+          authorization_endpoint: options.authorizationEndpoint ?? `${issuer}/authorize`,
           token_endpoint: `${issuer}/token`,
           ...(options.noRegistration ? {} : { registration_endpoint: `${issuer}/register` }),
           revocation_endpoint: `${issuer}/revoke`,
           code_challenge_methods_supported: ["S256"],
+          ...(options.device ? { device_authorization_endpoint: `${issuer}/device/code` } : {}),
           ...(options.tokenAuthMethods ? { token_endpoint_auth_methods_supported: options.tokenAuthMethods } : {}),
         });
       }
@@ -160,6 +177,18 @@ export async function startFakeOAuth(options: FakeOAuthOptions = {}): Promise<Fa
         res.writeHead(302, { location: redirect.toString() }).end();
         return;
       }
+      if (req.method === "POST" && url.pathname === "/device/code") {
+        const form = new URLSearchParams(await readBody(req));
+        fake.lastDevice = form;
+        const client = authenticate(req, form);
+        if (!client || !options.device) return json(res, 400, { error: "device_flow_disabled" });
+        const code = `dc_${randomBytes(12).toString("hex")}`;
+        deviceCodes.set(code, client);
+        return json(res, 200, {
+          device_code: code, user_code: "WDJB-MJHT", verification_uri: `${issuer}/device`,
+          expires_in: options.device.expiresIn ?? 900, interval: options.device.interval ?? 5, ...options.device.answer,
+        });
+      }
       if (req.method === "POST" && url.pathname === "/token") {
         const form = new URLSearchParams(await readBody(req));
         if (options.tokenDelayMs) await new Promise((resolve) => setTimeout(resolve, options.tokenDelayMs));
@@ -177,11 +206,19 @@ export async function startFakeOAuth(options: FakeOAuthOptions = {}): Promise<Fa
             && createHash("sha256").update(verifier).digest("base64url") === entry.challenge;
           return ok ? json(res, 200, issue()) : json(res, 400, { error: "invalid_grant" });
         }
+        if (form.get("grant_type") === "urn:ietf:params:oauth:grant-type:device_code") {
+          fake.deviceAsked!.push(performance.now());
+          await options.beforeToken?.();
+          if (deviceCodes.get(form.get("device_code") ?? "") !== client) return json(res, 400, { error: "invalid_grant" });
+          const answer = fake.deviceAnswer!;
+          if (answer === "approved") { deviceCodes.delete(form.get("device_code")!); return json(res, 200, issue()); }
+          return typeof answer === "number" ? res.writeHead(answer).end() : json(res, 400, { error: answer });
+        }
         if (form.get("grant_type") === "refresh_token") {
           counts.refresh += 1;
           if (options.refreshStatus) return json(res, options.refreshStatus, { error: "slow_down" });
           const token = form.get("refresh_token") ?? "";
-          if (options.rejectRefresh || !refresh.has(token)) return json(res, 400, { error: "invalid_grant" });
+          if (options.rejectRefresh || !refresh.has(token)) return json(res, 400, { error: typeof options.rejectRefresh === "string" ? options.rejectRefresh : options.errorsAs200 ? "bad_refresh_token" : "invalid_grant" });
           refresh.delete(token);
           const renewed = issue();
           await options.beforeRefreshAnswer?.();
