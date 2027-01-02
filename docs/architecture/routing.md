@@ -1,6 +1,6 @@
 # Routing: who picks the model
 
-When work is handed out, somebody says how hard it is and Hattera picks the model. The choice comes from lists the owner has accepted, one per level, with models from any provider side by side. The router reads no price, no model name and no model's opinion to make that choice.
+When work is handed out, somebody says how hard it is and Hattera picks the model. The choice comes from lists the owner has accepted, one per level, with models from any provider side by side. The router reads no price, no model name and no model's opinion to make that choice. It has no chance in it either: the same work, levels and account state give the same model. How hard the work is comes from the lead, which is a model, so that part can differ.
 
 **Off by default.** Switch it on under **Settings, Model routing**, for everyone or for one team. A team's own choice wins over the setting for everyone. The first time, Hattera has to be restarted; turning it off holds from the next turn. The rule is `routingSpineEnabled` and `teamRoutingOn` in [`server/config.ts`](../../server/config.ts).
 
@@ -38,6 +38,8 @@ flowchart TB
 6. **The router takes the first model in that level that can run.** Out are, among others, models that are signed out, at a limit, without the owner's yes, or without something the work needs. Jobs handed out at the same time are spread over the accounts. An older version runs only while its newer one cannot. If nothing in the level can run, the levels above are tried, nearest first, then those below. [`server/routing/router.ts`](../../server/routing/router.ts)
 
 7. **The lead may pick another model, within limits.** The pick must stand in the work's level or below it and needs a one-line reason. A pick above the level is refused. Each decision is kept with its candidates, what was ruled out and why this model took the work. [`server/routing/route-decisions.ts`](../../server/routing/route-decisions.ts)
+
+8. **The result is checked.** A project test or another bot judges it. A review runs on the level of the work it checks, at least normal, and a model from another maker goes first. A weaker model reviews only when nothing stronger can run, and the result says so. Work that fails twice can move up a level.
 
 ## At a limit
 

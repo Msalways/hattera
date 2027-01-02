@@ -16,6 +16,15 @@ records. On a subscription you pay with your plan's limit instead.
 Text stored in the cache costs more than new input: 1.25 times as much for five
 minutes, twice as much for an hour.
 
+| Job | Single agent | Hattera team | Found only by the team |
+| --- | --- | --- | --- |
+| Rename a function everywhere | $0.06 | $0.26 | nothing |
+| Add a search that ignores accents | $0.12 | $0.59 | nothing |
+| Find the cheapest way to use vouchers | $0.32 | $1.51 | nothing |
+| Build a larger app, then change it | $1.00 | $6.57, and $8.61 and $11.49 in newer runs | two bugs, in the first of these runs |
+
+Each row is explained below, with the models and the limits of the test.
+
 ## 1. Small jobs, one agent against a team
 
 1 January 2027, Claude models only, in a closed Linux container. Each result was
@@ -114,9 +123,18 @@ yourself with your own accounts.
   the finished apps, three such cases went wrong in the app one agent had built
   alone, and right in the two team apps of that day. The cases come from the team's
   own reviews, so they favour the team, and it is one run of each.
+- **The README compares the first two columns:** the same model, alone and in a team,
+  with those three cases. The team used about 12 times the tokens for it, and $5.67
+  against $1.00.
+- **The cases were found in a third run,** not in this table: the one with
+  routing on of 29 December. It used 6.64M tokens,
+  $6.57 at the same prices. That is 38% fewer tokens than the team without routing of
+  the same day, and a price 16% higher. 4.2M fewer tokens were read again. Whether
+  the choice of models saved any is not known, since chats are shorter with routing on.
 - **A harder test of merging found no difference** between the newest team runs and
   Claude Code alone: none of 124,096 generated merges was silently wrong in either.
-  An earlier routed run had 45 wrong ones.
+  That run of 29 December had 45 wrong ones. Its last two reviews ran on Haiku 5.5.
+  Since 30 December a review gets the level of the work it checks.
 
 ## 3. The size of what is sent
 
@@ -145,7 +163,10 @@ custom ACP engines. They save less.
 ## What none of this shows
 
 - **Other providers.** Every paid run used Claude models. Mixed teams are what Hattera
-  is for, and they have not been measured.
+  is for, and they have not been measured. Setup E of the
+  [token benchmark](../evals/live/token-bench/README.md) mixes Claude, Codex and
+  OpenCode. If you run it on your own plans, please
+  [share what you find](https://github.com/Msalways/hattera/issues).
 - **Certainty.** One or two runs of each job give a direction, no proof. Two runs of
   the same setup differed by nearly double.
 - **Long use.** Long chats, rooms and large code bases are not covered.

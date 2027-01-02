@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 372" role="img" aria-labelledby="t d">
+<title id="t">Tokens sent along with a simple question</title>
+<desc id="d">Tokens sent along with a simple question, before and now: Claude Code 27,800 to 11,600 (58% less), API providers 15,800 to 7,100 (55% less), OpenCode 27,600 to 16,200 (41% less), Codex 25,200 to 15,500 (39% less).</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1f2328}
+.card{fill:#fff;stroke:#d1d9e0}.before{fill:#8b8b86}.now{fill:#c2453b}.axis{stroke:#d1d9e0}
+.title{font-size:19px;font-weight:600}.name{font-size:16px;font-weight:600}.soft{font-size:13px;fill:#59636e}
+.value{font-size:14px;fill:#59636e}.strong{font-size:15px;font-weight:600}.less{font-size:25px;font-weight:600}
+@media (prefers-color-scheme:dark){text{fill:#f0f6fc}.card{fill:#161b22;stroke:#3d444d}.before{fill:#7d7d79}.now{fill:#d9584d}.axis{stroke:#3d444d}.soft,.value{fill:#9198a1}}
+</style>
+<rect class="card" x=".5" y=".5" width="899" height="371" rx="10"/>
+<text class="title" x="28" y="40">Tokens sent along with a simple question</text>
+<rect class="before" x="28" y="57" width="12" height="12" rx="2"/><text class="soft" x="46" y="68">Hattera before</text>
+<rect class="now" x="152" y="57" width="12" height="12" rx="2"/><text class="soft" x="170" y="68">Hattera now</text>
+<line class="axis" x1="230" y1="90" x2="230" y2="350"/>
+<text class="name" x="28" y="124">Claude Code</text>
+<path class="before" d="M230 100h436.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-436.0z"/><text class="value" x="679.0" y="114">27,800</text>
+<path class="now" d="M230 120h179.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-179.6z"/><text class="strong" x="422.6" y="135">11,600</text>
+<text class="less" x="872" y="128" text-anchor="end">58% less</text>
+<text class="name" x="28" y="182">API providers</text><text class="soft" x="28" y="201">Mistral, Groq, OpenRouter, ...</text>
+<path class="before" d="M230 164h246.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-246.1z"/><text class="value" x="489.1" y="178">15,800</text>
+<path class="now" d="M230 184h108.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-108.4z"/><text class="strong" x="351.4" y="199">7,100</text>
+<text class="less" x="872" y="192" text-anchor="end">55% less</text>
+<text class="name" x="28" y="252">OpenCode</text>
+<path class="before" d="M230 228h432.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-432.8z"/><text class="value" x="675.8" y="242">27,600</text>
+<path class="now" d="M230 248h252.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-252.4z"/><text class="strong" x="495.4" y="263">16,200</text>
+<text class="less" x="872" y="256" text-anchor="end">41% less</text>
+<text class="name" x="28" y="316">Codex</text>
+<path class="before" d="M230 292h394.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-394.8z"/><text class="value" x="637.8" y="306">25,200</text>
+<path class="now" d="M230 312h241.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-241.3z"/><text class="strong" x="484.3" y="327">15,500</text>
+<text class="less" x="872" y="320" text-anchor="end">39% less</text>
+</svg>

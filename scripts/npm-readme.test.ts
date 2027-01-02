@@ -19,6 +19,24 @@ describe("the page on npm", () => {
     expect(page).not.toContain("mermaid");
   });
 
+  // npm draws no diagram, and a screen reader or an AI tool sees no picture.
+  it("says in words what its pictures show", () => {
+    const pictures = [...readme.matchAll(/<img [^>]*>/g)].map((match) => match[0]);
+    expect(pictures.length).toBeGreaterThan(1);
+    expect(pictures.filter((picture) => !/ alt="[^"]{5,}"/.test(picture))).toEqual([]);
+  });
+
+  it("has the same figures in the token chart, its description and the table", () => {
+    const chart = readFileSync(new URL("../docs/images/tokens-per-provider.svg", import.meta.url), "utf8");
+    const drawn = (name: string) => [...chart.matchAll(new RegExp(`<text class="${name}"[^>]*>([^<]+)</text>`, "g"))].map((match) => match[1]!);
+    const rows = [...readme.matchAll(/^\| [^|]+ \| ([\d,]+) \| ([\d,]+) \| (\d+% less) \|$/gm)].map((match) => match.slice(1, 4));
+    expect(rows.length).toBe(4);
+    expect(rows).toEqual(drawn("value").map((before, index) => [before, drawn("strong")[index], drawn("less")[index]]));
+    const words = /tokens-per-provider\.svg"[^>]* alt="([^"]+)"/.exec(readme)![1]!;
+    expect(chart).toContain(words);
+    for (const [before, now, less] of rows) expect(words).toContain(`${before} to ${now} (${less})`);
+  });
+
   it("says its own version, and the README names none by hand", () => {
     expect(page).toContain("This page is about version 9.8.7.");
     expect(page).not.toContain("<!--");
@@ -28,7 +46,7 @@ describe("the page on npm", () => {
 
   it("leaves no empty fold where a diagram was, and keeps the others", () => {
     expect(page).not.toMatch(/<\/summary>\s*<\/details>/);
-    expect(page).toContain("<summary>Something does not work?</summary>");
+    expect(page).toContain("<summary><b>Troubleshooting</b></summary>");
   });
 
   it("is the same from a checkout with Windows line ends", () => {
@@ -38,7 +56,7 @@ describe("the page on npm", () => {
   it("is described by what the README says first, in one plain line", () => {
     const line = npmDescription(readme);
     expect(readme.slice(0, readme.indexOf(line))).not.toMatch(/^## /m);
-    expect(line).toMatch(/^Run the coding agents you already use .*\.$/);
+    expect(line).toMatch(/^Run the AI agents you already use .*\.$/);
     expect(line).not.toMatch(/[*\n\r]/);
     expect(npmDescription(readme.replace(/\n/g, "\r\n"))).toBe(line);
     // The script that writes the package takes it from there.
