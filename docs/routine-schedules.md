@@ -5,8 +5,11 @@ Ask a bot in ordinary language, for example:
 > Prepare a report at 9 am on the first of every month, in Asia/Kolkata.
 
 The bot turns calendar timing into a cron expression, and Hattera validates
-it. The existing confirmation card shows the rule, its timezone and the next
-three dates. Nothing is scheduled until you confirm. The scheduler wakes the
+it. A routine for the bot you asked is scheduled at once, and a line in the
+chat shows it with **Undo**. One for another bot, or one past 20 routines that
+are on, shows a card first with the rule, its timezone and the next three
+dates, and nothing is scheduled until you confirm. In a chat with full access
+no card is shown. The scheduler wakes the
 bot at the matching time; no model runs in the background to check the date.
 
 In **Routines → New routine**, open the **When** line and choose **Every month**,

@@ -14,12 +14,18 @@ export function npmDescription(text) {
   return first;
 }
 
+const VERSION_MARK = "<!-- npm: version -->";
+
 /** @param {string} text README.md of the repository; a checkout on Windows
  * may end its lines in CRLF
+ * @param {string} version of the package: its page never changes afterwards
  * @returns {string} */
-export function npmReadme(text) {
+export function npmReadme(text, version) {
   const readme = text.replace(/\r\n/g, "\n");
+  if (!readme.includes(VERSION_MARK)) throw new Error(`README.md needs ${VERSION_MARK} where the npm page says its version`);
   return readme
+    .replace(VERSION_MARK, `This page is about version ${version}.\n`)
+    .replace(/<!--[\s\S]*?-->\n?/g, "")
     .replace(/```mermaid\n[\s\S]*?\n```\n*/g, "")
     // A fold that held nothing but a diagram.
     .replace(/<details>\s*<summary>[^<]*<\/summary>\s*<\/details>\n*/g, "")
