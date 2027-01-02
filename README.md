@@ -4,13 +4,13 @@
 
 <h1>Hattera</h1>
 
-<h3>Your own software factory, run by the AI agents you already use</h3>
+<h3>One home for all your AI agents</h3>
 
-**Run the coding agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team that gives each job to a model that fits, reviews each other's work, and keeps its memory when you switch.**
+**Run the AI agents you already use (Claude Code, Codex, Gemini CLI, OpenCode, Cursor) as one team that gives each job to a model that fits, reviews each other's work, and keeps its memory when you switch.**
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![Node.js 24 or later](https://img.shields.io/badge/node-24%2B-3c873a)](#get-started) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[Get started](#get-started) | [Software factory](#software-factory) | [Model routing](#model-routing) | [Providers](#supported-engines) | [Architecture](#architecture) | [Documentation](#documentation)
+[Get started](#get-started) | [Teamwork](#teamwork-and-review) | [Model routing](#model-routing) | [Providers](#supported-engines) | [Architecture](#architecture) | [Documentation](#documentation)
 
 <img src="docs/screenshots/readme-checked-answer.jpg" width="900" alt="The lead's answer in Hattera: Bea built a product search, Cas found a bug in the first version, Bea fixed it, and Cas approved the second version. It asks whether to merge.">
 
@@ -31,30 +31,27 @@
 
 Review, choosing a model and switching at a limit are [opt-in](docs/guide.md#delegate-check-review-and-merge). The rest works right away.
 
-## Software factory
+## Teamwork and review
 
-Give a job to a lead. The pieces are built, tested, reviewed and merged, and you get one report:
+Give a job to a lead. It hands out the pieces, another bot reviews the work, and you get one answer:
 
 ```mermaid
 flowchart LR
-    job["Lead<br/>splits the job"] --> build["Builders<br/>each in its own<br/>copy of the repo"]
-    build --> test["Your tests<br/>on each commit"]
-    test --> review["<b>Review</b><br/>by another bot"]
-    review -.->|"fault found"| build
-    review --> merge["Merge,<br/>test again"]
-    merge --> report(["One report"])
+    lead["Lead<br/>splits the job"] --> work["Bots do the work<br/>each in its own role"]
+    work --> review["<b>Review</b><br/>by another bot"]
+    review -.->|"fault found"| work
+    review --> answer(["One answer"])
     classDef accent stroke:#c2453b,stroke-width:2px
     class review accent
 ```
 
-- **The builder never signs off its own work.** An agent that reviews itself already knows its reasons, so it tends to defend them. Here another bot looks, from another maker first when you have one.
-- **Faults go back to the bot that built it,** in the same chat, where it still knows the code.
-- **Hattera does the merge, not a model.** Only the commit that was checked goes in, and your tests run again after each merge. You decide what reaches your main branch.
+- **Nobody signs off their own work.** An agent that reviews itself already knows its reasons, so it tends to defend them. Here another bot looks, from another maker first when you have one.
+- **Faults go back to the bot that did the work,** in the same chat, where it still knows the details.
 - **Risk sets the effort.** High-risk work always gets a review. A small, safe job does not have to wait for one.
 
 ### The same model, alone and in a team
 
-We gave Sonnet 5.6 the same job twice: build a shared notebook app, then change it. Once in Claude Code alone, and once in a Hattera team of a lead, a builder and a checker.
+Does a team really do better? We gave Sonnet 5.6 the same job twice: build a shared notebook app, then change it. Once in Claude Code alone, and once in a Hattera team of a lead, a builder and a checker.
 
 | | Claude Code alone | Hattera team |
 | --- | --- | --- |
@@ -64,13 +61,13 @@ We gave Sonnet 5.6 the same job twice: build a shared notebook app, then change 
 | `ROUND(1.1*3, 15)` gives 3.3 | wrong | **right** |
 | **Harder cases** | **0 of 3** | **3 of 3** |
 
-One run of each. The harder cases were found by the reviewer of another Hattera team on the same job. [Tokens, prices and method](docs/benchmarks.md) | [Turn it on](docs/guide.md#delegate-check-review-and-merge) | [When to use a team](docs/guide.md#when-to-use-a-team) | [How it works, with the code](docs/architecture/team-work.md)
+One run of each. The harder cases were found by the reviewer of another Hattera team on the same job. [Tokens, prices and method](docs/benchmarks.md) | [Turn it on](docs/guide.md#delegate-check-review-and-merge) | [When to use a team](docs/guide.md#when-to-use-a-team)
 
 ## Model routing
 
 **Most tools ask which model you want. Hattera asks how hard the work is.**
 
-The strongest model is more than a rename needs, a small one is a risk where a mistake is expensive, and every plan has a limit. So Hattera puts the models of all your providers in one pipeline:
+The strongest model is more than a short summary needs, a small one is a risk where a mistake is expensive, and every plan has a limit. So Hattera puts the models of all your providers in one pipeline:
 
 ```mermaid
 flowchart LR
@@ -143,13 +140,13 @@ Your browser opens with Hattera in it. To try it without installing, run `npx ha
 
 Hattera looks for the providers you are already signed in to and shows them as **Ready**. You give your first bot a name, and you can start to chat. To add more providers later, go to **Settings, Bots and models**.
 
-**3. Compare two reviews**
+**3. Get a second opinion**
 
 With two providers, this is the quickest way to see the difference:
 
 1. Create one bot on each, for example one on Claude Code and one on Codex.
-2. Create a room with both. Set its **Working folder** to a repository, and the default responder to **Everyone responds**.
-3. Make a small change in that repository and ask: "Review my uncommitted changes. List bugs and risks, most serious first."
+2. Create a room with both, and set the default responder to **Everyone responds**.
+3. Ask both the same thing: a plan you are unsure about, a text you wrote, or a decision you have to make. For code, set the room's **Working folder** to your repository and ask them to review your changes.
 4. Compare the two. Where they disagree is where to look first.
 
 New bots start on **Ask for approval**: file edits and commands wait for your yes.
@@ -160,8 +157,8 @@ This part is off until you want it, because it costs more.
 
 1. Go to **Settings, Bots and models, Model routing** and switch on **Everyone**. Restart when Hattera asks.
 2. Look at the levels from very easy to extra hard. Hattera drafts them from your models; move what you like.
-3. Further down on the same page, under **Projects**, add your repository and the command that runs its tests.
-4. Ask a bot for something, and add: "Have one teammate build it and another one check it."
+3. For work on code, go further down on the same page, and under **Projects** add your repository and the command that runs its tests.
+4. Ask a bot for something, and add: "Have one teammate do it and another one check it."
 
 [How delegating, checking and merging work](docs/guide.md#delegate-check-review-and-merge)
 
@@ -291,6 +288,13 @@ Use one, or put several in the same team. Each bot can run on a different one.
 [What each provider supports](docs/verification/provider-coverage.md)
 
 **Know before you rely on it:** approvals are the provider's own, a check can be wrong, undo is best effort, and memory capture is selective. [Limits and fine print](docs/guide.md#limits-and-fine-print)
+
+## Examples
+
+- **Morning summary.** A routine reads what came in overnight and has the short version ready when you start.
+- **Second opinion.** Two bots on different providers look at the same plan, text or decision, and you see where they disagree.
+- **Documents and data.** Attach files, ask questions about them, and work with tables, SQL and charts.
+- **Software factory.** A lead splits a feature, builders work in their own copies of the repository, your tests run, another bot reviews, and Hattera merges and tests again. You decide what reaches your main branch. [How it works](docs/architecture/team-work.md)
 
 ## Changelog
 

@@ -38,7 +38,7 @@ describe("the page on npm", () => {
   it("is described by what the README says first, in one plain line", () => {
     const line = npmDescription(readme);
     expect(readme.slice(0, readme.indexOf(line))).not.toMatch(/^## /m);
-    expect(line).toMatch(/^Run the coding agents you already use .*\.$/);
+    expect(line).toMatch(/^Run the AI agents you already use .*\.$/);
     expect(line).not.toMatch(/[*\n\r]/);
     expect(npmDescription(readme.replace(/\n/g, "\r\n"))).toBe(line);
     // The script that writes the package takes it from there.
