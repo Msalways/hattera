@@ -53,31 +53,21 @@ flowchart LR
 2. **Level.** Each level is your own ordered list, with models from every provider side by side. High-risk work never goes to the easy levels, and easy levels are used only when something will check the result.
 3. **Filter.** Models that are signed out, at a limit, or waiting for your yes to pay per use drop out. So a limit at one provider sends the job to the next.
 4. **Pick.** The first model left in your order gets the job, and the reason is kept.
-5. **Check.** Your tests or another bot judge the result. A review goes to another maker's model first, when a strong enough one can run. Work that fails twice moves up a level, and work of a kind that keeps failing starts higher next time.
+5. **Check.** Your tests or another bot judge the result. A review runs on the level of the work it checks, at least normal, and another maker's model goes first. A weaker model reviews only when nothing stronger can run, and the result says so. Work that fails twice moves up a level, and work of a kind that keeps failing starts higher next time.
 
 **Steps 2 to 4 are fixed rules in code, with no AI in them.** The same rating, lists and account limits give the same model every time. The lead can ask for another model, but not above that level, and only with a reason.
 
-### One job, step by step
+### Results
 
-A change to a shared notebook app, from our own tests. The levels were set beforehand, and Hattera picked the model for each step:
+The same app, built from a spec and then changed. All of them passed the same 64 hidden checks:
 
-| Step | Level | Model | Result |
-| --- | --- | --- | --- |
-| Build the change | normal | Sonnet 5.6 | 63 tests pass |
-| Review | hard | Opus 5.6 | **two bugs found** |
-| Fix | hard | Opus 5.6 | 67 tests pass |
-| Review | easy | Haiku 5.5 | **one bug is still there** |
-| Fix | hard | Opus 5.6 | 70 tests pass |
-| Review | easy | Haiku 5.5 | passed |
+| | All tokens | Reviewed by another bot |
+| --- | --- | --- |
+| Claude Code alone | 0.87 million | no |
+| Hattera team without routing | 10.75 million | yes |
+| **Hattera team with routing** | **3.51 and 6.55 million, 67% and 39% fewer** | yes, always by the strongest model |
 
-The whole app, built and changed by the same kind of team on the same day:
-
-| | All tokens |
-| --- | --- |
-| Team without routing | 10.75 million |
-| **Team with routing** | **6.64 million, 38% fewer** |
-
-With routing, each piece of work starts in a short chat of its own, so far less is read again. The price did not fall with it: $6.57 against $5.67, because the strongest model did the hard parts. It is one run of each, from 29 December, and a single agent uses fewer tokens than any team. Since then a review never runs below the normal level, which is stricter and costs more. [All figures](docs/benchmarks.md)
+With routing, each piece of work starts in a short chat of its own, so far less is read again. The price went up, because the strongest model did the hard work and every review: $8.61 and $11.49, against $5.67 without routing and $1.00 for Claude Code alone. So a single bot is the right choice for most small jobs, and a team is for work where a missed fault costs more. These are one or two runs of each, and the run without routing is of an older version. [All figures](docs/benchmarks.md)
 
 **We want to develop this in the open.** Routing is built for several providers, but these runs used only Claude models. Which mix of makers works best is an open question, and [your setup can help answer it](#contributing).
 
@@ -196,7 +186,7 @@ More in the [setup guide](docs/cli-onboarding.md). For a server that is always o
 
 ## Independent review
 
-In [the job above](#one-job-step-by-step), the change was finished and all 63 tests passed. It still had two bugs: a line added by two people could be saved twice, and `ROUND(1.1*3, 15)` did not give 3.3. A second agent found both. After the fix, the next review found that the first one could still happen on a page with repeated lines.
+In an earlier run of that app, a change was finished and all 63 of the team's own tests passed. It still had two bugs: a line added by two people could be saved twice, and `ROUND(1.1*3, 15)` did not give 3.3. A second agent found both. After the fix, the next review found that the first one could still happen on a page with repeated lines.
 
 ```mermaid
 flowchart LR
@@ -209,11 +199,13 @@ flowchart LR
     class c1,c2 accent
 ```
 
-A single agent given the same job also passed every hidden check. **Its app contained both bugs.**
+Claude Code alone got the same job and passed every hidden check too. **Its app contained both bugs.**
 
 An agent that reviews its own work already knows its reasons, so it tends to defend them. In Hattera, the reviewer is never the bot that did the work.
 
-**Use it where a mistake is expensive.** It is off by default, and you choose it for each job. Every review is more work for a model, so a team costs several times as much as a single bot: four to five times on our small jobs, and more on the larger app. This example is one run of each. A review can miss things too: in a later test of merging, this team's app made errors that the single agent's did not. [Results, costs and limits](docs/benchmarks.md) | [When to use a team](docs/guide.md#when-to-use-a-team)
+**What that run taught us:** its last reviews ran on the smallest model. A harder test later found 45 wrong merges in the finished app, out of 124,096. Now a review runs on the level of the work it checks. In the two runs since then, and in the app of Claude Code alone, none were wrong.
+
+**Use it where a mistake is expensive.** It is off by default, and you choose it for each job. Every review is more work for a model, so a team costs several times as much as a single bot: four to five times on our small jobs, and more on the larger app. This example is one run of each. [Results, costs and limits](docs/benchmarks.md) | [When to use a team](docs/guide.md#when-to-use-a-team)
 
 ## Token efficiency
 
