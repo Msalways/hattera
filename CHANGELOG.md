@@ -47,6 +47,8 @@ This file says in plain words what each one changed, newest first.
   is crossed out with all its lines.
 - A bot's Memory switch also covers Hattera's knowledge, in chats, rooms and
   delegated work. Your standing rules still go with delegated work.
+- The bots' built-in browser is Chromium 159 instead of 153, with the security
+  fixes of the versions in between. The desktop download grows by 7 to 12 MB.
 
 ## 3.2.0
 
