@@ -28,7 +28,7 @@ describe("the page on npm", () => {
 
   it("leaves no empty fold where a diagram was, and keeps the others", () => {
     expect(page).not.toMatch(/<\/summary>\s*<\/details>/);
-    expect(page).toContain("<summary>Something does not work?</summary>");
+    expect(page).toContain("<summary><b>Troubleshooting</b></summary>");
   });
 
   it("is the same from a checkout with Windows line ends", () => {
