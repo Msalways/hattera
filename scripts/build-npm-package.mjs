@@ -99,5 +99,5 @@ writeFileSync(
   ) + "\n",
 );
 
-writeFileSync(join(out, "README.md"), npmReadme(readme));
+writeFileSync(join(out, "README.md"), npmReadme(readme, app.version));
 console.log(`npm package assembled at ${out} (${app.name}@${app.version})`);

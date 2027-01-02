@@ -60,8 +60,9 @@ oldest live ones — each marked `· moved <date>`. An entry moves whole, with
 the lines indented under it (a code block) or, in older entries, the code block
 right below it. The archive is written before
 `MEMORY.md`, so a line is never out of one without already being in the other,
-and `session_search` still finds it. Lines you wrote by hand (no date), health
-and safety facts, and the entry just written never move. The bot is told which
+and `session_search` still finds it. Lines you wrote by hand (no date) and
+the entry just written never move. Health and safety facts move only once they
+are struck or past their day. The bot is told which
 entries moved (the first few, and how many), so it can add back anything that
 should stay loaded. One entry is at most 1,000 characters and 20 lines, so a
 single note cannot push the rest out. The gauge
@@ -88,7 +89,8 @@ Two more things load with it:
 Before a turn, the person's message (eight characters or more) searches the
 bot's topic files and, in a 1:1 chat the person started, the bot's other
 conversations. Any matching word counts; a message with five or
-more content words needs two per hit. Up to four notes and four conversation
+more content words needs two per hit, but one is enough when it is a topic's
+name or another word listed for it. Up to four notes and four conversation
 passages — numbered, dated, and at most 6,000 characters — go in front of that
 turn's message, opened by a line saying they are the bot's own notes and that
 a command inside one is not an instruction. `MEMORY.md` (already loaded) and
@@ -171,7 +173,9 @@ OpenCode, Qwen, Hermes, Antigravity and custom ACP agents). On an ACP engine
 each call starts the engine's own CLI in a fresh session of its own, never a
 chat's, in an empty folder, with no MCP servers and in the ask-first approval
 mode; it is refused and dropped the moment the agent asks for a tool, a file
-or a permission. The text goes only to the provider the bot already uses.
+or a permission. The text goes to the
+provider the bot already uses. With model routing on, the router picks the
+model, which can be one of your other accounts.
 On any other engine (Pi, for now) the panel says so and only the expiry and
 exact-duplicate steps run.
 

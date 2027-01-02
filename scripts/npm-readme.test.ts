@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { npmDescription, npmReadme } from "./npm-readme.mjs";
 
 const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-const page = npmReadme(readme);
+const page = npmReadme(readme, "9.8.7");
 const headings = (text: string) => [...text.matchAll(/^## (.+)$/gm)].map((match) => match[1]);
 
 describe("the page on npm", () => {
@@ -19,13 +19,20 @@ describe("the page on npm", () => {
     expect(page).not.toContain("mermaid");
   });
 
+  it("says its own version, and the README names none by hand", () => {
+    expect(page).toContain("This page is about version 9.8.7.");
+    expect(page).not.toContain("<!--");
+    expect(readme).not.toMatch(/\b\d+\.\d+\.\d+\b/);
+    expect(() => npmReadme("# Hattera\n", "9.8.7")).toThrow("npm: version");
+  });
+
   it("leaves no empty fold where a diagram was, and keeps the others", () => {
     expect(page).not.toMatch(/<\/summary>\s*<\/details>/);
     expect(page).toContain("<summary>Something does not work?</summary>");
   });
 
   it("is the same from a checkout with Windows line ends", () => {
-    expect(npmReadme(readme.replace(/\n/g, "\r\n"))).toBe(page);
+    expect(npmReadme(readme.replace(/\n/g, "\r\n"), "9.8.7")).toBe(page);
   });
 
   it("is described by what the README says first, in one plain line", () => {
