@@ -460,15 +460,42 @@ export function offeredSkillNames(folders: readonly string[], root: string = ski
     .map((entry) => entry.name).sort();
 }
 
+/** Whether a skill is still exactly what was put in, its files included:
+ * any of `hashes`, for one whose words were being changed at a crash. */
+const isOneOf = (root: string, entry: SkillLibraryEntry, hashes: readonly string[]) => {
+  const text = (() => { try { return readFileSync(join(librarySkillDirectory(root, entry.name), "SKILL.md"), "utf8"); } catch { return null; } })();
+  return text !== null && hashes.includes(entry.sha256) && hashes.includes(sha256Hex(text)) && libraryContentMatches(root, { ...entry, sha256: sha256Hex(text) });
+};
+
+/** Gives a skill other words and keeps the rest of it: its files, who it is
+ * offered to, whether it is on. Only while it is still one of `from`. */
+export function rewordLibrarySkill(name: string, from: readonly string[], instructions: string, root: string = skillsLibraryRoot()): { sha256: string } | { error: string } {
+  const indexRead = readSkillLibraryIndexState(root);
+  if ("error" in indexRead) return indexRead;
+  const entry = indexRead.index[name];
+  if (!entry) return { error: `"${name}" is not there any more` };
+  const sha256 = sha256Hex(instructions);
+  if (!isOneOf(root, entry, [...from, sha256])) return { error: `"${name}" was changed after it was added, so it stays` };
+  if (Buffer.byteLength(instructions, "utf8") > SKILL_FILE_MAX_BYTES) return { error: `SKILL.md is larger than ${SKILL_FILE_MAX_BYTES / 1024}KB` };
+  const parsed = parseSkillMd(instructions);
+  if ("error" in parsed) return parsed;
+  if (parsed.name !== name) return { error: `the skill is named "${parsed.name}", not "${name}"` };
+  writeFileAtomic(join(librarySkillDirectory(root, name), "SKILL.md"), instructions, { mode: 0o600 });
+  indexRead.index[name] = { ...entry, sha256, description: parsed.description };
+  writeSkillLibraryIndex(root, indexRead.index);
+  skillLibraryEvents.emit("invalidate", { kind: "reword", name });
+  return { sha256 };
+}
+
 /** Takes a skill out again, only while it is exactly what was put in
- * (`sha256`, its files included): what someone changed since stays. */
-export function removeLibrarySkill(name: string, sha256: string, root: string = skillsLibraryRoot()): { removed: boolean } | { error: string } {
+ * (one of `hashes`, its files included): what someone changed since stays. */
+export function removeLibrarySkill(name: string, hashes: readonly string[], root: string = skillsLibraryRoot()): { removed: boolean } | { error: string } {
   if (!isSkillName(name)) return { error: "invalid skill name" };
   const indexRead = readSkillLibraryIndexState(root);
   if ("error" in indexRead) return indexRead;
   const entry = indexRead.index[name];
   if (!entry) return { removed: false };
-  if (entry.sha256 !== sha256 || !libraryContentMatches(root, entry)) return { error: `"${name}" was changed after it was added, so it stays` };
+  if (!isOneOf(root, entry, hashes)) return { error: `"${name}" was changed after it was added, so it stays` };
   // The index first: a crash in between leaves bytes nobody refers to.
   delete indexRead.index[name];
   writeSkillLibraryIndex(root, indexRead.index);
